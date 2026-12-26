@@ -14,7 +14,7 @@ function windowFor(metric, hour, buckets) {
 }
 
 function writer(metric) {
-	let buckets, hour, devices, lastFlush, generation;
+	let buckets, devices, lastFlush, generation;
 	function syncDirectory() {
 		let st = fs.lstat('/tmp/easywrt-activity');
 		if (generation != st?.inode) {
@@ -25,10 +25,9 @@ function writer(metric) {
 		return st?.type == 'directory' && st.uid == fs.stat('/etc/easywrt-activity/enabled')?.uid;
 	}
 	function add(ip, app, at, value) {
-		let h = int(at / 3600);
+		let h = int(at / 3600), hour = int(time() / 3600);
 		if (!devices) {
 			if (!syncDirectory()) return;
-			hour = int(time() / 3600);
 			devices = {};
 			let f = fs.popen('/sbin/ip neigh show', 'r'), line;
 			while (f && (line = f.read('line'))) {

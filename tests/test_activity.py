@@ -127,7 +127,11 @@ class ActivityTest(unittest.TestCase):
                 self.assertEqual(snap()['deviceApps'], {mac: ['YouTube']})
                 self.assertNotIn(mac, state.read_text())
                 self.assertEqual((cache/'requests.json').stat().st_mode & 0o777, 0o600)
-                hour = int(time.time()) // 3600
+                hour = 500000
+                clock = root/'clock'
+                clock.write_text(str((hour + 1) * 3600 - 1))
+                module = root/'device-apps.uc'
+                module.write_text(module.read_text().replace('time()', f"int(fs.readfile('{clock}'))"))
                 # 40% of both beats either 60% signal alone. Old hours and other devices don't count.
                 (cache/'requests.json').write_text(json.dumps({str(hour): {mac+'|YouTube': 6, mac+'|GitHub': 4}}))
                 (cache/'bytes.json').write_text(json.dumps({
@@ -138,14 +142,19 @@ class ActivityTest(unittest.TestCase):
                 script = root/'retry.uc'
                 script.write_text('''import * as fs from 'fs';
 let w = loadfile('device-apps.uc')().writer('bytes');
-w.add('192.168.1.2', 'Apple', time(), 7);
+let now = int(fs.readfile('clock'));
+w.add('192.168.1.2', 'Apple', now, 7);
+fs.writefile('clock', '' + (now + 1));
+w.add('192.168.1.2', 'Apple', now + 1, 1);
 fs.mkdir('cache/bytes.json.new'); w.flush(); fs.rmdir('cache/bytes.json.new'); w.flush();
 print(fs.readfile('cache/bytes.json'));
-w.add('192.168.1.2', 'Apple', time(), 9);
+w.add('192.168.1.2', 'Apple', now + 1, 9);
 fs.rename('cache', 'previous'); fs.mkdir('cache'); w.flush();
 ''')
                 retried = subprocess.check_output([exe, '-L', str(exe.parent/'*.so'), script], cwd=root)
-                self.assertEqual(json.loads(retried)[str(hour)][mac+'|Apple'], 5007)
+                counts = json.loads(retried)
+                self.assertEqual(counts[str(hour)][mac+'|Apple'], 5007)
+                self.assertEqual(counts[str(hour+1)][mac+'|Apple'], 1)
                 self.assertFalse((cache/'bytes.json').exists())
                 marker.unlink(); self.assertFalse(snap()['available'])
 
