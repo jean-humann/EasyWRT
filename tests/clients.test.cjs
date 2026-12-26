@@ -25,7 +25,10 @@ async function clients(snapshot, opts = {}) {
 	const data = { CLASS_GROUP: {}, useStyles() {}, poll() {}, icon() {}, experience: () => 'Good',
 		fmtBytes: n => `${n} B`, signalBars: () => null,
 		signalLevel: d => d >= -70 ? { word: 'Good', tone: 'ok' } : { word: 'Fair', tone: 'warn' }, load: () => opts.snap || ({ clients: native }) };
-	const E = (tag, attrs, children) => ({ tag, attrs, children });
+	const E = (tag, attrs, children) => ({ tag, attrs, children,
+		setAttribute(key, value) { attrs[key] = value; },
+		classList: { toggle(name, on) { attrs.class = on ? name : ''; } }
+	});
 	const dom = { content(node, children) { node.children = children; } };
 	const cui = {
 		...new Function('E', 'dom', 'data', `return ({${cap}})`)(E, dom, data),
