@@ -396,6 +396,7 @@ function poll_neigh() {
 	// hundreds of failed entries, and skipping them by the flags column
 	// ("%-16s 0x%-10x0x%-10x...") is far cheaper than building objects.
 	const arp = split(fs.readfile('/proc/net/arp') ?? '', '\n');
+	const addresses = {};
 
 	for (let i = 1; i < length(arp); i++) {
 		const l = arp[i];
@@ -405,9 +406,12 @@ function poll_neigh() {
 
 		const f = split(l, /[ ]+/);
 
-		if (f[5] == net.dev)
-			touch(f[3], f[0], false);
+		if (f[5] != net.dev || !in_subnet(f[0])) continue;
+		// A device can have both a management address and a DHCP lease.
+		const mac = uc(f[3]);
+		if (!addresses[mac] || clients[mac]?.ip == f[0]) addresses[mac] = f[0];
 	}
+	for (let mac, ip in addresses) touch(mac, ip, false);
 
 	// bridge FDB: struct __fdb_entry, 16 bytes each, little endian here
 	const fdb = fs.readfile(sprintf('/sys/class/net/%s/brforward', net.dev));

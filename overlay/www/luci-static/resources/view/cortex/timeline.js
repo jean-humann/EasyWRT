@@ -136,7 +136,7 @@ function changeEvents(reply) {
 			raw.kind !== 'ip' ? cleanText(raw.ip) : ''
 		].filter(Boolean).join(' · ');
 		events.push({
-			time, category: spec[3], device: mac, name: cleanText(raw.name), action: spec[0], tone: spec[1], chip: spec[2],
+			time, kind: raw.kind, category: spec[3], device: mac, name: cleanText(raw.name), action: spec[0], tone: spec[1], chip: spec[2],
 			detail, meta, signal: raw.signal == null ? '' : cleanText(raw.signal), source: '', change: true
 		});
 	}
@@ -546,7 +546,10 @@ return view.extend({
 		const kept = logs.filter((e) => {
 			const key = this.eventKey(e);
 			const tone = toneOf(e);
-			return !key.startsWith('mac:') || !changes.some((c) => 'mac:' + c.device === key && c.tone === tone && Math.abs(c.time - e.time) <= 60);
+			if (!key.startsWith('mac:') || /failed|refused/i.test(e.action)) return true;
+			const handshake = /^(Authenticated|Associated|Connected|Address requested|Address offered|Address assigned)$/.test(e.action);
+			return !changes.some(c => 'mac:' + c.device === key && Math.abs(c.time - e.time) <= 60 &&
+				(c.kind === 'roamed' ? handshake || e.action === 'Roamed' : c.tone === tone));
 		});
 		return changes.concat(kept).sort((a, b) => b.time - a.time);
 	},

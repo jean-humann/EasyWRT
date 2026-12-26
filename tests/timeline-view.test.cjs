@@ -526,6 +526,18 @@ test('without recorded history the ruler is today only and points to the collect
 	assert.equal(empty.root.querySelector('.ew-tl-nohistory').hidden, false);
 });
 
+test('a roam replaces routine connection steps, not failures or another client', async () => {
+	const fx = historyFixture();
+	const { view } = await setup({ changes: fx.changes, state: fx.state });
+	const event = sampleEvents().find(e => e.action === 'Roamed');
+	view.events = ['Authenticated', 'Associated', 'Connected', 'Address requested', 'Address offered', 'Address assigned', 'Authentication failed', 'Address refused'].map(action => ({ ...event, time: event.time - 35, action }));
+	view.events.push({ ...event, device: 'AA:BB:CC:DD:EE:99', action: 'Associated' });
+	const actions = view.dayEvents().map(e => e.action);
+	assert.equal(actions.filter(a => a === 'Associated').length, 1);
+	for (const a of ['Roamed', 'Authentication failed', 'Address refused']) assert.ok(actions.includes(a));
+	assert.ok(!actions.includes('Address assigned') && !actions.includes('Connected'));
+});
+
 test('recorded changes become readable rows and replace duplicate log lines', async () => {
 	const fx = historyFixture();
 	const ctx = await setup({ changes: fx.changes, state: fx.state });
