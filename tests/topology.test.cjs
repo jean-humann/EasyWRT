@@ -245,14 +245,18 @@ test('an AP reporting another AP as its uplink peer hangs under it', async () =>
 });
 
 test('an AP heard by exactly one other AP as a station or mesh peer hangs under it', async () => {
+	const moduleSource = require('node:fs').readFileSync(require.resolve('../overlay/www/luci-static/resources/cortex/accesspoints.js'), 'utf8');
+	const { merge } = new Function('baseclass', 'rpc', moduleSource)({ extend: x => x }, { declare() {} });
 	for (const extra of [ { clients: [ { mac: GARAGE2 } ] }, { hardware: { mesh: [ { device: 'mesh0', peer: GARAGE2, signal: -60 } ] } } ]) {
-		const view = await topology(() => ({ aps: [ garage(extra), { id: 'g2', mac: GARAGE2, name: 'Garage-2', online: true, clients: [], hardware: { mesh: [ { peer: GARAGE } ] } } ] }));
+		const merged = merge({ aps: [ garage(extra), { id: 'g2', mac: GARAGE2, name: 'Garage-2', online: true, clients: [], hardware: { mesh: [ { peer: GARAGE } ] } } ] });
+		assert.equal(merged.aps[0].clients.length, 0);
+		const view = await topology(() => merged);
 		const g = branches(view)['ap:g1'];
 		assert.deepEqual(ids(g), [ 'ap:g2' ]);
 		assert.equal(g.children[0].link, 'Mesh');
 	}
 	// Heard by two APs: not proof of either.
-	const view = await topology(() => ({ aps: [ garage({ clients: [ { mac: GARAGE2 } ] }),
+	const view = await topology(() => merge({ aps: [ garage({ clients: [ { mac: GARAGE2 } ] }),
 		{ id: 'g3', mac: 'AA:00:00:00:00:06', online: true, clients: [ { mac: GARAGE2 } ] },
 		{ id: 'g2', mac: GARAGE2, name: 'Garage-2', online: true, clients: [] } ] }));
 	assert.equal(branches(view)['ap:g2'].link, 'Controller (logical)');

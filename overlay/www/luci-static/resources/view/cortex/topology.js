@@ -149,8 +149,8 @@ function apChain(aps, ports) {
 		const mac = upper(ap.mac);
 		if (!mac) continue;
 		const peer = byMac.get(upper(ap.uplink?.peer));
-		const heard = aps.filter((o) => o !== ap && o.online && [ ...(o.clients || []), ...(o.hardware?.mesh || []) ]
-			.some((c) => upper(c.mac || c.peer) == mac));
+		const heard = aps.filter((o) => o !== ap && o.online && (o.apPeers?.includes(mac) ||
+			(o.hardware?.mesh || []).some((c) => upper(c.mac || c.peer) === mac)));
 		const port = !ap.uplink && ports.find((p) => onPort(p, ap));
 		const shared = port ? aps.filter((o) => o !== ap && o.mac && onPort(port, o)) : [];
 		if (peer && peer !== ap) links.set(ap, { ap: peer, link: ap.uplink.kind == 'ethernet' ? _('Bridge path') : _('Mesh') });

@@ -23,7 +23,7 @@ function merge(saved, radios, clients, hosts) {
 	}
 	for (const ap of saved?.aps || []) {
 		if (!valid(ap.mac)) continue;
-		aps.set(ap.mac, { ...ap, id: ap.id || ap.mac, source: ap.source || 'inventory', online: !!ap.online,
+		aps.set(ap.mac.toUpperCase(), { ...ap, id: ap.id || ap.mac, source: ap.source || 'inventory', online: !!ap.online,
 			clients: ap.online ? ap.clients.map(c => ({ ...c, name: hosts?.[c.mac]?.name || c.name || c.mac })) : [] });
 	}
 	for (const [key, radio] of Object.entries(radios || {})) {
@@ -51,7 +51,11 @@ function merge(saved, radios, clients, hosts) {
 		if (seen.has(c.mac) && seen.get(c.mac) !== ap.id) seen.set(c.mac, null);
 		else seen.set(c.mac, ap.id);
 	}
-	for (const ap of aps.values()) ap.clients = ap.clients.filter(c => seen.get(c.mac) === ap.id && !aps.has(c.mac));
+	for (const ap of aps.values()) {
+		// Keep AP sightings for topology without counting them as clients.
+		ap.apPeers = ap.clients.map(c => c.mac?.toUpperCase()).filter(mac => aps.has(mac));
+		ap.clients = ap.clients.filter(c => seen.get(c.mac) === ap.id && !aps.has(c.mac?.toUpperCase()));
+	}
 	return { aps: [...aps.values()], inventory: !!saved, ready: !!saved?.ready, candidates };
 }
 
