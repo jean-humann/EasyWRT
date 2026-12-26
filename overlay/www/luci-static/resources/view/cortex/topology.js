@@ -132,7 +132,7 @@ function linkRates(s) {
 		const was = counters.bytes.get(k);
 		if (was != null && v >= was) out.set(k, (v - was) * 8000 / dt);
 	}
-	for (const c of s.clients) if (c.down != null) out.set(c.mac, c.down + (c.up || 0));
+	for (const c of s.clients) if (!out.has(c.mac) && c.down != null) out.set(c.mac, c.down + (c.up || 0));
 	counters = { t: now, bytes };
 	return out;
 }
@@ -171,7 +171,7 @@ function apChain(aps, ports) {
 
 async function snapshot(refresh) {
 	const [ s, remote ] = await Promise.all([
-		data.load(refresh, { bandwidth: false }),
+		data.load(refresh, { bandwidth: 'collector' }),
 		apModule?.snapshot ? Promise.resolve().then(() => apModule.snapshot()).catch(() => null) : null
 	]);
 	const aps = Array.isArray(remote?.aps) ? remote.aps : [];
@@ -287,7 +287,7 @@ return view.extend({
 		window.setTimeout(() => { this.size_(); this.fit(); }, 0);
 		window.addEventListener('resize', () => this.size_());
 
-		/* no per-client rates here: skip nlbwmon, reuse the board and port caches */
+		/* Reuse collector rates and board and port caches without running nlbw. */
 		/* live polling waits while a past time is shown */
 		data.poll(() => this.pastTime ? null : Promise.all([ snapshot(true), this.refreshEvents() ]).then(([ s ]) => {
 			if (this.pastTime) return;

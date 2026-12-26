@@ -887,7 +887,7 @@ return baseclass.extend({
 	 * then come from this tab's own readings (null on the first one).
 	 * Resolves to null when nlbwmon is missing or the ACL does not allow it.
 	 */
-	loadNlbwState(ident) {
+	loadNlbwState(ident, collectorOnly = false) {
 		const rates = ident?.rates;
 
 		if (rates && typeof rates == 'object') {
@@ -898,6 +898,7 @@ return baseclass.extend({
 			return Promise.resolve({ map: out, state: 'ok', error: '' });
 		}
 
+		if (collectorOnly) return Promise.resolve(null);
 		return hasModule('cortex.nlbw').then((ok) => ok ? Promise.resolve().then(() => callExec('/usr/sbin/nlbw', [ '-c', 'json', '-g', 'mac' ])).then((res) => {
 			if (!res || res.code != 0) {
 				const error = String(res?.stderr || res?.error || '');
@@ -1053,7 +1054,7 @@ return baseclass.extend({
 			this.leases(),
 			snapshotField('ports', () => shared('ports', callPorts), polling, []),
 			quiet(callUci('network'), {}),
-			bandwidth && trafficOk ? identP.then((ident) => this.loadNlbwState(ident)) : null,
+			bandwidth && trafficOk ? identP.then((ident) => this.loadNlbwState(ident, bandwidth === 'collector')) : null,
 			identP,
 			clientidOk ? this.deviceIcons() : Promise.resolve(false)
 		]).then(([ board, info, ifaces, devices, { radios, wifaces }, hints, leases, ports, netcfg, nlbwInfo, ident ]) => {

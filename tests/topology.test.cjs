@@ -12,7 +12,10 @@ async function topology(snapshot, rpc, more = []) {
 		...more
 	];
 	const data = {
-		load: () => ({ clients, ports: [ { device: 'lan1', up: true, clients } ], radios: [ radio ] }),
+		load: (_, options) => {
+			assert.equal(options.bandwidth, 'collector');
+			return { clients, ports: [ { device: 'lan1', up: true, clients } ], radios: [ radio ] };
+		},
 		kindName: kind => kind, artName: kind => ({ generic: 'unknown', iot: 'iot' })[kind] || null, isp: () => null, useStyles() {}, devImage() {}, ispLogo() {}
 	};
 	const view = new Function('view', 'data', 'accesspoints', 'vui', 'L', '_', 'recognition', 'rpc', source)(
@@ -191,6 +194,19 @@ test('the time bar marks recorded events only when there are some', async () => 
 	assert.deepEqual((await topology(undefined, timelineRpc({}, null, [ { time: now } ]))).events, []);
 	assert.match(source, /this\.timeBox\.hidden = this\.first == null/);
 	assert.doesNotMatch(source, /cui\.Timeline/);
+});
+
+test('collector rates fill wired links without replacing measured Wi-Fi rates', () => {
+	let now = 0;
+	const code = source.slice(source.indexOf('let counters = null;'), source.indexOf('function apChain('));
+	const rates = new Function('Date', code + '\nreturn linkRates;')({ now: () => now += 1000 });
+	const wifi = { mac: 'B', wireless: {}, rxbytes: 0, txbytes: 0, down: 7000 };
+	const snap = { ports: [], clients: [{ mac: 'A', down: 5000, up: 3000 }, wifi] };
+	rates(snap);
+	wifi.rxbytes = 2000;
+	const measured = rates(snap);
+	assert.equal(measured.get('A'), 8000);
+	assert.equal(measured.get('B'), 16000);
 });
 
 test('links with traffic animate faster for higher rates and idle links stay still', async () => {
