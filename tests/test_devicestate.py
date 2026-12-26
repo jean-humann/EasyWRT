@@ -263,6 +263,9 @@ r.ticks = ticks.items;
 r.cached = d.changes({{ from: 0, to: {t0 + 551}, ticks: 1, known: ticks.version }});
 r.extended = d.changes({{ from: 0, to: {t0 + 55000}, ticks: 1 }}).items;
 r.partial = d.changes({{ from: 0, to: {t0 + 3}, ticks: 1, known: ticks.version }}).items;
+fs.writefile(p, sprintf('%J', {{ clients: {{ '{MAC}': {{ name: 'Phone', ipaddr: '192.168.3.222', last_seen: {t0 + 250} }} }} }}));
+d.capture({t0 + 250});
+r.rollback = d.changes({{ from: 0, to: {t0 + 550}, ticks: 1 }}).items;
 print(sprintf('%J', r));
 '''
         res = self.fx.run_expr(code)
@@ -273,6 +276,7 @@ print(sprintf('%J', r));
         self.assertEqual(len(res['ticks']), 201)
         self.assertEqual(res['cached'], {'unchanged': True})
         self.assertEqual(res['extended'], res['ticks'])
+        self.assertEqual(res['rollback'], res['ticks'])
         self.assertEqual(len(res['partial']), 3)
         times = [i['time'] for i in res['items']]
         self.assertEqual(times, sorted(times, reverse=True))

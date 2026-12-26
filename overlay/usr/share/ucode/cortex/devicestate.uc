@@ -526,16 +526,18 @@ export function changes(args) {
 		if (!fmac) return { first: doc.first, last: doc.last, items: [] };
 	}
 	if (to < from) return { first: doc.first, last: doc.last, items: [] };
-	let version = null;
-	if (a.ticks && !from && !fmac && to >= doc.last) {
-		version = `${doc.first}:${doc.last}:${length(doc.d)}`;
+	let version = null, end = doc.last;
+	// A clock correction can leave earlier captures ahead of the latest one.
+	if (a.ticks) for (let d in doc.d) end = max(end, d.t);
+	if (a.ticks && !from && !fmac && to >= end) {
+		version = `${doc.first}:${doc.last}:${end}:${length(doc.d)}`;
 		if (a.known == version) return { unchanged: true };
 	}
 	let cur = copyState(doc.key);
 	let items = [];
 	// Topology has 201 tick positions. Keep one actual change per position.
 	let bucket = -1;
-	let span = max(1, min(to, doc.last) - doc.first);
+	let span = max(1, min(to, end) - doc.first);
 	for (let d in doc.d) {
 		if (d.t > to) break;
 		for (let mac, c in d.c || {}) {
@@ -546,8 +548,10 @@ export function changes(args) {
 					for (let item in list) push(items, item);
 				} else if (length(list)) {
 					let pos = int((d.t - doc.first) * 200.0 / span + 0.5);
-					if (pos != bucket) push(items, { time: d.t });
-					bucket = pos;
+					if (pos > bucket) {
+						push(items, { time: d.t });
+						bucket = pos;
+					}
 				}
 			}
 			cur.clients[mac] = copyClient(c);
