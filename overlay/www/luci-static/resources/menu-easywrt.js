@@ -14,7 +14,7 @@
    order: Dashboard, Topology, Devices, Client Devices, Timeline, Channels,
    Insights, Hardware, Admins, then Settings and Logs below the divider. Channels and
    Admins open the router's real counterparts (see RAIL_ALIAS). */
-const callUpdateStatus = rpc.declare({ object: 'easywrt.update', method: 'status' });
+const callUpdateStatus = rpc.declare({ object: 'easywrt.update', method: 'status', params: [ 'badge' ] });
 const callOnboarding = rpc.declare({ object: 'easywrt.addons', method: 'onboarding' });
 
 const RAIL = [
@@ -213,7 +213,7 @@ return baseclass.extend({
 
 		const software = admin.children?.system?.children?.['package-manager'];
 		if (software && !software.readonly && software.satisfied !== false) {
-			Promise.resolve().then(() => callUpdateStatus()).then((st) => {
+			Promise.resolve().then(() => callUpdateStatus(true)).then((st) => {
 				if (!st?.newer) return;
 				const label = _('EasyWRT %s is available').format(st.latest);
 				byId('u-user')?.before(E('button', {

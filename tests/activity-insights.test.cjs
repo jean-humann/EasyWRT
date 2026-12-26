@@ -201,7 +201,7 @@ async function setupInsights(opts = {}) {
 	};
 	const env = {
 		view: { extend: obj => obj }, rpc, dom: { content }, ui, data, cui, chart, nlbw, E,
-		_: s => s, L, location: { href: '' }, window, document
+		_: s => s, L, location: { href: '' }, window, document, IntersectionObserver: opts.IntersectionObserver
 	};
 	const icons = Function('baseclass', 'E', source('cortex/serviceicons.js'))(env.view, E);
 	env.liveView = Function('baseclass', 'dom', 'data', 'E', '_', 'L', 'document', 'icons', source('cortex/connections.js'))(env.view, env.dom, data, E, env._, L, document, icons);
@@ -211,6 +211,21 @@ async function setupInsights(opts = {}) {
 	await tick();
 	return { window, document, view, root, modal, calls, polls, chart, snap, ui, nlbw };
 }
+
+test('Insights delays connection scans until the first visible frame', async () => {
+	const observers = new Map();
+	const ctx = await setupInsights({ IntersectionObserver: class {
+		constructor(cb) { this.cb = cb; }
+		observe(el) { observers.set(el, this.cb); }
+	} });
+	const visible = observers.get(ctx.view.flows);
+	visible([{ isIntersecting: false }]);
+	assert.equal(rpcCalls(ctx, 'getConntrackList').length, 0);
+	visible([{ isIntersecting: true }]);
+	visible([{ isIntersecting: true }]);
+	await tick();
+	assert.equal(rpcCalls(ctx, 'getConntrackList').length, 1);
+});
 
 const rpcCalls = (ctx, method) => ctx.calls.filter(c => c.method === method);
 const execCalls = (ctx, name) => ctx.calls.filter(c => c.method === 'exec' && c.args[0] === name);

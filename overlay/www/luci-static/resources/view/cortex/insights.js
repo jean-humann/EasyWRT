@@ -192,16 +192,24 @@ return view.extend({
 		this.drawHead();
 		this.drawSide();
 		this.fetchActivity();
-		this.fetchFlows();
 
-		/* Only sections on screen refresh, at the rates the old tabs used. */
-		const seen = (el) => {
-			if (!el || typeof IntersectionObserver != 'function') return () => true;
-			let on = true;
-			new IntersectionObserver((es) => { on = es[es.length - 1].isIntersecting; }).observe(el);
+		/* Keep the two conntrack scans out of startup until Connections is visible. */
+		const seen = (el, first) => {
+			if (!el || typeof IntersectionObserver != 'function') {
+				first?.();
+				return () => true;
+			}
+			let on = false;
+			new IntersectionObserver((es) => {
+				on = es[es.length - 1].isIntersecting;
+				if (on && first) {
+					first();
+					first = null;
+				}
+			}).observe(el);
 			return () => on;
 		};
-		const actSeen = seen(this.body), flowSeen = seen(this.flows);
+		const actSeen = seen(this.body), flowSeen = seen(this.flows, () => this.fetchFlows());
 		if (this.traffic)
 			data.poll(() => actSeen() && !this.period ? this.fetchActivity() : Promise.resolve(), 30);
 		data.poll(() => flowSeen() ? this.fetchFlows() : Promise.resolve(), 10);
