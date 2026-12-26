@@ -80,7 +80,7 @@ const SAMPLE = {
 	since: 1766700000,
 	truncated: false,
 	regions: [
-		{ code: 'IN', providers: { Cloudflare: 12e9, Google: 8e9 }, direct: 36e9, vpn: 4e9, unknown: 0, connections: 326, devices: [
+		{ code: 'IN', apps: { YouTube: 200, WhatsApp: 500 }, providers: { Cloudflare: 12e9, Google: 8e9 }, direct: 36e9, vpn: 4e9, unknown: 0, connections: 326, devices: [
 			{ device: '192.168.1.20', direct: 2e9, vpn: 12e9, unknown: 0, connections: 89 },
 			{ device: '192.168.1.30', direct: 0, vpn: 6e9, unknown: 0, connections: 53 }
 		] },
@@ -113,7 +113,8 @@ test('regions r25: loading, table, drill-down, filters, states and map', { timeo
 	assert.strictEqual(r.node.querySelectorAll('.u-reg-tbl tbody tr').length, 3);
 	assert.equal(regionButton(r.node, 'IN').querySelector('.u-country-flag').textContent, '🇮🇳');
 	assert.equal(regionButton(r.node, 'ZZ').querySelector('.u-country-flag'), null);
-	assert.deepEqual([...regionButton(r.node, 'IN').querySelectorAll('.u-service')].map(i => i.title), ['Cloudflare', 'Google']);
+	assert.deepEqual([...regionButton(r.node, 'IN').querySelectorAll('.u-service')].map(i => i.title), ['WhatsApp', 'YouTube']);
+	assert.equal(regionButton(r.node, 'US').querySelector('.u-service'), null);
 
 	// Region drill-down shows the LAN IP devices, totals and connections, then back.
 	regionButton(r.node, 'IN').click();

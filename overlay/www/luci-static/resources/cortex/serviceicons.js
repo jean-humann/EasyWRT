@@ -33,10 +33,19 @@ function provider(name) {
 	return logo(brandFor(name), name);
 }
 
+function appBrand(name) {
+	const key = name.toLowerCase();
+	return aliases.get(key + '.com') || (key === 'proton mail' ? 'proton' : key);
+}
+
+function app(name) {
+	return logo(appBrand(name), name);
+}
+
 function group(totals) {
 	const icons = [], seen = new Set();
 	for (const [name, value] of Object.entries(totals || {}).sort((a, b) => b[1] - a[1])) {
-		const brand = brandFor(name);
+		const brand = appBrand(name);
 		if (!brands.includes(brand) || !(value > 0) || seen.has(brand)) continue;
 		seen.add(brand);
 		icons.push(logo(brand, name));
@@ -52,4 +61,4 @@ function flag(code) {
 	]);
 }
 
-return baseclass.extend({ domain, provider, group, flag });
+return baseclass.extend({ domain, provider, app, group, flag });

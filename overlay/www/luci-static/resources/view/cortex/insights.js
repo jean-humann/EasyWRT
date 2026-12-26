@@ -318,7 +318,7 @@ return view.extend({
 				providers = geo?.providers || {};
 				for (const r of exits?.routes || []) {
 					const key = flowKey(r);
-					routes.set(key, routes.has(key) ? null : { route: r.route, exit: r.exit });
+					routes.set(key, routes.has(key) ? null : { route: r.route, exit: r.exit, app: r.app });
 				}
 			}
 			this.live = list && list.map(c => {
@@ -334,7 +334,7 @@ return view.extend({
 				};
 			});
 			this.flowTable.update(this.live);
-			this.rankings?.updateNetworks(this.live);
+			this.rankings?.updateApps(this.live);
 		});
 	},
 

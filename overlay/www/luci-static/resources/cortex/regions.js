@@ -77,7 +77,7 @@ function cleanRegions(reply) {
 		const devices = (Array.isArray(r.devices) ? r.devices : []).map(cleanDevice).filter(Boolean)
 			.sort((a, b) => b.total - a.total || a.device.localeCompare(b.device));
 		rows.push({
-			code, direct, vpn, unknown, connections: count(r.connections), devices, providers: r.providers,
+			code, direct, vpn, unknown, connections: count(r.connections), devices, providers: r.providers, apps: r.apps,
 			total: direct + vpn + unknown
 		});
 	});
@@ -266,7 +266,7 @@ function create() {
 				type: 'button', 'class': 'u-reg-link',
 				'aria-label': _('View traffic for %s').format(regionName(r.code)),
 				click: () => select(r.code)
-			}, [ ...regionLabel(r), icons.group(r.providers) ]) ]),
+			}, [ ...regionLabel(r), icons.group(r.apps) ]) ]),
 			E('td', { class: 'u-reg-share' }, [ E('span', { class: 'u-rank-share' }, [
 				E('span', { class: 'u-share-track' }, [ E('i', { style: 'width:' + (grand ? r.total * 100 / grand : 0) + '%' }) ]),
 				pctText(r.total, grand)

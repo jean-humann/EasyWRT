@@ -40,6 +40,8 @@ Select a country to compare the networks serving its traffic. Each hourly and da
 
 The sampler compares conntrack counters about every 30 seconds for private IPv4 and unique-local IPv6 sources, excluding local router addresses. The first observation establishes a baseline. Short connections, hardware-offloaded traffic, missing accounting counters and globally addressed IPv6 clients can be missed. A sample tracks up to 2,048 tuples. These totals will not match billing or the separate Activity counters. DNS rankings count queries, not bytes.
 
+With AdGuard activity enabled, EasyWRT matches a device and destination to recent DNS answers. Up to 2,048 matches stay in private router RAM until the DNS TTL expires or ten minutes pass, whichever comes first. These matches are not uploaded or checkpointed. Country history adds up to 24 service byte totals per country per bucket, not destination addresses. Icons show recognized services, not installed apps. Shared addresses, delayed logs and encrypted DNS can leave gaps. Previous traffic is not relabeled.
+
 A route label needs a matching reply-side NAT address on an active default uplink or WireGuard interface. Ambiguous routes stay unknown. Marks alone do not prove the route. Live country and exit enrichment is bounded to 256 lookups and 256 verified flows per refresh.
 
 The sampler keeps up to 24 hourly and 90 daily buckets, subject to a 512 KiB limit per history file. Busy networks can lose older detail sooner. RAM state lives in `/tmp/easywrt-analytics`. Checkpoints go to `/etc/easywrt-analytics` about once a day or to the approved USB volume about once an hour, and on orderly service stop. Unexpected power loss can discard uncheckpointed samples. The country data file is separate from these limits.

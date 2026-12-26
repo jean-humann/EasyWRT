@@ -530,13 +530,14 @@ function cleanBucket(raw) {
 				};
 			}
 		}
-		if (type(r.providers) == 'object') {
-			o.providers = {};
+		for (let field in ['providers', 'apps']) {
+			if (type(r[field]) != 'object') continue;
+			o[field] = {};
 			let count = 0;
-			for (let name, value in r.providers) {
+			for (let name, value in r[field]) {
 				if (!length(name) || length(name) > 240 || !num(value)) continue;
 				if (count++ >= MAX_PROVIDERS) break;
-				o.providers[name] = num(value);
+				o[field][name] = num(value);
 			}
 		}
 		out[code] = o;
@@ -586,7 +587,22 @@ function cleanState(raw, now) {
 	return { state: state, dropped: dropped };
 }
 
-function addBucket(state, name, start, code, device, cat, bytes, connection, provider) {
+function recentApps() {
+	if (trim(fs.readfile('/etc/easywrt-activity/enabled', 32) || '') != 'adguard') return {};
+	let apps = {}, now = time();
+	try {
+		let hints = json(fs.readfile('/tmp/easywrt-activity/services.json', 524288));
+		for (let key, h in hints)
+			if (h.until > now && type(h.app) == 'string') apps[key] = h.app;
+	} catch (e) {}
+	return apps;
+}
+
+function appFor(apps, e) {
+	return apps[arrtoip(iptoarr(e.src)) + '|' + arrtoip(iptoarr(e.dst))];
+}
+
+function addBucket(state, name, start, code, device, cat, bytes, connection, provider, app) {
 	let buckets = state[name];
 	if (type(buckets) != 'object' || !buckets) {
 		buckets = {};
@@ -604,10 +620,13 @@ function addBucket(state, name, start, code, device, cat, bytes, connection, pro
 		b[code] = r;
 	}
 	if (bytes > 0) r[cat] = addNum(r[cat], bytes);
-	if (provider && bytes > 0) {
-		r.providers ??= {};
-		if (exists(r.providers, provider) || length(keys(r.providers)) < MAX_PROVIDERS)
-			r.providers[provider] = addNum(r.providers[provider], bytes);
+	if (bytes > 0) {
+		for (let field, label in { providers: provider, apps: app }) {
+			if (!label) continue;
+			r[field] ??= {};
+			if (exists(r[field], label) || length(r[field]) < MAX_PROVIDERS)
+				r[field][label] = addNum(r[field][label], bytes);
+		}
 	}
 	if (connection) r.connections = addNum(r.connections, 1);
 	let devs = r.devices;
@@ -683,6 +702,7 @@ export function sample() {
 
 	let hourStart = int(now / HOUR) * HOUR;
 	let dayStart = int(now / DAY) * DAY;
+	let apps = recentApps();
 	let names = curCount && geoip.providersAvailable() ? {} : null;
 	let geoCache = curCount && geoAvailable() ? {} : null;
 	let routes = curCount ? routeMap() : null;
@@ -710,8 +730,9 @@ export function sample() {
 		if (names && delta > 0 && !exists(names, e.dst))
 			names[e.dst] = geoip.provider(e.dst);
 		let provider = names ? names[e.dst] : null;
-		addBucket(state, 'hourly', hourStart, code, e.src, cat, delta, isNew, provider);
-		addBucket(state, 'daily', dayStart, code, e.src, cat, delta, isNew, provider);
+		let app = appFor(apps, e);
+		addBucket(state, 'hourly', hourStart, code, e.src, cat, delta, isNew, provider, app);
+		addBucket(state, 'daily', dayStart, code, e.src, cat, delta, isNew, provider, app);
 	}
 	prunePrev(prev, now, cur);
 	compactState(state, hourStart, dayStart);
@@ -722,7 +743,8 @@ const MAX_LIVE = 256;
 
 export function liveRoutes() {
 	let routes = routeMap();
-	if (!routes) return [];
+	let apps = recentApps();
+	if (!routes && !length(apps)) return [];
 	let locals = localAddresses();
 	let f = null;
 	try { f = fs.open(CONNTRACK, 'r'); } catch (e) {}
@@ -740,14 +762,15 @@ export function liveRoutes() {
 		if (!e) continue;
 		if (!isLanSource(e.src, locals) || !isPublicDst(e.dst, locals)) continue;
 		let info = classify(routes, e.rdst);
-		if (!info) continue;
+		let app = appFor(apps, e);
+		if (!info && !app) continue;
 		let key = tupleKey(e);
 		if (exists(seen, key)) continue;
 		seen[key] = true;
-		push(out, {
-			src: e.src, dst: e.dst, sport: e.sport, dport: e.dport,
-			protocol: e.proto, route: info.route, exit: info.exit
-		});
+		let row = { src: e.src, dst: e.dst, sport: e.sport, dport: e.dport, protocol: e.proto };
+		if (info) { row.route = info.route; row.exit = info.exit; }
+		if (app) row.app = app;
+		push(out, row);
 	}
 	f.close();
 	return out;
@@ -756,16 +779,16 @@ export function liveRoutes() {
 function addAgg(map, code, r) {
 	let a = map[code];
 	if (!a) {
-		a = { code: code, providers: {}, direct: 0, vpn: 0, unknown: 0, connections: 0, devices: {} };
+		a = { code: code, providers: {}, apps: {}, direct: 0, vpn: 0, unknown: 0, connections: 0, devices: {} };
 		map[code] = a;
 	}
 	a.direct = addNum(a.direct, r.direct);
 	a.vpn = addNum(a.vpn, r.vpn);
 	a.unknown = addNum(a.unknown, r.unknown);
 	a.connections = addNum(a.connections, r.connections);
-	if (r.providers) {
-		for (let name, value in r.providers)
-			a.providers[name] = addNum(a.providers[name], value);
+	for (let field in ['providers', 'apps']) {
+		for (let name, value in r[field] || {})
+			a[field][name] = addNum(a[field][name], value);
 	}
 	if (type(r.devices) == 'object' && r.devices) {
 		for (let ip, d in r.devices) {
@@ -821,7 +844,7 @@ export function summary(days) {
 		});
 		push(regions, {
 			code: a.code, direct: a.direct, vpn: a.vpn, unknown: a.unknown,
-			connections: a.connections, devices: devices, providers: a.providers
+			connections: a.connections, devices: devices, providers: a.providers, apps: a.apps
 		});
 	}
 	sort(regions, (x, y) => {

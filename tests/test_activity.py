@@ -1,3 +1,4 @@
+import base64
 import json
 from pathlib import Path
 import shutil
@@ -85,6 +86,16 @@ class ActivityTest(unittest.TestCase):
                 log.rename(root/'old'); log.write_text(record('phonepe.com'))
                 update(); self.assertEqual(snap()['total'], 13)
                 state.unlink(); (cache/'skip').touch(); update(); self.assertEqual(snap()['total'], 0)
+                # A compressed DNS response for 8.8.8.8, TTL 300 seconds.
+                answer = base64.b64encode(bytes.fromhex('000181800001000100000000 01780000010001 c00c000100010000012c000408080808')).decode()
+                with log.open('a') as f:
+                    for client, host in [('192.168.1.2', 'googlevideo.com'), ('192.168.1.3', 'youtube.com'), ('192.168.1.3', 'facebook.com')]:
+                        f.write(json.dumps(dict(QH=host, QT='A', IP=client, Answer=answer, T=time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime()))) + '\n')
+                update()
+                hints = json.loads((cache/'services.json').read_text())
+                self.assertEqual(hints['192.168.1.2|8.8.8.8']['app'], 'YouTube')
+                self.assertIsNone(hints['192.168.1.3|8.8.8.8']['app'])
+                self.assertNotIn('8.8.8.8', state.read_text())
                 marker.unlink(); self.assertFalse(snap()['available'])
 
     @unittest.skipUnless(BINS, 'ucode required')

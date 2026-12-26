@@ -110,7 +110,7 @@ function icon(name, cls) {
 
 function searchable(r) {
 	return [
-		r.source, r.destination, r.src, r.dst, r.sport, r.dport, r.country, r.countryCode, r.provider,
+		r.source, r.destination, r.src, r.dst, r.sport, r.dport, r.country, r.countryCode, r.provider, r.app,
 		r.protocol, r.route, r.rule, r.exit, r.domain, sourceText(r), destinationText(r)
 	].filter((v) => v != null && v !== '').join(' ').toLowerCase();
 }
@@ -319,6 +319,7 @@ return baseclass.extend({
 			};
 			const source = sourceText(r);
 			if (source !== _('Unknown')) add(_('Source'), source);
+			if (known(r.app)) add(_('Detected service'), r.app);
 			if (known(r.provider)) add(_('Network provider'), r.provider);
 			if (known(r.dst)) add(_('Destination IP'), text(r.dst));
 			if (known(r.country)) add(_('Country'), text(r.country));
@@ -417,8 +418,8 @@ return baseclass.extend({
 						renderDevice ? E('span', { class: 'ew-conn-art', 'aria-hidden': 'true' }, [ renderDevice(r.client) ]) : '',
 						sourceText(r)
 					]),
-					E('td', { class: 'ew-conn-c-dest', title: destinationText(r) }, known(r.provider) ? [
-						E('span', { class: 'ew-conn-provider' }, [ icons.provider(r.provider), r.provider ]),
+					E('td', { class: 'ew-conn-c-dest', title: destinationText(r) }, known(r.app) || known(r.provider) ? [
+						E('span', { class: 'ew-conn-provider' }, known(r.app) ? [ icons.app(r.app), r.app ] : [ icons.provider(r.provider), r.provider ]),
 						E('span', { class: 'ew-conn-ip' }, [ destinationText(r) ])
 					] : [ destinationText(r) ]),
 					E('td', { class: 'ew-conn-c-country', title: text(r.country) }, [ r.countryCode ? icons.flag(r.countryCode) : '', known(r.country) ? text(r.country) : _('Unknown') ]),

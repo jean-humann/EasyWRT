@@ -38,7 +38,7 @@ class RegionalTest(unittest.TestCase):
         self.geo_available.write_text('1')
         self.ubus.write_text(json.dumps({'interface': []}))
 
-        src = REGIONAL.read_text()
+        src = REGIONAL.read_text().replace('/etc/easywrt-activity/enabled', str(self.tmp / 'enabled')).replace('/tmp/easywrt-activity/services.json', str(self.tmp / 'services.json'))
         src = src.replace(
             "import * as fs from 'fs';",
             "import * as fs from 'fs';\n"
@@ -110,6 +110,8 @@ return {{
                 f"mark={mark} packets=1 bytes={b1} packets=1 bytes={b2} use=1\n")
 
     def test_delta_baseline_duplicate_reset_and_no_destination_persist(self):
+        (self.tmp / 'enabled').write_text('adguard')
+        (self.tmp / 'services.json').write_text(json.dumps({'192.168.1.10|8.8.8.8': {'app': 'YouTube', 'until': 1700000600}}))
         self.ct.write_text(self.line('192.168.1.10', '8.8.8.8', 1000, 2000, 0))
         r = self.run_uc("""
 fs.writefile('__CT__', fs.readfile('__CT__'));
@@ -144,6 +146,7 @@ print(sprintf('%J', { a: a, b: b, c: c, d: d, s1: s1, s2: s2, s3: s3, s4: s4 }))
         for days in (7, 30, 90):
             summary = self.run_uc(f"print(sprintf('%J', summary({days})));")
             self.assertEqual(summary['regions'][0]['providers'], {'Google': 1500})
+            self.assertEqual(summary['regions'][0]['apps'], {'YouTube': 1500})
         stored = self.store.read_text()
         self.assertNotIn('8.8.8.8', stored)
         self.assertIn('192.168.1.10', stored)

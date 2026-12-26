@@ -230,15 +230,16 @@ test('unauthorized activity snapshot is ignored without breaking the module', as
 	assert.match(text(ctx.node), /No active Internet interface was detected/);
 });
 
-test('live network icons stay with the matching device; DNS icons use local assets only', async () => {
+test('detected service icons stay with the matching device; DNS icons use local assets only', async () => {
 	const ctx = setup({ snap: { clients: [ { mac: 'A', display: 'Phone', rx_bytes: 5 }, { mac: 'B', display: 'TV', rx_bytes: 3 } ] }, handlers: {
 		'easywrt.activity.snapshot': async () => ({ domains: [ { name: 'www.google.com', queries: 5 }, { name: 'private.test', queries: 1 } ] })
 	} });
 	await tick();
-	ctx.inst.updateNetworks([ { mac: 'A', provider: 'Google Ireland', bytes: 5 }, { mac: 'A', provider: 'Google', bytes: 3 } ]);
+	ctx.inst.updateApps([ { mac: 'A', provider: 'Google', app: 'YouTube', bytes: 5 }, { mac: 'A', provider: 'Amazon', bytes: 3 } ]);
+	assert.equal(ctx.node.querySelector('.u-service').title, 'YouTube');
 	assert.equal(ctx.node.querySelectorAll('.u-service').length, 1);
 	assert.match(ctx.node.querySelector('.u-service').closest('tr').textContent, /Phone/);
-	ctx.inst.updateNetworks(null);
+	ctx.inst.updateApps(null);
 	assert.equal(ctx.node.querySelector('.u-service'), null);
 	ctx.node.querySelectorAll('button')[1].click();
 	assert.equal(ctx.node.querySelector('.u-service').title, 'google.com');

@@ -938,7 +938,7 @@ body:has(.u-ins-page > .u-ins-act[hidden]) :is(#u-side, .u-fold-btn) { display: 
 .u-rank-client [role=group]:empty { display: none; }
 .u-rank-client .u-glyph { width: 24px; height: 24px; flex: none; }
 .u-service, .u-site-letter { display: inline-block; flex: none; width: 16px; height: 16px; vertical-align: middle; border-radius: 4px; }
-.u-service { background: white url(services.png) no-repeat 0 0 / auto 16px; }
+.u-service { background: url(services.png?v=2) no-repeat 0 0 / auto 16px; }
 .u-site-letter::before { content: attr(data-letter); }
 .u-site-letter { background: var(--u-n04); font-size: 11px; text-align: center; line-height: 16px; }
 .u-services { display: inline-flex; gap: 5px; vertical-align: middle; line-height: 1; }

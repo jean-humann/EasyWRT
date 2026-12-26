@@ -242,17 +242,17 @@ function create(snap, liveChart = true, activity) {
 	}
 
 	let ranking = 'clients';
-	let networks = new Map();
+	let apps = new Map();
 	const slots = new Map();
-	function updateNetworks(flows) {
-		networks = new Map();
-		for (const { mac, provider, bytes } of flows || []) {
-			if (!mac || !provider) continue;
-			if (!networks.has(mac)) networks.set(mac, Object.create(null));
-			const totals = networks.get(mac);
-			totals[provider] = (totals[provider] || 0) + (Number(bytes) || 0);
+	function updateApps(flows) {
+		apps = new Map();
+		for (const { mac, app, bytes } of flows || []) {
+			if (!mac || !app) continue;
+			if (!apps.has(mac)) apps.set(mac, Object.create(null));
+			const totals = apps.get(mac);
+			totals[app] = (totals[app] || 0) + (Number(bytes) || 0);
 		}
-		for (const [mac, slot] of slots) dom.content(slot, [ icons.group(networks.get(mac)) ]);
+		for (const [mac, slot] of slots) dom.content(slot, [ icons.group(apps.get(mac)) ]);
 	}
 	function drawRankings() {
 		slots.clear();
@@ -278,7 +278,7 @@ function create(snap, liveChart = true, activity) {
 					const share = value * 100 / total;
 					const down = number(clients.bytes ? client.rx_bytes : client.down);
 					const up = number(clients.bytes ? client.tx_bytes : client.up);
-					const slot = E('span', { role: 'group', 'aria-label': _('Live networks') }, [ icons.group(networks.get(client.mac)) ]);
+					const slot = E('span', { role: 'group', 'aria-label': _('Detected services') }, [ icons.group(apps.get(client.mac)) ]);
 					if (client.mac) slots.set(client.mac, slot);
 					return [
 						E('span', { class: 'u-rank-client' }, [ cui.client(client, 24, 'u-glyph'), E('span', {}, [ name ]), slot ]),
@@ -375,7 +375,7 @@ function create(snap, liveChart = true, activity) {
 
 	drawRankings();
 	refresh();
-	return { node: root, chart: throughputCard, lists: rankingsHost, refresh, loadHistory, updateNetworks,
+	return { node: root, chart: throughputCard, lists: rankingsHost, refresh, loadHistory, updateApps,
 		showActivity() {
 			if (!activity || ranking === 'activity') return;
 			ranking = 'activity';
