@@ -230,6 +230,19 @@ test('unauthorized activity snapshot is ignored without breaking the module', as
 	assert.match(text(ctx.node), /No active Internet interface was detected/);
 });
 
+test('specific service artwork takes priority over parent sites and handles alternate domains', () => {
+	const { E } = setup();
+	const icons = Function('baseclass', 'E', fs.readFileSync(path.join(__dirname, '../overlay/www/luci-static/resources/cortex/serviceicons.js'), 'utf8'))({ extend: x => x }, E);
+	const position = icon => icon.style.backgroundPositionX;
+	for (const [host, name] of [['docs.google.com', 'Google Docs'], ['music.youtube.com', 'YouTube Music'], ['apps.apple.com', 'App Store'], ['sc-cdn.net', 'Snapchat']]) {
+		const app = icons.app(name);
+		assert.ok(position(app), name);
+		assert.equal(position(icons.domain(host, name)), position(app));
+		if (host.includes('.com')) assert.equal(position(icons.domain(host)), position(app));
+	}
+	assert.notEqual(position(icons.app('Google Docs')), position(icons.app('Google')));
+});
+
 test('detected service icons stay with the matching device; DNS icons use local assets only', async () => {
 	const ctx = setup({ snap: { clients: [ { mac: 'A', display: 'Phone', rx_bytes: 5 }, { mac: 'B', display: 'TV', rx_bytes: 3 } ] }, handlers: {
 		'easywrt.activity.snapshot': async () => ({ domains: [ { name: 'www.google.com', queries: 5 }, { name: 'private.test', queries: 1 } ] })
