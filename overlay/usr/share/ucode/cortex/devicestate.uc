@@ -535,7 +535,7 @@ export function changes(args) {
 	let items = [];
 	// Topology has 201 tick positions. Keep one actual change per position.
 	let bucket = -1;
-	let span = max(1, to - doc.first);
+	let span = max(1, min(to, doc.last) - doc.first);
 	for (let d in doc.d) {
 		if (d.t > to) break;
 		for (let mac, c in d.c || {}) {
