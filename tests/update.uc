@@ -23,6 +23,9 @@ else if (cmd == 'notes') {
 else if (cmd == 'config') {
 	print(sprintf('%J\n', upd.config()));
 }
+else if (cmd == 'badge') {
+	print(sprintf('%J\n', upd.badge(upd.config())));
+}
 else if (cmd == 'view') {
 	print(sprintf('%J\n', upd.view(upd.config())));
 }

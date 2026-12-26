@@ -1,16 +1,17 @@
+import base64
 import json
-from pathlib import Path
 import shutil
 import subprocess
 import tempfile
 import time
 import unittest
+from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 USR = ROOT / 'overlay/usr'
 BINS = [p for p in (ROOT / '.work').glob('ctest*/ucode') if p.is_file()]
-if shutil.which('ucode'):
-    BINS.append(Path(shutil.which('ucode')))
+if binary := shutil.which('ucode'):
+    BINS.append(Path(binary))
 
 
 class ActivityTest(unittest.TestCase):
@@ -26,9 +27,15 @@ class ActivityTest(unittest.TestCase):
             with self.subTest(exe=exe), tempfile.TemporaryDirectory() as folder:
                 root = Path(folder)
                 log, marker, cache = root/'log', root/'marker', root/'cache'
-                def run(src, rpc=False):
+                helper = (USR/'share/easywrt/device-apps.uc').read_text()
+                (root/'device-apps.uc').write_text(helper.replace('/tmp/easywrt-activity', str(cache))
+                    .replace('/etc/easywrt-activity/enabled', str(marker))
+                    .replace('/sbin/ip neigh show', 'echo 192.168.1.2 dev lan lladdr aa:bb:cc:dd:ee:ff REACHABLE'))
+                def run(src, rpc=False, root=root):
                     src = (src.replace('/tmp/lib/adguardhome/data/querylog.json', str(log))
                            .replace('/etc/easywrt-activity/enabled', str(marker))
+                           .replace('/usr/share/rpcd/ucode/easywrt-protection.uc', str(root/'protection.uc'))
+                           .replace('/usr/share/easywrt/device-apps.uc', str(root/'device-apps.uc'))
                            .replace('/tmp/easywrt-activity', str(cache))
                            .replace('/usr/share/easywrt/activity.json', str(USR/'share/easywrt/activity.json')))
                     if rpc:
@@ -39,7 +46,11 @@ class ActivityTest(unittest.TestCase):
                     script.write_text(src)
                     res = subprocess.check_output([exe, '-L', str(exe.parent/'*.so'), script], timeout=5)
                     return json.loads(res) if rpc else None
-                def snap(): return run((USR/'share/rpcd/ucode/easywrt-activity.uc').read_text(), True)
+                def snap():
+                    result = run((USR/'share/rpcd/ucode/easywrt-activity.uc').read_text(), True)
+                    if not isinstance(result, dict):
+                        self.fail('Missing activity snapshot')
+                    return result
                 def update(): run((USR/'libexec/easywrt-adguard.uc').read_text())
                 def record(host, qt='A', blocked=False):
                     return json.dumps(dict(QH=host, QT=qt, IP='private address', Answer='sensitive', Result=dict(IsFiltered=blocked))) + '\n'
@@ -85,6 +96,66 @@ class ActivityTest(unittest.TestCase):
                 log.rename(root/'old'); log.write_text(record('phonepe.com'))
                 update(); self.assertEqual(snap()['total'], 13)
                 state.unlink(); (cache/'skip').touch(); update(); self.assertEqual(snap()['total'], 0)
+                # A compressed DNS response for 8.8.8.8, TTL 300 seconds.
+                answer = base64.b64encode(bytes.fromhex('000181800001000100000000 01780000010001 c00c000100010000012c000408080808')).decode()
+                with log.open('a') as f:
+                    for client, host in [('192.168.1.2', 'googlevideo.com'), ('192.168.1.3', 'youtube.com'), ('192.168.1.3', 'facebook.com')]:
+                        f.write(json.dumps({'QH': host, 'QT': 'A', 'IP': client, 'Answer': answer,
+                                            'T': time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())}) + '\n')
+                update()
+                hints = json.loads((cache/'services.json').read_text())
+                self.assertEqual(hints['192.168.1.2|8.8.8.8']['app'], 'YouTube')
+                self.assertIsNone(hints['192.168.1.3|8.8.8.8']['app'])
+                self.assertNotIn('8.8.8.8', state.read_text())
+
+                # The buffered API is newer than the file. Repeated reads must not count queries.
+                row = {'time': time.strftime('%Y-%m-%dT%H:%M:%S.123+05:30', time.gmtime(time.time() + 19800)), 'client': '192.168.1.5',
+                       'status': 'NOERROR', 'reason': 'NotFilteredNotFound', 'question': {'name': 'docs.google.com', 'type': 'AAAA'},
+                       'answer': [{'type': 'AAAA', 'value': '2001:db8::1', 'ttl': 60}]}
+                rows = [row, dict(row, reason='FilteredBlackList', client='192.168.1.6'),
+                        dict(row, client='192.168.1.7', time='2000-01-01T00:00:00Z')]
+                (root/'protection.uc').write_text('if (this?.activityCollector) return () => ' + json.dumps(rows) + ';')
+                before = snap()['total']
+                update()
+                update()
+                hints = json.loads((cache/'services.json').read_text())
+                self.assertEqual(list(hints), ['192.168.1.5|2001:db8::1'])
+                self.assertEqual(next(iter(hints.values()))['app'], 'Google Docs')
+                self.assertEqual(snap()['total'], before)
+                self.assertNotIn('docs.google.com', state.read_text())
+                mac = 'AA:BB:CC:DD:EE:FF'
+                self.assertEqual(snap()['deviceApps'], {mac: ['YouTube']})
+                self.assertNotIn(mac, state.read_text())
+                self.assertEqual((cache/'requests.json').stat().st_mode & 0o777, 0o600)
+                hour = 500000
+                clock = root/'clock'
+                clock.write_text(str((hour + 1) * 3600 - 1))
+                module = root/'device-apps.uc'
+                module.write_text(module.read_text().replace('time()', f"int(fs.readfile('{clock}'))"))
+                # 40% of both beats either 60% signal alone. Old hours and other devices don't count.
+                (cache/'requests.json').write_text(json.dumps({str(hour): {mac+'|YouTube': 6, mac+'|GitHub': 4}}))
+                (cache/'bytes.json').write_text(json.dumps({
+                    str(hour): {mac+'|Google': 55000, mac+'|Apple': 5000, '11:22:33:44:55:66|Apple': 900000},
+                    str(hour-23): {mac+'|GitHub': 40000}, str(hour-24): {mac+'|Netflix': 999999}}))
+                self.assertEqual(snap()['deviceApps'][mac], ['GitHub', 'YouTube', 'Google'])
+                # A failed publish retries; replacing the directory discards pending bytes.
+                script = root/'retry.uc'
+                script.write_text('''import * as fs from 'fs';
+let w = loadfile('device-apps.uc')().writer('bytes');
+let now = int(fs.readfile('clock'));
+w.add('192.168.1.2', 'Apple', now, 7);
+fs.writefile('clock', '' + (now + 1));
+w.add('192.168.1.2', 'Apple', now + 1, 1);
+fs.mkdir('cache/bytes.json.new'); w.flush(); fs.rmdir('cache/bytes.json.new'); w.flush();
+print(fs.readfile('cache/bytes.json'));
+w.add('192.168.1.2', 'Apple', now + 1, 9);
+fs.rename('cache', 'previous'); fs.mkdir('cache'); w.flush();
+''')
+                retried = subprocess.check_output([exe, '-L', str(exe.parent/'*.so'), script], cwd=root)
+                counts = json.loads(retried)
+                self.assertEqual(counts[str(hour)][mac+'|Apple'], 5007)
+                self.assertEqual(counts[str(hour+1)][mac+'|Apple'], 1)
+                self.assertFalse((cache/'bytes.json').exists())
                 marker.unlink(); self.assertFalse(snap()['available'])
 
     @unittest.skipUnless(BINS, 'ucode required')

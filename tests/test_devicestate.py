@@ -161,6 +161,14 @@ class DeviceStateTest(unittest.TestCase):
         self.assertEqual(len(stored['d']), 1)
         self.assertEqual(stored['d'][0]['t'], t0 + 60)
 
+        rpc = (ROOT / 'overlay/usr/share/rpcd/ucode/easywrt-timeline.uc').read_text()
+        rpc = rpc.split("return { 'easywrt.timeline':")[0].replace("import { snapshot } from 'cortex.timeline';", "function snapshot() {}")
+        result = self.fx.run_expr(rpc + f"""
+print([methods.state.call({{ args: {{ time: {t0} }} }}).time,
+       methods.changes.call({{ args: {{ to: {t0} }} }}).items,
+       methods.changes.call({{ args: {{ ticks: 1 }} }}).items]);
+""")
+        self.assertEqual(result, [t0, [], [{'time': t0 + 60}]])
         res = self.fx.changes(t0, t0 + 60)
         self.assertEqual(res['first'], t0)
         self.assertEqual(res['last'], t0 + 60)
@@ -233,6 +241,19 @@ class DeviceStateTest(unittest.TestCase):
         off = [i for i in self.fx.changes(t1, t2)['items'] if i['kind'] == 'offline'][0]
         self.assertEqual(off['session'], 600)
 
+    def test_sparse_ticks_after_clock_rollback(self):
+        self.fx.marker()
+        t0 = 1767261600
+        for i, offset in enumerate((0, 550, 250), 1):
+            t = t0 + offset
+            self.fx.write_clients({MAC: {'name': 'Phone', 'ipaddr': f'192.168.2.{i}', 'last_seen': t}})
+            self.assertTrue(self.fx.capture(t))
+        for end, expected in [(550, [250, 550]), (300, [250])]:
+            ticks = self.fx.run_expr(
+                "import * as d from 'cortex.devicestate'; "
+                f"print(sprintf('%J', d.changes({{ to: {t0 + end}, ticks: 1 }}).items));")
+            self.assertEqual([tick['time'] - t0 for tick in ticks], expected)
+
     def test_changes_newest_first_limit_and_mac_filter(self):
         self.fx.marker()
         t0 = 1767261600
@@ -250,12 +271,26 @@ for (let i = 1; i <= 550; i++) {{
   d.capture(t);
 }}
 let r = d.changes({{ from: {t0}, to: {t0 + 550} }});
+let ticks = d.changes({{ from: 0, to: {t0 + 550}, ticks: 1 }});
+r.ticks = ticks.items;
+r.cached = d.changes({{ from: 0, to: {t0 + 551}, ticks: 1, known: ticks.version }});
+r.extended = d.changes({{ from: 0, to: {t0 + 55000}, ticks: 1 }}).items;
+r.partial = d.changes({{ from: 0, to: {t0 + 3}, ticks: 1, known: ticks.version }}).items;
+fs.writefile(p, sprintf('%J', {{ clients: {{ '{MAC}': {{ name: 'Phone', ipaddr: '192.168.3.222', last_seen: {t0 + 250} }} }} }}));
+d.capture({t0 + 250});
+r.rollback = d.changes({{ from: 0, to: {t0 + 550}, ticks: 1 }}).items;
 print(sprintf('%J', r));
 '''
         res = self.fx.run_expr(code)
         self.assertEqual(res['first'], t0)
         self.assertEqual(res['last'], t0 + 550)
         self.assertEqual(len(res['items']), 500)
+        self.assertEqual(res['ticks'][0]['time'], t0 + 1)
+        self.assertEqual(len(res['ticks']), 201)
+        self.assertEqual(res['cached'], {'unchanged': True})
+        self.assertEqual(res['extended'], res['ticks'])
+        self.assertEqual(res['rollback'], res['ticks'])
+        self.assertEqual(len(res['partial']), 3)
         times = [i['time'] for i in res['items']]
         self.assertEqual(times, sorted(times, reverse=True))
         self.assertEqual(times[0], t0 + 550)

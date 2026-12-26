@@ -4,6 +4,8 @@
 'require dom';
 'require cortex.data as data';
 'require cortex.chart as chart';
+'require cortex.ui as cui';
+'require cortex.serviceicons as icons';
 
 /*
  * Insights summary below Regions: live upload/download throughput from
@@ -133,7 +135,7 @@ function domainRows(snapshot) {
 		const name = typeof d.name === 'string' ? d.name.trim() : '';
 		const queries = number(d.queries);
 		if (!name || queries == null || queries <= 0) return;
-		rows.push({ name, queries: Math.round(queries) });
+		rows.push({ name, app: typeof d.app === 'string' ? d.app : '', queries: Math.round(queries) });
 	});
 	rows.sort((a, b) => b.queries - a.queries || a.name.localeCompare(b.name));
 	return rows.slice(0, 8);
@@ -151,33 +153,33 @@ function clientRows(snap) {
 		const rx = number(c.rx_bytes), tx = number(c.tx_bytes);
 		const totalBytes = (rx || 0) + (tx || 0);
 		if ((rx != null || tx != null) && totalBytes > 0) {
-			bytes.push({ name: String(name), value: totalBytes });
+			bytes.push({ client: c, name: String(name), value: totalBytes });
 			return;
 		}
 
 		const down = number(c.down), up = number(c.up), activity = number(c.activity);
 		const rate = (down != null || up != null) ? (down || 0) + (up || 0) : activity;
-		if (rate != null && rate > 0) rates.push({ name: String(name), value: rate });
+		if (rate != null && rate > 0) rates.push({ client: c, name: String(name), value: rate });
 	});
 
 	if (bytes.length) {
 		bytes.sort((a, b) => b.value - a.value || a.name.localeCompare(b.name));
-		return { bytes: true, rows: bytes.slice(0, 8) };
+		return { bytes: true, rows: bytes };
 	}
 	rates.sort((a, b) => b.value - a.value || a.name.localeCompare(b.name));
-	return { bytes: false, rows: rates.slice(0, 8) };
+	return { bytes: false, rows: rates };
 }
 
 function table(headers, rows) {
 	return E('div', { class: 'u-tbl-viewport', style: 'overflow-x:auto' }, [
 		E('table', { class: 'u-tbl' }, [
 			E('thead', {}, [ E('tr', {}, headers.map((h) => E('th', {}, [ h ]))) ]),
-			E('tbody', {}, rows.map((cells) => E('tr', {}, cells.map((cell) => E('td', {}, [ cell ])))))
+			E('tbody', {}, rows.map((cells) => E('tr', {}, cells.map((cell, i) => E('td', { 'data-label': headers[i] }, [ cell ])))))
 		])
 	]);
 }
 
-function create(snap, liveChart = true) {
+function create(snap, liveChart = true, activity) {
 	let currentSnap = snap || {};
 	let domains = null;
 	let historyId = 0, activityId = 0;
@@ -239,26 +241,67 @@ function create(snap, liveChart = true) {
 		});
 	}
 
+	let ranking = 'clients';
+	let deviceApps = {};
+	const section = E('section', { class: 'u-ins u-card' });
+	let tabs, heading, previousRows;
 	function drawRankings() {
-		const kids = [];
-		if (domains && domains.length) {
-			kids.push(E('section', { class: 'u-ins u-card' }, [
-				E('h3', { class: 'u-card-t' }, [ _('Top domains') ]),
-				table([ _('Domain'), _('DNS queries') ], domains.map((d) => [
-					d.name, d.queries.toLocaleString()
-				]))
-			]));
-		}
 		const clients = clientRows(currentSnap);
-		if (clients.rows.length) {
-			kids.push(E('section', { class: 'u-ins u-card' }, [
-				E('h3', { class: 'u-card-t' }, [ _('Active clients') ]),
-				table([ _('Client'), clients.bytes ? _('Traffic') : _('Current rate') ], clients.rows.map((c) => [
-					c.name, clients.bytes ? fmtBytes(c.value) : fmtRate(c.value)
-				]))
-			]));
+		const options = [];
+		if (clients.rows.length) options.push({ id: 'clients', label: _('Active clients') });
+		if (domains?.length) options.push({ id: 'domains', label: _('Top domains') });
+		if (activity) options.push({ id: 'activity', label: _('Activity') });
+		if (!options.length) return dom.content(rankingsHost, []);
+		const selected = options.find(o => o.id === ranking) || options[0];
+		if (!section.parentNode) rankingsHost.appendChild(section);
+		const ids = options.map(o => o.id).join(',');
+		if (tabs !== ids) {
+			tabs = ids;
+			heading?.remove();
+			heading = options.length > 1 ? cui.cap(options, selected.id, id => {
+				ranking = id;
+				drawRankings();
+			}, 'u-cap-sm') : E('h3', { class: 'u-card-t' }, [ selected.label ]);
+			section.prepend(heading);
 		}
-		dom.content(rankingsHost, kids);
+		heading.querySelectorAll('button').forEach((button, i) => {
+			const active = options[i].id === selected.id;
+			button.classList.toggle('active', active);
+			button.setAttribute('aria-pressed', String(active));
+		});
+		if (activity && previousRows === activity && selected.id === 'activity') return;
+		const total = clients.rows.reduce((sum, c) => sum + c.value, 0);
+		const fmt = clients.bytes ? fmtBytes : fmtRate;
+		const rows = selected.id === 'activity' ? activity : selected.id === 'domains' ?
+			table([ _('Domain'), _('DNS queries') ], domains.map(d => [
+				E('span', { class: 'u-rank-client' }, [ icons.domain(d.name, d.app), d.name ]), d.queries.toLocaleString()
+			])) :
+			table([ Object.keys(deviceApps).length ? _('Client · Top apps (24 h)') : _('Client'), _('Traffic share'), _('Download'), _('Upload'), clients.bytes ? _('Period total') : _('Current rate') ],
+				clients.rows.slice(0, 8).map(({ client, name, value }) => {
+					const share = value * 100 / total;
+					const down = number(clients.bytes ? client.rx_bytes : client.down);
+					const up = number(clients.bytes ? client.tx_bytes : client.up);
+					const apps = deviceApps[client.mac?.toUpperCase()];
+					const slot = Array.isArray(apps) && apps.length ? E('span', {
+						class: 'u-services', role: 'group', 'aria-label': _('Top apps in the last 24 hours'),
+						title: _('Ranked equally by data use and DNS requests over 24 hours')
+					}, apps.map(app => icons.app(app) || E('span', {
+						class: 'u-site-letter', title: app, 'aria-label': app, 'data-letter': app.charAt(0).toUpperCase()
+					}))) : '';
+					return [
+						E('span', { class: 'u-rank-client' }, [ cui.client(client, 24, 'u-glyph'), E('span', {}, [ name ]), slot ]),
+						E('span', { class: 'u-rank-share' }, [
+							E('span', { class: 'u-share-track' }, [ E('i', { style: 'width:' + share + '%' }) ]),
+							share < 0.1 ? '<0.1%' : share.toFixed(1) + '%'
+						]),
+						E('span', { class: 'u-down' }, [ down == null ? '—' : fmt(down) ]),
+						E('span', { class: 'u-up' }, [ up == null ? '—' : fmt(up) ]), fmt(value)
+					];
+				}));
+		if (previousRows?.isEqualNode(rows)) return;
+		if (previousRows) previousRows.replaceWith(rows);
+		else section.appendChild(rows);
+		previousRows = rows;
 	}
 
 	function loadHistory() {
@@ -324,10 +367,12 @@ function create(snap, liveChart = true) {
 		const id = ++activityId;
 		return Promise.resolve().then(() => readActivity()).then((reply) => {
 			if (id !== activityId) return;
+			deviceApps = reply?.deviceApps || {};
 			domains = domainRows(reply);
 			drawRankings();
 		}, () => {
 			if (id !== activityId) return;
+			deviceApps = {};
 			domains = [];
 			drawRankings();
 		});
@@ -343,7 +388,13 @@ function create(snap, liveChart = true) {
 
 	drawRankings();
 	refresh();
-	return { node: root, chart: throughputCard, lists: rankingsHost, refresh };
+	return { node: root, chart: throughputCard, lists: rankingsHost, refresh, loadHistory,
+		showActivity() {
+			if (!activity || ranking === 'activity') return;
+			ranking = 'activity';
+			drawRankings();
+		}
+	};
 }
 
 return baseclass.extend({ create });

@@ -37,7 +37,8 @@ return view.extend({
 			const title = source === 'clear' ? _('Reset EasyWRT counts') : source === 'off' ? _('Stop and clear activity') : _('Collect from %s').format(sources[source]);
 			const details = source === 'clear' ? _('Start new counters. This does not delete the original DNS log.') : source === 'off' ?
 				_('Stop the collector and remove its RAM database. Your DNS resolver and its logs will not change.') :
-				_('Activity includes private domain names for the whole network. Changing sources clears current counts.');
+				_('Activity includes private domain names for the whole network. Changing sources clears current counts.') +
+				(source === 'adguard' ? ' ' + _('Insights matches devices to DNS answers in memory for up to ten minutes. Regional history keeps service totals by country.') : '');
 			const submit = E('button', { type: 'button', class: 'btn cbi-button-positive', click: async () => {
 				submit.disabled = true;
 				try {

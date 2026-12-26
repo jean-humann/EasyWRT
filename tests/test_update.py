@@ -111,6 +111,7 @@ class UpdateLogicTest(unittest.TestCase):
                 }))
                 view = self.ucode(binary, 'view', env=env)
                 self.assertTrue(view['newer'])
+                self.assertEqual(self.ucode(binary, 'badge', env=env), {'latest': view['latest'], 'newer': True})
                 self.assertFalse(view['key_configured'])
                 self.assertEqual(view['why'], 'no_key')
                 self.assertFalse(view['can_install'])

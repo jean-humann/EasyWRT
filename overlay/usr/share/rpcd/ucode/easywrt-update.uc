@@ -11,8 +11,9 @@ import * as upd from 'cortex.update';
 
 const methods = {
 	status: {
-		call: function() {
-			return upd.view(upd.config());
+		args: { badge: false },
+		call: function(req) {
+			return req.args?.badge ? upd.badge(upd.config()) : upd.view(upd.config());
 		}
 	},
 	check: {

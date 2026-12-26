@@ -118,6 +118,7 @@ DNS_ACTIVITY = frozenset({
     'usr/libexec/easywrt-adguard.uc',
     'usr/libexec/easywrt-dns-control',
     'usr/share/easywrt/activity.json',
+    'usr/share/easywrt/device-apps.uc',
     'usr/share/easywrt/activity-notices.txt',
     'usr/share/rpcd/acl.d/easywrt-activity.json',
     'usr/share/rpcd/ucode/easywrt-activity.uc',

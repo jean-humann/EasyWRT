@@ -159,7 +159,7 @@ const Table = baseclass.extend({
 					const v = c.render ? c.render(r) : this.value(c, r);
 					const content = (v == null || v === '') ? '-' : v;
 
-					return E('td', { 'class': [ c.cls, c.phone ? 'u-ph' : '' ].join(' '), 'style': c.w ? `max-width:${c.w}px` : null }, [
+					return E('td', { 'class': [ c.cls, c.phone ? 'u-ph' : '' ].join(' '), 'data-label': c.title, 'style': c.w ? `max-width:${c.w}px` : null }, [
 						openable && c.action ? E('button', {
 							'type': 'button', 'class': 'u-tbl-action', 'data-table-focus': `row:${r[key]}`
 						}, [ content ]) : content
@@ -542,15 +542,20 @@ return baseclass.extend({
 	/* items: [{ id, label, icon }] */
 	cap(items, active, onchange, cls) {
 		const node = E('div', { 'class': `u-cap ${cls || ''}`, 'role': 'group' });
-		const draw = () => dom.content(node, items.map((it) => E('button', {
+		dom.content(node, items.map((it) => E('button', {
 			'type': 'button',
 			'class': it.id == active ? 'active' : '',
 			'aria-pressed': String(it.id == active),
 			'aria-label': it.label,
-			'click': () => { active = it.id; draw(); onchange(it.id); }
+			'click': () => {
+				Array.from(node.children).forEach((button, i) => {
+					const selected = items[i].id == it.id;
+					button.classList.toggle('active', selected);
+					button.setAttribute('aria-pressed', String(selected));
+				});
+				onchange(it.id);
+			}
 		}, [ it.icon ? data.icon(it.icon) : '', it.text === false ? '' : it.label ])));
-
-		draw();
 
 		return node;
 	},

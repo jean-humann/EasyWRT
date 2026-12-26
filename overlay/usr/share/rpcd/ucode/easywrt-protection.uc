@@ -594,6 +594,10 @@ function changed(value) {
 	engineCache = {};
 	return value;
 }
+// Local collector only: reuse the checked listener without exposing DNS answers over RPC.
+if (this?.activityCollector === true)
+	return () => client({})('querylog?limit=100')?.data;
+
 return { 'easywrt.protection': {
 	engine: { args: { summary: false }, call: req => engine(req.args.summary) },
 	toggle: { args: { enabled: false }, call: req => changed((type(req.args.enabled) == 'bool' || req.args.enabled === 0 || req.args.enabled === 1) ? protection('toggle', !!req.args.enabled) : { error: 'invalid' }) },

@@ -72,6 +72,9 @@ function snapshot() {
 		if (type(state?.domains) != 'object' || type(state.ts) != 'int') return out;
 		out.stale = time() - state.ts > 90 || state.ts > time() + 10;
 		if (out.stale) return out;
+		if (source == 'adguard') {
+			try { out.deviceApps = loadfile('/usr/share/easywrt/device-apps.uc')().rank(); } catch (e) {}
+		}
 		let g = state.guard;
 		if (source == 'adguard' && type(g?.queries) == 'int' && type(g.blocked) == 'int' && type(g.since) == 'int' &&
 		    g.queries >= g.blocked && g.blocked >= 0)

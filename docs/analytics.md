@@ -28,9 +28,21 @@ Run `python3 tools/build-geoip.py countries.csv output`, then copy `output/geoip
 
 To publish a new copy: `gzip -9 -n -c output/geoip.bin > packages/geoip/geoip.bin.gz`, `sha256sum geoip.bin.gz > geoip.bin.gz.sha256` inside `packages/geoip/`, and update `SIZE` in `overlay/usr/share/ucode/cortex/geoip.uc` to the new compressed and unpacked sizes.
 
+## Network providers
+
+Live connections show the network advertising a destination IP. A hosting network can serve many apps. Unknown networks keep the IP alone. The router checks up to 256 distinct public destinations per refresh locally.
+
+Download and decompress the [DB-IP IP to ASN Lite CSV](https://db-ip.com/db/download/ip-to-asn-lite) ([CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)). Verify the uncompressed CSV against the publisher's checksum. Run `python3 tools/build-geoip.py --asn asn.csv output`. This converts the ranges to a searchable index and applies EasyWRT's short network names. Install `output/providers.bin` as `/etc/easywrt-analytics/providers.bin` with the same ownership and permissions as the country file. Rebuild with a new monthly CSV to update it. Reload Insights after replacing the index.
+
+Select a country to compare the networks serving its traffic. Each hourly and daily country record keeps byte counts for up to 24 providers. Earlier traffic, missing lookups and providers beyond the limit count toward **Unattributed**. The sampler keeps no destination IPs on disk. Percentages use the entire selected country’s traffic for the period.
+
 ## Coverage and retention
 
 The sampler compares conntrack counters about every 30 seconds for private IPv4 and unique-local IPv6 sources, excluding local router addresses. The first observation establishes a baseline. Short connections, hardware-offloaded traffic, missing accounting counters and globally addressed IPv6 clients can be missed. A sample tracks up to 2,048 tuples. These totals will not match billing or the separate Activity counters. DNS rankings count queries, not bytes.
+
+With AdGuard activity enabled, EasyWRT matches a device and destination to recent DNS answers. When local Protection access is available, it checks the latest 100 buffered queries about every ten seconds. Otherwise it uses AdGuard’s log file, which can lag by several minutes. Only the file contributes to query counts. Up to 2,048 matches stay in private router RAM until the DNS TTL expires or ten minutes pass, whichever comes first. These matches are not uploaded or checkpointed. Country history adds up to 24 service byte totals per country per bucket, not destination addresses. Icons show recognized services, not installed apps. Shared addresses, delayed logs and encrypted DNS can leave gaps. Previous traffic is not relabeled.
+
+Active clients shows each device’s top three recognized apps for the current hour and previous 23 hours. An app gets half its score from its share of the device’s identified download and upload bytes and half from its share of recognized, unblocked DNS requests. If only one signal is available, that signal determines the order. The router matches local addresses to neighboring devices when collecting samples. Each metric keeps up to 256 device/app pairs per hour in private RAM, separate from checkpoints and uploads. Rebooting or clearing activity resets the rankings.
 
 A route label needs a matching reply-side NAT address on an active default uplink or WireGuard interface. Ambiguous routes stay unknown. Marks alone do not prove the route. Live country and exit enrichment is bounded to 256 lookups and 256 verified flows per refresh.
 

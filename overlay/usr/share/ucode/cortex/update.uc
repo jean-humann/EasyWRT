@@ -463,8 +463,8 @@ function pmc_installed(cfg) {
 	return installed_map(cfg) || {};
 }
 
-export function installed_version(cfg) {
-	let map = pmc_installed(cfg);
+export function installed_version(cfg, inventory) {
+	let map = inventory ?? pmc_installed(cfg);
 	if (map[PKG_NAME]) return map[PKG_NAME];
 	if (fs.access('/usr/bin/apk')) {
 		let q = sh(`apk info -e ${PKG_NAME} >/dev/null 2>&1`);
@@ -744,8 +744,23 @@ function split_journal_path(cfg) { return recovery_root(cfg) + '/split.json'; }
 
 function journal_present(cfg) { return !!fs.lstat(split_journal_path(cfg)); }
 
+// The navigation badge needs one package version, not the install eligibility checks.
+export function badge(cfg) {
+	let latest = read_state(cfg).latest;
+	if (!parse_version(latest)) return { newer: false };
+	let current;
+	if (fs.access('/usr/bin/apk')) {
+		let r = sh(`apk list --installed ${PKG_NAME} 2>/dev/null`);
+		let m = match(r.out || '', /^luci-theme-easywrt-(\S+)\s/);
+		if (r.rc == 0 && m) current = m[1];
+	}
+	current ??= installed_version(cfg, fs.access('/bin/opkg') || fs.access('/usr/bin/opkg') ? {} : null);
+	return { latest, newer: !!(current && is_newer(latest, current)) };
+};
+
 export function view(cfg, ownToken) {
-	let current = installed_version(cfg);
+	let inventory = installed_map(cfg);
+	let current = installed_version(cfg, inventory || {});
 	let state = read_state(cfg);
 	let job = job_view(cfg, read_job(cfg));
 	let latest = parse_version(state.latest) ? state.latest : null;
@@ -758,7 +773,6 @@ export function view(cfg, ownToken) {
 	}
 	let status = state.status == 'ok' ? 'ok' : state.status == 'error' ? 'error' : 'never';
 	let keyOk = key_configured(cfg);
-	let inventory = installed_map(cfg);
 	let split = split_from_map(inventory);
 	let journal = journal_present(cfg);
 	let locked = cfg.pilot_lock || length(split) > 0 || journal;
