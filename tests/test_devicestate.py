@@ -241,6 +241,19 @@ print([methods.state.call({{ args: {{ time: {t0} }} }}).time,
         off = [i for i in self.fx.changes(t1, t2)['items'] if i['kind'] == 'offline'][0]
         self.assertEqual(off['session'], 600)
 
+    def test_sparse_ticks_after_clock_rollback(self):
+        self.fx.marker()
+        t0 = 1767261600
+        for i, offset in enumerate((0, 550, 250), 1):
+            t = t0 + offset
+            self.fx.write_clients({MAC: {'name': 'Phone', 'ipaddr': f'192.168.2.{i}', 'last_seen': t}})
+            self.assertTrue(self.fx.capture(t))
+        for end, expected in [(550, [250, 550]), (300, [250])]:
+            ticks = self.fx.run_expr(
+                "import * as d from 'cortex.devicestate'; "
+                f"print(sprintf('%J', d.changes({{ to: {t0 + end}, ticks: 1 }}).items));")
+            self.assertEqual([tick['time'] - t0 for tick in ticks], expected)
+
     def test_changes_newest_first_limit_and_mac_filter(self):
         self.fx.marker()
         t0 = 1767261600
