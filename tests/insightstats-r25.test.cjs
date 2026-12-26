@@ -338,8 +338,11 @@ test('Activity replaces the client ranking and stays selected on refresh', async
 	await tick();
 	assert.match(text(ctx.node), /Laptop/);
 	assert.doesNotMatch(text(ctx.node), /Detailed activity/);
-	[...ctx.node.querySelectorAll('button')].find(b => text(b) === 'Activity').click();
+	const tab = [...ctx.node.querySelectorAll('button')].find(b => text(b) === 'Activity');
+	tab.click();
 	await ctx.inst.refresh();
+	assert.ok(ctx.node.contains(tab));
+	assert.equal(tab.getAttribute('aria-pressed'), 'true');
 	assert.match(text(ctx.node), /Detailed activity/);
 	assert.doesNotMatch(text(ctx.node), /Laptop/);
 	ctx.node.querySelector('button').click();

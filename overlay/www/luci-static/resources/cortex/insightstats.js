@@ -243,6 +243,8 @@ function create(snap, liveChart = true, activity) {
 
 	let ranking = 'clients';
 	let deviceApps = {};
+	const section = E('section', { class: 'u-ins u-card' });
+	let tabs, heading, previousRows;
 	function drawRankings() {
 		const clients = clientRows(currentSnap);
 		const options = [];
@@ -251,10 +253,23 @@ function create(snap, liveChart = true, activity) {
 		if (activity) options.push({ id: 'activity', label: _('Activity') });
 		if (!options.length) return dom.content(rankingsHost, []);
 		const selected = options.find(o => o.id === ranking) || options[0];
-		const heading = options.length > 1 ? cui.cap(options, selected.id, id => {
-			ranking = id;
-			drawRankings();
-		}, 'u-cap-sm') : E('h3', { class: 'u-card-t' }, [ selected.label ]);
+		if (!section.parentNode) rankingsHost.appendChild(section);
+		const ids = options.map(o => o.id).join(',');
+		if (tabs !== ids) {
+			tabs = ids;
+			heading?.remove();
+			heading = options.length > 1 ? cui.cap(options, selected.id, id => {
+				ranking = id;
+				drawRankings();
+			}, 'u-cap-sm') : E('h3', { class: 'u-card-t' }, [ selected.label ]);
+			section.prepend(heading);
+		}
+		heading.querySelectorAll('button').forEach((button, i) => {
+			const active = options[i].id === selected.id;
+			button.classList.toggle('active', active);
+			button.setAttribute('aria-pressed', String(active));
+		});
+		if (activity && previousRows === activity && selected.id === 'activity') return;
 		const total = clients.rows.reduce((sum, c) => sum + c.value, 0);
 		const fmt = clients.bytes ? fmtBytes : fmtRate;
 		const rows = selected.id === 'activity' ? activity : selected.id === 'domains' ?
@@ -283,7 +298,10 @@ function create(snap, liveChart = true, activity) {
 						E('span', { class: 'u-up' }, [ up == null ? '—' : fmt(up) ]), fmt(value)
 					];
 				}));
-		dom.content(rankingsHost, [ E('section', { class: 'u-ins u-card' }, [ heading, rows ]) ]);
+		if (previousRows?.isEqualNode(rows)) return;
+		if (previousRows) previousRows.replaceWith(rows);
+		else section.appendChild(rows);
+		previousRows = rows;
 	}
 
 	function loadHistory() {
