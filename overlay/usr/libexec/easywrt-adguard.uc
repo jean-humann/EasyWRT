@@ -66,11 +66,17 @@ function skipName(buf, pos) {
 
 let requests;
 try { requests = loadfile('/usr/share/easywrt/device-apps.uc')().writer('requests'); } catch (e) {}
+function timestamp(value) {
+	let t = match(value || '', /^(\d+)-(\d+)-(\d+)T(\d+):(\d+):(\d+)(\.\d+)?(Z|([+-])(\d\d):(\d\d))$/);
+	if (!t || +t[10] > 23 || +t[11] > 59) return null;
+	let at = timegm({ year: +t[1], mon: +t[2], mday: +t[3], hour: +t[4], min: +t[5], sec: +t[6] });
+	if (t[9]) at -= (t[9] == '-' ? -1 : 1) * (+t[10] * 3600 + +t[11] * 60);
+	return at;
+}
 function remember(r, host) {
 	if (!r.IP) return;
-	let t = match(r.T || '', /^(\d+)-(\d+)-(\d+)T(\d+):(\d+):(\d+)(\.\d+)?Z$/);
-	if (!t) return;
-	let at = timegm({ year: +t[1], mon: +t[2], mday: +t[3], hour: +t[4], min: +t[5], sec: +t[6] });
+	let at = timestamp(r.T);
+	if (at == null) return;
 	if (at < enabledAt || at < time() - 86400 || at > time() + 5) return;
 	let src = iptoarr(r.IP);
 	if (!src) return;
@@ -138,8 +144,7 @@ function ingest(line) {
 	if (type(r.QH) != 'string' || type(r.QT) != 'string') return;
 	// Count all resolver records in the protection widget, not just A/AAAA.
 	if (!state.guard.queries && type(r.T) == 'string') {
-		let when = match(r.T, /^(\d+)-(\d+)-(\d+)T(\d+):(\d+):(\d+)(\.[0-9]+)?Z$/);
-		if (when) state.guard.since = timegm({ year: +when[1], mon: +when[2], mday: +when[3], hour: +when[4], min: +when[5], sec: +when[6] });
+		state.guard.since = timestamp(r.T) ?? state.guard.since;
 	}
 	state.guard.queries++;
 	if (r.Result?.IsFiltered) { state.guard.blocked++; return; }
@@ -150,8 +155,7 @@ function ingest(line) {
 	if (!domain(host)) return;
 	try { remember(r, host); } catch (e) {}
 	if (!state.total && type(r.T) == 'string') {
-		let m = match(r.T, /^(\d+)-(\d+)-(\d+)T(\d+):(\d+):(\d+)(\.[0-9]+)?Z$/);
-		if (m) state.since = timegm({ year: +m[1], mon: +m[2], mday: +m[3], hour: +m[4], min: +m[5], sec: +m[6] });
+		state.since = timestamp(r.T) ?? state.since;
 	}
 	if (!state.domains[host] && length(state.domains) >= 2000) { state.dropped++; return; }
 	state.domains[host] = (state.domains[host] || 0) + 1;

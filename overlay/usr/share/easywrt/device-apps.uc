@@ -3,9 +3,10 @@ import * as fs from 'fs';
 
 // One private RAM file per writer. Resolve addresses at collection, not display time.
 const dir = '/tmp/easywrt-activity/';
-function windowFor(metric, hour) {
-	let buckets = {};
-	try { buckets = json(fs.readfile(dir + metric + '.json', 1048576)); } catch (e) {}
+function windowFor(metric, hour, buckets) {
+	if (!buckets) {
+		try { buckets = json(fs.readfile(dir + metric + '.json', 1048576)); } catch (e) {}
+	}
 	if (type(buckets) != 'object') return {};
 	for (let k, b in buckets)
 		if (+k <= hour - 24 || +k > hour || type(b) != 'object') delete buckets[k];
@@ -13,10 +14,20 @@ function windowFor(metric, hour) {
 }
 
 function writer(metric) {
-	let buckets, hour, devices, lastFlush;
+	let buckets, hour, devices, lastFlush, generation;
+	function syncDirectory() {
+		let st = fs.lstat('/tmp/easywrt-activity');
+		if (generation != st?.inode) {
+			generation = st?.inode;
+			buckets = null;
+			lastFlush = null;
+		}
+		return st?.type == 'directory' && st.uid == fs.stat('/etc/easywrt-activity/enabled')?.uid;
+	}
 	function add(ip, app, at, value) {
 		let h = int(at / 3600);
 		if (!devices) {
+			if (!syncDirectory()) return;
 			hour = int(time() / 3600);
 			devices = {};
 			let f = fs.popen('/sbin/ip neigh show', 'r'), line;
@@ -36,15 +47,17 @@ function writer(metric) {
 	function flush() {
 		devices = null;
 		let now = int(time() / 3600), path = dir + metric + '.json';
-		if (!buckets && (now == lastFlush || !fs.access(path))) return;
-		lastFlush = now;
+		if (buckets) buckets = windowFor(metric, now, buckets);
+		if (!syncDirectory() || (!buckets && (now == lastFlush || !fs.access(path)))) return;
 		let data = sprintf('%J', buckets || windowFor(metric, now)), tmp = path + '.new';
-		buckets = null;
-		let st = fs.lstat('/tmp/easywrt-activity');
-		if (st?.type != 'directory' || st.uid != fs.stat('/etc/easywrt-activity/enabled')?.uid) return;
 		fs.unlink(tmp);
-		if (fs.writefile(tmp, data) == length(data) && fs.chmod(tmp, 0o600)) fs.rename(tmp, path);
-		else fs.unlink(tmp);
+		// A clear replaces the directory. After this check it also removes the rename source.
+		let inode = generation;
+		if (fs.writefile(tmp, data) == length(data) && fs.chmod(tmp, 0o600) &&
+		    syncDirectory() && generation == inode && fs.rename(tmp, path)) {
+			buckets = null;
+			lastFlush = now;
+		} else fs.unlink(tmp);
 	}
 	return { add, flush };
 }

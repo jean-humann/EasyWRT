@@ -109,7 +109,7 @@ class ActivityTest(unittest.TestCase):
                 self.assertNotIn('8.8.8.8', state.read_text())
 
                 # The buffered API is newer than the file. Repeated reads must not count queries.
-                row = {'time': time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime()), 'client': '192.168.1.5',
+                row = {'time': time.strftime('%Y-%m-%dT%H:%M:%S.123+05:30', time.gmtime(time.time() + 19800)), 'client': '192.168.1.5',
                        'status': 'NOERROR', 'reason': 'NotFilteredNotFound', 'question': {'name': 'docs.google.com', 'type': 'AAAA'},
                        'answer': [{'type': 'AAAA', 'value': '2001:db8::1', 'ttl': 60}]}
                 rows = [row, dict(row, reason='FilteredBlackList', client='192.168.1.6'),
@@ -134,6 +134,19 @@ class ActivityTest(unittest.TestCase):
                     str(hour): {mac+'|Google': 55000, mac+'|Apple': 5000, '11:22:33:44:55:66|Apple': 900000},
                     str(hour-23): {mac+'|GitHub': 40000}, str(hour-24): {mac+'|Netflix': 999999}}))
                 self.assertEqual(snap()['deviceApps'][mac], ['GitHub', 'YouTube', 'Google'])
+                # A failed publish retries; replacing the directory discards pending bytes.
+                script = root/'retry.uc'
+                script.write_text('''import * as fs from 'fs';
+let w = loadfile('device-apps.uc')().writer('bytes');
+w.add('192.168.1.2', 'Apple', time(), 7);
+fs.mkdir('cache/bytes.json.new'); w.flush(); fs.rmdir('cache/bytes.json.new'); w.flush();
+print(fs.readfile('cache/bytes.json'));
+w.add('192.168.1.2', 'Apple', time(), 9);
+fs.rename('cache', 'previous'); fs.mkdir('cache'); w.flush();
+''')
+                retried = subprocess.check_output([exe, '-L', str(exe.parent/'*.so'), script], cwd=root)
+                self.assertEqual(json.loads(retried)[str(hour)][mac+'|Apple'], 5007)
+                self.assertFalse((cache/'bytes.json').exists())
                 marker.unlink(); self.assertFalse(snap()['available'])
 
     @unittest.skipUnless(BINS, 'ucode required')

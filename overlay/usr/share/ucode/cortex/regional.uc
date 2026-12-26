@@ -588,7 +588,6 @@ function cleanState(raw, now) {
 }
 
 let appBytes;
-try { appBytes = loadfile('/usr/share/easywrt/device-apps.uc')().writer('bytes'); } catch (e) {}
 
 function recentApps() {
 	if (trim(fs.readfile('/etc/easywrt-activity/enabled', 32) || '') != 'adguard') return {};
@@ -705,7 +704,7 @@ export function sample() {
 
 	let hourStart = int(now / HOUR) * HOUR;
 	let dayStart = int(now / DAY) * DAY;
-	let apps = recentApps();
+	let apps = recentApps(), triedWriter = false;
 	let names = curCount && geoip.providersAvailable() ? {} : null;
 	let geoCache = curCount && geoAvailable() ? {} : null;
 	let routes = curCount ? routeMap() : null;
@@ -734,7 +733,13 @@ export function sample() {
 			names[e.dst] = geoip.provider(e.dst);
 		let provider = names ? names[e.dst] : null;
 		let app = appFor(apps, e);
-		if (app && appBytes && delta > 0) appBytes.add(arrtoip(iptoarr(e.src)), app, now, delta);
+		if (app && delta > 0) {
+			if (!appBytes && !triedWriter) {
+				triedWriter = true;
+				try { appBytes = loadfile('/usr/share/easywrt/device-apps.uc')().writer('bytes'); } catch (e) {}
+			}
+			if (appBytes) appBytes.add(arrtoip(iptoarr(e.src)), app, now, delta);
+		}
 		addBucket(state, 'hourly', hourStart, code, e.src, cat, delta, isNew, provider, app);
 		addBucket(state, 'daily', dayStart, code, e.src, cat, delta, isNew, provider, app);
 	}
