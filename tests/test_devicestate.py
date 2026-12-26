@@ -258,7 +258,9 @@ for (let i = 1; i <= 550; i++) {{
   d.capture(t);
 }}
 let r = d.changes({{ from: {t0}, to: {t0 + 550} }});
-r.ticks = d.changes({{ from: 0, to: {t0 + 550}, ticks: 1 }}).items;
+let ticks = d.changes({{ from: 0, to: {t0 + 550}, ticks: 1 }});
+r.ticks = ticks.items;
+r.cached = d.changes({{ from: 0, to: {t0 + 551}, ticks: 1, known: ticks.version }});
 print(sprintf('%J', r));
 '''
         res = self.fx.run_expr(code)
@@ -267,6 +269,7 @@ print(sprintf('%J', r));
         self.assertEqual(len(res['items']), 500)
         self.assertEqual(res['ticks'][0]['time'], t0 + 1)
         self.assertEqual(len(res['ticks']), 201)
+        self.assertEqual(res['cached'], {'unchanged': True})
         times = [i['time'] for i in res['items']]
         self.assertEqual(times, sorted(times, reverse=True))
         self.assertEqual(times[0], t0 + 550)

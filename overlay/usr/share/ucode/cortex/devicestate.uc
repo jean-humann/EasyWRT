@@ -526,6 +526,11 @@ export function changes(args) {
 		if (!fmac) return { first: doc.first, last: doc.last, items: [] };
 	}
 	if (to < from) return { first: doc.first, last: doc.last, items: [] };
+	let version = null;
+	if (a.ticks && !from && !fmac && to >= doc.last) {
+		version = `${doc.first}:${doc.last}:${length(doc.d)}`;
+		if (a.known == version) return { unchanged: true };
+	}
 	let cur = copyState(doc.key);
 	let items = [];
 	// Topology has 201 tick positions. Keep one actual change per position.
@@ -549,7 +554,7 @@ export function changes(args) {
 		}
 		for (let id, ap in d.a || {}) cur.aps[id] = { name: ap.name ?? id, online: !!ap.online };
 	}
-	if (a.ticks) return { first: doc.first, last: doc.last, items };
+	if (a.ticks) return { first: doc.first, last: doc.last, version, items };
 	sort(items, (x, y) => {
 		if (x.time != y.time) return y.time - x.time;
 		if (x.mac != y.mac) return x.mac < y.mac ? -1 : 1;

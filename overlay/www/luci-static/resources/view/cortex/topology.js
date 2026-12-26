@@ -76,7 +76,7 @@ function sprite(name) {
 
 const liveSample = typeof rpc === 'undefined' ? null : rpc.declare({ object: 'cortex.live', method: 'sample', reject: true });
 const callState = typeof rpc === 'undefined' ? null : rpc.declare({ object: 'easywrt.timeline', method: 'state', params: [ 'time' ], expect: { '': {} } });
-const callChanges = typeof rpc === 'undefined' ? null : rpc.declare({ object: 'easywrt.timeline', method: 'changes', params: [ 'from', 'to', 'ticks' ], expect: { '': {} } });
+const callChanges = typeof rpc === 'undefined' ? null : rpc.declare({ object: 'easywrt.timeline', method: 'changes', params: [ 'from', 'to', 'ticks', 'known' ], expect: { '': {} } });
 
 /* The network as the timeline recorded it at one time, drawn on today's
    ports, radios and APs. The upstream gateway and the APs themselves stay
@@ -208,6 +208,7 @@ return view.extend({
 		if (!apModule && (typeof L == 'undefined' || !L.require) && typeof accesspoints != 'undefined') apModule = accesspoints;
 		if (apModule && !(await routeAllowed([ 'admin', 'settings', 'accesspoints' ]))) apModule = null;
 		this.first = null;
+		this.knownHistory = '';
 		this.events = [];
 		const [ , snap, isp ] = await Promise.all([ data.useStyles(), snapshot(false), data.isp(null), this.refreshEvents() ]);
 		this.isp = isp;
@@ -217,8 +218,9 @@ return view.extend({
 	async refreshEvents() {
 		if (!callChanges) return;
 		const now = Math.floor(Date.now() / 1000);
-		const reply = await Promise.resolve().then(() => callChanges(0, now, 1)).catch(() => null);
+		const reply = await Promise.resolve().then(() => callChanges(0, now, 1, this.knownHistory)).catch(() => null);
 		if (!Array.isArray(reply?.items)) return;
+		this.knownHistory = reply.version || '';
 		const first = Number(reply.first);
 		this.first = Number.isFinite(first) && first > 0 ? first : null;
 		const times = reply.items.map((e) => Number(e?.time));
