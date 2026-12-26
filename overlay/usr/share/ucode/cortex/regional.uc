@@ -587,6 +587,9 @@ function cleanState(raw, now) {
 	return { state: state, dropped: dropped };
 }
 
+let appBytes;
+try { appBytes = loadfile('/usr/share/easywrt/device-apps.uc')().writer('bytes'); } catch (e) {}
+
 function recentApps() {
 	if (trim(fs.readfile('/etc/easywrt-activity/enabled', 32) || '') != 'adguard') return {};
 	let apps = {}, now = time();
@@ -731,9 +734,11 @@ export function sample() {
 			names[e.dst] = geoip.provider(e.dst);
 		let provider = names ? names[e.dst] : null;
 		let app = appFor(apps, e);
+		if (app && appBytes && delta > 0) appBytes.add(arrtoip(iptoarr(e.src)), app, now, delta);
 		addBucket(state, 'hourly', hourStart, code, e.src, cat, delta, isNew, provider, app);
 		addBucket(state, 'daily', dayStart, code, e.src, cat, delta, isNew, provider, app);
 	}
+	if (appBytes) appBytes.flush();
 	prunePrev(prev, now, cur);
 	compactState(state, hourStart, dayStart);
 	return saveState(state);

@@ -242,20 +242,8 @@ function create(snap, liveChart = true, activity) {
 	}
 
 	let ranking = 'clients';
-	let apps = new Map();
-	const slots = new Map();
-	function updateApps(flows) {
-		apps = new Map();
-		for (const { mac, app, bytes } of flows || []) {
-			if (!mac || !app) continue;
-			if (!apps.has(mac)) apps.set(mac, Object.create(null));
-			const totals = apps.get(mac);
-			totals[app] = (totals[app] || 0) + (Number(bytes) || 0);
-		}
-		for (const [mac, slot] of slots) dom.content(slot, [ icons.group(apps.get(mac)) ]);
-	}
+	let deviceApps = {};
 	function drawRankings() {
-		slots.clear();
 		const clients = clientRows(currentSnap);
 		const options = [];
 		if (clients.rows.length) options.push({ id: 'clients', label: _('Active clients') });
@@ -273,13 +261,18 @@ function create(snap, liveChart = true, activity) {
 			table([ _('Domain'), _('DNS queries') ], domains.map(d => [
 				E('span', { class: 'u-rank-client' }, [ icons.domain(d.name, d.app), d.name ]), d.queries.toLocaleString()
 			])) :
-			table([ _('Client'), _('Traffic share'), _('Download'), _('Upload'), clients.bytes ? _('Period total') : _('Current rate') ],
+			table([ Object.keys(deviceApps).length ? _('Client · Top apps (24 h)') : _('Client'), _('Traffic share'), _('Download'), _('Upload'), clients.bytes ? _('Period total') : _('Current rate') ],
 				clients.rows.slice(0, 8).map(({ client, name, value }) => {
 					const share = value * 100 / total;
 					const down = number(clients.bytes ? client.rx_bytes : client.down);
 					const up = number(clients.bytes ? client.tx_bytes : client.up);
-					const slot = E('span', { role: 'group', 'aria-label': _('Detected services') }, [ icons.group(apps.get(client.mac)) ]);
-					if (client.mac) slots.set(client.mac, slot);
+					const apps = deviceApps[client.mac?.toUpperCase()];
+					const slot = Array.isArray(apps) && apps.length ? E('span', {
+						class: 'u-services', role: 'group', 'aria-label': _('Top apps in the last 24 hours'),
+						title: _('Ranked equally by data use and DNS requests over 24 hours')
+					}, apps.map(app => icons.app(app) || E('span', {
+						class: 'u-site-letter', title: app, 'aria-label': app, 'data-letter': app.charAt(0).toUpperCase()
+					}))) : '';
 					return [
 						E('span', { class: 'u-rank-client' }, [ cui.client(client, 24, 'u-glyph'), E('span', {}, [ name ]), slot ]),
 						E('span', { class: 'u-rank-share' }, [
@@ -356,10 +349,12 @@ function create(snap, liveChart = true, activity) {
 		const id = ++activityId;
 		return Promise.resolve().then(() => readActivity()).then((reply) => {
 			if (id !== activityId) return;
+			deviceApps = reply?.deviceApps || {};
 			domains = domainRows(reply);
 			drawRankings();
 		}, () => {
 			if (id !== activityId) return;
+			deviceApps = {};
 			domains = [];
 			drawRankings();
 		});
@@ -375,7 +370,7 @@ function create(snap, liveChart = true, activity) {
 
 	drawRankings();
 	refresh();
-	return { node: root, chart: throughputCard, lists: rankingsHost, refresh, loadHistory, updateApps,
+	return { node: root, chart: throughputCard, lists: rankingsHost, refresh, loadHistory,
 		showActivity() {
 			if (!activity || ranking === 'activity') return;
 			ranking = 'activity';

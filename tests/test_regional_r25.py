@@ -48,6 +48,12 @@ class RegionalTest(unittest.TestCase):
         src = src.replace("'/proc/net/fib_trie'", repr(str(self.fib)))
         src = src.replace("'/proc/net/if_inet6'", repr(str(self.if6)))
         src = src.replace("'/sys/class/net'", repr(str(self.sysnet)))
+        helper = (ROOT / 'overlay/usr/share/easywrt/device-apps.uc').read_text()
+        (self.tmp / 'device-apps.uc').write_text(helper.replace('/tmp/easywrt-activity', str(self.tmp))
+            .replace('/etc/easywrt-activity/enabled', str(self.tmp / 'enabled'))
+            .replace('time()', '1700000000')
+            .replace('/sbin/ip neigh show', 'echo 192.168.1.10 dev lan lladdr aa:bb:cc:dd:ee:ff REACHABLE'))
+        src = src.replace('/usr/share/easywrt/device-apps.uc', str(self.tmp / 'device-apps.uc'))
         src = src.replace('time()', 'clock()')
         (self.tmp / 'regional.uc').write_text(src)
 
@@ -143,6 +149,8 @@ print(sprintf('%J', { a: a, b: b, c: c, d: d, s1: s1, s2: s2, s3: s3, s4: s4 }))
         self.assertEqual(r['s4']['regions'][0]['unknown'], 1500)
         self.assertEqual(r['s4']['regions'][0]['connections'], 1)
         self.assertEqual(r['s4']['regions'][0]['providers'], {'Google': 1500})
+        self.assertEqual(json.loads((self.tmp / 'bytes.json').read_text()),
+                         {str(1700000000 // 3600): {'AA:BB:CC:DD:EE:FF|YouTube': 1500}})
         for days in (7, 30, 90):
             summary = self.run_uc(f"print(sprintf('%J', summary({days})));")
             self.assertEqual(summary['regions'][0]['providers'], {'Google': 1500})

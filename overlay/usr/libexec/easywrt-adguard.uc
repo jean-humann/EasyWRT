@@ -50,6 +50,7 @@ function domain(name) {
 let services = {}, hints = {};
 try { services = json(fs.readfile('/usr/share/easywrt/activity.json')).services || {}; } catch (e) {}
 const hintPath = dir + '/services.json';
+const enabledAt = fs.stat(marker).mtime;
 
 // Skip DNS labels without following compression pointers. Only use the answer section.
 function skipName(buf, pos) {
@@ -63,17 +64,35 @@ function skipName(buf, pos) {
 	return length(buf);
 }
 
+let requests;
+try { requests = loadfile('/usr/share/easywrt/device-apps.uc')().writer('requests'); } catch (e) {}
 function remember(r, host) {
-	if (!r.Answer || !r.IP || r.QT == 'HTTPS') return;
+	if (!r.IP) return;
 	let t = match(r.T || '', /^(\d+)-(\d+)-(\d+)T(\d+):(\d+):(\d+)(\.\d+)?Z$/);
 	if (!t) return;
 	let at = timegm({ year: +t[1], mon: +t[2], mday: +t[3], hour: +t[4], min: +t[5], sec: +t[6] });
-	if (at < time() - 600 || at > time() + 5) return;
+	if (at < enabledAt || at < time() - 86400 || at > time() + 5) return;
 	let src = iptoarr(r.IP);
 	if (!src) return;
 	while (!services[host] && index(host, '.') >= 0) host = substr(host, index(host, '.') + 1);
 	let service = services[host];
 	let app = service && !match(service[1], /^(infrastructure|advertising|hosting)$/) ? service[0] : null;
+	// Only file records carry QT. Buffered answers may repeat across polls.
+	if (r.QT && app && requests) requests.add(arrtoip(src), app, at, 1);
+	if (!r.Answer || r.QT == 'HTTPS' || at < time() - 600) return;
+	function add(addr, ttl) {
+		if (!addr || type(ttl) != 'int' || ttl <= 0) return;
+		let key = arrtoip(src) + '|' + arrtoip(addr), old = hints[key];
+		let until = at + min(600, ttl);
+		if (until <= time() || (!old && length(hints) >= 2048)) return;
+		let shared = old && old.until > at && old.app != app;
+		hints[key] = { app: shared ? null : app, until: max(until, old?.until || 0) };
+	}
+	if (type(r.Answer) == 'array') {
+		for (let a in r.Answer)
+			if (a.type == 'A' || a.type == 'AAAA') add(iptoarr(a.value), a.ttl);
+		return;
+	}
 	let buf = b64dec(r.Answer);
 	if (length(buf) < 12 || ord(buf, 2) != 129 || (ord(buf, 3) & 15) || ord(buf, 4) || ord(buf, 5) != 1) return;
 	let p = skipName(buf, 12) + 4;
@@ -88,12 +107,29 @@ function remember(r, host) {
 		if (!((kind == 1 && size == 4) || (kind == 28 && size == 16)) || ord(buf, p - size - 10)) continue;
 		let addr = [];
 		for (let j = p - size; j < p; j++) push(addr, ord(buf, j));
-		let key = arrtoip(src) + '|' + arrtoip(addr), old = hints[key];
-		let until = at + min(600, ttl);
-		if (until <= time() || (!old && length(hints) >= 2048)) continue;
-		let shared = old && old.until > at && old.app != app;
-		hints[key] = { app: shared ? null : app, until: max(until, old?.until || 0) };
+		add(addr, ttl);
 	}
+}
+
+// AdGuard buffers hundreds of queries before flushing. Only the file feeds counters.
+let protection = { activityCollector: true }, recent = null, retry = 0;
+function refreshHints() {
+	if (time() < retry) return;
+	try {
+		if (type(recent) != 'function') {
+			protection.load = loadfile('/usr/share/rpcd/ucode/easywrt-protection.uc');
+			recent = protection.load();
+		}
+		let rows = type(recent) == 'function' ? recent() : null;
+		if (type(rows) != 'array') { retry = time() + 60; return; }
+		for (let r in rows) {
+			if (r.status != 'NOERROR' || !match(r.reason || '', /^NotFiltered/) || type(r.question?.name) != 'string' ||
+			    !match(r.question?.type || '', /^(A|AAAA)$/) || type(r.answer) != 'array' ||
+			    match(r.client || '', /^(::1|(::ffff:)?127\.)/)) continue;
+			let host = lc(replace(r.question.name, /\.$/, ''));
+			if (domain(host)) remember({ T: r.time, IP: r.client, Answer: r.answer }, host);
+		}
+	} catch (e) { retry = time() + 60; }
 }
 
 function ingest(line) {
@@ -165,6 +201,8 @@ while (!stopping && active()) {
 	}
 	for (let k, h in hints) if (h.until <= time()) delete hints[k];
 	update();
+	if (requests && active()) requests.flush();
+	if (active() && !state.unavailable) refreshHints();
 	let payload = sprintf('%J', hints);
 	fs.unlink(hintPath + '.new');
 	if (fs.writefile(hintPath + '.new', payload) == length(payload) && fs.chmod(hintPath + '.new', 0o600) && active())

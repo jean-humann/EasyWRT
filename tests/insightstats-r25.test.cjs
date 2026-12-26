@@ -245,15 +245,13 @@ test('specific service artwork takes priority over parent sites and handles alte
 
 test('detected service icons stay with the matching device; DNS icons use local assets only', async () => {
 	const ctx = setup({ snap: { clients: [ { mac: 'A', display: 'Phone', rx_bytes: 5 }, { mac: 'B', display: 'TV', rx_bytes: 3 } ] }, handlers: {
-		'easywrt.activity.snapshot': async () => ({ domains: [ { name: 'www.google.com', queries: 5 }, { name: 'private.test', queries: 1 } ] })
+		'easywrt.activity.snapshot': async () => ({ deviceApps: { A: ['YouTube', 'GitHub', 'Unlisted'] }, domains: [ { name: 'www.google.com', queries: 5 }, { name: 'private.test', queries: 1 } ] })
 	} });
 	await tick();
-	ctx.inst.updateApps([ { mac: 'A', provider: 'Google', app: 'YouTube', bytes: 5 }, { mac: 'A', provider: 'Amazon', bytes: 3 } ]);
-	assert.equal(ctx.node.querySelector('.u-service').title, 'YouTube');
-	assert.equal(ctx.node.querySelectorAll('.u-service').length, 1);
+	assert.match(text(ctx.node), /Top apps \(24 h\)/);
+	assert.deepEqual([...ctx.node.querySelectorAll('.u-services > span')].map(el => el.title), ['YouTube', 'GitHub', 'Unlisted']);
 	assert.match(ctx.node.querySelector('.u-service').closest('tr').textContent, /Phone/);
-	ctx.inst.updateApps(null);
-	assert.equal(ctx.node.querySelector('.u-service'), null);
+	assert.equal(ctx.node.querySelectorAll('.u-services').length, 1);
 	ctx.node.querySelectorAll('button')[1].click();
 	assert.equal(ctx.node.querySelector('.u-service').title, 'google.com');
 	assert.ok(ctx.node.querySelector('.u-site-letter'));

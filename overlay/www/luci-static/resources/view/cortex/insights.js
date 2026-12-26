@@ -334,7 +334,6 @@ return view.extend({
 				};
 			});
 			this.flowTable.update(this.live);
-			this.rankings?.updateApps(this.live);
 		});
 	},
 
