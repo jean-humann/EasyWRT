@@ -2,6 +2,13 @@
 
 These are published GitHub prereleases, newest first. Dates are UTC. Local test builds are not listed.
 
+## [1.1.0-r27](https://github.com/wpfyorg/EasyWRT/releases/tag/v1.1.0-r27) — 2026-12-26
+
+- Faster panel startup and Insights loading. Mobile traffic tables fit smaller screens. Insights shows local service icons, country flags and app rankings where matching data is available.
+- Timeline and Topology show historical device states, including changes after clock adjustments. Improved AP placement, roaming rates and device identification. Some repeated DHCP and wired/Wi-Fi events can still appear.
+- Hardware adds live performance readings and port activity. Downloads are green and uploads blue.
+- Use the SSH installer for fresh installations, bundled r19 or complete modular r23–r26 sets. The signed in-app feed remains on r26. This release does not flash firmware.
+
 ## [1.1.0-r26](https://github.com/wpfyorg/EasyWRT/releases/tag/v1.1.0-r26) — 2026-12-25
 
 - Hardware shows local and enrolled AP telemetry alongside port controls. Timeline brings router events together. Insights adds live connections and optional local regional accounting. Persistent event collection and regional sampling start off.

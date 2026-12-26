@@ -1,6 +1,6 @@
 # Feature setup and troubleshooting
 
-The published r26 release installs the features below as a complete set of 17 modular packages: core (dashboard, network settings and recovery pages) plus Wi-Fi, Multi AP, Speed Test, AdGuard Home, uSteer, Traffic, Latency, Client ID, Channel AI, DNS Activity, History, Analytics, Cloud, Storage, SQM and the signed add-on catalog. Add-ons can be removed or reinstalled from **Settings → Add-ons**; pages and controls for a removed package are hidden, and a valid signed catalog is required before the Add-ons page can install or remove anything. Optional system packages are separate. See [installation](installation.md#modular-r26-packages).
+The published r27 release installs the features below as a complete set of 17 modular packages: core (dashboard, network settings and recovery pages) plus Wi-Fi, Multi AP, Speed Test, AdGuard Home, uSteer, Traffic, Latency, Client ID, Channel AI, DNS Activity, History, Analytics, Cloud, Storage, SQM and the signed add-on catalog. Add-ons can be removed or reinstalled from **Settings → Add-ons**; pages and controls for a removed package are hidden, and a valid signed catalog is required before the Add-ons page can install or remove anything. Optional system packages are separate. See [installation](installation.md#modular-r27-packages).
 
 Check **Settings → Management → EasyWRT feature dependencies** first. Install only the optional services you need. See [installation](../README.md#install-or-upgrade) for the installer.
 

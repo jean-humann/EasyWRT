@@ -2,7 +2,7 @@
 # Run over SSH on persistent OpenWrt. No firmware or board changes.
 set -eu
 
-version=1.1.0-r26
+version=1.1.0-r27
 if [ "${1:-}" = --version ]; then
     echo "$version"
     exit 0
@@ -240,7 +240,7 @@ install_easywrt() {
         bundled=true
     elif installed luci-theme-easywrt; then
         old=
-        for release in 1.1.0-r23 1.1.0-r24 1.1.0-r25; do
+        for release in 1.1.0-r23 1.1.0-r24 1.1.0-r25 1.1.0-r26; do
             if installed_at luci-theme-easywrt "$release"; then old=$release; fi
         done
         [ -n "$old" ] || fail 'Unsupported version. See the migration instructions.'
@@ -250,18 +250,18 @@ install_easywrt() {
             easywrt-addon-history easywrt-addon-cloud easywrt-addon-storage easywrt-addon-sqm; do
             installed_at "$pkg" "$old" || fail "Restore the matching $pkg before upgrading."
         done
-        if [ "$old" = 1.1.0-r25 ] || installed easywrt-addon-analytics; then
+        if [ "$old" = 1.1.0-r25 ] || [ "$old" = 1.1.0-r26 ] || installed easywrt-addon-analytics; then
             installed_at easywrt-addon-analytics "$old" || fail 'Restore the matching analytics module first.'
         fi
     fi
     if [ "$pm" = apk ]; then
         file=easywrt-$version-apk.tar.gz
-        digest=dd6629410e2ef721c84022eeef020ddaa6a5301f4b5ff475c465969cccce1f74
+        digest=72fb520bb9bd8fcc5c894cafd8b13e9b955ddf8e85926b1a6d47bc46698cb9f2
         rollback=luci-theme-easywrt-1.1.0-r19.apk
         rollback_digest=51f5fd593049ec4c809e165504304ea38616fa220d449ab13aae772c32ac0f4f
     else
         file=easywrt-$version-ipk.tar.gz
-        digest=e7653ad8b391430ba0e0d591992513465cc007d544f1cb9a96f6d0a18293ea53
+        digest=70ccd0c43b9d9cace9ed23589cbcae87fef6b813dc8634d70a3af793adabb154
         rollback=luci-theme-easywrt_1.1.0-r19_all.ipk
         rollback_digest=63f0a3d992ffffd144ff2de934b25cd4a3a31eca719328bcd6537f33c0e36a9d
     fi

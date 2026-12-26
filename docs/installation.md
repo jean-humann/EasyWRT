@@ -1,12 +1,12 @@
 # Installation and recovery
 
-Start with the [SSH installer](../README.md#install-or-upgrade). These instructions cover the [published testing release](https://github.com/wpfyorg/EasyWRT/releases/tag/v1.1.0-r26), not a development build.
+Start with the [SSH installer](../README.md#install-or-upgrade). These instructions cover the [published testing release](https://github.com/wpfyorg/EasyWRT/releases/tag/v1.1.0-r27), not a development build.
 
 ## Requirements and upgrades
 
 Requires a persistent writable OpenWrt installation, APK or OPKG, modern ucode LuCI, `luci-base`, `luci-mod-status`, `luci-app-package-manager`, `rpcd-mod-ucode`, `uhttpd-mod-ubus` and normal LuCI/UCI tools. Use standard network, firewall and DHCP configurations for the corresponding editors. No board or release whitelist. The installer repairs or installs `luci-theme-bootstrap` for recovery if needed. Do not install over an existing Cortex installation. Recovery/initramfs systems are refused.
 
-The r26 installer supports only: a fresh install, the published bundled 1.1.0-r19, and an existing complete split r23–r25 install. Other versions, a core-only install and incomplete or mismatched split sets stop without installing r26. It downloads `easywrt-1.1.0-r26-apk.tar.gz` or `easywrt-1.1.0-r26-ipk.tar.gz` (the tagged raw `install.sh` is the entry point; `SHA256SUMS` and `install.sh` are also release assets) and verifies the archive and its packages against SHA-256 before installing. The packages are **unsigned**; the checksum protects against a mismatched download, not compromise of the installer itself. Modular r23 and r24 can instead use [signed in-app updates](updates.md) to upgrade only their installed packages.
+The r27 installer supports only: a fresh install, the published bundled 1.1.0-r19, and an existing complete split r23–r26 install. Other versions, a core-only install and incomplete or mismatched split sets stop without installing r27. It downloads `easywrt-1.1.0-r27-apk.tar.gz` or `easywrt-1.1.0-r27-ipk.tar.gz` (the tagged raw `install.sh` is the entry point; `SHA256SUMS` and `install.sh` are also release assets) and verifies the archive and its packages against SHA-256 before installing. The packages are **unsigned**; the checksum protects against a mismatched download, not compromise of the installer itself. The [signed in-app feed](updates.md) remains on r26.
 
 The installer also provisions missing lightweight core runtime packages from the configured OpenWrt feeds: `ucode-mod-uloop`, `ucode-mod-socket`, `ucode-mod-rtnl`, `ucode-mod-digest`, `ucode-mod-nl80211`, `curl` and `ca-bundle`. They enable live traffic, client identification, speed tests/latency and Channel AI; the AdGuard Home rpcd plugin also imports `ucode-mod-socket` when loaded. Only missing packages are installed, and feeds are refreshed only when something is missing. If the feed refresh or a package install fails, core installation still continues and the final feature summary lists each unavailable optional feature with its exact missing package names and a recovery command. Core provisioning never restarts network, Wi-Fi or other services; it reloads rpcd and clears LuCI caches only when a ucode module was installed. If rpcd cannot be reloaded, installation continues and prints a manual recovery instruction: `Run /etc/init.d/rpcd reload or restart the router, then refresh`.
 
@@ -14,9 +14,9 @@ The core package name is still `luci-theme-easywrt`, now installed with the othe
 
 After installation, the installer queries `ubus call easywrt dependencies` (or checks known packages/files when that report is unavailable) and prints each unavailable optional feature with its missing package names, including Activity and Data Usage, Historical throughput, AdGuard Home connection and router sign-in, plus recovery. Install missing packages from **Settings → Management → Feature dependencies** or the OpenWrt package manager, or re-run with `EASYWRT_FULL=1` for the optional monitoring packages. A reboot or service restart may still be needed before an installed package is active.
 
-## Modular r26 packages
+## Modular r27 packages
 
-The r26 installer installs the complete set of 17 packages: `luci-theme-easywrt` (core), `easywrt-wifi`, `easywrt-multiap`, `easywrt-addon-speedtest`, `easywrt-addon-adguard`, `easywrt-addon-usteer`, `easywrt-addon-traffic`, `easywrt-addon-latency`, `easywrt-addon-clientid`, `easywrt-addon-chanai`, `easywrt-addon-dns-activity`, `easywrt-addon-history`, `easywrt-addon-analytics`, `easywrt-addon-cloud`, `easywrt-addon-storage`, `easywrt-addon-sqm` and `easywrt-pilot-catalog`. Removing an add-on hides its controls. Refresh other open LuCI tabs to update their menus. Reinstalling DNS Activity resumes a previously enabled, running collector only if the saved source still matches. Add-on install/remove actions use the signed catalog, verified with `usign` against `/etc/easywrt/addons.pub`; without a valid catalog they stay disabled. Optional system packages (runtime modules, `nlbwmon`, collectd and similar) are separate from this set — see above.
+The r27 installer installs the complete set of 17 packages: `luci-theme-easywrt` (core), `easywrt-wifi`, `easywrt-multiap`, `easywrt-addon-speedtest`, `easywrt-addon-adguard`, `easywrt-addon-usteer`, `easywrt-addon-traffic`, `easywrt-addon-latency`, `easywrt-addon-clientid`, `easywrt-addon-chanai`, `easywrt-addon-dns-activity`, `easywrt-addon-history`, `easywrt-addon-analytics`, `easywrt-addon-cloud`, `easywrt-addon-storage`, `easywrt-addon-sqm` and `easywrt-pilot-catalog`. Removing an add-on hides its controls. Refresh other open LuCI tabs to update their menus. Reinstalling DNS Activity resumes a previously enabled, running collector only if the saved source still matches. Add-on install/remove actions use the signed catalog, verified with `usign` against `/etc/easywrt/addons.pub`; without a valid catalog they stay disabled. Optional system packages (runtime modules, `nlbwmon`, collectd and similar) are separate from this set — see above.
 
 Migrating from bundled r19 goes through the installer’s guarded staging: it records the r19 package as the rollback stage under `/tmp` (kept until reboot), snapshots targeted managed configuration and pre-existing sidecars, and preserves service enabled/running state. Do not use a direct package-manager downgrade or a core-only install over a bundled install. Keep a wired SSH session and a settings backup before migrating.
 
@@ -26,12 +26,12 @@ Migrating from bundled r19 goes through the installer’s guarded staging: it re
 
 ## Offline installation and recovery
 
-Download `easywrt-1.1.0-r26-apk.tar.gz` or `easywrt-1.1.0-r26-ipk.tar.gz` (matching your package manager), plus `SHA256SUMS` and `install.sh`, from the [r26 release](https://github.com/wpfyorg/EasyWRT/releases/tag/v1.1.0-r26) on another machine and copy them to the router. Each archive’s root holds `stage-install.sh`, the 17 package files and `SHA256SUMS`. Ensure prerequisites including Bootstrap are installed and registered first, verify the archive against `SHA256SUMS`, then unpack it and stage, apply and — if needed — roll back with the bundled helper:
+Download `easywrt-1.1.0-r27-apk.tar.gz` or `easywrt-1.1.0-r27-ipk.tar.gz` (matching your package manager), plus `SHA256SUMS` and `install.sh`, from the [r27 release](https://github.com/wpfyorg/EasyWRT/releases/tag/v1.1.0-r27) on another machine and copy them to the router. Each archive’s root holds `stage-install.sh`, the 17 package files and `SHA256SUMS`. Ensure prerequisites including Bootstrap are installed and registered first, verify the archive against `SHA256SUMS`, then unpack it and stage, apply and — if needed — roll back with the bundled helper:
 
 ```sh
 set -e
 dir=$(mktemp -d /tmp/easywrt.XXXXXX)
-tar -xzf /tmp/easywrt-1.1.0-r26-apk.tar.gz -C "$dir"  # or the -ipk archive
+tar -xzf /tmp/easywrt-1.1.0-r27-apk.tar.gz -C "$dir"  # or the -ipk archive
 cd "$dir"
 sha256sum -c SHA256SUMS
 sh stage-install.sh stage --artifacts "$dir" --stage "$dir/stage" --mode full
