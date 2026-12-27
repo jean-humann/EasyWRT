@@ -171,6 +171,23 @@ setup_history() (
     devices=$({ ip -4 route show default; ip -6 route show default; } 2>/dev/null |
         awk '$1 == "default" {for (i=2;i<NF;i++) if ($i=="dev") print $(i+1)}')
     [ -n "$devices" ] || { echo 'EasyWRT: Waiting for an Internet route.'; exit 0; }
+    lan=$(ubus call network.interface.lan status 2>/dev/null | jsonfilter -e '@.l3_device' 2>/dev/null)
+    if [ -n "$lan" ] && [ "${devices%%[[:space:]]*}" = "$lan" ]; then
+        # Like the dashboard, prefer the physical port only when exactly one is up.
+        ports=$(ubus call luci getBuiltinEthernetPorts 2>/dev/null | jsonfilter -e '@.result[*].device' 2>/dev/null)
+        if [ -z "$ports" ]; then
+            ports=$(ls /sys/class/net | grep -E '^(lan|wan)[0-9]*$')
+            [ -n "$ports" ] || ports=$(ls /sys/class/net | grep -E '^(eth[0-9]+|en[opsx][[:alnum:]_]+)$')
+        fi
+        up=
+        for port in $ports; do
+            case "$port" in *[!a-zA-Z0-9_.-]*) continue ;; esac
+            [ "$(cat "/sys/class/net/$port/carrier" 2>/dev/null)" = 1 ] || continue
+            if [ -n "$up" ]; then up=; break; fi
+            up=$port
+        done
+        [ -z "$up" ] || devices="$up $devices"
+    fi
     key=luci_statistics.collectd_interface
     [ -z "$(uci changes luci_statistics)" ] || exit 1
     [ "$(uci -q get "$key.enable")" = 1 ] || exit 1

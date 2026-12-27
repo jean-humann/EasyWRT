@@ -66,7 +66,7 @@ If you get `Persistent storage required. Do not install in recovery mode.`, boot
 
 ### The dashboard loads, but the graphs are empty
 
-The online installer sets up throughput history by default and checks for three recent samples. If history is unavailable, check **Settings → Management → EasyWRT feature dependencies** and **Advanced → Statistics**.
+The published r27 installer requires `EASYWRT_FULL=1` for throughput history packages. The development installer requests them by default and checks for three recent samples. If history is unavailable, check **Settings → Management → EasyWRT feature dependencies** and **Advanced → Statistics**.
 
 Optional system packages are separate from the 17 EasyWRT packages. To also install Activity and Data Usage monitoring, run this before the next reboot clears `/tmp` (`EASYWRT_FULL=1` is unchanged):
 

@@ -94,6 +94,9 @@ class History(unittest.TestCase):
             'service=/etc/init.d/luci_statistics', 'service=/bin/echo').replace('/etc/init.d/collectd running', 'true')
         stubs = r'''
 ip() { echo "default via 192.0.2.1 dev $dev metric 10"; }
+ubus() { :; }
+jsonfilter() { case "$*" in *l3_device*) echo br-lan ;; *) echo "lan1 lan2" ;; esac; }
+cat() { case "$1" in */lan1/carrier) echo 1 ;; */lan2/carrier) echo "$second" ;; esac; }
 uci() {
     case "$*" in
         changes*) echo "$pending" ;;
@@ -115,6 +118,12 @@ rrdtool() { for n in 1 2 3; do echo "$(date +%s): 1.0 2.0"; done; }
                 self.assertIn(f'Interfaces=br-lan eth1 {dev}\ncommit luci_statistics\nrestart', result.stdout)
                 if action == 'install':
                     self.assertIn('history verified', result.stdout)
+        for second, expected in [(0, 'lan1'), (1, 'br-lan')]:
+            setup = f'ACTION=install; dev=br-lan; old=wan; ignore=0; second={second}\n'
+            result = subprocess.run(['sh'], input=stubs + setup + hook, text=True, capture_output=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn(f'history verified on {expected}.', result.stdout)
+            self.assertIn('Interfaces=wan ' + ('lan1 ' if not second else '') + 'br-lan\n', result.stdout)
         for settings in ('old="br-lan wan"', 'ignore=1', 'pending=yes', 'old=""'):
             setup = f'ACTION=ifup; dev=wan; old=br-lan; ignore=0; {settings}\n'
             result = subprocess.run(['sh'], input=stubs + setup + hook, text=True, capture_output=True)
