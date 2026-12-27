@@ -424,8 +424,8 @@ class EnrollReportParsingTest(unittest.TestCase):
                     'DEST ADDR         PROXY ADDR\n'
                     '02:00:00:00:00:01 02:00:00:00:00:05\n',
                 ('dev', 'mesh0', 'mpath', 'dump'):
-                    'DEST ADDR         NEXT HOP          IFACE\n'
-                    '02:00:00:00:00:05 02:00:00:00:00:06 mesh0\n',
+                    'DEST ADDR         NEXT HOP          IFACE SN METRIC QLEN EXPTIME DTIM DRET FLAGS\n'
+                    '02:00:00:00:00:05 02:00:00:00:00:06 mesh0 1 10 0 100 0 0 0x11\n',
             }
             iw = bin_dir / 'iw'
             iw.write_text(
@@ -460,6 +460,10 @@ class EnrollReportParsingTest(unittest.TestCase):
             self.assertIn('G br-lan 02:00:00:00:00:01', lines)
             self.assertIn('F mesh0', lines)
             self.assertIn('MH mesh0 02:00:00:00:00:06', lines)
+
+            iw.write_text(iw.read_text().replace('0x11', '0x10'))
+            inactive = subprocess.check_output(['sh', str(path)], text=True, env=env)
+            self.assertNotIn('MH mesh0', inactive)
 
 
 if __name__ == '__main__':

@@ -81,7 +81,7 @@ for p do echo F $p; done;
 if [ $# = 1 ] && [ -d "/sys/class/net/$1/phy80211" ]; then
  mp=$(iw dev "$1" mpp dump 2>/dev/null | awk -v m=$g 'tolower($1)==tolower(m){print $2; exit}');
  [ -n "$mp" ] || mp=$g;
- nh=$(iw dev "$1" mpath dump 2>/dev/null | awk -v d=$mp 'tolower($1)==tolower(d) && $2!="00:00:00:00:00:00"{print $2; exit}');
+ nh=$(iw dev "$1" mpath dump 2>/dev/null | awk -v d=$mp 'tolower($1)==tolower(d) && $2!="00:00:00:00:00:00"{for(i=4;i<=NF;i++) if($i~/^0x[0-9a-fA-F]*[13579bBdDfF]$/){print $2; exit}}');
  [ -n "$nh" ] && echo MH $1 $nh;
 fi;
 exit 0
