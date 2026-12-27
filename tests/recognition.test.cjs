@@ -232,3 +232,27 @@ test('multiple remote radios merge by host; only current, unambiguous clients ap
   assert.equal(result().flatMap(ap => ap.clients).length, 0);
   assert.equal(accesspoints.merge(saved).aps[0].online, false);
 });
+
+test('build ignores shared wildcard ISP PTR hints and prefers DHCP lease hostnames', () => {
+  const snap = data.build({
+    board: {}, info: {}, ifaces: [], devices: {}, radios: [], wifaces: [], ports: [], fdb: {}, netcfg: {},
+    hints: {
+      '02:00:00:00:00:01': { name: 'customer.pop1.isp.example.net', ipaddrs: ['192.168.1.10'], ip6addrs: ['2001:db8::1'] },
+      '02:00:00:00:00:02': { name: 'customer.pop1.isp.example.net', ipaddrs: ['192.168.1.11'], ip6addrs: ['2001:db8::2'] },
+      '02:00:00:00:00:03': { name: 'nas.home.example', ipaddrs: ['192.168.1.12'], ip6addrs: [] },
+      '02:00:00:00:00:04': { name: 'ptr-only.isp.example.net', ipaddrs: ['192.168.1.13'], ip6addrs: [] }
+    },
+    leases: {
+      dhcp_leases: [
+        { macaddr: '02:00:00:00:00:04', ipaddr: '192.168.1.13', hostname: 'workstation' }
+      ],
+      dhcp6_leases: []
+    },
+    ident: { clients: {} }
+  });
+  const byMac = Object.fromEntries(snap.clients.map(c => [c.mac, c]));
+  assert.equal(byMac['02:00:00:00:00:01'].hostname, undefined);
+  assert.equal(byMac['02:00:00:00:00:02'].hostname, undefined);
+  assert.equal(byMac['02:00:00:00:00:03'].hostname, 'nas.home.example');
+  assert.equal(byMac['02:00:00:00:00:04'].hostname, 'workstation');
+});
