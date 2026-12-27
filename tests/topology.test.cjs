@@ -230,6 +230,14 @@ const garage = (extra) => ({ id: 'g1', mac: GARAGE, name: 'Garage', address: '10
 	uplink: { device: 'wan', kind: 'ethernet', peer: ROUTER, confirmed: true }, ...extra });
 const apIds = (node) => ids(node).filter((id) => id.startsWith('ap:'));
 
+test('a port MAC places the AP without duplicating it as a client', async () => {
+	const view = await topology(() => ({ aps: [ garage({ ports: [ { mac: GARAGE2.toLowerCase() } ] }) ] }),
+		undefined, [ { mac: GARAGE2, port: 'lan1', online: true } ]);
+	const lan = branches(view)['port:lan1'];
+	assert.deepEqual(apIds(lan), [ 'ap:g1' ]);
+	assert.ok(!ids(lan).includes(GARAGE2));
+});
+
 test('an AP reporting another AP as its uplink peer hangs under it', async () => {
 	const view = await topology(() => ({ aps: [ garage(), { id: 'g2', mac: GARAGE2, name: 'Garage-2', online: true, clients: [ { mac: 'S' } ],
 		uplink: { device: 'wan', kind: 'ethernet', peer: GARAGE.toLowerCase(), confirmed: true } } ] }), undefined,

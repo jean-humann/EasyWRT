@@ -145,6 +145,12 @@ function linkRates(s) {
 	return out;
 }
 
+function apPort(ports, ap) {
+	const macs = apMacs(ap);
+	const paths = ports.filter((p) => p.up && p.clients.some((c) => !c.wireless && macs.includes(upper(c.mac))));
+	return paths.length == 1 ? paths[0] : null;
+}
+
 /* The AP another AP connects through: the uplink peer it reports, else the
    one AP that hears it as a Wi-Fi station or mesh peer, else the one other
    AP on the router port its MAC was learned on, when it reports no uplink
@@ -152,7 +158,7 @@ function linkRates(s) {
 function apChain(aps, ports) {
 	const byMac = new Map();
 	for (const ap of aps) for (const m of apMacs(ap)) if (!byMac.has(m)) byMac.set(m, ap);
-	const onPort = (p, ap) => p.clients.some((c) => upper(c.mac) == upper(ap.mac) && !c.wireless);
+	const placement = new Map(aps.map((ap) => [ ap, apPort(ports, ap) ]));
 	const links = new Map();
 	for (const ap of aps) {
 		const macs = apMacs(ap);
@@ -162,8 +168,8 @@ function apChain(aps, ports) {
 		const heard = aps.filter((o) => o !== ap && o.online && (
 			macs.some((m) => o.apPeers?.includes(m)) ||
 			(o.hardware?.mesh || []).some((c) => macs.includes(upper(c.mac || c.peer)))));
-		const port = !ap.uplink && ports.find((p) => onPort(p, ap));
-		const shared = port ? aps.filter((o) => o !== ap && o.mac && onPort(port, o)) : [];
+		const port = !ap.uplink && placement.get(ap);
+		const shared = port ? aps.filter((o) => o !== ap && placement.get(o) === port) : [];
 		const meshSig = ap.uplink?.kind == 'mesh'
 			? (ap.hardware?.mesh || []).find((x) => upper(x.peer) == peerMac)?.signal ?? null
 			: null;
@@ -542,9 +548,8 @@ return view.extend({
 		const apNodes = new Map();
 		for (const ap of s.aps) {
 			if ((offline && ap.online) || (pending && !ap.pending)) continue;
-			const paths = ap.online && ap.mac ? s.ports.filter((p) => p.up && !isUplink(p) &&
-				p.clients.some((c) => c.mac == ap.mac && !c.wireless)) : [];
-			const port = paths.length == 1 && ports.find((p) => p.id == `port:${paths[0].device}`);
+			const observed = ap.online && apPort(s.ports, ap);
+			const port = observed && ports.find((p) => p.id == `port:${observed.device}`);
 			const local = s.local.get(ap.mac);
 			const uplinkPeer = ap.uplink?.confirmed ? upper(ap.uplink.peer) : '';
 			const mesh = ap.online && !port && s.wifaces?.find(w => w.mode === 'mesh' && w.up &&
