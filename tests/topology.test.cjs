@@ -294,3 +294,37 @@ test('chaining keeps current placement when no rule applies or the rules loop', 
 	const alone = await topology(() => ({ aps: [ garage() ] }), undefined, [ { mac: GARAGE, port: 'lan1', online: true } ]);
 	assert.deepEqual(apIds(branches(alone)['port:lan1']), [ 'ap:g1' ]);
 });
+
+test('multi-hop 802.11s mesh chains via mesh_macs, shows mesh signal, and hides mesh radio duplicates', async () => {
+	const ROOT_MESH = 'AA:00:00:00:00:12', HOP1_LAN = 'AA:00:00:00:00:03', HOP1_MESH = 'AA:00:00:00:00:13', HOP2_LAN = 'AA:00:00:00:00:04', HOP2_MESH = 'AA:00:00:00:00:14';
+	const view = await topology(() => ({ aps: [
+		garage({ mesh_macs: [ ROOT_MESH ] }),
+		{ id: 'h1', mac: HOP1_LAN, mesh_macs: [ HOP1_MESH ], name: 'Hop-1', online: true, clients: [],
+			hardware: { mesh: [ { device: 'mesh0', peer: ROOT_MESH, signal: -62 } ] },
+			uplink: { device: 'mesh0', kind: 'mesh', peer: ROOT_MESH, confirmed: true } },
+		{ id: 'h2', mac: HOP2_LAN, mesh_macs: [ HOP2_MESH ], name: 'Hop-2', online: true, clients: [ { mac: 'S' } ],
+			hardware: { mesh: [ { device: 'mesh0', peer: HOP1_MESH, signal: -54 } ] },
+			uplink: { device: 'mesh0', kind: 'mesh', peer: HOP1_MESH, confirmed: true } }
+	] }), undefined, [
+		{ mac: GARAGE, port: 'lan1', online: true },
+		{ mac: HOP1_LAN, port: 'lan1', online: true },
+		{ mac: HOP2_LAN, port: 'lan1', online: true },
+		{ mac: HOP1_MESH, port: 'lan1', online: true }
+	]);
+	const tree = branches(view);
+	assert.deepEqual(apIds(tree['port:lan1']), [ 'ap:g1' ]);
+	assert.equal(tree['port:lan1'].children.some((c) => c.id === HOP1_MESH), false);
+	const root = tree['port:lan1'].children.find((c) => c.id === 'ap:g1');
+	assert.deepEqual(apIds(root), [ 'ap:h1' ]);
+	const h1 = root.children[0];
+	assert.equal(h1.mesh, true);
+	assert.equal(h1.logical, false);
+	assert.equal(h1.link, 'Mesh · -62 dBm');
+	assert.deepEqual(apIds(h1), [ 'ap:h2' ]);
+	const h2 = h1.children[0];
+	assert.equal(h2.mesh, true);
+	assert.equal(h2.link, 'Mesh · -54 dBm');
+	assert.deepEqual(ids(h2), [ 'S' ]);
+	view.opts.signal = false;
+	assert.equal(branches(view)['port:lan1'].children.find((c) => c.id === 'ap:g1').children[0].link, 'Mesh');
+});
