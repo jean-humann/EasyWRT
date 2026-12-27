@@ -615,7 +615,7 @@ button.u-link.u-wiz-skip-sm { display: none; color: var(--u-t3) !important; font
 .u-upd-auto > span { display: flex; flex-direction: column; gap: 2px; }
 .u-upd-auto strong { font-size: 13px; font-weight: 500; }
 .u-upd-auto .u-muted { font-size: 12px; }
-.u-upd-auto .u-ftoggle { flex: none; }
+.u-upd-auto .u-ftoggle { flex: none; width: auto; }
 .u-upd-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; }
 .u-upd-actions .btn { height: 34px; border-radius: 6px; }
 .u-upd-foot { padding-top: 8px; border-top: 1px solid var(--u-div); }
@@ -627,7 +627,6 @@ button.u-link.u-wiz-skip-sm { display: none; color: var(--u-t3) !important; font
 /* Updates (set/updates.js) and Management (set/management.js) */
 .u-upd-name { display: inline-flex; align-items: center; gap: 8px; }
 .u-upd-name .cx-icon { width: 20px; height: 20px; }
-.u-upd-auto { display: inline-flex; align-items: center; gap: 8px; }
 .u-upd-hour { width: auto; height: 28px; }
 .u-upd-foot { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; margin: 12px 0 4px; }
 .u-set.u-mgmt { container-type: inline-size; padding: 0; font-size: 13px; line-height: 20px; overflow-wrap: anywhere; }
