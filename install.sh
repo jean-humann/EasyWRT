@@ -565,7 +565,9 @@ choose_plugins() {
     else
         menu_select_plugins
     fi
-    for id in $parsed_plugins; do
+    # Install in catalog order so dependencies (Log Storage) go before their users (Cloud History).
+    for id in $plugin_ids; do
+        case " $parsed_plugins " in *" $id "*) ;; *) continue ;; esac
         plugin_is_installed "$id" && continue
         selected_plugins="${selected_plugins:+$selected_plugins }$id"
     done
@@ -814,12 +816,40 @@ preflight() {
     done
 }
 
+# Download and verify the release archive into $dir.
+fetch_release() {
+    if [ "$pm" = apk ]; then
+        file=easywrt-$version-apk.tar.gz
+        digest=72fb520bb9bd8fcc5c894cafd8b13e9b955ddf8e85926b1a6d47bc46698cb9f2
+        rollback=luci-theme-easywrt-1.1.0-r19.apk
+        rollback_digest=51f5fd593049ec4c809e165504304ea38616fa220d449ab13aae772c32ac0f4f
+    else
+        file=easywrt-$version-ipk.tar.gz
+        digest=70ccd0c43b9d9cace9ed23589cbcae87fef6b813dc8634d70a3af793adabb154
+        rollback=luci-theme-easywrt_1.1.0-r19_all.ipk
+        rollback_digest=63f0a3d992ffffd144ff2de934b25cd4a3a31eca719328bcd6537f33c0e36a9d
+    fi
+    check_internet
+    dir=$(mktemp -d /tmp/easywrt.XXXXXX) || fail 'Cannot create temporary directory.'
+    trap 'rm -rf "$dir"' EXIT
+    download "$file" "$version" "$digest"
+    tar -xzf "$dir/$file" -C "$dir"
+    (cd "$dir" && sha256sum -c SHA256SUMS) || fail 'Package checksum mismatch.'
+    rm "$dir/$file"
+}
+
 install_easywrt() {
     preflight
     bundled=false
     mode=core
     if installed_at luci-theme-easywrt "$version"; then
         echo 'EasyWRT is already installed. Manage individual modules in Add-ons.'
+        if ! installed_at easywrt-pilot-catalog "$version"; then
+            echo 'EasyWRT: The plugin catalog is missing or outdated. Repairing it.'
+            fetch_release
+            install_catalog
+            installed_at easywrt-pilot-catalog "$version" || fail 'Plugin catalog installation incomplete.'
+        fi
         extras
         return 0
     fi
@@ -843,24 +873,7 @@ install_easywrt() {
             installed_at easywrt-addon-analytics "$old" || fail 'Restore the matching analytics module first.'
         fi
     fi
-    if [ "$pm" = apk ]; then
-        file=easywrt-$version-apk.tar.gz
-        digest=72fb520bb9bd8fcc5c894cafd8b13e9b955ddf8e85926b1a6d47bc46698cb9f2
-        rollback=luci-theme-easywrt-1.1.0-r19.apk
-        rollback_digest=51f5fd593049ec4c809e165504304ea38616fa220d449ab13aae772c32ac0f4f
-    else
-        file=easywrt-$version-ipk.tar.gz
-        digest=70ccd0c43b9d9cace9ed23589cbcae87fef6b813dc8634d70a3af793adabb154
-        rollback=luci-theme-easywrt_1.1.0-r19_all.ipk
-        rollback_digest=63f0a3d992ffffd144ff2de934b25cd4a3a31eca719328bcd6537f33c0e36a9d
-    fi
-    check_internet
-    dir=$(mktemp -d /tmp/easywrt.XXXXXX) || fail 'Cannot create temporary directory.'
-    trap 'rm -rf "$dir"' EXIT
-    download "$file" "$version" "$digest"
-    tar -xzf "$dir/$file" -C "$dir"
-    (cd "$dir" && sha256sum -c SHA256SUMS) || fail 'Package checksum mismatch.'
-    rm "$dir/$file"
+    fetch_release
     set --
     if [ "$bundled" = true ]; then
         mkdir "$dir/old"

@@ -328,6 +328,11 @@ sleep() { :; }
         result = self.choose('EASYWRT_FULL=0', tty='1')
         self.assertIn('SELECTED=\n', result.stdout)
 
+    def test_storage_goes_before_cloud_in_either_order(self):
+        for env in ("EASYWRT_PLUGINS=cloud,storage", "EASYWRT_PLUGINS=storage,cloud"):
+            with self.subTest(env=env):
+                self.assertIn('SELECTED=storage cloud\n', self.choose(env).stdout)
+
     def test_already_installed_skipped(self):
         result = self.choose("EASYWRT_PLUGINS='speedtest adguard'", present='easywrt-addon-speedtest')
         self.assertIn('SELECTED=adguard', result.stdout)
@@ -855,6 +860,21 @@ install_easywrt
         self.assertNotIn('DOWNLOAD', result.stdout)
         self.assertNotIn('CHECK_INTERNET', result.stdout)
         self.assertIn('EXTRAS', result.stdout)
+
+    def test_already_at_version_repairs_missing_catalog_only(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            work = Path(tmp) / 'work'
+            work.mkdir()
+            (work / 'easywrt-pilot-catalog-1.1.0-r27.apk').write_text('')
+            log = Path(tmp) / 'log'
+            script = self.fresh_script(str(work), str(log)).replace('theme_current=0', 'theme_current=1')
+            result = run_sh(SOURCE + script)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            lines = log.read_text().splitlines()
+            self.assertTrue(any(line.startswith('DOWNLOAD ') for line in lines))
+            self.assertIn(f'APK --no-network add --force-non-repository --allow-untrusted {work}/easywrt-pilot-catalog-1.1.0-r27.apk', lines)
+            self.assertFalse(any(line.startswith('SH ') for line in lines))
+            self.assertEqual(lines[-1], 'EXTRAS')
 
 
 if __name__ == '__main__':

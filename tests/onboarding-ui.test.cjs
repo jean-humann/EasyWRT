@@ -633,3 +633,109 @@ test('permission downgrade after install switches to the safe read-only view', a
 	assert.match(h.document.body.textContent, /Changing setup requires administrator write access/);
 	assert.equal(h.byText('button', 'Open dashboard').length, 0);
 });
+
+test('review fixes: dependency order, Wi-Fi from the mode change, kept Log Storage, deselect, consumer-gated packages', async () => {
+	const withStorage = () => {
+		const inv = defaultInventory();
+		inv.packages.push(
+			{ id: 'storage', name: 'Log Storage', summary: 'Keep logs on a USB disk.', installed: false, available: true,
+				state: 'available', action: 'install', dependencies: [], reason: null },
+			{ id: 'cloud', name: 'Cloud History', summary: 'Back up history to cloud storage.', installed: false, available: true,
+				state: 'available', action: 'install', dependencies: [ 'storage' ], reason: null }
+		);
+		return inv;
+	};
+
+	// Log Storage is installed before Cloud History even though Cloud History was picked first.
+	const inv = withStorage();
+	const order = makeHarness({ inventory: inv, onboarding: { state: 'in_progress', step: 3, mode: 'router', addons: [] },
+		applyFn: (args) => {
+			const p = inv.packages.find((x) => x.id === args.ids[0]);
+			p.installed = true; p.action = 'open'; p.state = 'installed';
+			return { ok: true, operation: 'install', ids: args.ids };
+		} });
+	await order.run();
+	await order.toggle('Cloud History', true);
+	assert.deepEqual(Array.from(order.view.addons), [ 'cloud', 'storage' ]);
+	await order.click('Continue');
+	await order.click('Install 2 items');
+	assert.deepEqual(order.calls.apply.map((x) => x.ids[0]), [ 'storage', 'cloud' ]);
+
+	// Switching to Router only keeps the Log Storage that Cloud History needs.
+	const mode = makeHarness({ inventory: withStorage(), onboarding: { state: 'in_progress', step: 3, mode: 'single', addons: [] } });
+	await mode.run();
+	await mode.toggle('Cloud History', true);
+	await mode.click('Back');
+	const router = mode.nodes().find((n) => n.matches('input[type=radio]') && n.value === 'router');
+	router.checked = true;
+	router.dispatchEvent(new mode.window.Event('change', { bubbles: true }));
+	await flush();
+	assert.ok(mode.view.addons.includes('cloud'));
+	assert.ok(mode.view.addons.includes('storage'));
+
+	// The add-on review includes Wi-Fi from the planned mode change, and Wi-Fi rows stay out of the add-on list.
+	const wifi = makeHarness({ onboarding: { state: 'in_progress', step: 3, mode: 'single', addons: [] },
+		modeReviewFn: (m) => ({ ok: true, current: 'core', target: m, can_apply: true,
+			items: [ { id: 'wifi', name: 'Wi-Fi', action: 'install', reason: null } ],
+			install_ids: [ 'wifi' ], remove_ids: [], blockers: [], warnings: [], reason: null }) });
+	await wifi.run();
+	await wifi.toggle('uSteer', true);
+	await wifi.click('Continue');
+	assert.deepEqual(wifi.calls.review.at(-1).ids, [ 'wifi', 'usteer' ]);
+	assert.equal(wifi.view.plan.filter((it) => it.kind === 'addon' && it.id === 'wifi').length, 0);
+
+	// A saved plugin that became unavailable can still be deselected.
+	const gone = defaultInventory();
+	gone.packages.find((x) => x.id === 'speedtest').available = false;
+	gone.packages.find((x) => x.id === 'speedtest').reason = 'Not in this release.';
+	const deselect = makeHarness({ inventory: gone, onboarding: { state: 'in_progress', step: 3, mode: 'router', addons: [] } });
+	await deselect.run();
+	deselect.view.addons = [ 'speedtest' ];
+	deselect.view.draw();
+	assert.equal(deselect.checkbox('Speed Test').disabled, false);
+	await deselect.toggle('Speed Test', false);
+	assert.deepEqual(Array.from(deselect.view.addons), []);
+
+	// OpenWrt packages wait for an installed plugin that needs them, then install on retry.
+	const finv = installedInventory([ 'wifi' ], 'single');
+	let failSpeed = true;
+	const feat = makeHarness({ inventory: finv, onboarding: { state: 'in_progress', step: 3, mode: 'single', addons: [] },
+		dependencies: { modules: { measurements: { missing: [ 'curl' ] } } },
+		featureReviewFn: (feature) => ({ ok: true, feature, can_apply: true, missing: [ 'curl' ], blockers: [], warnings: [], reason: null }),
+		featureApplyFn: (feature) => ({ ok: true, feature, packages: [ 'curl' ] }),
+		applyFn: (args) => {
+			if (failSpeed) return { ok: false, error: 'package_manager_failed', reason: 'Could not install Speed Test.' };
+			const p = finv.packages.find((x) => x.id === args.ids[0]);
+			p.installed = true; p.action = 'open'; p.state = 'installed';
+			return { ok: true, operation: 'install', ids: args.ids };
+		} });
+	await feat.run();
+	await feat.toggle('Speed Test', true);
+	await feat.click('Continue');
+	await feat.click('Install 2 items');
+	assert.deepEqual(feat.calls.feature_apply, []);
+	failSpeed = false;
+	await feat.click('Retry');
+	assert.deepEqual(feat.calls.feature_apply, [ { feature: 'measurements', confirm: true } ]);
+});
+
+test('reviewed offline skip is honored even if the router comes back online', async () => {
+	const inv = installedInventory([ 'wifi' ], 'single');
+	const h = makeHarness({ inventory: inv, onboarding: { state: 'in_progress', step: 3, mode: 'single', addons: [] },
+		applyFn: (args) => {
+			const p = inv.packages.find((x) => x.id === args.ids[0]);
+			p.installed = true; p.action = 'open'; p.state = 'installed';
+			return { ok: true, operation: 'install', ids: args.ids };
+		},
+		dependencies: { modules: { measurements: { missing: [ 'curl' ] } } },
+		featureReviewFn: (feature) => ({ ok: true, feature, can_apply: true, missing: [ 'curl' ], blockers: [], warnings: [], reason: null }),
+		featureApplyFn: (feature) => ({ ok: true, feature, packages: [ 'curl' ] }) });
+	await h.run();
+	await h.toggle('Speed Test', true);
+	await h.click('Continue');
+	const item = h.view.plan.find((it) => it.kind === 'feature');
+	assert.ok(item);
+	item.skippedOffline = true;
+	await h.view.executePlan(h.view.plan);
+	assert.deepEqual(h.calls.feature_apply, []);
+});

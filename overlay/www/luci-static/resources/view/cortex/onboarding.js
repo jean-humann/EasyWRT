@@ -434,10 +434,10 @@ return view.extend({
 			const depOnly = deps.length > 0 && /missing dependency/i.test(text(p.reason, ''));
 			if (!depOnly) { disabled = true; reason = p.reason || _('Not available right now.'); }
 		}
-		if (!disabled && id === 'storage' && this.addons.includes('cloud') && !installed) disabled = true;
+		const locked = id === 'storage' && this.addons.includes('cloud') && !installed;
 		const feature = this.featureFor(id);
 		const missing = feature ? this.featureMissing(feature, [ id ]) : null;
-		return { p, installed, broken, disabled, reason, deps, depReason, feature, missing,
+		return { p, installed, broken, disabled, locked, reason, deps, depReason, feature, missing,
 			name: p.name || id, summary: p.summary || '' };
 	},
 
@@ -643,8 +643,9 @@ return view.extend({
 				const modeReview = normalizeModeReview(rawMode, this.mode);
 				const addonIds = missing.filter((id) => id !== 'wifi' && id !== 'multiap');
 				let addonReview = null;
+				const modeIds = modeReview.install_ids.filter((id) => !addonIds.includes(id));
 				if (addonIds.length) {
-					try { addonReview = await callReview(addonIds); }
+					try { addonReview = await callReview(modeIds.concat(addonIds)); }
 					catch (e) { addonReview = null; }
 					if (seq !== this.reviewSeq) return;
 					if (!addonReview || typeof addonReview !== 'object') {
@@ -655,7 +656,8 @@ return view.extend({
 						return;
 					}
 				}
-				const addonItems = addonReview && Array.isArray(addonReview.items) ? addonReview.items : [];
+				const addonItems = addonReview && Array.isArray(addonReview.items)
+					? addonReview.items.filter((it) => it && !modeIds.includes(it.id)) : [];
 				const addonBlockers = addonReview && Array.isArray(addonReview.blockers) ? addonReview.blockers : [];
 				const addonWarnings = addonReview && Array.isArray(addonReview.warnings) ? addonReview.warnings : [];
 				const addonCan = !addonReview || (addonReview.ok !== false && addonReview.can_apply === true);
@@ -772,7 +774,14 @@ return view.extend({
 			plan.push({ key: 'mode', kind: 'mode', id: 'mode', mode: this.mode,
 				name: MODE_TITLE[this.mode] || _('Mode'), detail: _('Change router mode'), packages: [] });
 		}
-		for (const id of base.addonIds) {
+		const addonOrder = [];
+		const addInOrder = (id) => {
+			if (addonOrder.includes(id) || !base.addonIds.includes(id)) return;
+			this.addonDeps(id).forEach(addInOrder);
+			addonOrder.push(id);
+		};
+		base.addonIds.forEach(addInOrder);
+		for (const id of addonOrder) {
 			if (this.isInstalled(id)) continue;
 			const p = this.pkg(id);
 			const required = this.requiredIds().includes(id);
@@ -860,7 +869,7 @@ return view.extend({
 	async executePlan(items) {
 		const results = this.results || (this.results = {});
 		for (const item of items) {
-			if (item.kind === 'feature' && this.isOffline()) {
+			if (item.kind === 'feature' && (item.skippedOffline || this.isOffline())) {
 				item.result = { ok: true, skipped: true, reason: _('OpenWrt packages will be skipped while offline. You can install them later in Settings → Management.'), warnings: [] };
 				results[item.key] = item.result;
 				this.draw();
@@ -868,6 +877,12 @@ return view.extend({
 			}
 			if (item.blocked) {
 				item.result = { ok: false, skipped: false, error: 'blocked', reason: item.reason || _('This item cannot be installed right now.'), warnings: [] };
+				results[item.key] = item.result;
+				this.draw();
+				continue;
+			}
+			if (item.kind === 'feature' && !Object.keys(FEATURE_BY_ADDON).some((id) => FEATURE_BY_ADDON[id] === item.id && this.isInstalled(id))) {
+				item.result = { ok: true, skipped: true, noConsumer: true, reason: _('Skipped because no plugin that needs these packages is installed.'), warnings: [] };
 				results[item.key] = item.result;
 				this.draw();
 				continue;
@@ -1030,7 +1045,8 @@ return view.extend({
 
 	async retryFailed() {
 		if (this.applying || this.saving || this.readOnly) return;
-		const failedKeys = this.plan.filter((it) => this.results?.[it.key] && !this.results[it.key].ok && !this.results[it.key].skipped)
+		const failedKeys = this.plan.filter((it) => this.results?.[it.key] &&
+			((!this.results[it.key].ok && !this.results[it.key].skipped) || this.results[it.key].noConsumer))
 			.map((it) => it.key);
 		if (!failedKeys.length) return;
 		const items = this.plan.filter((it) => failedKeys.includes(it.key));
@@ -1269,10 +1285,6 @@ return view.extend({
 						this.mode = o.value;
 						if (this.mode === 'router') {
 							this.addons = this.addons.filter((id) => id !== 'usteer' && id !== 'chanai');
-							if (this.addons.includes('cloud') && this.autoAdded.has('storage')) {
-								this.addons = this.addons.filter((id) => id !== 'storage');
-								this.autoAdded.delete('storage');
-							}
 						}
 						this.review = null;
 						this.reviewSeq = (this.reviewSeq || 0) + 1;
@@ -1340,10 +1352,11 @@ return view.extend({
 				}
 			}
 			const input = info.installed || info.broken ? null : E('input', { type: 'checkbox', checked: checked ? '' : null,
-				disabled: info.disabled && !checked ? '' : (info.disabled ? '' : null),
+				disabled: info.locked || (info.disabled && !checked) ? '' : null,
 				change: (ev) => {
 					const on = ev.currentTarget.checked;
-					if (!on && info.disabled) { ev.currentTarget.checked = true; return; }
+					if (!on && info.locked) { ev.currentTarget.checked = true; return; }
+					if (on && info.disabled) { ev.currentTarget.checked = false; return; }
 					this.syncAddonSelection(p.id, on);
 					this.review = null;
 					this.reviewSeq = (this.reviewSeq || 0) + 1;
@@ -1351,7 +1364,7 @@ return view.extend({
 				} });
 			const state = info.installed ? E('span', { class: 'u-wiz-pstate' }, [ _('Installed') ])
 				: info.broken ? E('span', { class: 'u-wiz-pstate' }, [ _('Needs repair') ]) : '';
-			return E('label', { class: `u-wiz-plugin${info.disabled || info.broken ? ' is-off' : ''}` }, [
+			return E('label', { class: `u-wiz-plugin${info.disabled || info.locked || info.broken ? ' is-off' : ''}` }, [
 				input || E('span', { class: 'u-wiz-pdot', 'aria-hidden': 'true' }, [ '·' ]),
 				E('div', {}, [
 					E('div', { class: 'u-wiz-phead' }, [ E('strong', {}, [ info.name ]), state ]),
