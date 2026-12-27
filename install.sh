@@ -147,7 +147,7 @@ feature_summary() {
         fi
     done
     if [ "$unavailable" = 1 ]; then
-        echo 'EasyWRT: Recovery: install the missing packages with the OpenWrt package manager (Settings > Management > Feature dependencies), or re-run with EASYWRT_PLUGINS=all or EASYWRT_FULL=1.'
+        echo 'EasyWRT: Recovery: install the missing packages with the OpenWrt package manager (Settings > Management > Feature dependencies).'
     else
         echo 'EasyWRT: All installed plugin dependencies are available.'
     fi
