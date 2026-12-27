@@ -204,7 +204,7 @@ test('dashboard still loads and uses optional modules when present', async () =>
   } finally { cleanup(); }
 });
 
-function dataModule(copy, modules, access, hints) {
+function dataModule(copy, modules, access, hints, opts = {}) {
   const calls = [];
   const specs = [];
   const rpc = {
@@ -213,7 +213,7 @@ function dataModule(copy, modules, access, hints) {
       calls.push([object, method, ...args]);
       if (object === 'session' && method === 'access') return typeof access === 'function' ? access() : { access: access === true };
       if (object === 'cortex.clientid') {
-        if (method === 'list') return { clients: { 'AA:BB:CC:DD:EE:FF': { name: 'Alias', alias: { name: 'Work' }, class: 'laptop' } } };
+        if (method === 'list') return opts.ident ?? { clients: { 'AA:BB:CC:DD:EE:FF': { name: 'Alias', alias: { name: 'Work' }, class: 'laptop' } } };
         if (method === 'get_settings') return { device_icons: false };
         return { ok: true };
       }
@@ -222,10 +222,10 @@ function dataModule(copy, modules, access, hints) {
       if (object === 'file' && method === 'read') return '';
       if (object === 'system' && method === 'board') return { hostname: 'Gateway' };
       if (object === 'system' && method === 'info') return { uptime: 10 };
-      if (object === 'luci-rpc' && method === 'getDHCPLeases') return { dhcp_leases: [{ macaddr: 'AA:BB:CC:DD:EE:FF', hostname: 'Laptop', ipaddr: '192.168.1.2' }] };
+      if (object === 'luci-rpc' && method === 'getDHCPLeases') return opts.leases ?? { dhcp_leases: [{ macaddr: 'AA:BB:CC:DD:EE:FF', hostname: 'Laptop', ipaddr: '192.168.1.2' }] };
       if (object === 'luci-rpc' && method === 'getHostHints') return hints || { 'AA:BB:CC:DD:EE:FF': { name: 'Laptop' } };
-      if (object === 'luci-rpc' && method === 'getNetworkDevices') return {};
-      if (object === 'network.interface' && method === 'dump') return [];
+      if (object === 'luci-rpc' && method === 'getNetworkDevices') return opts.devices ?? {};
+      if (object === 'network.interface' && method === 'dump') return opts.ifaces ?? [];
       if (object === 'network.wireless' && method === 'status') return {};
       if (object === 'luci' && method === 'getBuiltinEthernetPorts') return [];
       if (object === 'uci' && method === 'get') return {};
@@ -274,6 +274,170 @@ test('data keeps static host entries offline and hides nameless hosts no LAN bri
     assert.equal(byMac['AA:BB:CC:DD:EE:FF'].online, true);
     assert.equal(byMac['11:22:33:44:55:66'].online, false);
     assert.equal(byMac['A6:EE:F4:93:D4:BF'], undefined);
+  } finally { cleanup(); }
+});
+
+const ONLINE_MAC = 'AA:BB:CC:DD:EE:FF';
+const LAN_IFACES = [ { interface: 'lan', 'ipv4-address': [ { address: '192.168.1.1', mask: 24 } ] } ];
+const onlineOpts = (over = {}) => ({
+  ifaces: LAN_IFACES,
+  leases: { dhcp_leases: [ { macaddr: ONLINE_MAC, hostname: 'Laptop', ipaddr: '192.168.1.2', expires: 4102444800 } ] },
+  hints: { [ONLINE_MAC]: { name: 'Laptop', ipaddrs: [ '192.168.1.2' ] } },
+  ...over
+});
+
+test('data ignores valid lease and address hint alone for an unplugged wired client', async () => {
+  const { copy, cleanup } = copyResources(OPTIONAL);
+  try {
+    const opts = onlineOpts({ ident: { now: 2000, clients: { [ONLINE_MAC]: { name: 'Laptop', last_seen: 1000 } } } });
+    const { data } = dataModule(copy, {}, true, opts.hints, opts);
+    data.loadFdb = async () => ({});
+    let snap = await data.load();
+    assert.equal(snap.clients[0].online, false);
+    data.loadFdb = async () => ({ [ONLINE_MAC]: { port: 'lan1', age: 301 } });
+    snap = await data.load();
+    assert.equal(snap.clients[0].online, false);
+    data.loadFdb = async () => ({ [ONLINE_MAC]: { port: 'lan1', age: 10 } });
+    snap = await data.load();
+    assert.equal(snap.clients[0].online, true);
+  } finally { cleanup(); }
+});
+
+test('data switches a wired client online when it joins Wi-Fi', async () => {
+  const { copy, cleanup } = copyResources(OPTIONAL);
+  try {
+    const opts = onlineOpts({ ident: { now: 2000, clients: { [ONLINE_MAC]: { name: 'Laptop', last_seen: 1000 } } } });
+    const { data } = dataModule(copy, {}, true, opts.hints, opts);
+    data.loadFdb = async () => ({ [ONLINE_MAC]: { port: 'lan1', age: 301 } });
+    data.wireless = async () => ({ radios: [], wifaces: [ {
+      ifname: 'phy0-ap0', ssid: 'Home', radio: { band: '5 GHz', bandId: '5g' },
+      clients: [ { mac: ONLINE_MAC, signal: -55, connected_time: 10 } ]
+    } ] });
+    const snap = await data.load();
+    assert.equal(snap.clients[0].online, true);
+    assert.equal(snap.clients[0].port, null);
+  } finally { cleanup(); }
+});
+
+test('data keeps sleeping clients online for 300 s of last_seen activity then marks them offline', async () => {
+  const { copy, cleanup } = copyResources(OPTIONAL);
+  try {
+    const mac2 = '11:22:33:44:55:66';
+    const opts = {
+      ifaces: LAN_IFACES,
+      hints: {
+        [ONLINE_MAC]: { name: 'Recent', ipaddrs: [ '192.168.1.2' ] },
+        [mac2]: { name: 'Sleeping', ipaddrs: [ '192.168.1.3' ] }
+      },
+      leases: { dhcp_leases: [
+        { macaddr: ONLINE_MAC, hostname: 'Recent', ipaddr: '192.168.1.2', expires: 4102444800 },
+        { macaddr: mac2, hostname: 'Sleeping', ipaddr: '192.168.1.3', expires: 4102444800 }
+      ] },
+      // Router clock deliberately unlike the browser's Date.now().
+      ident: { now: 2000, clients: {
+        [ONLINE_MAC]: { name: 'Recent', last_seen: 1800 },
+        [mac2]: { name: 'Sleeping', last_seen: 1699 }
+      } }
+    };
+    const { data } = dataModule(copy, {}, true, opts.hints, opts);
+    data.loadFdb = async () => ({});
+    const snap = await data.load();
+    const byMac = Object.fromEntries(snap.clients.map((c) => [ c.mac, c ]));
+    assert.equal(byMac[ONLINE_MAC].online, true);
+    assert.equal(byMac[mac2].online, false);
+  } finally { cleanup(); }
+});
+
+test('data keeps static-IP clients online only with live evidence', async () => {
+  const { copy, cleanup } = copyResources(OPTIONAL);
+  try {
+    const mac2 = '11:22:33:44:55:66';
+    const opts = {
+      ifaces: LAN_IFACES,
+      hints: {
+        [ONLINE_MAC]: { name: 'Static', ipaddrs: [ '192.168.1.50' ] },
+        [mac2]: { name: 'Static old', ipaddrs: [ '192.168.1.51' ] }
+      },
+      leases: { dhcp_leases: [] },
+      ident: { now: 2000, clients: {} }
+    };
+    const { data } = dataModule(copy, {}, true, opts.hints, opts);
+    data.loadFdb = async () => ({ [ONLINE_MAC]: { port: 'lan2', age: 30 } });
+    const snap = await data.load();
+    const byMac = Object.fromEntries(snap.clients.map((c) => [ c.mac, c ]));
+    assert.equal(byMac[ONLINE_MAC].online, true);
+    assert.equal(byMac[mac2].online, false);
+  } finally { cleanup(); }
+});
+
+test('data keeps routed clients conservatively online without L2 evidence', async () => {
+  const { copy, cleanup } = copyResources(OPTIONAL);
+  try {
+    const opts = {
+      ifaces: LAN_IFACES,
+      hints: { [ONLINE_MAC]: { name: 'Downstream', ipaddrs: [ '10.10.0.5' ] } },
+      leases: { dhcp_leases: [ { macaddr: ONLINE_MAC, hostname: 'Downstream', ipaddr: '10.10.0.5', expires: 4102444800 } ] },
+      ident: { now: 2000, clients: {} }
+    };
+    const { data } = dataModule(copy, {}, true, opts.hints, opts);
+    data.loadFdb = async () => ({});
+    const snap = await data.load();
+    assert.equal(snap.clients[0].online, true);
+  } finally { cleanup(); }
+});
+
+test('data preserves clients on a directly connected non-bridge interface', async () => {
+  const { copy, cleanup } = copyResources(OPTIONAL);
+  try {
+    const opts = onlineOpts({ ifaces: [{ ...LAN_IFACES[0], device: 'eth1' }], devices: { eth1: { devtype: 'ethernet' } } });
+    const { data } = dataModule(copy, {}, false, opts.hints, opts);
+    assert.equal((await data.load()).clients[0].online, true);
+  } finally { cleanup(); }
+});
+
+for (const ipv6 of [false, true]) {
+  test(`data uses the most specific IPv${ipv6 ? 6 : 4} subnet for non-bridge presence`, async () => {
+    const { copy, cleanup } = copyResources(OPTIONAL);
+    try {
+      const other = '02:00:00:00:00:22';
+      const field = ipv6 ? 'ip6addrs' : 'ipaddrs';
+      const opts = {
+        devices: { 'br-lan': { bridge: true }, eth1: { devtype: 'ethernet' } },
+        ifaces: [
+          { interface: 'lan', device: 'br-lan', [ipv6 ? 'ipv6-prefix-assignment' : 'ipv4-address']:
+            [{ address: ipv6 ? 'fd00::' : '192.168.0.1', mask: ipv6 ? 48 : 16 }] },
+          { interface: 'guest', l3_device: 'eth1', [ipv6 ? 'ipv6-address' : 'ipv4-address']:
+            [{ address: ipv6 ? 'fd00:0:0:1::1' : '192.168.1.1', mask: ipv6 ? 64 : 24 }] }
+        ],
+        leases: {}
+      };
+      const hints = {
+        [ONLINE_MAC]: { name: 'Routed', [field]: [ipv6 ? 'fd00:0:0:1::2' : '192.168.1.2'] },
+        [other]: { name: 'Bridged', [field]: [ipv6 ? 'fd00::2' : '192.168.2.2'] }
+      };
+      const { data } = dataModule(copy, {}, false, hints, opts);
+      const { clients } = await data.load();
+      assert.equal(clients.find(c => c.mac === ONLINE_MAC).online, true);
+      assert.equal(clients.find(c => c.mac === other).online, false);
+    } finally { cleanup(); }
+  });
+}
+
+test('data reconnects a client when live evidence returns', async () => {
+  const { copy, cleanup } = copyResources(OPTIONAL);
+  try {
+    const opts = onlineOpts({ ident: { now: 2000, clients: { [ONLINE_MAC]: { name: 'Laptop', last_seen: 1000 } } } });
+    const { data } = dataModule(copy, {}, true, opts.hints, opts);
+    data.loadFdb = async () => ({ [ONLINE_MAC]: { port: 'lan1', age: 301 } });
+    let snap = await data.load();
+    assert.equal(snap.clients[0].online, false);
+    data.loadFdb = async () => ({ [ONLINE_MAC]: { port: 'lan1', age: 5 } });
+    snap = await data.load();
+    assert.equal(snap.clients[0].online, true);
+    data.loadFdb = async () => ({});
+    opts.ident.clients[ONLINE_MAC].last_seen = 1900;
+    snap = await data.load();
+    assert.equal(snap.clients[0].online, true);
   } finally { cleanup(); }
 });
 
