@@ -60,7 +60,9 @@ ubus() {{ return 1; }}
 extras
 '''
             result = subprocess.run(['sh'], input=source + 'EASYWRT_FULL=0\n' + stubs, text=True, capture_output=True)
-            self.assertEqual((result.returncode, result.stdout), (0, ''))
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn(f'{verb} luci-app-statistics rrdtool1 collectd-mod-interface collectd-mod-rrdtool', result.stdout)
+            self.assertNotIn(f'{verb} nlbwmon', result.stdout)
             result = subprocess.run(['sh'], input=source + 'EASYWRT_FULL=1\n' + stubs, text=True, capture_output=True)
             self.assertEqual(result.returncode, 0)
             self.assertIn(f'{verb} ucode-mod-uloop', result.stdout)
@@ -83,6 +85,49 @@ extras
                 result = self.check_feed(pm, present='no', online='no')
                 self.assertNotEqual(result.returncode, 0)
                 self.assertNotIn('uci set', result.stdout)
+
+
+class History(unittest.TestCase):
+    def test_uplink_changes_and_custom_settings(self):
+        hook = SOURCE.split("<<'HISTORY' || return 1\n")[1].split('\nHISTORY\n')[0]
+        hook = hook.replace('[ -f /www/luci-static/resources/cortex/history.js ]', ':').replace(
+            'service=/etc/init.d/luci_statistics', 'service=/bin/echo').replace('/etc/init.d/collectd running', 'true')
+        stubs = r'''
+ip() { echo "default via 192.0.2.1 dev $dev metric 10"; }
+ubus() { :; }
+jsonfilter() { case "$*" in *l3_device*) echo br-lan ;; *) echo "lan1 lan2" ;; esac; }
+cat() { case "$1" in */lan1/carrier) echo 1 ;; */lan2/carrier) echo "$second" ;; esac; }
+uci() {
+    case "$*" in
+        changes*) echo "$pending" ;;
+        *Interfaces) echo "$old" ;;
+        *IgnoreSelected) echo "$ignore" ;;
+        *DataDir) echo /tmp/rrd ;;
+        *enable) echo 1 ;;
+        *) echo "$*" ;;
+    esac
+}
+sleep() { :; }
+rrdtool() { for n in 1 2 3; do echo "$(date +%s): 1.0 2.0"; done; }
+'''
+        for dev in ('wan', 'pppoe-wan', 'phy0-sta0'):
+            for action in ('install', 'ifup', 'ifupdate', 'ifdown'):
+                setup = f'ACTION={action}; dev={dev}; old="br-lan eth1"; ignore=0\n'
+                result = subprocess.run(['sh'], input=stubs + setup + hook, text=True, capture_output=True)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn(f'Interfaces=br-lan eth1 {dev}\ncommit luci_statistics\nrestart', result.stdout)
+                if action == 'install':
+                    self.assertIn('history verified', result.stdout)
+        for second, expected in [(0, 'lan1'), (1, 'br-lan')]:
+            setup = f'ACTION=install; dev=br-lan; old=wan; ignore=0; second={second}\n'
+            result = subprocess.run(['sh'], input=stubs + setup + hook, text=True, capture_output=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn(f'history verified on {expected}.', result.stdout)
+            self.assertIn('Interfaces=wan ' + ('lan1 ' if not second else '') + 'br-lan\n', result.stdout)
+        for settings in ('old="br-lan wan"', 'ignore=1', 'pending=yes', 'old=""'):
+            setup = f'ACTION=ifup; dev=wan; old=br-lan; ignore=0; {settings}\n'
+            result = subprocess.run(['sh'], input=stubs + setup + hook, text=True, capture_output=True)
+            self.assertEqual(result.stdout, '')
 
 
 class CoreProvisioning(unittest.TestCase):
@@ -218,7 +263,7 @@ ubus() {
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertEqual(result.stdout.count(f'{pm} update'), 1)
                 self.assertIn(f'{pm} {verb} nlbwmon luci-app-nlbwmon', result.stdout)
-                self.assertIn(f'{pm} {verb} rrdtool1 luci-app-statistics collectd-mod-interface collectd-mod-rrdtool', result.stdout)
+                self.assertIn(f'{pm} {verb} luci-app-statistics rrdtool1 collectd-mod-interface collectd-mod-rrdtool', result.stdout)
                 self.assertNotIn(f'{pm} {verb} ucode-mod-uloop', result.stdout)
                 self.assertIn('services-start\nrpcd-reload\n', result.stdout)
                 self.assertIn('EASYWRT_FULL=1', result.stdout)
