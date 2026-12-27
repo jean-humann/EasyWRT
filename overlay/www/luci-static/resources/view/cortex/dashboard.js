@@ -292,6 +292,7 @@ return view.extend({
 		}
 		this.speed?.load();
 		this.chartBody = E('div', { 'class': 'u-chart-box' });
+		this.historyNote = E('div', { 'class': 'u-muted', role: 'status', hidden: '' });
 		this.healthEl = E('div', { 'class': 'u-dhealth-box', 'hidden': '' });
 		this.sourceMenu = E('select', { 'class': 'cbi-input-select', 'aria-label': _('Traffic source'), 'change': () => {
 			cui.store(`cortex.dash.source.${this.chartView}`, this.sourceMenu.value);
@@ -355,6 +356,7 @@ return view.extend({
 					]),
 					/* the legend toggles series and shows current rates in the live range */
 					this.chart.legend,
+					this.historyNote,
 					this.chartBody,
 					this.healthEl
 				], null, 'u-chart-card'),
@@ -586,7 +588,7 @@ return view.extend({
 			}
 		}
 		if (uplink) this.paintRate();
-		if (cd && this.range === 'live') this.drawRecent();
+		if (cd && (this.range === 'live' || this.liveFallback)) this.drawRecent();
 	},
 
 	/* one pushed sample: { t: router ms, period: ms, d: { netdev: [ rx_bytes, tx_bytes ] } } */
@@ -658,7 +660,7 @@ return view.extend({
 	markUnavailable() {
 		if (this.unavailable) return;
 		this.unavailable = true;
-		if (this.range === 'live') this.drawRecent();
+		if (this.range === 'live' || this.liveFallback) this.drawRecent();
 	},
 
 	clearRate() {
@@ -708,7 +710,7 @@ return view.extend({
 
 			this.unavailable = false;
 			this.recordLive(cd, row, dt);
-			if (!replay && this.range === 'live') this.drawRecent();
+			if (!replay && (this.range === 'live' || this.liveFallback)) this.drawRecent();
 		}
 		return true;
 	},
@@ -1214,6 +1216,10 @@ return view.extend({
 
 		const lr = this.chartView == 'internet' && { '1h': '1h', '1d': '24h' }[range];
 
+		if (range === 'live' || !source || !host) {
+			this.liveFallback = false;
+			this.historyNote.hidden = true;
+		}
 		if (range === 'live' && source) {
 			this.hist = null;
 			this.healthEl.hidden = true;
@@ -1247,22 +1253,22 @@ return view.extend({
 			const values = metric == 'peak' ? peak : avg;
 			const latv = this.alignLat(times, lat);
 
+			const samples = values[0].filter((v) => v != null).length;
+			this.liveFallback = samples < 3;
+			this.historyNote.hidden = !this.liveFallback;
+			if (this.liveFallback) {
+				this.hist = this.histKey = null;
+				this.healthEl.hidden = true;
+				this.historyNote.textContent = metric == 'peak' && !maximum ? _('No peak history. Showing the last 5 minutes live.') :
+					!current ? _('No history for this interface. Showing the last 5 minutes live.') :
+					_('Showing the last 5 minutes live while history fills in.');
+				this.drawRecent();
+				return;
+			}
 			L.resolveDefault(callHealth(), null).then((h) => {
 				if (request === this.historyRequest)
 					this.drawHealth(times, h);
 			});
-
-			const samples = values[0].filter((v) => v != null).length;
-			if (samples < 3) {
-				this.hist = null;
-				this.chart.legend.hidden = true;
-				this.chart.hide();
-				dom.content(this.chartBody, chartEmpty(_('Needs More Data'),
-					metric == 'peak' && !maximum ? _('This interface does not have a peak-rate archive.') :
-						!current ? _('No archive for this interface. Check interface collection in Advanced (LuCI) › Statistics.') :
-						_('Waiting for traffic samples (%d of 3). Try the 1h range for recent activity.').format(samples)));
-				return;
-			}
 
 			this.hist = { times, values: this.latencyMod ? values.concat([ latv.map((l) => l?.[0] ?? null) ]) : values, detail: { avg, peak, lat: latv },
 				labels: chart.labels(times, R.every, new Intl.DateTimeFormat(undefined, R.axis)) };
