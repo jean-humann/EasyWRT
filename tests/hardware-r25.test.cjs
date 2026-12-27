@@ -686,6 +686,14 @@ test('Main router shows live processor and memory charts and what uses them, eve
     assert.match(firstRow(), /^p70\.0%/, 'memory order survives refresh');
     assert.equal(root.querySelectorAll('.u-hw-services tbody tr').length, 8);
 
+    const lastReading = new Date(Date.now()).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+    clock.advance(20000);
+    ctx.setProcesses(null);
+    ctx.setHardware(null);
+    await ctx.poll();
+    const ends = [...root.querySelectorAll('.u-hw-live .u-hw-trend-l span:last-child')];
+    assert.deepEqual(ends.map(el => el.textContent), [lastReading, lastReading, lastReading]);
+
     // Samples older than 10 minutes drop out.
     for (let i = 0; i < 130; i++) { clock.advance(5000); ctx.view.samplePerf(null, { cpu: 5, memoryUsed: 1, memoryTotal: 2 }); }
     assert.equal(ctx.view.perf.cpu.length, 120);

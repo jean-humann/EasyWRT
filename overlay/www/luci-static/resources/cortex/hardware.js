@@ -129,10 +129,10 @@ function tempTrend(samples, range) {
 	}
 	if (pts.length === 1)
 		line.appendChild(svg('line', { x1: 99, x2: 100, y1: pts[0][1], y2: pts[0][1], stroke: 'currentColor', 'stroke-width': 2, 'vector-effect': 'non-scaling-stroke' }));
-	const start = new Date(t0).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+	const time = (t) => new Date(t).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit', second: '2-digit' });
 	return E('div', { 'class': 'u-hw-trend' }, [
 		line,
-		E('div', { 'class': 'u-hw-trend-l' }, [ E('span', {}, [ start ]), E('span', {}, [ _('Now') ]) ])
+		E('div', { 'class': 'u-hw-trend-l' }, [ E('span', {}, [ time(t0) ]), E('span', {}, [ time(t1) ]) ])
 	]);
 }
 
