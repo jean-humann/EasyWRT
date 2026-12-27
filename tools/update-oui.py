@@ -11,13 +11,15 @@ prefixes = {6: {}, 7: {}, 9: {}}
 for name, width in [('oui', 6), ('mam', 7), ('oui36', 9), ('iab', 9)]:
     with (source / (name + '.csv')).open(encoding='utf-8-sig', newline='') as f:
         rows = csv.DictReader(f)
+        assignments = 0
         for row in rows:
             key = row['Assignment'].strip().upper()
             vendor = ' '.join(row['Organization Name'].split())
             if not re.fullmatch('[0-9A-F]{%d}' % width, key) or not vendor:
                 raise ValueError(f'{name}.csv:{rows.line_num}: invalid assignment')
             prefixes[width].setdefault(int(key, 16), vendor)
-        if rows.line_num < 2:
+            assignments += 1
+        if not assignments:
             raise ValueError(f'{name}.csv: no assignments')
 
 lines = []
