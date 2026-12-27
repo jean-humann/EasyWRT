@@ -108,7 +108,10 @@ uci() {
     esac
 }
 sleep() { :; }
-rrdtool() { for n in 1 2 3; do echo "$(date +%s): 1.0 2.0"; done; }
+rrdtool() {
+    case "$2" in */interface-"$missing"/if_octets.rrd) return 1 ;; esac
+    for n in 1 2 3; do echo "$(date +%s): 1.0 2.0"; done
+}
 '''
         for dev in ('wan', 'pppoe-wan', 'phy0-sta0'):
             for action in ('install', 'ifup', 'ifupdate', 'ifdown'):
@@ -124,6 +127,11 @@ rrdtool() { for n in 1 2 3; do echo "$(date +%s): 1.0 2.0"; done; }
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertIn(f'history verified on {expected}.', result.stdout)
             self.assertIn('Interfaces=wan ' + ('lan1 ' if not second else '') + 'br-lan\n', result.stdout)
+        for missing in ('br-lan', 'lan1'):
+            setup = f'ACTION=install; dev=br-lan; old=wan; ignore=0; second=0; missing={missing}\n'
+            result = subprocess.run(['sh'], input=stubs + setup + hook, text=True, capture_output=True)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertNotIn('history verified', result.stdout)
         for settings in ('old="br-lan wan"', 'ignore=1', 'pending=yes', 'old=""'):
             setup = f'ACTION=ifup; dev=wan; old=br-lan; ignore=0; {settings}\n'
             result = subprocess.run(['sh'], input=stubs + setup + hook, text=True, capture_output=True)

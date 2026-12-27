@@ -171,7 +171,8 @@ setup_history() (
     devices=$({ ip -4 route show default; ip -6 route show default; } 2>/dev/null |
         awk '$1 == "default" {for (i=2;i<NF;i++) if ($i=="dev") print $(i+1)}')
     [ -n "$devices" ] || { echo 'EasyWRT: Waiting for an Internet route.'; exit 0; }
-    lan=$(ubus call network.interface.lan status 2>/dev/null | jsonfilter -e '@.l3_device' 2>/dev/null)
+    bridge=
+    lan=$(ubus call network.interface.lan status 2>/dev/null | jsonfilter -e '@.l3_device' -e '@.device' 2>/dev/null | head -n 1)
     if [ -n "$lan" ] && [ "${devices%%[[:space:]]*}" = "$lan" ]; then
         # Like the dashboard, prefer the physical port only when exactly one is up.
         ports=$(ubus call luci getBuiltinEthernetPorts 2>/dev/null | jsonfilter -e '@.result[*].device' 2>/dev/null)
@@ -186,7 +187,10 @@ setup_history() (
             if [ -n "$up" ]; then up=; break; fi
             up=$port
         done
-        [ -z "$up" ] || devices="$up $devices"
+        if [ -n "$up" ]; then
+            devices="$up $devices"
+            bridge=$lan
+        fi
     fi
     key=luci_statistics.collectd_interface
     [ -z "$(uci changes luci_statistics)" ] || exit 1
@@ -214,11 +218,13 @@ setup_history() (
     fi
     [ "$ACTION" = install ] || exit 0
     "$service" enabled || "$service" enable || exit 1
-    file=/tmp/rrd/$(uname -n)/interface-$first/if_octets.rrd
+    archive_ready() {
+        rrdtool fetch "/tmp/rrd/$(uname -n)/interface-$1/if_octets.rrd" AVERAGE -s -1h -r 60 2>/dev/null |
+            awk -v now="$(date +%s)" '$1+0 >= now-180 && $2 ~ /^[0-9]/ && $3 ~ /^[0-9]/ {n++} END {exit n < 3}'
+    }
     echo "EasyWRT: Checking traffic samples on ${first}..."
     for attempt in 1 2 3 4 5 6; do
-        if rrdtool fetch "$file" AVERAGE -s -1h -r 60 2>/dev/null |
-            awk -v now="$(date +%s)" '$1+0 >= now-180 && $2 ~ /^[0-9]/ && $3 ~ /^[0-9]/ {n++} END {exit n < 3}'; then
+        if archive_ready "$first" && { [ -z "$bridge" ] || archive_ready "$bridge"; }; then
             echo "EasyWRT: Traffic history verified on $first."
             exit 0
         fi
