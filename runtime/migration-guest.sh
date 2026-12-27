@@ -123,6 +123,7 @@ easywrt-addon-latency usr/share/ucode/cortex/latency.uc
 easywrt-addon-latency www/luci-static/resources/cortex/latency.js
 easywrt-addon-clientid etc/init.d/cortex-clientid
 easywrt-addon-clientid usr/sbin/cortex-clientid
+easywrt-addon-clientid usr/share/cortex-clientid/oui.gz
 easywrt-addon-clientid usr/share/rpcd/acl.d/cortex-clientid.json
 easywrt-addon-clientid usr/share/rpcd/ucode/cortex-clientid.uc
 easywrt-addon-clientid usr/share/ucode/cortex/clientid/classify.uc

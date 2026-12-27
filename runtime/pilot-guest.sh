@@ -58,6 +58,7 @@ usr/sbin/cortex-latency
 usr/share/rpcd/acl.d/cortex-latency.json
 usr/share/rpcd/ucode/cortex-latency.uc
 usr/sbin/cortex-clientid
+usr/share/cortex-clientid/oui.gz
 usr/share/rpcd/acl.d/cortex-clientid.json
 usr/share/ucode/cortex/clientid/classify.uc
 usr/sbin/cortex-chanai
@@ -343,6 +344,7 @@ check_full_install() {
     pkg_owns easywrt-addon-latency usr/sbin/cortex-latency
     pkg_owns easywrt-addon-latency usr/share/ucode/cortex/latency.uc
     pkg_owns easywrt-addon-clientid usr/sbin/cortex-clientid
+    pkg_owns easywrt-addon-clientid usr/share/cortex-clientid/oui.gz
     pkg_owns easywrt-addon-clientid usr/share/ucode/cortex/clientid/classify.uc
     pkg_owns easywrt-addon-chanai usr/sbin/cortex-chanai
     pkg_owns easywrt-addon-chanai usr/share/luci/menu.d/easywrt-chanai.json

@@ -94,6 +94,7 @@ LATENCY = frozenset({
 CLIENTID_FIXED = frozenset({
     'etc/init.d/cortex-clientid',
     'usr/sbin/cortex-clientid',
+    'usr/share/cortex-clientid/oui.gz',
     'usr/share/rpcd/acl.d/cortex-clientid.json',
     'usr/share/rpcd/ucode/cortex-clientid.uc',
 })
