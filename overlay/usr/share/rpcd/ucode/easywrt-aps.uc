@@ -236,6 +236,7 @@ function list() {
 					if (ap.online && r.stats && type(r.stats) == 'object') ap.stats = r.stats;
 					if (ap.online && type(r.radios) == 'array') ap.radios = r.radios;
 					if (ap.online && type(r.hardware) == 'object') ap.hardware = r.hardware;
+					if (ap.online && type(r.mesh_macs) == 'array' && length(r.mesh_macs)) ap.mesh_macs = r.mesh_macs;
 					if (ap.online && type(r.ports) == 'array') {
 						ap.ports = r.ports;
 						if (r.uplink?.confirmed === true) ap.uplink = r.uplink;
