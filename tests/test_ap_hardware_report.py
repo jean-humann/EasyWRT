@@ -88,13 +88,59 @@ class HardwareReportTest(unittest.TestCase):
         self.assertEqual(out['hardware'], {'radios': [{'device': 'wlan0', 'band': '2.4 GHz'}],
                                            'crc': {'lan1': 3}})
 
+    def test_snapshot_version_and_mesh_hwmp_uplink(self):
+        out = self.parse(
+            'EMPTY\nNET\n'
+            'V SNAPSHOT readonly qualcommax/ipq807x vendor,ap-mesh\n'
+            'HK SNAPSHOT 6.12.30\n'
+            'ML mesh0 02:00:00:00:00:10\n'
+            'ML mesh0 02:00:00:00:00:10\n'
+            'ML mesh0 bad\n'
+            'M mesh0 02:00:00:00:00:05\n'
+            'M mesh0 02:00:00:00:00:06\n'
+            'G br-lan 02:00:00:00:00:01\n'
+            'F mesh0\n'
+            'MH mesh0 02:00:00:00:00:06\n'
+        )
+        self.assertEqual(out['version'], 'SNAPSHOT')
+        self.assertEqual(out['target'], 'qualcommax/ipq807x')
+        self.assertEqual(out['board'], 'vendor,ap-mesh')
+        self.assertEqual(out['hardware'], {'release': 'SNAPSHOT', 'kernel': '6.12.30'})
+        self.assertEqual(out['mesh_macs'], ['02:00:00:00:00:10'])
+        self.assertEqual(out['uplink'], {
+            'device': 'mesh0', 'kind': 'mesh',
+            'peer': '02:00:00:00:00:06', 'confirmed': True
+        })
+
+        # Multi-peer mesh without a matching HWMP next hop must not guess.
+        unconfirmed = self.parse(
+            'EMPTY\nNET\n'
+            'M mesh0 02:00:00:00:00:05\n'
+            'M mesh0 02:00:00:00:00:06\n'
+            'G br-lan 02:00:00:00:00:01\n'
+            'F mesh0\n'
+        )
+        self.assertNotIn('uplink', unconfirmed)
+
+        # Next hop not in established peers must also be rejected.
+        stale_nh = self.parse(
+            'EMPTY\nNET\n'
+            'M mesh0 02:00:00:00:00:05\n'
+            'M mesh0 02:00:00:00:00:06\n'
+            'G br-lan 02:00:00:00:00:01\n'
+            'F mesh0\n'
+            'MH mesh0 02:00:00:00:00:09\n'
+        )
+        self.assertNotIn('uplink', stale_nh)
+
     def test_enroll_report_script_syntax_and_hardware_collection(self):
         template = (SHARE / 'ap-enroll.sh').read_text()
         start = template.index("tr '\\n' ' ' <<'REPORT'\n") + len("tr '\\n' ' ' <<'REPORT'\n")
         end = template.index('\nREPORT\n', start)
         script = '#!/bin/sh\n' + template[start:end].replace('\n', ' ') + '\n'
         for tag in ['HM $m', 'HC $c', 'HT ', 'HO $o', 'HK $rel $ker',
-                    'print "HR"', 'print "HMS"', 'HCRC']:
+                    'print "HR"', 'print "HMS"', 'print "ML"', 'HCRC',
+                    'brforward', 'mpp dump', 'mpath dump']:
             self.assertIn(tag, script)
         subprocess.run(['sh', '-n'], input=script, text=True, check=True)
 
@@ -148,7 +194,7 @@ class EnrollReportParsingTest(unittest.TestCase):
                     '\tsignal:  \t-50 dBm\n',
                 ('dev', 'mesh0', 'link'): '',
                 ('dev', 'mesh0', 'info'):
-                    'Interface mesh0\n\ttype mesh point\n'
+                    'Interface mesh0\n\taddr 02:00:00:00:00:10\n\ttype mesh point\n'
                     '\tchannel 36 (5180 MHz), width: 80 MHz, center1: 5210 MHz\n',
                 ('dev', 'mesh0', 'survey', 'dump'):
                     'Survey data from mesh0\n'
@@ -205,6 +251,7 @@ class EnrollReportParsingTest(unittest.TestCase):
             self.assertEqual(hr['phy0'], ['HR', 'phy0', '2g', '6', '20', '-95', '25', '3'])
             self.assertEqual(hr['mesh0'], ['HR', 'mesh0', '5g', '36', '80', '-98', '15', '-'])
             self.assertIn('W phy0-sta0 02:aa:bb:cc:dd:ee', lines)
+            self.assertIn('ML mesh0 02:00:00:00:00:10', lines)
             self.assertIn('M mesh0 02:00:00:00:00:05', lines)
             self.assertIn('M mesh0 02:00:00:00:00:06', lines)
             self.assertNotIn('M mesh0 02:00:00:00:00:07', lines)
@@ -331,6 +378,92 @@ class EnrollReportParsingTest(unittest.TestCase):
             self.assertEqual(hr['phy0-ap0'], ['HR', 'phy0-ap0', '5g', '36', '-', '-92', '-', '0'])
             self.assertEqual(hr['phy1-ap0'], ['HR', 'phy1-ap0', '2g', '6', '160', '-95', '25', '-'])
             self.assertEqual(hr['phy2-ap0'], ['HR', 'phy2-ap0', '-', '6', '-', '-', '-', '0'])
+
+    def test_brforward_omits_local_and_zero_age_entries(self):
+        script = (SHARE / 'ap-enroll.sh').read_text().split("f=$(ucode -e '")[1].split("' \"$b\"")[0]
+        with tempfile.TemporaryDirectory() as folder:
+            bridge = Path(folder) / 'br-lan'
+            records = bytearray()
+            for port, local, age in [(1, 0, 0), (2, 1, 1), (3, 0, 256)]:
+                entry = bridge / 'brif' / f'lan{port}'
+                entry.mkdir(parents=True)
+                (entry / 'port_no').write_text(hex(port))
+                records.extend(bytes.fromhex('020000000001') + bytes([port, local]) +
+                               age.to_bytes(4, 'little') + bytes(4))
+            (bridge / 'brforward').write_bytes(records)
+            out = subprocess.check_output([str(BINS[-1]), '-L', str(BINS[-1].parent / '*.so'),
+                '-e', script.replace('/sys/class/net', folder), 'br-lan', '02:00:00:00:00:01'])
+            self.assertEqual(out, b'lan3\n')
+
+    def test_mesh_hwmp_mpp_to_mpath_next_hop_collection(self):
+        with tempfile.TemporaryDirectory() as folder:
+            tmp = Path(folder)
+            net = tmp / 'net'
+            (net / 'mesh0' / 'phy80211').mkdir(parents=True)
+            (tmp / 'arp').write_text('192.168.1.1 0x1 0x2 02:00:00:00:00:01 * br-lan\n')
+
+            bin_dir = tmp / 'bin'
+            bin_dir.mkdir()
+            ip = bin_dir / 'ip'
+            ip.write_text('#!/bin/sh\necho default via 192.168.1.1 dev br-lan\n')
+            ip.chmod(0o755)
+            bridge = bin_dir / 'bridge'
+            bridge.write_text('#!/bin/sh\necho 02:00:00:00:00:01 dev mesh0 master br-lan\n')
+            bridge.chmod(0o755)
+
+            table = {
+                ('dev', 'mesh0', 'link'): '',
+                ('dev', 'mesh0', 'info'):
+                    'Interface mesh0\n\taddr 02:00:00:00:00:10\n\ttype mesh point\n'
+                    '\tchannel 149 (5745 MHz), width: 40 MHz\n',
+                ('dev', 'mesh0', 'survey', 'dump'): '',
+                ('dev', 'mesh0', 'station', 'dump'):
+                    'Station 02:00:00:00:00:05 (on mesh0)\n\tsignal: -68 dBm\n\tmesh plink: ESTAB\n'
+                    'Station 02:00:00:00:00:06 (on mesh0)\n\tsignal: -54 dBm\n\tmesh plink: ESTAB\n',
+                ('dev', 'mesh0', 'mpp', 'dump'):
+                    'DEST ADDR         PROXY ADDR\n'
+                    '02:00:00:00:00:01 02:00:00:00:00:05\n',
+                ('dev', 'mesh0', 'mpath', 'dump'):
+                    'DEST ADDR         NEXT HOP          IFACE SN METRIC QLEN EXPTIME DTIM DRET FLAGS\n'
+                    '02:00:00:00:00:05 02:00:00:00:00:06 mesh0 1 10 0 100 0 0 0x11\n',
+            }
+            iw = bin_dir / 'iw'
+            iw.write_text(
+                '#!' + sys.executable + '\n'
+                'import sys\n'
+                'TABLE = ' + repr(table) + '\n'
+                'key = tuple(sys.argv[1:])\n'
+                'if key in TABLE:\n'
+                '    sys.stdout.write(TABLE[key])\n'
+                'else:\n'
+                '    sys.exit(1)\n')
+            iw.chmod(0o755)
+
+            template = (SHARE / 'ap-enroll.sh').read_text()
+            start = template.index("tr '\\n' ' ' <<'REPORT'\n") + len("tr '\\n' ' ' <<'REPORT'\n")
+            end = template.index('\nREPORT\n', start)
+            script = '#!/bin/sh\n' + template[start:end].replace('\n', ' ') + '\n'
+            script = (script.replace('/bin/ubus', 'true')
+                      .replace('/sys/class/net', str(net))
+                      .replace('/proc/net/arp', str(tmp / 'arp'))
+                      .replace('/etc/openwrt_release', str(tmp / 'missing-release'))
+                      .replace('/tmp/sysinfo/model', str(tmp / 'missing-model'))
+                      .replace('/tmp/sysinfo/board_name', str(tmp / 'missing-board')))
+            path = tmp / 'report.sh'
+            path.write_text(script)
+            env = dict(os.environ, PATH=str(bin_dir) + os.pathsep + os.environ.get('PATH', ''))
+            result = subprocess.run(['sh', str(path)], capture_output=True, text=True, env=env)
+            self.assertEqual(result.returncode, 0, result.stderr)
+
+            lines = result.stdout.splitlines()
+            self.assertIn('ML mesh0 02:00:00:00:00:10', lines)
+            self.assertIn('G br-lan 02:00:00:00:00:01', lines)
+            self.assertIn('F mesh0', lines)
+            self.assertIn('MH mesh0 02:00:00:00:00:06', lines)
+
+            iw.write_text(iw.read_text().replace('0x11', '0x10'))
+            inactive = subprocess.check_output(['sh', str(path)], text=True, env=env)
+            self.assertNotIn('MH mesh0', inactive)
 
 
 if __name__ == '__main__':

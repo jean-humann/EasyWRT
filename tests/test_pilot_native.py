@@ -84,6 +84,7 @@ LATENCY = {
 CLIENTID_FIXED = {
     'etc/init.d/cortex-clientid',
     'usr/sbin/cortex-clientid',
+    'usr/share/cortex-clientid/oui.gz',
     'usr/share/rpcd/acl.d/cortex-clientid.json',
     'usr/share/rpcd/ucode/cortex-clientid.uc',
 }
@@ -107,6 +108,7 @@ DNS_ACTIVITY = {
     'usr/libexec/easywrt-adguard.uc',
     'usr/libexec/easywrt-dns-control',
     'usr/share/easywrt/activity.json',
+    'usr/share/easywrt/device-apps.uc',
     'usr/share/easywrt/activity-notices.txt',
     'usr/share/rpcd/acl.d/easywrt-activity.json',
     'usr/share/rpcd/ucode/easywrt-activity.uc',
@@ -626,6 +628,8 @@ esac
             self.assertTrue(apk_path.is_file(), key)
             dump = subprocess.check_output([apk, 'adbdump', str(apk_path)], text=True)
             self.assertIn(f'name: {pkg}', dump)
+            if key == 'clientid':
+                self.assertIn('name: oui.gz', dump)
             for dep in depends:
                 self.assertIn(f'- {dep}', dump)
             self.assertIn('pre-deinstall:', dump)

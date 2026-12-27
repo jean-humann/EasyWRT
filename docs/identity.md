@@ -8,6 +8,12 @@ Public sources checked 2026-12-20. No user reports or router data are needed to 
 - The source credits Simple Icons **16.39.0** (CC0), local favicons and Home Assistant brand images. Of the Simple Icons SVG paths, 138 matched the source verbatim and all 138 were unchanged in npm **16.41.0**. This does not relicense the other artwork or trademarks. No new image pack is included. Keep `lookout-license.txt` and the attribution with redistributions.
 - Regenerate with `node packaging/import-lookout.cjs /path/to/pinned/lookout`. The importer verifies the three JS files and license against the reviewed commit. Update hashes and provenance only after reviewing new inputs. Google uses the four original paths in an inline SVG, not an HTML SVG fragment decoded as an XML image. Other marks use local paths or embedded images; unknown clients use the EasyWRT sprite, unknown apps use initials.
 
+## Offline vendor lookup
+
+Device Identification includes `/usr/share/cortex-clientid/oui.gz`. The collector expands it in RAM at startup. No router download is needed. Check `oui_ready` in `ubus call cortex-clientid status`.
+
+To refresh the bundled data, save the IEEE [MA-L](https://standards-oui.ieee.org/oui/oui.csv), [MA-M](https://standards-oui.ieee.org/oui28/mam.csv), [MA-S](https://standards-oui.ieee.org/oui36/oui36.csv) and [IAB](https://standards-oui.ieee.org/iab/iab.csv) CSVs in one directory with their original filenames. Run `python3 tools/update-oui.py DIRECTORY` and commit the updated pack.
+
 ## Evidence
 
 Manual names, vendor/model aliases and icon choices take precedence. Locally administered addresses cannot contribute an OUI guess. The collector can still identify a private client from DHCP or advertised models. A catalog family guess isn't an advertised model. Unnamed clients can display local model names without enabling downloads. Recent Apple identifiers were checked against [IPSW device metadata](https://api.ipsw.me/v4/devices); only identifier-to-label facts are used offline.

@@ -240,7 +240,7 @@ uplink_devices() {
     fi
     devices=$( { printf '%s\n' $ipv4; printf '%s\n' $ipv6; } |
         awk 'NF && $1 != "lo" && !seen[$1]++ { printf "%s%s", sep, $1; sep = " " }')
-    lan=$(ubus call network.interface.lan status 2>/dev/null | jsonfilter -e '@.l3_device' 2>/dev/null) || lan=
+    lan=$(ubus call network.interface.lan status 2>/dev/null | jsonfilter -e '@.l3_device' -e '@.device' 2>/dev/null | head -n 1) || lan=
     if [ -n "$lan" ] && [ "${devices%% *}" = "$lan" ]; then
         # Like the dashboard, prefer the physical port only when exactly one is up.
         ports=$(ubus call luci getBuiltinEthernetPorts 2>/dev/null | jsonfilter -e '@.result[*].device' 2>/dev/null) || ports=
@@ -325,7 +325,8 @@ setup_history() (
     devices=$( { printf '%s\n' $ipv4; printf '%s\n' $ipv6; } |
         awk 'NF && $1 != "lo" && !seen[$1]++ { printf "%s%s", sep, $1; sep = " " }')
     [ -n "$devices" ] || { echo 'EasyWRT: History not verified: no Internet route yet.'; exit 0; }
-    lan=$(ubus call network.interface.lan status 2>/dev/null | jsonfilter -e '@.l3_device' 2>/dev/null) || lan=
+    bridge=
+    lan=$(ubus call network.interface.lan status 2>/dev/null | jsonfilter -e '@.l3_device' -e '@.device' 2>/dev/null | head -n 1) || lan=
     if [ -n "$lan" ] && [ "${devices%% *}" = "$lan" ]; then
         # Like the dashboard, prefer the physical port only when exactly one is up.
         ports=$(ubus call luci getBuiltinEthernetPorts 2>/dev/null | jsonfilter -e '@.result[*].device' 2>/dev/null) || ports=
@@ -340,7 +341,10 @@ setup_history() (
             if [ -n "$up" ]; then up=; break; fi
             up=$port
         done
-        [ -z "$up" ] || devices="$up $devices"
+        if [ -n "$up" ]; then
+            devices="$up $devices"
+            bridge=$lan
+        fi
     fi
     key=luci_statistics.collectd_interface
     if [ -n "$(uci changes luci_statistics 2>/dev/null)" ]; then
@@ -389,19 +393,25 @@ setup_history() (
     [ -n "$host" ] || host=$(uname -n)
     datadir=$(uci -q get luci_statistics.collectd_rrdtool.DataDir) || datadir=
     [ -n "$datadir" ] || datadir=/tmp/rrd
-    file=$datadir/$host/interface-$first/if_octets.rrd
-    if [ ! -f "$file" ]; then
-        echo "EasyWRT: History not verified: RRD file missing for $first."
-        exit 1
-    fi
+    # collectd may create the archive a little later: keep retrying while it is absent.
+    archive_ready() {
+        [ -f "$datadir/$host/interface-$1/if_octets.rrd" ] &&
+        rrdtool fetch "$datadir/$host/interface-$1/if_octets.rrd" AVERAGE -s -1h -r 60 2>/dev/null |
+            awk -v now="$(date +%s)" '$1+0 >= now-180 && $2 ~ /^[0-9]/ && $3 ~ /^[0-9]/ {n++} END {exit n < 3}'
+    }
     echo "EasyWRT: Checking traffic samples on ${first}..."
     for attempt in 1 2 3 4 5 6; do
-        if rrdtool fetch "$file" AVERAGE -s -1h -r 60 2>/dev/null |
-            awk -v now="$(date +%s)" '$1+0 >= now-180 && $2 ~ /^[0-9]/ && $3 ~ /^[0-9]/ {n++} END {exit n < 3}'; then
+        if archive_ready "$first" && { [ -z "$bridge" ] || archive_ready "$bridge"; }; then
             echo "EasyWRT: Traffic history verified on $first."
             exit 0
         fi
         [ "$attempt" = 6 ] || sleep 30
+    done
+    for dev in $first $bridge; do
+        [ -f "$datadir/$host/interface-$dev/if_octets.rrd" ] || {
+            echo "EasyWRT: History not verified: RRD file missing for $dev."
+            exit 1
+        }
     done
     echo "EasyWRT: History not verified: no recent traffic samples on $first."
     exit 1

@@ -1,4 +1,5 @@
 """Check that the isolated pilot build partitions the overlay exactly."""
+import gzip
 import json
 from pathlib import Path
 import subprocess
@@ -80,6 +81,7 @@ LATENCY = {
 CLIENTID_FIXED = {
     'etc/init.d/cortex-clientid',
     'usr/sbin/cortex-clientid',
+    'usr/share/cortex-clientid/oui.gz',
     'usr/share/rpcd/acl.d/cortex-clientid.json',
     'usr/share/rpcd/ucode/cortex-clientid.uc',
 }
@@ -198,6 +200,9 @@ class PilotSplitTest(unittest.TestCase):
             self.assertEqual(set(traffic), TRAFFIC)
             self.assertEqual(set(latency), LATENCY)
             self.assertEqual(set(clientid), clientid_expected)
+            pack = gzip.decompress(clientid['usr/share/cortex-clientid/oui.gz'][1])
+            self.assertEqual([line for line in pack.splitlines() if line.startswith(b'#')],
+                             [b'#6', b'#7', b'#9'])
             self.assertEqual(set(chanai), CHANAI)
             self.assertEqual(set(dns_activity), DNS_ACTIVITY)
             self.assertEqual(set(history), HISTORY)

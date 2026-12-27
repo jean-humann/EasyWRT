@@ -84,10 +84,18 @@ function apEncName(enc) {
 	return ({ psk2: 'WPA2', 'psk-mixed': 'WPA/WPA2', sae: 'WPA3', 'sae-mixed': 'WPA2/WPA3', owe: _('Enhanced Open'), none: _('Open') })[enc] || enc;
 }
 
-/* An AP's channel on one band: null without a radio there, as for the router. */
+/* An AP's channel(s) on one band: null without a radio there, as for the router. */
 function apChannel(ap, band) {
-	const r = (ap.radios || []).find((x) => x.band == band);
-	return r ? (r.disabled ? _('Off') : String(r.channel || _('Auto'))) : null;
+	const list = (ap.radios || []).filter((x) => x.band == band);
+	if (!list.length) return null;
+	const active = list.filter((x) => !x.disabled);
+	if (!active.length) return _('Off');
+	const channels = [];
+	for (const r of active) {
+		const ch = String(r.channel || _('Auto'));
+		if (!channels.includes(ch)) channels.push(ch);
+	}
+	return channels.join(', ');
 }
 
 function apLink(kind) {
@@ -197,7 +205,7 @@ return view.extend({
 			{ key: 'clients', title: _('Connected') },
 			{ key: 'model', title: _('Model'), hidden: true },
 			{ key: 'version', title: _('Firmware'), hidden: true },
-			{ key: 'uptime', title: _('Uptime'), hidden: true, render: (d) => d.ap ? null : data.fmtDuration(d.uptime) }
+			{ key: 'uptime', title: _('Uptime'), hidden: true, render: (d) => d.uptime != null ? data.fmtDuration(d.uptime) : null }
 		], { id: 'devices', rowKey: 'id', noun: _('Devices'), onclick: (d) => this.open(d.id) });
 
 		this.panel = new cui.Panel({ onclose: () => { this.table.select(null); history.replaceState(null, '', location.pathname); } });
@@ -275,8 +283,13 @@ return view.extend({
 		const b = s.board || {};
 		const lan = s.lan;
 		const gw = s.clients.filter((c) => c.gateway)[0];
-		const band = (bd) => s.radios.filter((r) => r.band == bd)[0];
-		const ch = (r) => r ? (r.disabled ? _('Off') : String(r.channel ?? '-')) : null;
+		const ch = (bd) => {
+			const list = (s.radios || []).filter((r) => r.band == bd);
+			if (!list.length) return null;
+			const active = list.filter((r) => !r.disabled);
+			if (!active.length) return _('Off');
+			return [ ...new Set(active.map((r) => String(r.channel ?? '-'))) ].join(', ');
+		};
 
 		return {
 			id: 'self',
@@ -295,9 +308,9 @@ return view.extend({
 				s.uplink?.kind == 'repeater' ? [ _('WiFi Repeater'), s.uplink.wifi?.ssid ].filter(Boolean).join(' · ') :
 				s.uplink?.kind == 'wan' ? _('WAN') : null,
 			parent: gw ? gw.display : null,
-			ch2: ch(band(data.BAND['2g'])),
-			ch5: ch(band(data.BAND['5g'])),
-			ch6: ch(band(data.BAND['6g'])),
+			ch2: ch(data.BAND['2g']),
+			ch5: ch(data.BAND['5g']),
+			ch6: ch(data.BAND['6g']),
 			clients: String(s.clients.filter((c) => c.online).length),
 			uptime: (s.info || {}).uptime
 		};
@@ -311,6 +324,7 @@ return view.extend({
 			app: ap.source === 'native' ? [ 'OpenWrt', ap.version ].filter(Boolean).join(' ') : ap.source,
 			current: ap.source === 'native' ? ap.version : null, version: ap.version, target: ap.target, board: ap.board,
 			clients: ap.online && !ap.pending ? String(ap.clients.length) : null,
+			uptime: ap.online && !ap.pending && ap.stats?.uptime != null ? ap.stats.uptime : null,
 			uplink: ap.uplink?.confirmed ? apLink(ap.uplink.kind) : null,
 			parent: ap.uplink?.confirmed ? this.peerName(ap.uplink.peer) : null
 		})) ];
@@ -340,7 +354,9 @@ return view.extend({
 		const s = this.snap;
 		if (!m) return null;
 		if (Object.values(s.devices || {}).some((x) => String(x?.mac || '').toUpperCase() == m)) return s.board?.hostname || m;
-		return s.aps.find((a) => String(a.mac || '').toUpperCase() == m)?.name ||
+		const matchAp = (a) => [ a.mac, ...(a.mesh_macs || []), ...(a.ports || []).map((p) => p.mac) ]
+			.some((x) => String(x || '').toUpperCase() == m);
+		return s.aps.find(matchAp)?.name ||
 			s.clients.find((c) => String(c.mac || '').toUpperCase() == m)?.display || m;
 	},
 
@@ -436,9 +452,10 @@ return view.extend({
 		];
 		const searched = this.inventory().filter((d) => !q || [ d.name, d.model, d.ip, d.app, d.ap?.mac, d.type ].some((v) => v && String(v).toLowerCase().indexOf(q) >= 0));
 		const [ lo, hi ] = this.uptime;
+		const fullUptime = !lo && hi == UPTIME.length - 1;
 		const depth = (x) => [ _('Gateway'), _('Switch'), _('Access Point') ].indexOf(x.type);
 		const rows = searched.filter((x) => groups.every(([ id, , fn ]) => !this.filters[id]?.length || this.filters[id].indexOf(fn(x)) >= 0) &&
-			(!x.ap || (!lo && hi == UPTIME.length - 1)) && (x.uptime ?? 0) >= UPTIME[lo] && (hi == UPTIME.length - 1 || (x.uptime ?? 0) <= UPTIME[hi]));
+			(fullUptime || (x.uptime != null && x.uptime >= UPTIME[lo] && (hi == UPTIME.length - 1 || x.uptime <= UPTIME[hi]))));
 
 		this.candidates = rows.filter(d => d.selectable);
 		for (const id of this.selection)

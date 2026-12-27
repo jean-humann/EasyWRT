@@ -36,7 +36,7 @@ function hardwareLine(line, report) {
 	}
 	if (tag == 'HK') {
 		if (length(a) != 3) return;
-		if (a[1] != '-' && match(a[1], /^[0-9]{2}\.[0-9]{2}\.[0-9]{1,3}$/))
+		if (a[1] != '-' && match(a[1], /^([0-9]{2}\.[0-9]{2}\.[0-9]{1,3}|SNAPSHOT)$/))
 			ensureHardware(report).release = a[1];
 		if (a[2] != '-' && match(a[2], /^[0-9A-Za-z._+-]{1,32}$/))
 			ensureHardware(report).kernel = a[2];
@@ -104,13 +104,13 @@ function hardwareLine(line, report) {
 // F is a dynamic FDB hit for that exact MAC on that bridge, not a
 // guess based on carrier, traffic or the number of associated peers.
 function network(lines, report) {
-	let gateway, bridge, learned, ambiguous = false, links = {}, legacy = {};
+	let gateway, bridge, learned, ambiguous = false, links = {}, legacy = {}, nexthops = {};
 	for (let line in lines) {
 		if (line == 'AI') { report.chanai = true; continue; }
 		let a = split(line, ' '), tag = a[0], device = a[1];
 		if (tag == 'HMS' && length(a) == 3) { legacy[device] = a[2]; continue; }
 		if (match(line, /^H[A-Z]+ /)) { hardwareLine(line, report); continue; }
-		if (tag == 'V' && length(a) == 5 && match(device, /^[0-9]{2}\.[0-9]{2}\.[0-9]{1,3}$/) &&
+		if (tag == 'V' && length(a) == 5 && match(device, /^([0-9]{2}\.[0-9]{2}\.[0-9]{1,3}|SNAPSHOT)$/) &&
 		    match(a[2], /^(readonly|ready|running|failed)$/) && match(a[3], /^[a-z0-9_-]+\/[a-z0-9_-]+$/) &&
 		    match(a[4], /^[a-zA-Z0-9,._+-]{1,128}$/)) {
 			report.version = device;
@@ -134,6 +134,15 @@ function network(lines, report) {
 		} else if (tag == 'F') {
 			if (learned && learned != device) ambiguous = true;
 			learned = device;
+		} else if (tag == 'ML' && length(a) == 3 && macaddr(a[2])) {
+			let mac = macaddr(a[2]);
+			if (type(report.mesh_macs) != 'array') report.mesh_macs = [];
+			if (length(report.mesh_macs) < 16 && index(report.mesh_macs, mac) < 0)
+				push(report.mesh_macs, mac);
+		} else if (tag == 'MH' && length(a) == 3 && macaddr(a[2])) {
+			let nh = macaddr(a[2]);
+			if (nexthops[device] && nexthops[device] != nh) ambiguous = true;
+			nexthops[device] = nh;
 		} else if ((tag == 'W' || tag == 'M') && macaddr(a[2])) {
 			if (!links[device]) links[device] = { kind: tag == 'W' ? 'wifi' : 'mesh', peers: [] };
 			if (links[device].peers) push(links[device].peers, macaddr(a[2]));
@@ -151,10 +160,18 @@ function network(lines, report) {
 	if (link.kind == 'wifi') {
 		if (length(link.peers) != 1) return;
 		peer = link.peers[0];
-	} else if (link.kind == 'mesh' && index(link.peers, gateway) < 0) {
-		// A bridged gateway MAC can differ from the adjacent mesh radio.
-		if (!learned || length(link.peers) != 1) return;
-		peer = link.peers[0];
+	} else if (link.kind == 'mesh') {
+		let nh = nexthops[device];
+		if (nh && index(link.peers, nh) >= 0) {
+			peer = nh;
+		} else if (index(link.peers, gateway) >= 0) {
+			peer = gateway;
+		} else if (learned && length(link.peers) == 1) {
+			// A bridged gateway MAC can differ from the adjacent mesh radio.
+			peer = link.peers[0];
+		} else {
+			return;
+		}
 	}
 	report.uplink = { device, kind: link.kind, peer, confirmed: true };
 }

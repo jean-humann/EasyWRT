@@ -55,7 +55,11 @@ uci() {
     esac
 }
 sleep() { :; }
-rrdtool() { echo "$*" >> "${rrdlog:-/dev/null}"; for n in 1 2 3; do echo "$(date +%s) 1.0 2.0"; done; }
+rrdtool() {
+    echo "$*" >> "${rrdlog:-/dev/null}"
+    case "$2" in */interface-"${missing:-}"/if_octets.rrd) return 1 ;; esac
+    for n in 1 2 3; do echo "$(date +%s) 1.0 2.0"; done
+}
 '''
 
 
@@ -149,6 +153,16 @@ class History(unittest.TestCase):
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertIn(f'Traffic history verified on {expected}.', result.stdout)
                 self.assertIn('Interfaces=wan ' + ('lan1 ' if not second else '') + 'br-lan\n', result.stdout)
+        # LAN uplink through one port: both the port and the bridge archive must have samples.
+        for missing in ('br-lan', 'lan1'):
+            with self.subTest(missing=missing):
+                result = self.run_hook(
+                    f'ACTION=install; dev=br-lan; old=wan; ignore=0; pending=; is_list=0; '
+                    f'collectd_host=; system_host=host; second=0; missing={missing}; datadir=@DATADIR@\n',
+                    hook=hook,
+                )
+                self.assertNotEqual(result.returncode, 0)
+                self.assertNotIn('history verified', result.stdout)
         for settings in ('old="br-lan wan"', 'ignore=1', 'pending=yes', 'old=""'):
             with self.subTest(settings=settings):
                 result = self.run_hook(

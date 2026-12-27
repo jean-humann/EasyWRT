@@ -1210,24 +1210,37 @@ return baseclass.extend({
 		const gw = uplink?.kind == 'lan' || uplink?.kind == 'repeater' ? uplink.gateway : null;
 		const hidden = [];
 
-		/* IPv4 subnets of the configured interfaces, to name a client's network. */
+		/* Match the longest prefix, including IPv6 prefixes assigned by netifd. */
 		const subnets = [];
-
-		d.ifaces.forEach((i) => (i['ipv4-address'] || []).forEach((a) => {
-			const n = ip2n(a.address), bits = +a.mask;
-
-			if (n != null && bits > 0 && i.interface != 'loopback')
-				subnets.push({ name: i.interface, net: netOf(n, bits), bits });
-		}));
-
-		const nets = (ip) => {
-			const n = ip2n(ip);
-			const s = (n == null) ? null : subnets.filter((x) => netOf(n, x.bits) == x.net)[0];
-
-			return s ? netLabel(s.name) : null;
+		const addressBits = (ip) => {
+			const v4 = ip2n(ip);
+			if (v4 != null) return v4.toString(2).padStart(32, '0');
+			const v6 = v6expand(ip);
+			if (!v6 || !isIp6(ip)) return '';
+			return v6.split(':').map((h) => parseInt(h, 16).toString(2).padStart(16, '0')).join('');
 		};
+		for (const i of d.ifaces) {
+			if (i.interface == 'loopback') continue;
+			const dev = d.devices[(i.l3_device || i.device || '').split('.')[0]];
+			const routed = dev && !dev.bridge && dev.devtype != 'bridge';
+			for (const a of (i['ipv4-address'] || []).concat(i['ipv6-address'] || [], i['ipv6-prefix-assignment'] || [])) {
+				const bits = addressBits(a.address);
+				if (+a.mask > 0 && +a.mask <= bits.length)
+					subnets.push({ name: i.interface, width: bits.length, prefix: bits.slice(0, +a.mask), routed });
+			}
+		}
+		subnets.sort((a, b) => b.prefix.length - a.prefix.length);
+		const subnetFor = (ip) => {
+			const bits = addressBits(ip);
+			return subnets.find((s) => s.width == bits.length && bits.startsWith(s.prefix));
+		};
+		const hasIPv4 = subnets.some((s) => s.width == 32);
 		const idents = {};
 		const fdbKnown = Object.keys(d.fdb || {}).length > 0;
+		const CLIENT_GRACE = 300;
+		/* last_seen is the router's epoch seconds; ident.now keeps the
+		   comparison on that clock even when the browser clock differs. */
+		const nowSec = Number.isFinite(+d.ident?.now) ? +d.ident.now : Date.now() / 1000;
 
 		Object.keys(d.ident?.clients || {}).forEach((m) => idents[upper(m)] = d.ident.clients[m]);
 
@@ -1250,6 +1263,7 @@ return baseclass.extend({
 			/* Name: alias > identified name > lease hostname > IP. The
 			   backend's name already prefers the alias. */
 			const id = idents[mac];
+			const network = subnetFor(c.ip);
 
 			// Don't resurrect generated Android identifiers discarded by clientid.
 			if (/^android[-_][a-f0-9]{16,}$/i.test(c.name || '')) c.name = null;
@@ -1263,7 +1277,21 @@ return baseclass.extend({
 			c.dev = c.gateway ? null : this.devOf(id);
 			/* Local model evidence is available even with remote images disabled. */
 			c.display = clientDisplay(id, c.name, product, c.ipaddrs[0] || mac);
-			c.online = !!(c.wireless || c.seen || (c.lease && (c.lease.expires == null || c.lease.expires > 0)));
+			/* Live evidence only: Wi-Fi association, a fresh bridge FDB entry,
+			   or collector activity in the last 300 s. A lease or host hint
+			   alone does not mean an unplugged adapter is still here. Routed
+			   clients have no L2 presence to observe, so keep a leased or
+			   addressed one online rather than guess. */
+			const fdbActive = !!port && !(port.age > CLIENT_GRACE);
+			const seenAt = +id?.last_seen;
+			const recent = seenAt > 0 && nowSec >= seenAt && nowSec - seenAt <= CLIENT_GRACE;
+			const leaseValid = !!(c.lease && (c.lease.expires == null || c.lease.expires > 0));
+			const addresses = c.ipaddrs.concat(c.ip6addrs.filter((a) => !isLinkLocal(a)));
+			const routed = addresses.length && addresses.every((a) => {
+				const subnet = subnetFor(a);
+				return subnet ? subnet.routed : hasIPv4 && ip2n(a) != null;
+			});
+			c.online = !!(c.wireless || fdbActive || recent || (routed && (leaseValid || c.seen)));
 
 			if (c.wireless) {
 				const s = c.wireless.sta;
@@ -1283,7 +1311,7 @@ return baseclass.extend({
 			const nl = d.nlbw ? d.nlbw[mac] : null;
 
 			c.vendor = this.vendorOf(id, mac, product);
-			c.network = nets(c.ip);
+			c.network = network ? netLabel(network.name) : null;
 			c.tech = c.wireless ? c.wireless.iface.radio.band : linkSpeed(pdev?.speed);
 			c.experience = this.experience(c, pdev);
 			c.rx_bytes = nl ? nl.rx : null;
