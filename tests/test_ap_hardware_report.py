@@ -379,6 +379,22 @@ class EnrollReportParsingTest(unittest.TestCase):
             self.assertEqual(hr['phy1-ap0'], ['HR', 'phy1-ap0', '2g', '6', '160', '-95', '25', '-'])
             self.assertEqual(hr['phy2-ap0'], ['HR', 'phy2-ap0', '-', '6', '-', '-', '-', '0'])
 
+    def test_brforward_omits_local_and_zero_age_entries(self):
+        script = (SHARE / 'ap-enroll.sh').read_text().split("f=$(ucode -e '")[1].split("' \"$b\"")[0]
+        with tempfile.TemporaryDirectory() as folder:
+            bridge = Path(folder) / 'br-lan'
+            records = bytearray()
+            for port, local, age in [(1, 0, 0), (2, 1, 1), (3, 0, 256)]:
+                entry = bridge / 'brif' / f'lan{port}'
+                entry.mkdir(parents=True)
+                (entry / 'port_no').write_text(hex(port))
+                records.extend(bytes.fromhex('020000000001') + bytes([port, local]) +
+                               age.to_bytes(4, 'little') + bytes(4))
+            (bridge / 'brforward').write_bytes(records)
+            out = subprocess.check_output([str(BINS[-1]), '-L', str(BINS[-1].parent / '*.so'),
+                '-e', script.replace('/sys/class/net', folder), 'br-lan', '02:00:00:00:00:01'])
+            self.assertEqual(out, b'lan3\n')
+
     def test_mesh_hwmp_mpp_to_mpath_next_hop_collection(self):
         with tempfile.TemporaryDirectory() as folder:
             tmp = Path(folder)
