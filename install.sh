@@ -80,8 +80,6 @@ feature_packages() {
         history) echo 'luci-app-statistics rrdtool1 collectd-mod-interface collectd-mod-rrdtool' ;;
         measurements) echo 'ucode-mod-socket curl' ;;
         channels) echo 'ucode-mod-uloop ucode-mod-nl80211' ;;
-        adguard) echo 'adguardhome ucode-mod-socket curl' ;;
-        adguard_signin) echo 'python3-light python3-bcrypt coreutils-stat' ;;
     esac
 }
 
@@ -93,8 +91,6 @@ feature_label() {
         history) echo 'Historical throughput' ;;
         measurements) echo 'Speed tests and latency' ;;
         channels) echo 'Channel AI' ;;
-        adguard) echo 'AdGuard Home connection' ;;
-        adguard_signin) echo 'AdGuard Home router sign-in' ;;
     esac
 }
 
@@ -106,7 +102,7 @@ feature_installed() {
         history) installed easywrt-addon-history ;;
         measurements) installed easywrt-addon-latency || installed easywrt-addon-speedtest ;;
         channels) installed easywrt-addon-chanai ;;
-        adguard|adguard_signin) installed easywrt-addon-adguard ;;
+        adguard) installed easywrt-addon-adguard ;;
         *) return 1 ;;
     esac
 }
@@ -138,14 +134,10 @@ feature_summary() {
             unavailable=1
         fi
     done
-    for feature in adguard adguard_signin; do
-        feature_installed "$feature" || continue
-        missing=$(missing_packages $(feature_packages "$feature"))
-        if [ -n "$missing" ]; then
-            echo "EasyWRT: Unavailable $(feature_label "$feature"): missing $missing"
-            unavailable=1
-        fi
-    done
+    # The AdGuard plugin installs and starts AdGuard Home from its own page.
+    if feature_installed adguard && ! installed adguardhome; then
+        echo 'EasyWRT: Set up AdGuard Home in Settings > AdGuard Home.'
+    fi
     if [ "$unavailable" = 1 ]; then
         echo 'EasyWRT: Recovery: install the missing packages with the OpenWrt package manager (Settings > Management > Feature dependencies).'
     else
@@ -429,7 +421,7 @@ HISTORY
 
 plugin_feed_packages() {
     case "$1" in
-        adguard) echo 'adguardhome' ;;
+        # AdGuard Home itself is set up from the AdGuard plugin page.
         traffic) feature_packages activity ;;
         latency|speedtest) feature_packages measurements ;;
         clientid) feature_packages clients ;;

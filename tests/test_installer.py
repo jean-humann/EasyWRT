@@ -439,7 +439,7 @@ install_plugin_feed_packages
                 self.assertNotIn('nlbwmon', result.stdout)
                 self.assertNotIn('ucode-mod-socket', result.stdout)
         result = run_sh(SOURCE + "pm=apk; present=' easywrt-addon-history easywrt-addon-adguard '; feeds_refreshed=0\n" + stubs)
-        self.assertIn('apk add adguardhome', result.stdout)
+        self.assertNotIn('adguardhome', result.stdout)
         self.assertNotIn('python3-light', result.stdout)
         result = run_sh(SOURCE + "pm=apk; present=' easywrt-addon-traffic '; feeds_refreshed=0\n" + stubs)
         self.assertIn('apk add nlbwmon luci-app-nlbwmon', result.stdout)
@@ -578,8 +578,8 @@ ubus() {
         self.assertIn('Unavailable Live traffic stream: missing ucode-mod-uloop', result.stdout)
         self.assertIn('Unavailable Activity and Data Usage: missing nlbwmon luci-app-nlbwmon', result.stdout)
         self.assertIn('Unavailable Historical throughput: missing luci-app-statistics rrdtool1 collectd-mod-interface collectd-mod-rrdtool', result.stdout)
-        self.assertIn('Unavailable AdGuard Home connection: missing adguardhome ucode-mod-socket curl', result.stdout)
-        self.assertIn('Unavailable AdGuard Home router sign-in: missing python3-light python3-bcrypt coreutils-stat', result.stdout)
+        self.assertIn('Set up AdGuard Home in Settings > AdGuard Home.', result.stdout)
+        self.assertNotIn('router sign-in', result.stdout)
         self.assertNotIn('Unavailable Client identification', result.stdout)
         self.assertIn('Settings > Management', result.stdout)
 
@@ -597,7 +597,7 @@ ubus() {
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn('Core runtime package unavailable: ucode-mod-socket', result.stderr)
         self.assertIn('Unavailable Client identification: missing ucode-mod-socket', result.stdout)
-        self.assertIn('Unavailable AdGuard Home connection: missing ucode-mod-socket', result.stdout)
+        self.assertNotIn('AdGuard Home', result.stdout)
 
     def test_ubus_dependency_report_parsed(self):
         present = CORE_PACKAGES + ' ' + ADGUARD_PACKAGES + ' easywrt-addon-traffic easywrt-addon-history easywrt-addon-adguard'
@@ -642,8 +642,9 @@ ubus() {
         self.assertIn('apk add ucode-mod-socket', result.stdout)
         add_line = next(line for line in result.stdout.splitlines()
                         if line.startswith('apk add ') and 'nlbwmon' in line)
-        for pkg in ('nlbwmon', 'luci-app-nlbwmon', 'luci-app-statistics', 'adguardhome'):
+        for pkg in ('nlbwmon', 'luci-app-nlbwmon', 'luci-app-statistics'):
             self.assertIn(pkg, add_line)
+        self.assertNotIn('adguardhome', result.stdout)
         self.assertNotIn('apk add ucode-mod-uloop', result.stdout)
 
     def test_feed_failure_does_not_undo_core_and_reports_recovery(self):
