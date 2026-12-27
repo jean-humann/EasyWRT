@@ -1210,23 +1210,31 @@ return baseclass.extend({
 		const gw = uplink?.kind == 'lan' || uplink?.kind == 'repeater' ? uplink.gateway : null;
 		const hidden = [];
 
-		/* IPv4 subnets of the configured interfaces, to name a client's network. */
+		/* Match the longest prefix, including IPv6 prefixes assigned by netifd. */
 		const subnets = [];
-
-		d.ifaces.forEach((i) => (i['ipv4-address'] || []).forEach((a) => {
-			const n = ip2n(a.address), bits = +a.mask;
-
-			if (n != null && bits > 0 && i.interface != 'loopback') {
-				const dev = d.devices[(i.l3_device || i.device || '').split('.')[0]];
-				const routed = dev && !dev.bridge && dev.devtype != 'bridge';
-				subnets.push({ name: i.interface, net: netOf(n, bits), bits, routed });
-			}
-		}));
-
-		const subnetFor = (ip) => {
-			const n = ip2n(ip);
-			return n == null ? null : subnets.find((x) => netOf(n, x.bits) == x.net);
+		const addressBits = (ip) => {
+			const v4 = ip2n(ip);
+			if (v4 != null) return v4.toString(2).padStart(32, '0');
+			const v6 = v6expand(ip);
+			if (!v6 || !isIp6(ip)) return '';
+			return v6.split(':').map((h) => parseInt(h, 16).toString(2).padStart(16, '0')).join('');
 		};
+		for (const i of d.ifaces) {
+			if (i.interface == 'loopback') continue;
+			const dev = d.devices[(i.l3_device || i.device || '').split('.')[0]];
+			const routed = dev && !dev.bridge && dev.devtype != 'bridge';
+			for (const a of (i['ipv4-address'] || []).concat(i['ipv6-address'] || [], i['ipv6-prefix-assignment'] || [])) {
+				const bits = addressBits(a.address);
+				if (+a.mask > 0 && +a.mask <= bits.length)
+					subnets.push({ name: i.interface, width: bits.length, prefix: bits.slice(0, +a.mask), routed });
+			}
+		}
+		subnets.sort((a, b) => b.prefix.length - a.prefix.length);
+		const subnetFor = (ip) => {
+			const bits = addressBits(ip);
+			return subnets.find((s) => s.width == bits.length && bits.startsWith(s.prefix));
+		};
+		const hasIPv4 = subnets.some((s) => s.width == 32);
 		const idents = {};
 		const fdbKnown = Object.keys(d.fdb || {}).length > 0;
 		const CLIENT_GRACE = 300;
@@ -1278,11 +1286,11 @@ return baseclass.extend({
 			const seenAt = +id?.last_seen;
 			const recent = seenAt > 0 && nowSec >= seenAt && nowSec - seenAt <= CLIENT_GRACE;
 			const leaseValid = !!(c.lease && (c.lease.expires == null || c.lease.expires > 0));
-			const routed = subnets.length && c.ipaddrs.length &&
-				c.ipaddrs.every((a) => {
-					const subnet = subnetFor(a);
-					return !subnet || subnet.routed;
-				});
+			const addresses = c.ipaddrs.concat(c.ip6addrs.filter((a) => !isLinkLocal(a)));
+			const routed = addresses.length && addresses.every((a) => {
+				const subnet = subnetFor(a);
+				return subnet ? subnet.routed : hasIPv4 && ip2n(a) != null;
+			});
 			c.online = !!(c.wireless || fdbActive || recent || (routed && (leaseValid || c.seen)));
 
 			if (c.wireless) {

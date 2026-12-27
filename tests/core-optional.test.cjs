@@ -395,6 +395,34 @@ test('data preserves clients on a directly connected non-bridge interface', asyn
   } finally { cleanup(); }
 });
 
+for (const ipv6 of [false, true]) {
+  test(`data uses the most specific IPv${ipv6 ? 6 : 4} subnet for non-bridge presence`, async () => {
+    const { copy, cleanup } = copyResources(OPTIONAL);
+    try {
+      const other = '02:00:00:00:00:22';
+      const field = ipv6 ? 'ip6addrs' : 'ipaddrs';
+      const opts = {
+        devices: { 'br-lan': { bridge: true }, eth1: { devtype: 'ethernet' } },
+        ifaces: [
+          { interface: 'lan', device: 'br-lan', [ipv6 ? 'ipv6-prefix-assignment' : 'ipv4-address']:
+            [{ address: ipv6 ? 'fd00::' : '192.168.0.1', mask: ipv6 ? 48 : 16 }] },
+          { interface: 'guest', l3_device: 'eth1', [ipv6 ? 'ipv6-address' : 'ipv4-address']:
+            [{ address: ipv6 ? 'fd00:0:0:1::1' : '192.168.1.1', mask: ipv6 ? 64 : 24 }] }
+        ],
+        leases: {}
+      };
+      const hints = {
+        [ONLINE_MAC]: { name: 'Routed', [field]: [ipv6 ? 'fd00:0:0:1::2' : '192.168.1.2'] },
+        [other]: { name: 'Bridged', [field]: [ipv6 ? 'fd00::2' : '192.168.2.2'] }
+      };
+      const { data } = dataModule(copy, {}, false, hints, opts);
+      const { clients } = await data.load();
+      assert.equal(clients.find(c => c.mac === ONLINE_MAC).online, true);
+      assert.equal(clients.find(c => c.mac === other).online, false);
+    } finally { cleanup(); }
+  });
+}
+
 test('data reconnects a client when live evidence returns', async () => {
   const { copy, cleanup } = copyResources(OPTIONAL);
   try {
