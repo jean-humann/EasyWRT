@@ -67,7 +67,7 @@ function liveMock(overrides = {}) {
   const mod = Function(...Object.keys(env), code.replace('return view.extend({',
     'return view.extend({ uplinkDev,'))(...Object.values(env));
   return Object.assign(mod, { snap: {}, last: {}, samples: [], testing: true,
-    sourceMenu: {}, chartView: 'internet', dev: { name: 'wan', facing: false },
+    sourceMenu: {}, historyNote: {}, chartView: 'internet', dev: { name: 'wan', facing: false },
     chartDev() { return this.dev; }, rate2: r => r });
 }
 
@@ -149,6 +149,29 @@ test('live five-minute chart renders without collectd and leaves gaps empty', as
   assert.equal(frame.times.length, 150);
   assert.deepEqual(frame.values[0].slice(-3), [1, null, 5]);
   assert.deepEqual(frame.detail.avg[1].slice(-3), [2, null, 5]);
+});
+
+test('missing or sparse archives show live traffic until three samples are available', async () => {
+  let archive = null, frame;
+  const d = liveMock({ chart: { RANGES: { '1h': {} }, labels: () => [], rrd: async () => archive },
+    data: { rrdPath: () => 'wan' }, L: { resolveDefault: p => p } });
+  Object.assign(d, { range: '1h', historyMod: {}, snap: { board: { hostname: 'router' } },
+    metricMenu: { value: 'average' }, chartBody: {}, healthEl: {}, historyRequest: 0,
+    chart: { legend: { children: [] }, update(f) { frame = f; } }, selectedKey: 'wan:false',
+    drawHealth() {}, latHist: async () => [], alignLat: () => [] });
+  d.recordLive(d.dev, [1000, 1, 2]);
+  await d.history();
+  assert.match(d.historyNote.textContent, /5 minutes live/);
+  assert.equal(frame.values[0].at(-1), 1);
+  archive = { times: [1, 2, 3], cols: [[1, 2, null], [4, 5, null]] };
+  await d.history();
+  assert.equal(d.liveFallback, true);
+  archive.cols[0][2] = 3;
+  archive.cols[1][2] = 6;
+  await d.history();
+  assert.equal(d.historyNote.hidden, true);
+  assert.equal(d.liveFallback, false);
+  assert.deepEqual(frame.values[0], [8, 16, 24]);
 });
 
 test('router history fills both graphs on resume and rolls forward with the next stream sample', async () => {

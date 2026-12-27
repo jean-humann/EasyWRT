@@ -154,12 +154,76 @@ ensure_bootstrap() {
     fi
 }
 
-# Only on explicit request. Keep the router's own feeds and signature checks.
+# Keep the standalone installer usable with existing History packages too.
+setup_history() (
+    hook=/etc/hotplug.d/iface/95-easywrt-history
+    if [ -e "$hook" ] && ! grep -qx '# Managed by EasyWRT' "$hook"; then return 1; fi
+    tmp=$(mktemp /etc/hotplug.d/.history.XXXXXX) || return 1
+    trap 'rm -f "$tmp"' EXIT
+    cat > "$tmp" <<'HISTORY' || return 1
+# Managed by EasyWRT
+(
+    case "${ACTION:-}" in install|ifup|ifupdate|ifdown) ;; *) exit 0 ;; esac
+    [ -f /www/luci-static/resources/cortex/history.js ] || exit 0
+    service=/etc/init.d/luci_statistics
+    [ -x "$service" ] || exit 0
+    set -f
+    devices=$({ ip -4 route show default; ip -6 route show default; } 2>/dev/null |
+        awk '$1 == "default" {for (i=2;i<NF;i++) if ($i=="dev") print $(i+1)}')
+    [ -n "$devices" ] || { echo 'EasyWRT: Waiting for an Internet route.'; exit 0; }
+    key=luci_statistics.collectd_interface
+    [ -z "$(uci changes luci_statistics)" ] || exit 1
+    [ "$(uci -q get "$key.enable")" = 1 ] || exit 1
+    [ "$(uci -q get luci_statistics.collectd_rrdtool.enable)" = 1 ] || exit 1
+    [ "$(uci -q get luci_statistics.collectd_rrdtool.DataDir)" = /tmp/rrd ] || exit 1
+    old=$(uci -q get "$key.Interfaces") || old=
+    list=$old
+    first=
+    ignore=$(uci -q get "$key.IgnoreSelected") || ignore=0
+    for dev in $devices; do
+        case "$dev" in ''|*[!a-zA-Z0-9_.-]*) continue ;; esac
+        first=${first:-$dev}
+        # An empty list collects all interfaces. Never override an exclusion list.
+        [ -n "$old" ] || continue
+        case "$ignore" in 0|false|no|off) ;; *) continue ;; esac
+        case " $list " in *" $dev "*) ;; *) list="${list:+$list }$dev" ;; esac
+    done
+    [ -n "${first:-}" ] || exit 1
+    if [ "$old" != "$list" ]; then
+        uci set "$key.Interfaces=$list" && uci commit luci_statistics || exit 1
+        "$service" restart || exit 1
+    elif [ "$ACTION" = install ] && ! /etc/init.d/collectd running; then
+        "$service" start || exit 1
+    fi
+    [ "$ACTION" = install ] || exit 0
+    "$service" enabled || "$service" enable || exit 1
+    file=/tmp/rrd/$(uname -n)/interface-$first/if_octets.rrd
+    echo "EasyWRT: Checking traffic samples on ${first}..."
+    for attempt in 1 2 3 4 5 6; do
+        if rrdtool fetch "$file" AVERAGE -s -1h -r 60 2>/dev/null |
+            awk -v now="$(date +%s)" '$1+0 >= now-180 && $2 ~ /^[0-9]/ && $3 ~ /^[0-9]/ {n++} END {exit n < 3}'; then
+            echo "EasyWRT: Traffic history verified on $first."
+            exit 0
+        fi
+        [ "$attempt" = 6 ] || sleep 30
+    done
+    exit 1
+)
+HISTORY
+    if ! cmp -s "$tmp" "$hook"; then
+        chmod 644 "$tmp" && mv "$tmp" "$hook" || return 1
+    fi
+    ACTION=install sh "$hook"
+)
+
+# Keep the router's own feeds and signature checks.
 extras() {
-    [ "${EASYWRT_FULL:-0}" = 1 ] || return 0
-    for group in 'ucode-mod-uloop ucode-mod-socket curl ca-bundle' \
-        'ucode-mod-rtnl ucode-mod-digest' 'ucode-mod-nl80211' \
-        'nlbwmon luci-app-nlbwmon' 'rrdtool1 luci-app-statistics collectd-mod-interface collectd-mod-rrdtool'; do
+    set -- "$(feature_packages history)"
+    if [ "${EASYWRT_FULL:-0}" = 1 ]; then
+        set -- "$@" 'ucode-mod-uloop ucode-mod-socket curl ca-bundle' \
+            'ucode-mod-rtnl ucode-mod-digest' 'ucode-mod-nl80211' 'nlbwmon luci-app-nlbwmon'
+    fi
+    for group do
         missing=$(missing_packages $group)
         [ -n "$missing" ] || continue
         if [ "$feeds_refreshed" != 1 ]; then
@@ -174,8 +238,13 @@ extras() {
         if [ "$pm" = apk ]; then apk add $missing; else opkg install $missing; fi ||
             echo "EasyWRT: optional group unavailable: $missing" >&2
     done
-    /usr/libexec/easywrt-services start
-    /etc/init.d/rpcd reload
+    if [ -f /www/luci-static/resources/cortex/history.js ] && [ -z "$(missing_packages $(feature_packages history))" ]; then
+        setup_history || echo 'EasyWRT: History not verified. Check interface collection under LuCI Statistics.' >&2
+    fi
+    if [ "${EASYWRT_FULL:-0}" = 1 ]; then
+        /usr/libexec/easywrt-services start
+        /etc/init.d/rpcd reload
+    fi
     feature_summary
 }
 
@@ -290,7 +359,6 @@ install_easywrt() {
     installed_at luci-theme-easywrt "$version" || fail 'Core upgrade incomplete.'
     [ "$(uci -q get luci.main.mediaurlbase)" = /luci-static/easywrt ] || fail 'Theme not activated. See recovery instructions.'
     extras
-    if [ "${EASYWRT_FULL:-0}" != 1 ]; then feature_summary; fi
     echo 'EasyWRT installed. Sign out and reload the router web interface.'
     echo 'See Settings > Management for optional feature dependencies.'
     echo 'Manage individual modules in Settings > Add-ons.'
