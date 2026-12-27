@@ -506,7 +506,7 @@ test('Storage renders without its helper and hides missing cloud controls while 
 
 /* ---------- Onboarding ---------- */
 
-async function onboarding(inventory, onboardingState = { state: 'in_progress', step: 4, mode: 'single', addons: [] }) {
+async function onboarding(inventory, onboardingState = { state: 'in_progress', step: 3, mode: 'single', addons: [] }) {
   const { window, document, E } = makeDom('https://router.test/admin/settings/onboarding');
   const env = {
     E, _: s => s, view: { extend: x => x }, window,
@@ -544,7 +544,7 @@ function baseInventory(extra = []) {
 
 test('Onboarding only offers known packages unless catalog inventory reports new modules, and never auto-selects them', async () => {
   const known = await onboarding(baseInventory());
-  const labels = () => [...known.root.querySelectorAll('label.u-card')].map(l => l.textContent);
+  const labels = () => [...known.root.querySelectorAll('label.u-wiz-plugin')].map(l => l.textContent);
   assert.ok(labels().some(t => /Speed Test/.test(t)));
   assert.ok(labels().some(t => /AdGuard Home/.test(t)));
   assert.ok(labels().some(t => /uSteer/.test(t)));
@@ -553,7 +553,7 @@ test('Onboarding only offers known packages unless catalog inventory reports new
   const reported = await onboarding(baseInventory([
     { id: 'traffic', name: 'Traffic Analytics', summary: 'Bandwidth accounting.', installed: false, available: true, action: 'install', dependencies: [] }
   ]));
-  const traffic = [...reported.root.querySelectorAll('label.u-card')].find(l => /Traffic Analytics/.test(l.textContent));
+  const traffic = [...reported.root.querySelectorAll('label.u-wiz-plugin')].find(l => /Traffic Analytics/.test(l.textContent));
   assert.ok(traffic, 'reported catalog module is offered');
   const input = traffic.querySelector('input[type=checkbox]');
   assert.equal(input.checked, false, 'new optional module is not auto-selected');

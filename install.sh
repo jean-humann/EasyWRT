@@ -21,6 +21,49 @@ installed() {
 core_packages='ucode-mod-uloop ucode-mod-socket ucode-mod-rtnl ucode-mod-digest ucode-mod-nl80211 curl ca-bundle'
 feeds_refreshed=0
 
+# Order matters: Cloud History needs Log Storage first.
+plugin_ids='speedtest adguard usteer traffic latency clientid chanai dns-activity history analytics storage cloud sqm'
+
+plugin_package() {
+    case "$1" in
+        speedtest) echo easywrt-addon-speedtest ;;
+        adguard) echo easywrt-addon-adguard ;;
+        usteer) echo easywrt-addon-usteer ;;
+        traffic) echo easywrt-addon-traffic ;;
+        latency) echo easywrt-addon-latency ;;
+        clientid) echo easywrt-addon-clientid ;;
+        chanai) echo easywrt-addon-chanai ;;
+        dns-activity) echo easywrt-addon-dns-activity ;;
+        history) echo easywrt-addon-history ;;
+        analytics) echo easywrt-addon-analytics ;;
+        cloud) echo easywrt-addon-cloud ;;
+        storage) echo easywrt-addon-storage ;;
+        sqm) echo easywrt-addon-sqm ;;
+    esac
+}
+
+plugin_name() {
+    case "$1" in
+        speedtest) echo 'Speed Test' ;;
+        adguard) echo 'AdGuard Home' ;;
+        usteer) echo 'uSteer' ;;
+        traffic) echo 'Traffic Analytics' ;;
+        latency) echo 'Internet Quality' ;;
+        clientid) echo 'Device Identification' ;;
+        chanai) echo 'Channel AI' ;;
+        dns-activity) echo 'DNS Activity' ;;
+        history) echo 'Traffic History' ;;
+        analytics) echo 'Network Analytics' ;;
+        cloud) echo 'Cloud History' ;;
+        storage) echo 'Log Storage' ;;
+        sqm) echo 'Smart Queue' ;;
+    esac
+}
+
+valid_plugin() {
+    case " $plugin_ids " in *" $1 "*) return 0 ;; *) return 1 ;; esac
+}
+
 missing_packages() {
     missing=
     for pkg in "$@"; do
@@ -55,6 +98,19 @@ feature_label() {
     esac
 }
 
+feature_installed() {
+    case "$1" in
+        live) return 0 ;;
+        clients) installed easywrt-addon-clientid ;;
+        activity) installed easywrt-addon-traffic ;;
+        history) installed easywrt-addon-history ;;
+        measurements) installed easywrt-addon-latency || installed easywrt-addon-speedtest ;;
+        channels) installed easywrt-addon-chanai ;;
+        adguard|adguard_signin) installed easywrt-addon-adguard ;;
+        *) return 1 ;;
+    esac
+}
+
 feature_summary() {
     report=
     if command -v ubus >/dev/null 2>&1; then
@@ -65,6 +121,7 @@ feature_summary() {
     case "$compact" in *'"missing"'*'{'*) report_ok=1 ;; esac
     unavailable=0
     for feature in live clients activity history measurements channels; do
+        feature_installed "$feature" || continue
         case "$compact" in
             *"\"$feature\":"*) report_has=1 ;;
             *) report_has=0 ;;
@@ -82,6 +139,7 @@ feature_summary() {
         fi
     done
     for feature in adguard adguard_signin; do
+        feature_installed "$feature" || continue
         missing=$(missing_packages $(feature_packages "$feature"))
         if [ -n "$missing" ]; then
             echo "EasyWRT: Unavailable $(feature_label "$feature"): missing $missing"
@@ -89,9 +147,9 @@ feature_summary() {
         fi
     done
     if [ "$unavailable" = 1 ]; then
-        echo 'EasyWRT: Recovery: install the missing packages with the OpenWrt package manager (Settings > Management > Feature dependencies), or re-run with EASYWRT_FULL=1 for optional monitoring packages.'
+        echo 'EasyWRT: Recovery: install the missing packages with the OpenWrt package manager (Settings > Management > Feature dependencies), or re-run with EASYWRT_PLUGINS=all or EASYWRT_FULL=1.'
     else
-        echo 'EasyWRT: All optional feature dependencies are installed.'
+        echo 'EasyWRT: All installed plugin dependencies are available.'
     fi
 }
 
@@ -154,11 +212,82 @@ ensure_bootstrap() {
     fi
 }
 
+uplink_devices() {
+    ipv4=
+    ipv6=
+    if command -v ip >/dev/null 2>&1; then
+        ipv4=$(ip -4 route show default 2>/dev/null | awk '
+            $1 == "default" { for (i = 1; i < NF; i++) if ($i == "dev") { print $(i + 1); break } }')
+        ipv6=$(ip -6 route show default 2>/dev/null | awk '
+            $1 == "default" { for (i = 1; i < NF; i++) if ($i == "dev") { print $(i + 1); break } }')
+    fi
+    route_file=${PROC_NET_ROUTE:-/proc/net/route}
+    if [ -z "$ipv4" ] && [ -r "$route_file" ]; then
+        ipv4=$(awk '
+            NR > 1 && $2 == "00000000" && $8 == "00000000" && $1 != "lo" &&
+            substr($4, length($4), 1) ~ /[13579bdfBDF]/ { print $1 }' "$route_file" 2>/dev/null)
+    fi
+    route6_file=${PROC_NET_IPV6_ROUTE:-/proc/net/ipv6_route}
+    if [ -z "$ipv6" ] && [ -r "$route6_file" ]; then
+        ipv6=$(awk '
+            function hex(s, i, c, v, n) {
+                n = 0
+                for (i = 1; i <= length(s); i++) {
+                    c = substr(s, i, 1)
+                    v = index("0123456789abcdef", tolower(c)) - 1
+                    if (v < 0) return -1
+                    n = n * 16 + v
+                }
+                return n
+            }
+            $1 == "00000000000000000000000000000000" && $2 == "00" && $10 != "" && $10 != "lo" {
+                f = hex($9)
+                if (f < 0 || f % 2 == 0 || int(f / 512) % 2 == 1) next
+                print $10
+            }' "$route6_file" 2>/dev/null)
+    fi
+    devices=$( { printf '%s\n' $ipv4; printf '%s\n' $ipv6; } |
+        awk 'NF && $1 != "lo" && !seen[$1]++ { printf "%s%s", sep, $1; sep = " " }')
+    lan=$(ubus call network.interface.lan status 2>/dev/null | jsonfilter -e '@.l3_device' 2>/dev/null) || lan=
+    if [ -n "$lan" ] && [ "${devices%% *}" = "$lan" ]; then
+        # Like the dashboard, prefer the physical port only when exactly one is up.
+        ports=$(ubus call luci getBuiltinEthernetPorts 2>/dev/null | jsonfilter -e '@.result[*].device' 2>/dev/null) || ports=
+        if [ -z "$ports" ]; then
+            ports=$(ls /sys/class/net 2>/dev/null | grep -E '^(lan|wan)[0-9]*$') || ports=
+            [ -n "$ports" ] || ports=$(ls /sys/class/net 2>/dev/null | grep -E '^(eth[0-9]+|en[opsx][[:alnum:]_]+)$') || ports=
+        fi
+        up=
+        for port in $ports; do
+            case "$port" in *[!a-zA-Z0-9_.-]*) continue ;; esac
+            [ "$(cat "/sys/class/net/$port/carrier" 2>/dev/null)" = 1 ] || continue
+            if [ -n "$up" ]; then up=; break; fi
+            up=$port
+        done
+        [ -z "$up" ] || devices="$up $devices"
+    fi
+    printf '%s' "$devices"
+}
+
+check_internet() {
+    routes=$(uplink_devices)
+    if [ -z "$routes" ]; then
+        fail 'No Internet route. Connect the WAN or set a gateway, then run the installer again.'
+    fi
+    echo "EasyWRT: Internet connection via $routes."
+}
+
 # Keep the standalone installer usable with existing History packages too.
 setup_history() (
     hook=/etc/hotplug.d/iface/95-easywrt-history
-    if [ -e "$hook" ] && ! grep -qx '# Managed by EasyWRT' "$hook"; then return 1; fi
-    tmp=$(mktemp /etc/hotplug.d/.history.XXXXXX) || return 1
+    if [ -e "$hook" ] && ! grep -qx '# Managed by EasyWRT' "$hook"; then
+        echo "EasyWRT: History hook not updated: $hook is not managed by EasyWRT." >&2
+        return 1
+    fi
+    mkdir -p /etc/hotplug.d/iface 2>/dev/null || :
+    tmp=$(mktemp /etc/hotplug.d/.history.XXXXXX) || {
+        echo 'EasyWRT: Could not write the history hook.' >&2
+        return 1
+    }
     trap 'rm -f "$tmp"' EXIT
     cat > "$tmp" <<'HISTORY' || return 1
 # Managed by EasyWRT
@@ -168,16 +297,49 @@ setup_history() (
     service=/etc/init.d/luci_statistics
     [ -x "$service" ] || exit 0
     set -f
-    devices=$({ ip -4 route show default; ip -6 route show default; } 2>/dev/null |
-        awk '$1 == "default" {for (i=2;i<NF;i++) if ($i=="dev") print $(i+1)}')
-    [ -n "$devices" ] || { echo 'EasyWRT: Waiting for an Internet route.'; exit 0; }
-    lan=$(ubus call network.interface.lan status 2>/dev/null | jsonfilter -e '@.l3_device' 2>/dev/null)
-    if [ -n "$lan" ] && [ "${devices%%[[:space:]]*}" = "$lan" ]; then
+    ipv4=
+    ipv6=
+    if command -v ip >/dev/null 2>&1; then
+        ipv4=$(ip -4 route show default 2>/dev/null | awk '
+            $1 == "default" { for (i = 1; i < NF; i++) if ($i == "dev") { print $(i + 1); break } }')
+        ipv6=$(ip -6 route show default 2>/dev/null | awk '
+            $1 == "default" { for (i = 1; i < NF; i++) if ($i == "dev") { print $(i + 1); break } }')
+    fi
+    route_file=${PROC_NET_ROUTE:-/proc/net/route}
+    if [ -z "$ipv4" ] && [ -r "$route_file" ]; then
+        ipv4=$(awk '
+            NR > 1 && $2 == "00000000" && $8 == "00000000" && $1 != "lo" &&
+            substr($4, length($4), 1) ~ /[13579bdfBDF]/ { print $1 }' "$route_file" 2>/dev/null)
+    fi
+    route6_file=${PROC_NET_IPV6_ROUTE:-/proc/net/ipv6_route}
+    if [ -z "$ipv6" ] && [ -r "$route6_file" ]; then
+        ipv6=$(awk '
+            function hex(s, i, c, v, n) {
+                n = 0
+                for (i = 1; i <= length(s); i++) {
+                    c = substr(s, i, 1)
+                    v = index("0123456789abcdef", tolower(c)) - 1
+                    if (v < 0) return -1
+                    n = n * 16 + v
+                }
+                return n
+            }
+            $1 == "00000000000000000000000000000000" && $2 == "00" && $10 != "" && $10 != "lo" {
+                f = hex($9)
+                if (f < 0 || f % 2 == 0 || int(f / 512) % 2 == 1) next
+                print $10
+            }' "$route6_file" 2>/dev/null)
+    fi
+    devices=$( { printf '%s\n' $ipv4; printf '%s\n' $ipv6; } |
+        awk 'NF && $1 != "lo" && !seen[$1]++ { printf "%s%s", sep, $1; sep = " " }')
+    [ -n "$devices" ] || { echo 'EasyWRT: History not verified: no Internet route yet.'; exit 0; }
+    lan=$(ubus call network.interface.lan status 2>/dev/null | jsonfilter -e '@.l3_device' 2>/dev/null) || lan=
+    if [ -n "$lan" ] && [ "${devices%% *}" = "$lan" ]; then
         # Like the dashboard, prefer the physical port only when exactly one is up.
-        ports=$(ubus call luci getBuiltinEthernetPorts 2>/dev/null | jsonfilter -e '@.result[*].device' 2>/dev/null)
+        ports=$(ubus call luci getBuiltinEthernetPorts 2>/dev/null | jsonfilter -e '@.result[*].device' 2>/dev/null) || ports=
         if [ -z "$ports" ]; then
-            ports=$(ls /sys/class/net | grep -E '^(lan|wan)[0-9]*$')
-            [ -n "$ports" ] || ports=$(ls /sys/class/net | grep -E '^(eth[0-9]+|en[opsx][[:alnum:]_]+)$')
+            ports=$(ls /sys/class/net 2>/dev/null | grep -E '^(lan|wan)[0-9]*$') || ports=
+            [ -n "$ports" ] || ports=$(ls /sys/class/net 2>/dev/null | grep -E '^(eth[0-9]+|en[opsx][[:alnum:]_]+)$') || ports=
         fi
         up=
         for port in $ports; do
@@ -189,14 +351,20 @@ setup_history() (
         [ -z "$up" ] || devices="$up $devices"
     fi
     key=luci_statistics.collectd_interface
-    [ -z "$(uci changes luci_statistics)" ] || exit 1
+    if [ -n "$(uci changes luci_statistics 2>/dev/null)" ]; then
+        [ "$ACTION" = install ] && echo 'EasyWRT: History not configured: luci_statistics has pending changes.'
+        exit 1
+    fi
     [ "$(uci -q get "$key.enable")" = 1 ] || exit 1
     [ "$(uci -q get luci_statistics.collectd_rrdtool.enable)" = 1 ] || exit 1
-    [ "$(uci -q get luci_statistics.collectd_rrdtool.DataDir)" = /tmp/rrd ] || exit 1
     old=$(uci -q get "$key.Interfaces") || old=
+    ignore=$(uci -q get "$key.IgnoreSelected") || ignore=0
+    is_list=0
+    if uci -q export luci_statistics 2>/dev/null | grep -Eq '^[[:space:]]*list[[:space:]]+Interfaces([[:space:]]|$)'; then
+        is_list=1
+    fi
     list=$old
     first=
-    ignore=$(uci -q get "$key.IgnoreSelected") || ignore=0
     for dev in $devices; do
         case "$dev" in ''|*[!a-zA-Z0-9_.-]*) continue ;; esac
         first=${first:-$dev}
@@ -205,16 +373,35 @@ setup_history() (
         case "$ignore" in 0|false|no|off) ;; *) continue ;; esac
         case " $list " in *" $dev "*) ;; *) list="${list:+$list }$dev" ;; esac
     done
-    [ -n "${first:-}" ] || exit 1
+    [ -n "${first:-}" ] || { echo 'EasyWRT: History not verified: no valid uplink interface.'; exit 0; }
     if [ "$old" != "$list" ]; then
-        uci set "$key.Interfaces=$list" && uci commit luci_statistics || exit 1
+        uci -q delete "$key.Interfaces" || :
+        if [ "$is_list" = 1 ]; then
+            for dev in $list; do uci add_list "$key.Interfaces=$dev" || exit 1; done
+        else
+            uci set "$key.Interfaces=$list" || exit 1
+        fi
+        uci commit luci_statistics || exit 1
         "$service" restart || exit 1
     elif [ "$ACTION" = install ] && ! /etc/init.d/collectd running; then
-        "$service" start || exit 1
+        "$service" start || :
     fi
     [ "$ACTION" = install ] || exit 0
-    "$service" enabled || "$service" enable || exit 1
-    file=/tmp/rrd/$(uname -n)/interface-$first/if_octets.rrd
+    "$service" enabled || "$service" enable || :
+    if ! /etc/init.d/collectd running; then
+        echo 'EasyWRT: History not verified: collectd is not running.'
+        exit 1
+    fi
+    host=$(uci -q get luci_statistics.collectd.Hostname) || host=
+    [ -n "$host" ] || host=$(uci -q get system.@system[0].hostname) || host=
+    [ -n "$host" ] || host=$(uname -n)
+    datadir=$(uci -q get luci_statistics.collectd_rrdtool.DataDir) || datadir=
+    [ -n "$datadir" ] || datadir=/tmp/rrd
+    file=$datadir/$host/interface-$first/if_octets.rrd
+    if [ ! -f "$file" ]; then
+        echo "EasyWRT: History not verified: RRD file missing for $first."
+        exit 1
+    fi
     echo "EasyWRT: Checking traffic samples on ${first}..."
     for attempt in 1 2 3 4 5 6; do
         if rrdtool fetch "$file" AVERAGE -s -1h -r 60 2>/dev/null |
@@ -224,44 +411,338 @@ setup_history() (
         fi
         [ "$attempt" = 6 ] || sleep 30
     done
+    echo "EasyWRT: History not verified: no recent traffic samples on $first."
     exit 1
 )
 HISTORY
     if ! cmp -s "$tmp" "$hook"; then
-        chmod 644 "$tmp" && mv "$tmp" "$hook" || return 1
+        chmod 644 "$tmp" && mv "$tmp" "$hook" || {
+            echo 'EasyWRT: Could not write the history hook.' >&2
+            return 1
+        }
     fi
-    ACTION=install sh "$hook"
+    if installed easywrt-addon-history &&
+        [ -z "$(missing_packages $(feature_packages history))" ]; then
+        ACTION=install sh "$hook" || return 1
+    fi
 )
 
-# Keep the router's own feeds and signature checks.
-extras() {
-    set -- "$(feature_packages history)"
-    if [ "${EASYWRT_FULL:-0}" = 1 ]; then
-        set -- "$@" 'ucode-mod-uloop ucode-mod-socket curl ca-bundle' \
-            'ucode-mod-rtnl ucode-mod-digest' 'ucode-mod-nl80211' 'nlbwmon luci-app-nlbwmon'
+plugin_feed_packages() {
+    case "$1" in
+        adguard) echo 'adguardhome' ;;
+        traffic) feature_packages activity ;;
+        latency|speedtest) feature_packages measurements ;;
+        clientid) feature_packages clients ;;
+        chanai) feature_packages channels ;;
+        history) feature_packages history ;;
+        cloud) echo 'curl' ;;
+        *) : ;;
+    esac
+}
+
+plugin_is_installed() {
+    id=$1
+    if [ -n "${plugin_inventory:-}" ]; then
+        val=$(printf '%s' "$plugin_inventory" |
+            jsonfilter -e "@.packages[@.id='$id'].installed" 2>/dev/null) || val=
+        case "$val" in
+            true) return 0 ;;
+            false) return 1 ;;
+        esac
     fi
-    for group do
-        missing=$(missing_packages $group)
-        [ -n "$missing" ] || continue
-        if [ "$feeds_refreshed" != 1 ]; then
-            if "$pm" update; then
-                feeds_refreshed=1
-            else
-                echo 'EasyWRT: optional feed refresh failed; core installation retained.' >&2
-                feature_summary
-                return 0
-            fi
+    installed "$(plugin_package "$id")"
+}
+
+plugin_display_name() {
+    id=$1
+    if [ -n "${plugin_inventory:-}" ]; then
+        name=$(printf '%s' "$plugin_inventory" |
+            jsonfilter -e "@.packages[@.id='$id'].name" 2>/dev/null) || name=
+        if [ -n "$name" ]; then
+            printf '%s' "$name"
+            return 0
         fi
-        if [ "$pm" = apk ]; then apk add $missing; else opkg install $missing; fi ||
-            echo "EasyWRT: optional group unavailable: $missing" >&2
+    fi
+    plugin_name "$id"
+}
+
+parse_plugin_selection() {
+    raw=$1
+    parsed_plugins=
+    raw=$(printf '%s' "$raw" | tr ',' ' ')
+    set -f
+    for token in $raw; do
+        case "$token" in
+            all) parsed_plugins=$plugin_ids ;;
+            none) parsed_plugins= ;;
+            *)
+                if valid_plugin "$token"; then
+                    case " $parsed_plugins " in
+                        *" $token "*) ;;
+                        *) parsed_plugins="${parsed_plugins:+$parsed_plugins }$token" ;;
+                    esac
+                else
+                    echo "EasyWRT: Unknown plugin '$token'. Valid plugins: $plugin_ids" >&2
+                fi ;;
+        esac
     done
-    if [ -f /www/luci-static/resources/cortex/history.js ] && [ -z "$(missing_packages $(feature_packages history))" ]; then
-        setup_history || echo 'EasyWRT: History not verified. Check interface collection under LuCI Statistics.' >&2
+    set +f
+}
+
+has_tty() {
+    [ -r /dev/tty ] && [ -w /dev/tty ] && ( : < /dev/tty ) 2>/dev/null
+}
+
+menu_select_plugins() {
+    parsed_plugins=
+    if command -v ubus >/dev/null 2>&1; then
+        plugin_inventory=$(ubus call easywrt.addons inventory 2>/dev/null) || plugin_inventory=
     fi
-    if [ "${EASYWRT_FULL:-0}" = 1 ]; then
-        /usr/libexec/easywrt-services start
-        /etc/init.d/rpcd reload
+    menu_map=
+    n=0
+    printf 'EasyWRT: Choose optional plugins to install (Enter for none):\n'
+    for id in $plugin_ids; do
+        plugin_is_installed "$id" && continue
+        n=$((n + 1))
+        menu_map="${menu_map:+$menu_map }$n:$id"
+        printf '  %s) %s (%s)\n' "$n" "$(plugin_display_name "$id")" "$id"
+    done
+    if [ "$n" = 0 ]; then
+        echo 'EasyWRT: All optional plugins are already installed.'
+        return 0
     fi
+    printf 'Numbers or ids (space separated), all, or none: '
+    answer=
+    IFS= read -r answer 2>/dev/null < /dev/tty || answer=
+    [ -n "$answer" ] || return 0
+    answer=$(printf '%s' "$answer" | tr ',' ' ')
+    set -f
+    for token in $answer; do
+        case "$token" in
+            all) parsed_plugins=$plugin_ids ;;
+            none) parsed_plugins= ;;
+            *[!0-9]*)
+                if valid_plugin "$token"; then
+                    case " $parsed_plugins " in
+                        *" $token "*) ;;
+                        *) parsed_plugins="${parsed_plugins:+$parsed_plugins }$token" ;;
+                    esac
+                else
+                    echo "EasyWRT: Unknown plugin '$token'. Valid plugins: $plugin_ids" >&2
+                fi ;;
+            *)
+                id=
+                for entry in $menu_map; do
+                    case "$entry" in "$token:"*) id=${entry#*:} ;; esac
+                done
+                if [ -n "$id" ]; then
+                    case " $parsed_plugins " in
+                        *" $id "*) ;;
+                        *) parsed_plugins="${parsed_plugins:+$parsed_plugins }$id" ;;
+                    esac
+                else
+                    echo "EasyWRT: Unknown plugin number: $token" >&2
+                fi ;;
+        esac
+    done
+    set +f
+}
+
+choose_plugins() {
+    selected_plugins=
+    plugin_inventory=
+    parsed_plugins=
+    raw=${EASYWRT_PLUGINS:-}
+    if [ -n "$raw" ]; then
+        parse_plugin_selection "$raw"
+    elif [ "${EASYWRT_FULL:-0}" = 1 ]; then
+        parse_plugin_selection all
+    elif ! has_tty; then
+        echo 'EasyWRT: No terminal for plugin selection; no optional plugins selected. Choose plugins later in Settings > Setup or Settings > Add-ons.'
+        return 0
+    else
+        menu_select_plugins
+    fi
+    for id in $parsed_plugins; do
+        plugin_is_installed "$id" && continue
+        selected_plugins="${selected_plugins:+$selected_plugins }$id"
+    done
+}
+
+wait_addons_rpc() {
+    n=0
+    while [ "$n" -lt 10 ]; do
+        if ubus list easywrt.addons >/dev/null 2>&1; then
+            return 0
+        fi
+        n=$((n + 1))
+        sleep 1
+    done
+    return 1
+}
+
+report_job() {
+    st=$1
+    ids=$2
+    reported=0
+    for id in $ids; do
+        okv=$(printf '%s' "$st" |
+            jsonfilter -e "@.result.results[@.id='$id'].ok" 2>/dev/null) || okv=
+        errv=$(printf '%s' "$st" |
+            jsonfilter -e "@.result.results[@.id='$id'].error" 2>/dev/null) || errv=
+        case "$okv" in
+            true)
+                echo "EasyWRT: Installed $(plugin_name "$id")."
+                reported=1 ;;
+            false)
+                echo "EasyWRT: Could not install $(plugin_name "$id"): ${errv:-failed}"
+                reported=1 ;;
+        esac
+    done
+    if [ "$reported" = 0 ]; then
+        okv=$(printf '%s' "$st" | jsonfilter -e '@.ok' 2>/dev/null) || okv=
+        reason=$(printf '%s' "$st" | jsonfilter -e '@.reason' 2>/dev/null) || reason=
+        if [ "$okv" = true ]; then
+            echo 'EasyWRT: Plugin installation finished.'
+        else
+            echo "EasyWRT: Plugin installation failed: ${reason:-see Settings > Add-ons.}"
+        fi
+    fi
+}
+
+poll_job() {
+    job_id=$1
+    ids=$2
+    attempt=0
+    while [ "$attempt" -lt 300 ]; do
+        st=$(ubus call easywrt.addons job_status "{\"id\":\"$job_id\"}" 2>/dev/null) || st=
+        done_val=$(printf '%s' "$st" | jsonfilter -e '@.done' 2>/dev/null) || done_val=
+        if [ "$done_val" = true ]; then
+            report_job "$st" "$ids"
+            return 0
+        fi
+        attempt=$((attempt + 1))
+        sleep 2
+    done
+    echo 'EasyWRT: Plugin installation timed out. Check Settings > Add-ons for progress.' >&2
+}
+
+# The add-on manager installs one plugin per job.
+apply_plugin_ids() {
+    for id in $1; do
+        resp=$(ubus call easywrt.addons apply "{\"ids\":[\"$id\"],\"operation\":\"install\",\"confirm\":true}" 2>/dev/null) || resp=
+        job_id=$(printf '%s' "$resp" | jsonfilter -e '@.job.id' 2>/dev/null) || job_id=
+        if [ -n "$job_id" ]; then
+            poll_job "$job_id" "$id"
+        else
+            reason=$(printf '%s' "$resp" | jsonfilter -e '@.reason' 2>/dev/null) || reason=
+            echo "EasyWRT: Could not install $(plugin_name "$id"): ${reason:-the add-on manager rejected the request.}" >&2
+        fi
+    done
+}
+
+install_plugins() {
+    ids=$1
+    [ -n "$ids" ] || return 0
+    json_ids=
+    for id in $ids; do
+        json_ids="${json_ids:+$json_ids,}\"$id\""
+    done
+    review=$(ubus call easywrt.addons review \
+        "{\"ids\":[$json_ids],\"operation\":\"install\"}" 2>/dev/null) || review=
+    if [ -z "$review" ]; then
+        echo 'EasyWRT: Could not review plugins. Install them later from Settings > Add-ons.' >&2
+        return 0
+    fi
+    blockers=$(printf '%s' "$review" | jsonfilter -e '@.blockers[*]' 2>/dev/null) || blockers=
+    if [ -n "$blockers" ]; then
+        printf '%s\n' "$blockers" | while IFS= read -r blocker; do
+            [ -n "$blocker" ] && echo "EasyWRT: $blocker"
+        done
+    fi
+    allowed=
+    for id in $ids; do
+        action=$(printf '%s' "$review" |
+            jsonfilter -e "@.items[@.id='$id'].action" 2>/dev/null) || action=
+        reason=$(printf '%s' "$review" |
+            jsonfilter -e "@.items[@.id='$id'].reason" 2>/dev/null) || reason=
+        if [ "$action" = install ]; then
+            allowed="${allowed:+$allowed }$id"
+        elif [ -n "$reason" ] && ! printf '%s\n' "$blockers" | grep -Fxq "$reason"; then
+            echo "EasyWRT: Skipping $(plugin_name "$id"): $reason"
+        fi
+    done
+    [ -n "$allowed" ] || return 0
+    apply_plugin_ids "$allowed"
+}
+
+plugin_missing_packages() {
+    id=$1
+    if [ -n "${dependency_report:-}" ]; then
+        has=$(printf '%s' "$dependency_report" |
+            jsonfilter -e "@.modules['$id'].installed" 2>/dev/null) || has=
+        case "$has" in
+            true|false)
+                printf '%s' "$dependency_report" |
+                    jsonfilter -e "@.modules['$id'].missing[*]" 2>/dev/null
+                return 0 ;;
+        esac
+    fi
+    plugin_feed_packages "$id"
+}
+
+install_plugin_feed_packages() {
+    dependency_report=
+    if command -v ubus >/dev/null 2>&1; then
+        dependency_report=$(ubus call easywrt dependencies 2>/dev/null) || dependency_report=
+    fi
+    pkgs=
+    for id in $plugin_ids; do
+        installed "$(plugin_package "$id")" || continue
+        for pkg in $(plugin_missing_packages "$id"); do
+            case " $pkgs " in
+                *" $pkg "*) ;;
+                *) pkgs="${pkgs:+$pkgs }$pkg" ;;
+            esac
+        done
+    done
+    [ -n "$pkgs" ] || return 0
+    missing=$(missing_packages $pkgs)
+    [ -n "$missing" ] || return 0
+    if [ "$feeds_refreshed" != 1 ]; then
+        if "$pm" update; then
+            feeds_refreshed=1
+        else
+            echo "EasyWRT: Could not refresh $pm feeds. Missing plugin packages: $missing" >&2
+            echo 'EasyWRT: Install them from Settings > Management > Feature dependencies or the OpenWrt package manager, then rerun the installer.' >&2
+            return 0
+        fi
+    fi
+    if [ "$pm" = apk ]; then apk add $missing; else opkg install $missing; fi ||
+        echo "EasyWRT: Some plugin packages could not be installed: $missing" >&2
+    left=$(missing_packages $missing)
+    if [ -n "$left" ]; then
+        echo "EasyWRT: Missing plugin packages: $left" >&2
+        echo 'EasyWRT: Install them from Settings > Management > Feature dependencies or the OpenWrt package manager, then rerun the installer.' >&2
+    fi
+}
+
+extras() {
+    choose_plugins
+    if [ -n "$selected_plugins" ]; then
+        /etc/init.d/rpcd reload >/dev/null 2>&1 || :
+        if wait_addons_rpc; then
+            install_plugins "$selected_plugins"
+        else
+            echo 'EasyWRT: Add-on manager did not become available; install chosen plugins later from Settings > Add-ons.' >&2
+        fi
+    fi
+    install_plugin_feed_packages
+    setup_history || :
+    if [ -x /usr/libexec/easywrt-services ]; then
+        /usr/libexec/easywrt-services start || :
+    fi
+    /etc/init.d/rpcd reload || :
     feature_summary
 }
 
@@ -277,13 +758,30 @@ download() {
     if ! wget -T 40 -O "$dir/$1" "https://raw.githubusercontent.com/wpfyorg/EasyWRT/v$2/packages/$1"; then
         rm -f "$dir/$1"
         wget -T 40 -O "$dir/$1" "https://github.com/wpfyorg/EasyWRT/releases/download/v$2/$1" ||
-            fail 'Both downloads failed. Use the manual installation instructions.'
+            fail 'Both downloads failed. Check that DNS resolves github.com and that the router clock is correct (TLS fails when the clock is wrong), or use the manual installation instructions.'
     fi
     sum=$(sha256sum "$dir/$1")
     [ "${sum%% *}" = "$3" ] || fail 'Checksum mismatch. Installation stopped.'
 }
 
-install_easywrt() {
+install_catalog() {
+    if [ "$pm" = apk ]; then
+        set -- "$dir"/easywrt-pilot-catalog-*.apk
+    else
+        set -- "$dir"/easywrt-pilot-catalog_*_all.ipk
+    fi
+    if [ "$#" -ne 1 ] || [ ! -f "$1" ]; then
+        fail 'Missing plugin catalog package in the installer archive.'
+    fi
+    if [ "$pm" = apk ]; then
+        apk --no-network add --force-non-repository --allow-untrusted "$1" ||
+            fail 'Could not install the plugin catalog.'
+    else
+        opkg install "$1" || fail 'Could not install the plugin catalog.'
+    fi
+}
+
+preflight() {
     [ "$(id -u)" = 0 ] || fail 'Run as root over SSH.'
     [ -r /etc/openwrt_release ] || fail 'OpenWrt is required.'
     if command -v apk >/dev/null && apk info -e luci-base >/dev/null 2>&1; then
@@ -316,7 +814,12 @@ install_easywrt() {
     for conflict in luci-app-cortex luci-theme-cortex cortex-common cortex-clientid cortex-speedtest cortex-latency cortex-chanai; do
         if installed "$conflict"; then fail "Existing $conflict installation; refusing to replace its files."; fi
     done
+}
+
+install_easywrt() {
+    preflight
     bundled=false
+    mode=core
     if installed_at luci-theme-easywrt "$version"; then
         echo 'EasyWRT is already installed. Manage individual modules in Add-ons.'
         extras
@@ -324,7 +827,9 @@ install_easywrt() {
     fi
     if installed_at luci-theme-easywrt 1.1.0-r19 && ! installed easywrt-pilot-catalog; then
         bundled=true
+        mode=full
     elif installed luci-theme-easywrt; then
+        mode=full
         old=
         for release in 1.1.0-r23 1.1.0-r24 1.1.0-r25 1.1.0-r26; do
             if installed_at luci-theme-easywrt "$release"; then old=$release; fi
@@ -351,6 +856,7 @@ install_easywrt() {
         rollback=luci-theme-easywrt_1.1.0-r19_all.ipk
         rollback_digest=63f0a3d992ffffd144ff2de934b25cd4a3a31eca719328bcd6537f33c0e36a9d
     fi
+    check_internet
     dir=$(mktemp -d /tmp/easywrt.XXXXXX) || fail 'Cannot create temporary directory.'
     trap 'rm -rf "$dir"' EXIT
     download "$file" "$version" "$digest"
@@ -367,18 +873,21 @@ install_easywrt() {
     ensure_bootstrap
     ensure_core_deps
     helper=$dir/stage-install.sh
-    sh "$helper" stage --artifacts "$dir" --stage "$dir/stage" --mode full --pm "$pm" "$@"
+    sh "$helper" stage --artifacts "$dir" --stage "$dir/stage" --mode "$mode" --pm "$pm" "$@"
     if [ "$bundled" = true ]; then
         trap - EXIT
         echo "Before reboot, roll back to r19 with: sh $helper rollback-bundled --stage $dir/stage --pm $pm --confirm"
     fi
     sh "$helper" apply --stage "$dir/stage" --pm "$pm" --confirm
-    installed_at luci-theme-easywrt "$version" || fail 'Core upgrade incomplete.'
+    installed_at luci-theme-easywrt "$version" || fail 'Core installation incomplete.'
+    if [ "$mode" = core ]; then
+        install_catalog
+    fi
+    installed_at easywrt-pilot-catalog "$version" || fail 'Plugin catalog installation incomplete.'
     [ "$(uci -q get luci.main.mediaurlbase)" = /luci-static/easywrt ] || fail 'Theme not activated. See recovery instructions.'
     extras
     echo 'EasyWRT installed. Sign out and reload the router web interface.'
-    echo 'See Settings > Management for optional feature dependencies.'
-    echo 'Manage individual modules in Settings > Add-ons.'
+    echo 'Manage plugins in Settings > Add-ons or Settings > Setup.'
 }
 
 install_easywrt

@@ -22,23 +22,23 @@ const callOnboarding = rpc.declare({ object: 'easywrt.addons', method: 'onboardi
 const callOnboardingSave = rpc.declare({ object: 'easywrt.addons', method: 'onboarding_save',
 	params: [ 'state', 'step', 'mode', 'addons' ] });
 const callJobStatus = rpc.declare({ object: 'easywrt.addons', method: 'job_status', params: [ 'id' ] });
+const callFeatureReview = rpc.declare({ object: 'easywrt.addons', method: 'feature_review', params: [ 'feature' ] });
+const callFeatureApply = rpc.declare({ object: 'easywrt.addons', method: 'feature_apply', params: [ 'feature', 'confirm' ] });
+const callDependencies = rpc.declare({ object: 'easywrt', method: 'dependencies' });
 
-const OPTIONAL = [ 'speedtest', 'adguard', 'usteer' ];
-const KNOWN = [ 'wifi', 'multiap', 'speedtest', 'adguard', 'usteer' ];
-const STEP_TITLES = {
-	1: _('Welcome'), 2: _('Network setup'), 3: _('Basic settings'), 4: _('Add-ons'),
-	5: _('Review'), 6: _('Install'), 7: _('Configure Wi-Fi'), 8: _('Connect APs'), 9: _('Finish')
+const FEATURE_BY_ADDON = {
+	traffic: 'activity', history: 'history', latency: 'measurements', clientid: 'clients',
+	chanai: 'channels', speedtest: 'measurements', adguard: 'protection'
 };
+const ADDON_DEPS = { usteer: [ 'wifi' ], chanai: [ 'wifi' ], cloud: [ 'storage' ] };
 const MODE_TITLE = { single: _('Single AP'), multiap: _('Multi AP'), router: _('Router only') };
-/* The add-on rows reuse the names and wording from the backend inventory. */
-const OPTIONAL_INFO = {
-	speedtest: { name: _('Speed Test'), summary: _('Run download, upload and latency tests from this router.') },
-	adguard: { name: _('AdGuard Home'), summary: _('Block ads and trackers for every device using this router.') },
-	usteer: { name: _('uSteer'), summary: _('Steer devices between compatible access points as they move around your home.') }
-};
 const ENC_LABEL = {
 	none: _('Open'), owe: _('Enhanced Open'), psk: _('WPA'), psk2: _('WPA2'), sae: _('WPA3'),
 	'sae-mixed': _('WPA2/WPA3'), 'psk-mixed': _('WPA/WPA2')
+};
+const STEP_TITLES = {
+	1: _('Connection'), 2: _('Router use'), 3: _('Plugins'), 4: _('Review and install'),
+	5: _('Configure Wi-Fi'), 6: _('Connect APs'), 7: _('Done')
 };
 
 function sections(config, type) {
@@ -77,10 +77,12 @@ function normalizeModeReview(raw, target) {
 
 function jobObject(raw) {
 	if (!raw || typeof raw !== 'object') return null;
-	const job = raw.job && typeof raw.job === 'object' ? raw.job : raw;
-	if (!job || typeof job !== 'object') return null;
+	const inner = raw.job && typeof raw.job === 'object' ? raw.job : null;
+	const job = inner ? Object.assign({}, raw, inner) : raw;
 	const out = Object.assign({}, job);
-	if (job.result && typeof job.result === 'object') Object.assign(out, job.result, { job });
+	if (raw.result && typeof raw.result === 'object') Object.assign(out, raw.result);
+	if (inner && inner.result && typeof inner.result === 'object') Object.assign(out, inner.result);
+	if (inner) out.job = inner;
 	return out;
 }
 
@@ -125,6 +127,12 @@ function bandLabel(dev) {
 	return '';
 }
 
+function unique(list) {
+	const out = [];
+	(list || []).forEach((x) => { if (x && !out.includes(x)) out.push(x); });
+	return out;
+}
+
 async function routeWritable(path) {
 	if (typeof ui == 'undefined' || !ui.menu || typeof ui.menu.load != 'function') return true;
 	try {
@@ -145,12 +153,14 @@ return view.extend({
 			data.ifaces(),
 			Promise.resolve(callInventory()).catch(() => null),
 			Promise.resolve(callOnboarding()).catch(() => null),
-			routeWritable([ 'admin', 'settings', 'onboarding' ])
+			routeWritable([ 'admin', 'settings', 'onboarding' ]),
+			typeof data.load == 'function' ? Promise.resolve(data.load(false, { bandwidth: false })).catch(() => null) : Promise.resolve(null),
+			Promise.resolve(callDependencies()).catch(() => null)
 		]);
 	},
 
 	render(loaded) {
-		const [ , configs, info, board, radios, ifaces, inventory, onboarding, writable ] = loaded || [];
+		const [ , configs, info, board, radios, ifaces, inventory, onboarding, writable, snapshot, dependencies ] = loaded || [];
 		this.readOnly = writable === false;
 		this.configs = configs || [];
 		this.info = info || {};
@@ -158,26 +168,33 @@ return view.extend({
 		this.radios = radios || {};
 		this.ifaces = ifaces || [];
 		this.inv = inventory || null;
+		this.snap = snapshot || null;
+		this.deps = dependencies || null;
 		this.confirmedInstalled = new Set();
 		this.onboarding = onboarding && onboarding.state ? onboarding : { state: 'none', step: null, mode: null, addons: [] };
 		this.state = this.onboarding.state || 'none';
 		this.mode = this.defaultMode();
-		this.addons = Array.isArray(this.onboarding.addons) ? this.onboarding.addons.filter((id) => this.optionalIds().includes(id)) : [];
-		if (this.mode === 'router') this.addons = this.addons.filter((id) => id !== 'usteer');
-		this.addons = this.addons.filter((id) => !this.isBroken(id));
-		this.step = this.state === 'in_progress' && this.onboarding.step ? this.onboarding.step : 1;
+		this.autoAdded = new Set();
+		const saved = Array.isArray(this.onboarding.addons) ? this.onboarding.addons : [];
+		this.addons = unique(saved).filter((id) => this.optionalIds().includes(id) && !this.isBroken(id) &&
+			!this.isInstalled(id) && !this.depBlockedReason(id));
+		this.addons.forEach((id) => this.autoIncludeDeps(id));
+		const savedStep = this.state === 'in_progress' && this.onboarding.step ? Number(this.onboarding.step) : null;
+		this.step = savedStep > 7 ? 7 : (savedStep || 1);
 		if (!this.visibleSteps().includes(this.step)) this.step = 1;
 		this.review = null;
 		this.reviewError = null;
 		this.reviewLoading = false;
-		this.applyResult = null;
-		this.applyRequested = false;
-		this.applyConfirmed = false;
-		this.applyIds = [];
 		this.reviewOperation = null;
 		this.reviewSeq = 0;
 		this.invSeq = 0;
 		this.stepSeq = 0;
+		this.plan = [];
+		this.results = {};
+		this.applyResult = null;
+		this.blockedReason = '';
+		this.applyConfirmed = false;
+		this.applyIds = [];
 		this.jobProgress = null;
 		this.unavailableRoutes = new Set();
 		this.permissionNotice = '';
@@ -190,12 +207,12 @@ return view.extend({
 		this.focusHeading = false;
 		this.focusAlert = false;
 		this.root = E('div', { class: 'u-wiz-page' });
-		if (this.step === 5 || this.step === 6) this.reviewLoading = true;
+		if (this.step === 4) this.reviewLoading = true;
 		this.draw();
-		if (!this.readOnly && (this.step === 5 || this.step === 6)) {
+		if (!this.readOnly && this.step === 4) {
 			const seq = this.stepSeq;
 			this.loadReview().then(() => {
-				if (seq === this.stepSeq && !this.readOnly && (this.step === 5 || this.step === 6)) this.draw();
+				if (seq === this.stepSeq && !this.readOnly && this.step === 4) this.draw();
 			});
 		}
 		return this.root;
@@ -216,8 +233,6 @@ return view.extend({
 		const u = this.wifiDevices().length;
 		if (r > 0 || u > 0) return 'present';
 		if (this.configs.includes('wireless')) return 'none';
-		// A wired router has no wireless config at all; only an unreadable
-		// config set is unknown rather than "no radios".
 		if (Array.isArray(this.configs) && this.configs.length) return 'none';
 		return 'unknown';
 	},
@@ -225,7 +240,7 @@ return view.extend({
 	defaultMode() {
 		const rstate = this.radioState();
 		const draft = this.onboarding.mode;
-		if (['single', 'multiap', 'router'].includes(draft) && !(draft === 'single' && rstate !== 'present'))
+		if ([ 'single', 'multiap', 'router' ].includes(draft) && !(draft === 'single' && rstate !== 'present'))
 			return draft;
 		const installed = this.inv?.mode;
 		if (installed === 'multiap') return 'multiap';
@@ -252,7 +267,7 @@ return view.extend({
 	},
 
 	optionalIds() {
-		const ids = OPTIONAL.slice();
+		const ids = [ 'speedtest', 'adguard', 'usteer' ];
 		const required = [ 'wifi', 'multiap' ];
 		for (const p of (this.inv?.packages || [])) {
 			const id = p && typeof p.id === 'string' ? p.id : '';
@@ -281,6 +296,41 @@ return view.extend({
 
 	caps() {
 		return this.inv?.capabilities || {};
+	},
+
+	connection() {
+		const snap = this.snap || {};
+		const up = snap.uplink && typeof snap.uplink === 'object' ? snap.uplink : null;
+		const rawIface = up?.iface;
+		const name = typeof rawIface === 'string' ? rawIface
+			: text(rawIface?.interface, text(rawIface?.['.name'], text(up?.interface, '')));
+		const iface = (rawIface && typeof rawIface === 'object' ? rawIface : null) ||
+			(this.ifaces || []).find((i) => i && (i.interface === name || i['.name'] === name)) || null;
+		const upFlag = typeof iface?.up === 'boolean' ? iface.up
+			: (typeof rawIface?.up === 'boolean' ? rawIface.up : null);
+		const connected = !!up && upFlag !== false;
+		const kind = up?.kind || 'wan';
+		const gateway = text(up?.gateway, text(iface?.gateway, ''));
+		const proto = text(up?.proto, text(iface?.proto, ''));
+		let detail = '';
+		if (connected) {
+			if (kind === 'wifi') detail = _('Online through Wi-Fi (%s)').format(name || _('Wi-Fi'));
+			else if (kind === 'repeater') detail = _('Online through a Wi-Fi repeater (%s)').format(name || _('Wi-Fi'));
+			else if (kind === 'lan') detail = gateway
+				? _('Online through the LAN gateway %s').format(gateway)
+				: _('Online through the LAN (%s)').format(name || _('LAN'));
+			else if (proto === 'pppoe') detail = _('Online through PPPoE (%s)').format(name || 'wan');
+			else {
+				const protoLabel = set.PROTO_LABEL?.[proto] || proto;
+				detail = _('Online through WAN (%s)').format([ name || 'wan', protoLabel ].filter(Boolean).join(', '));
+			}
+		}
+		const wans = Array.isArray(snap.wans) ? snap.wans.filter((w) => w && typeof w === 'object') : [];
+		return { connected, detail, uplink: up, kind, ifaceName: name, gateway, proto, wans };
+	},
+
+	isOffline() {
+		return this.caps().offline === true || (!!this.snap && !this.connection().connected);
 	},
 
 	isBroken(id) {
@@ -314,19 +364,143 @@ return view.extend({
 		return this.selectedIds().filter((id) => !this.isInstalled(id));
 	},
 
+	featureFor(id) {
+		return FEATURE_BY_ADDON[id] || null;
+	},
+
+	addonDeps(id) {
+		const p = this.pkg(id);
+		if (Array.isArray(p?.dependencies) && p.dependencies.length) return p.dependencies.slice();
+		return (ADDON_DEPS[id] || []).slice();
+	},
+
+	featureMissing(feature, addonIds) {
+		const mod = this.deps?.modules?.[feature];
+		if (Array.isArray(mod?.missing)) return mod.missing.slice();
+		if (Array.isArray(mod?.packages_missing)) return mod.packages_missing.slice();
+		if (feature === 'protection') {
+			const installed = (addonIds || []).some((id) => this.isInstalled(id));
+			if (installed || this.deps?.modules?.protection?.installed === true) return [];
+		}
+		return null;
+	},
+
+	depBlockedReason(id) {
+		for (const dep of this.addonDeps(id)) {
+			if (dep === 'wifi') {
+				if (this.mode === 'router') return _('Requires Wi-Fi mode.');
+				if (this.isInstalled('wifi') || this.requiredIds().includes('wifi')) continue;
+				return _('Requires Wi-Fi controls.');
+			}
+			if (dep === 'storage') {
+				if (this.isInstalled('storage')) continue;
+				const sp = this.pkg('storage');
+				if (!sp) return _('Requires Log Storage.');
+				if (this.isBroken('storage')) return sp.reason || _('Log Storage needs repair.');
+				if (sp.available !== true) return sp.reason || _('Log Storage is not available right now.');
+				continue;
+			}
+			if (this.isInstalled(dep)) continue;
+			const dp = this.pkg(dep);
+			if (dp && dp.available === true && !this.isBroken(dep)) continue;
+			return dp?.reason || _('Requires %s.').format(dp?.name || dep);
+		}
+		return '';
+	},
+
+	addonInfo(id) {
+		const p = this.pkg(id);
+		if (!p) return null;
+		const caps = this.caps();
+		const offline = caps.offline === true;
+		const lowStorage = caps.writable === false || (caps.free_kb != null && caps.free_kb <= 0) || (caps.tmp_kb != null && caps.tmp_kb <= 0);
+		const installOff = !this.inv || (!offline && caps.install !== true);
+		const installed = this.isInstalled(id);
+		const broken = this.isBroken(id);
+		const deps = this.addonDeps(id);
+		const depReason = this.depBlockedReason(id);
+		let disabled = false;
+		let reason = '';
+		if (broken) { disabled = true; reason = p.reason || _('Needs repair'); }
+		else if (installed) { disabled = true; }
+		else if (depReason) { disabled = true; reason = p.reason || depReason; }
+		else if (lowStorage) {
+			disabled = true;
+			reason = caps.writable === false ? _('Router storage is not writable.')
+				: _('Not enough free storage right now.');
+		}
+		else if (installOff) { disabled = true; reason = text(caps.reason, _('Package installation is not available right now.')); }
+		else if (p.available !== true) {
+			const depOnly = deps.length > 0 && /missing dependency/i.test(text(p.reason, ''));
+			if (!depOnly) { disabled = true; reason = p.reason || _('Not available right now.'); }
+		}
+		if (!disabled && id === 'storage' && this.addons.includes('cloud') && !installed) disabled = true;
+		const feature = this.featureFor(id);
+		const missing = feature ? this.featureMissing(feature, [ id ]) : null;
+		return { p, installed, broken, disabled, reason, deps, depReason, feature, missing,
+			name: p.name || id, summary: p.summary || '' };
+	},
+
+	autoIncludeDeps(id) {
+		for (const dep of this.addonDeps(id)) {
+			if (dep === 'wifi' || dep === 'storage') continue;
+			if (this.isInstalled(dep) || this.addons.includes(dep)) continue;
+			if (this.optionalIds().includes(dep) && !this.depBlockedReason(dep)) {
+				this.addons.push(dep);
+				this.autoAdded.add(dep);
+			}
+		}
+	},
+
+	syncAddonSelection(id, checked) {
+		if (checked) {
+			if (!this.addons.includes(id)) this.addons.push(id);
+			this.autoIncludeDeps(id);
+			if (id === 'cloud' && !this.isInstalled('storage') && !this.addons.includes('storage')) {
+				const sp = this.pkg('storage');
+				if (sp && sp.available === true && !this.isBroken('storage')) {
+					this.addons.push('storage');
+					this.autoAdded.add('storage');
+				}
+			}
+		} else {
+			this.addons = this.addons.filter((x) => x !== id);
+			if (id === 'cloud' && this.autoAdded.has('storage')) {
+				this.addons = this.addons.filter((x) => x !== 'storage');
+				this.autoAdded.delete('storage');
+			}
+			if (id === 'storage') this.autoAdded.delete('storage');
+		}
+	},
+
+	featureIds() {
+		const out = [];
+		for (const id of this.addons) {
+			if (this.isInstalled(id)) continue;
+			const f = this.featureFor(id);
+			if (f && !out.includes(f)) out.push(f);
+		}
+		return out;
+	},
+
+	featureName(feature, addonIds) {
+		const names = (addonIds || []).map((id) => this.pkg(id)?.name || id);
+		return names.length ? _('OpenWrt packages for %s').format(names.join(', ')) : _('OpenWrt packages');
+	},
+
 	visibleSteps() {
-		const steps = [ 1, 2, 3, 4, 5, 6 ];
+		const steps = [ 1, 2, 3, 4 ];
 		const wifi = this.pkg('wifi');
 		const ap = this.pkg('multiap');
-		if (this.mode !== 'router' && this.radioState() === 'present' && this.isInstalled('wifi') && this.routeUsable(wifi?.route)) steps.push(7);
-		if (this.mode === 'multiap' && this.isInstalled('multiap') && this.routeUsable(ap?.route)) steps.push(8);
-		steps.push(9);
+		if (this.mode !== 'router' && this.radioState() === 'present' && this.isInstalled('wifi') && this.routeUsable(wifi?.route)) steps.push(5);
+		if (this.mode === 'multiap' && this.isInstalled('multiap') && this.routeUsable(ap?.route)) steps.push(6);
+		steps.push(7);
 		return steps;
 	},
 
 	nextStep(from) {
 		const steps = this.visibleSteps();
-		return steps.find((n) => n > (from || this.step)) || 9;
+		return steps.find((n) => n > (from || this.step)) || 7;
 	},
 
 	prevStep(from) {
@@ -380,26 +554,26 @@ return view.extend({
 		const seq = ++this.stepSeq;
 		this.message = '';
 		this.messageBad = false;
-		if (!opts?.apply) {
-			this.applyConfirmed = false;
-			this.applyIds = [];
-		}
-		if (!(step === 5 || step === 6)) {
+		this.blockedReason = '';
+		if (step !== 4) {
 			this.reviewSeq = (this.reviewSeq || 0) + 1;
 			this.reviewLoading = false;
 		}
 		this.step = step;
 		this.focusHeading = true;
-		if ((step === 5 || step === 6) && !opts?.apply) {
+		if (step === 4 && !opts?.keepReview) {
 			this.review = null;
+			this.reviewError = null;
 			this.reviewLoading = true;
+			this.plan = [];
+			this.results = {};
+			this.applyResult = null;
 			this.draw();
 			await this.loadReview();
 			if (seq !== this.stepSeq || this.applying) return;
 			this.draw();
 			return;
 		}
-		if (opts?.apply && this.review?.can_apply && this.applyConfirmed) { await this.runApply(); return; }
 		this.draw();
 	},
 
@@ -412,26 +586,16 @@ return view.extend({
 	async advance() {
 		if (this.applying || this.saving) return;
 		if (this.step === 1) return this.start();
-		if (this.step === 5) {
-			if (this.missingIds().length === 0 && !this.modeChanged()) {
-				const next = this.nextStep(6);
-				if (!(await this.persistProgress(next))) { this.draw(); return; }
-				if (this.applying) return;
-				await this.showStep(next);
-				return;
-			}
-			const canApply = !!this.review?.can_apply && !this.reviewLoading && !this.reviewError;
-			this.applyRequested = canApply;
-			this.applyConfirmed = canApply;
-			this.applyIds = canApply ? this.missingIds().slice() : [];
-			if (!(await this.persistProgress(6))) {
-				this.applyConfirmed = false;
-				this.applyIds = [];
-				this.draw();
-				return;
-			}
+		if (this.step === 4) {
+			if (this.plan.length && !this.applyResult && !this.reviewLoading && !this.reviewError && this.review?.can_apply)
+				return this.install();
+			const blocked = this.plan.length && !this.applyResult && !this.review?.can_apply
+				? text(this.reviewError, text(this.review?.reason, _('Installation is unavailable right now.'))) : '';
+			const next = this.nextStep(4);
+			if (!(await this.persistProgress(next))) { this.draw(); return; }
 			if (this.applying) return;
-			await this.showStep(6, { apply: canApply });
+			await this.showStep(next);
+			if (blocked) { this.blockedReason = blocked; this.draw(); }
 			return;
 		}
 		const next = this.nextStep(this.step);
@@ -455,12 +619,17 @@ return view.extend({
 		this.reviewLoading = true;
 		this.reviewOperation = null;
 		const missing = this.missingIds();
+		const features = this.featureIds();
 		const needsMode = this.modeChanged();
-		if (missing.length === 0 && !needsMode) {
-			this.review = { ok: true, ids: [], items: [], blockers: [], warnings: [], can_apply: false, reason: null, operation: 'install' };
+		const offline = this.isOffline();
+		if (missing.length === 0 && !needsMode && features.length === 0) {
+			this.review = { ok: true, ids: [], items: [], blockers: [], warnings: [], can_apply: false,
+				reason: null, operation: 'install', plan: [], featurePlans: [] };
+			this.plan = [];
 			this.reviewLoading = false;
 			return;
 		}
+		let base = null;
 		if (needsMode) {
 			let rawMode = null;
 			let modeFailed = false;
@@ -497,9 +666,10 @@ return view.extend({
 				const reason = !addonCan && addonReview
 					? (text(addonReview.reason, '') || addonBlockers[0] || modeReview.reason)
 					: modeReview.reason;
-				this.review = {
+				base = {
 					ok: modeReview.ok && (!addonReview || addonReview.ok !== false),
 					ids: addonIds.slice(),
+					addonIds: addonIds.slice(),
 					items: modeReview.items.concat(addonItems.filter((it) => it && typeof it === 'object')),
 					blockers,
 					warnings,
@@ -511,10 +681,7 @@ return view.extend({
 					target: modeReview.target
 				};
 				this.reviewOperation = 'mode';
-				this.reviewLoading = false;
-				return;
-			}
-			if (this.modeRemovesPackages() || missing.length === 0) {
+			} else if (this.modeRemovesPackages() || (missing.length === 0 && features.length === 0)) {
 				this.review = null;
 				this.reviewError = noModeRpc ? _('Mode changes are not available on this router.')
 					: _('Could not check what will be installed. Try again, or continue with what is already installed.');
@@ -523,20 +690,110 @@ return view.extend({
 				return;
 			}
 		}
-		const ids = missing.slice();
-		try {
-			const r = await callReview(ids);
-			if (seq !== this.reviewSeq) return;
-			this.review = r && typeof r === 'object' ? r : null;
-			if (this.review) this.reviewOperation = this.review.operation || null;
-			if (!this.review) this.reviewError = _('Could not check what will be installed. Try again, or continue with what is already installed.');
-		} catch (e) {
-			if (seq !== this.reviewSeq) return;
-			this.review = null;
-			this.reviewError = _('Could not check what will be installed. Try again, or continue with what is already installed.');
+		if (!base) {
+			const ids = missing.slice();
+			let r = null;
+			if (ids.length) {
+				try { r = await callReview(ids); }
+				catch (e) { r = null; }
+				if (seq !== this.reviewSeq) return;
+				if (!r || typeof r !== 'object') {
+					this.review = null;
+					this.reviewError = _('Could not check what will be installed. Try again, or continue with what is already installed.');
+					this.focusAlert = true;
+					this.reviewLoading = false;
+					return;
+				}
+			}
+			base = {
+				ok: !r || r.ok !== false,
+				ids: ids,
+				addonIds: ids,
+				items: r && Array.isArray(r.items) ? r.items : [],
+				blockers: r && Array.isArray(r.blockers) ? r.blockers.slice() : [],
+				warnings: r && Array.isArray(r.warnings) ? r.warnings.slice() : [],
+				can_apply: !r || (r.ok !== false && r.can_apply === true),
+				reason: r ? text(r.reason, '') || null : null,
+				operation: r?.operation || 'install'
+			};
+			this.reviewOperation = base.operation;
 		}
-		if (seq !== this.reviewSeq) return;
-		if (this.reviewError) this.focusAlert = true;
+		const blockers = base.blockers.slice();
+		const warnings = base.warnings.slice();
+		const addWarning = (w) => { if (w && !warnings.includes(w)) warnings.push(w); };
+		let featureCan = true;
+		const featurePlans = [];
+		for (const feature of features) {
+			const addonIdsForFeature = this.addons.filter((id) => !this.isInstalled(id) && this.featureFor(id) === feature);
+			const depsMissing = this.featureMissing(feature, addonIdsForFeature);
+			const name = this.featureName(feature, addonIdsForFeature);
+			if (offline) {
+				featurePlans.push({ feature, name, packages: depsMissing || [], canApply: false, skippedOffline: true,
+					reason: _('OpenWrt packages will be skipped while offline. You can install them later in Settings → Management.') });
+				continue;
+			}
+			let fr = null;
+			if (typeof callFeatureReview === 'function') {
+				try { fr = await callFeatureReview(feature); }
+				catch (e) { fr = null; }
+				if (seq !== this.reviewSeq) return;
+			}
+			const fBlockers = fr && Array.isArray(fr.blockers) ? fr.blockers.filter(Boolean) : [];
+			const fWarnings = fr && Array.isArray(fr.warnings) ? fr.warnings.filter(Boolean) : [];
+			fWarnings.forEach(addWarning);
+			const missingPkgs = fr && Array.isArray(fr.missing) ? fr.missing.slice()
+				: (Array.isArray(depsMissing) ? depsMissing.slice() : null);
+			if (fr && fr.ok === false) {
+				const reason = text(fr.reason, text(fBlockers[0], _('OpenWrt packages for this feature could not be checked.')));
+				if (!blockers.includes(reason)) blockers.push(reason);
+				featureCan = false;
+				featurePlans.push({ feature, name, packages: missingPkgs || [], canApply: false, skippedOffline: false, reason });
+				continue;
+			}
+			if (fr) {
+				if (fr.can_apply === true) {
+					featurePlans.push({ feature, name, packages: missingPkgs || [], canApply: true, skippedOffline: false, reason: null });
+					continue;
+				}
+				const reason = text(fr.reason, text(fBlockers[0], ''));
+				const nothingToDo = (missingPkgs && missingPkgs.length === 0) || /already|no change|nothing/i.test(reason);
+				if (!nothingToDo) {
+					if (reason && !blockers.includes(reason)) blockers.push(reason);
+					featureCan = false;
+					featurePlans.push({ feature, name, packages: missingPkgs || [], canApply: false, skippedOffline: false, reason });
+				}
+				continue;
+			}
+			const needed = missingPkgs == null || missingPkgs.length > 0;
+			if (needed) featurePlans.push({ feature, name, packages: missingPkgs || [], canApply: true, skippedOffline: false, reason: null });
+		}
+		const plan = [];
+		if (base.operation === 'mode' && needsMode) {
+			plan.push({ key: 'mode', kind: 'mode', id: 'mode', mode: this.mode,
+				name: MODE_TITLE[this.mode] || _('Mode'), detail: _('Change router mode'), packages: [] });
+		}
+		for (const id of base.addonIds) {
+			if (this.isInstalled(id)) continue;
+			const p = this.pkg(id);
+			const required = this.requiredIds().includes(id);
+			plan.push({ key: 'addon:' + id, kind: 'addon', id, name: p?.name || id,
+				detail: required ? _('Required for %s').format(MODE_TITLE[this.mode] || _('setup')) : _('Optional add-on'),
+				packages: [] });
+		}
+		for (const fp of featurePlans) {
+			plan.push({ key: 'feature:' + fp.feature, kind: 'feature', id: fp.feature, name: fp.name,
+				detail: fp.skippedOffline ? fp.reason
+					: (fp.packages.length ? _('OpenWrt packages: %s').format(fp.packages.join(', '))
+						: _('OpenWrt packages needed by this plugin')),
+				packages: fp.packages.slice(), skippedOffline: fp.skippedOffline, blocked: !fp.canApply && !fp.skippedOffline,
+				reason: fp.reason || '' });
+		}
+		const reason = text(base.reason, '') || blockers[0] || null;
+		this.plan = plan;
+		this.review = Object.assign({}, base, {
+			blockers, warnings, can_apply: base.can_apply && featureCan,
+			reason, plan, featurePlans
+		});
 		this.reviewLoading = false;
 	},
 
@@ -594,164 +851,208 @@ return view.extend({
 			if (!p || !this.isInstalled(p.id) || !p.route) continue;
 			const path = String(p.route).split('#')[0].split('/').filter(Boolean);
 			const node = nodeAt(path);
-			if (!node || node.satisfied === false)
-				unavailable.add(p.route);
+			if (!node || node.satisfied === false) unavailable.add(p.route);
 		}
 		this.unavailableRoutes = unavailable;
 		return true;
 	},
 
-	async runApply() {
+	async executePlan(items) {
+		const results = this.results || (this.results = {});
+		for (const item of items) {
+			if (item.kind === 'feature' && this.isOffline()) {
+				item.result = { ok: true, skipped: true, reason: _('OpenWrt packages will be skipped while offline. You can install them later in Settings → Management.'), warnings: [] };
+				results[item.key] = item.result;
+				this.draw();
+				continue;
+			}
+			if (item.blocked) {
+				item.result = { ok: false, skipped: false, error: 'blocked', reason: item.reason || _('This item cannot be installed right now.'), warnings: [] };
+				results[item.key] = item.result;
+				this.draw();
+				continue;
+			}
+			if (item.kind === 'addon' && this.isInstalled(item.id)) {
+				item.result = { ok: true, skipped: true, reason: _('Already installed.'), warnings: [] };
+				results[item.key] = item.result;
+				this.draw();
+				continue;
+			}
+			item.running = true;
+			item.progress = '';
+			item.result = null;
+			this.draw();
+			let r;
+			try {
+				if (item.kind === 'mode') r = await callModeApply(item.mode || this.mode, true);
+				else if (item.kind === 'addon') r = await callApply([ item.id ], 'install', true);
+				else if (item.kind === 'feature') r = await callFeatureApply(item.id, true);
+				else r = { ok: false, reason: _('Unknown installation step.') };
+				if (isAcceptedJob(r)) {
+					item.progress = jobProgress(r.job);
+					this.jobProgress = item.progress;
+					this.draw();
+					r = await this.pollJob(text(r.job.id), (job) => {
+						item.progress = jobProgress(job);
+						this.jobProgress = item.progress;
+						this.draw();
+					});
+				}
+			} catch (e) {
+				r = { ok: false, error: 'failed', reason: e?.message || _('The change did not start.') };
+			}
+			if (!r || typeof r !== 'object') r = { ok: false, reason: _('The change did not start.') };
+			if (item.kind === 'mode') {
+				await this.refreshInventory();
+				if (r.ok === true && this.installedMode() && this.installedMode() !== (item.mode || this.mode)) {
+					r = { ok: false, error: 'postcondition_failed',
+						reason: _('The router did not switch to %s.').format(MODE_TITLE[item.mode || this.mode] || _('the selected mode')) };
+				}
+			} else if (item.kind === 'addon') {
+				await this.refreshInventory();
+				if (r.ok === true && this.isBroken(item.id)) {
+					r = { ok: false, error: 'broken',
+						reason: _('%s is installed but needs repair before it can be used.').format(this.pkg(item.id)?.name || item.id) };
+				}
+				if (r.ok === true) this.confirmedInstalled.add(item.id);
+			} else if (item.kind === 'feature') {
+				if (r.ok !== true && r.error === 'no_change') {
+					r = { ok: true, skipped: true, reason: text(r.reason, _('No OpenWrt packages needed to be added.')), warnings: r.warnings };
+				}
+				if (r.ok === true) await this.refreshInventory();
+			}
+			item.running = false;
+			item.progress = null;
+			this.jobProgress = null;
+			const blockers = Array.isArray(r.blockers) ? r.blockers.filter(Boolean) : [];
+			const reason = text(r.reason, text(blockers[0], r.ok === true ? '' : _('The change did not finish.')));
+			item.result = {
+				ok: r.ok === true,
+				skipped: r.skipped === true,
+				error: r.error || null,
+				reason,
+				blockers,
+				warnings: Array.isArray(r.warnings) ? r.warnings.slice() : []
+			};
+			results[item.key] = item.result;
+			this.draw();
+		}
+	},
+
+	buildApplyResult() {
+		const items = this.plan.map((it) => {
+			const res = this.results?.[it.key] || null;
+			return {
+				key: it.key, kind: it.kind, id: it.id, name: it.name, detail: it.detail,
+				packages: it.packages || [],
+				status: !res ? 'pending' : res.skipped ? 'skipped' : res.ok ? 'ok' : 'failed',
+				reason: res?.reason || '', blockers: res?.blockers || [], warnings: res?.warnings || []
+			};
+		});
+		const failed = items.filter((i) => i.status === 'failed');
+		const succeeded = items.filter((i) => i.status === 'ok');
+		const skipped = items.filter((i) => i.status === 'skipped');
+		const installed = succeeded.filter((i) => i.kind === 'addon').map((i) => i.id);
+		const allOk = failed.length === 0;
+		const partial = succeeded.length > 0 || installed.length > 0;
+		let reason;
+		if (!allOk) {
+			const f = failed[0];
+			reason = partial
+				? _('Finished %s. %s failed: %s').format(succeeded.map((x) => x.name).join(', ') || _('some items'), f.name, f.reason)
+				: _('%s failed: %s').format(f.name, f.reason);
+		} else if (skipped.length) reason = _('Finished with some items skipped.');
+		else reason = _('Installation finished. Check each item below.');
+		return {
+			ok: allOk, partial, items, failed, installed, skipped,
+			warnings: unique(items.flatMap((i) => i.warnings)),
+			reason
+		};
+	},
+
+	async install() {
 		if (this.applying || this.saving || this.readOnly) return;
-		if (!this.applyConfirmed) {
-			this.message = _('Review the changes and confirm before installing.');
-			this.messageBad = true;
-			this.draw();
+		if (this.reviewLoading || this.reviewError || !this.review?.can_apply || !this.plan?.length) {
+			if (!this.reviewLoading && !this.review?.can_apply) {
+				this.message = _('Review the changes before installing.');
+				this.messageBad = true;
+				this.draw();
+			}
 			return;
 		}
-		const modeOp = this.reviewOperation === 'mode';
-		if (!this.review?.can_apply || !Array.isArray(this.applyIds) || (!this.applyIds.length && !modeOp)) {
-			this.applyConfirmed = false;
-			this.message = _('Review the changes and confirm before installing.');
-			this.messageBad = true;
-			this.draw();
-			return;
-		}
-		const ids = this.applyIds.slice();
-		const operation = this.reviewOperation || 'install';
-		const pkgIds = modeOp ? ids.filter((id) => id !== 'wifi' && id !== 'multiap') : ids;
-		this.applying = true;
-		this.applyConfirmed = false;
-		this.applyIds = [];
+		if (!(await this.persistProgress(4))) { this.draw(); return; }
+		if (this.applying || this.saving) return;
 		this.applyResult = null;
+		this.results = {};
+		this.plan.forEach((p) => { p.running = false; p.result = null; p.progress = null; });
+		this.applyConfirmed = true;
+		this.applyIds = Array.isArray(this.review.ids) ? this.review.ids.slice() : [];
+		this.applying = true;
 		this.jobProgress = null;
 		this.message = '';
+		this.messageBad = false;
+		this.focusAlert = false;
 		this.draw();
-		const installed = [];
-		const warnings = [];
-		let failed = null;
-		let modeSucceeded = false;
-		let successReason = '';
-		let called = 0;
-		if (modeOp) {
-			called++;
-			let r;
-			try {
-				r = await callModeApply(this.mode, true);
-				if (isAcceptedJob(r)) {
-					this.jobProgress = jobProgress(r.job);
-					this.draw();
-					r = await this.pollJob(text(r.job.id), (job) => {
-						this.jobProgress = jobProgress(job);
-						this.draw();
-					});
-				}
-			} catch (e) {
-				r = { ok: false, error: 'mode_failed', reason: e?.message || _('The mode change did not start.') };
-			}
-			if (!r || typeof r !== 'object') r = { ok: false, error: 'mode_failed', reason: _('The mode change did not start.') };
-			this.jobProgress = null;
-			await this.refreshInventory();
-			if (r.ok !== true) {
-				failed = { id: 'mode', index: -1, result: r };
-			} else if (this.installedMode() && this.installedMode() !== this.mode) {
-				failed = { id: 'mode', index: -1, result: { ok: false, error: 'postcondition_failed',
-					reason: _('The router did not switch to %s.').format(MODE_TITLE[this.mode] || _('the selected mode')) } };
-			} else {
-				modeSucceeded = true;
-				if (typeof r.reason === 'string' && r.reason) successReason = r.reason;
-				if (Array.isArray(r.warnings)) warnings.push(...r.warnings);
-			}
-		}
-		for (let i = 0; !failed && i < pkgIds.length; i++) {
-			const id = pkgIds[i];
-			if (this.isInstalled(id)) { installed.push(id); continue; }
-			called++;
-			let r;
-			try {
-				r = await callApply([ id ], modeOp ? 'install' : operation, true);
-				if (isAcceptedJob(r)) {
-					this.jobProgress = jobProgress(r.job);
-					this.draw();
-					r = await this.pollJob(text(r.job.id), (job) => {
-						this.jobProgress = jobProgress(job);
-						this.draw();
-					});
-				}
-			} catch (e) {
-				r = { ok: false, error: 'install_failed', reason: e?.message || _('The installation did not start.') };
-			}
-			if (!r || typeof r !== 'object') r = { ok: false, error: 'install_failed', reason: _('The installation did not start.') };
-			this.jobProgress = null;
-			await this.refreshInventory();
-			if (r.ok === true && this.isBroken(id)) {
-				failed = { id, index: i, result: { ok: false, error: 'broken',
-					reason: _('%s is installed but needs repair before it can be used.').format(this.pkg(id)?.name || id) } };
-				break;
-			}
-			if (r.ok === true) {
-				this.confirmedInstalled.add(id);
-				installed.push(id);
-				if (typeof r.reason === 'string' && r.reason) successReason = r.reason;
-				if (Array.isArray(r.warnings)) warnings.push(...r.warnings);
-			} else {
-				failed = { id, index: i, result: r };
-				break;
-			}
-		}
-		if (!called) await this.refreshInventory();
-		if (installed.length > 0 || modeSucceeded) await this.refreshPermissions();
+		await this.executePlan(this.plan.slice());
+		await this.refreshPermissions();
 		this.applying = false;
 		this.jobProgress = null;
-		if (failed) {
-			const fr = failed.result || {};
-			const failedPkg = this.pkg(failed.id);
-			const failedName = failed.id === 'mode' ? (MODE_TITLE[this.mode] || _('Mode')) : (failedPkg?.name || failed.id);
-			const blockers = Array.isArray(fr.blockers) ? fr.blockers : [];
-			const failedReason = text(fr.reason, blockers.length ? blockers[0]
-				: failed.id === 'mode' ? _('The mode change did not finish.') : _('The package could not be installed.'));
-			const installedNames = installed.map((id) => this.pkg(id)?.name || id);
-			const completed = Array.isArray(fr.results) ? fr.results.filter((x) => x && x.ok === true) : [];
-			const partial = installed.length > 0 || completed.length > 0;
-			this.applyResult = {
-				ok: false,
-				partial,
-				installed: installed,
-				failedId: failed.id,
-				failedName: failedName,
-				failedReason: failedReason,
-				notAttempted: pkgIds.slice(failed.index + 1),
-				blockers: blockers,
-				warnings: warnings.concat(Array.isArray(fr.warnings) ? fr.warnings : []),
-				reason: partial
-					? _('Installed %s. %s could not be installed: %s').format(installedNames.join(', ') || _('some packages'), failedName, failedReason)
-					: failedReason
-			};
-			this.focusAlert = true;
-		} else {
-			this.applyResult = {
-				ok: true,
-				installed: installed,
-				warnings: warnings,
-				reason: successReason || _('Installation finished. Check each item below.')
-			};
-		}
+		this.applyResult = this.buildApplyResult();
+		if (!this.applyResult.ok) this.focusAlert = true;
+		else this.focusHeading = true;
 		this.draw();
 	},
 
-	async retryInstall() {
+	async runApply() {
+		return this.install();
+	},
+
+	async retryReview() {
 		if (this.applying || this.saving) return;
 		const seq = ++this.stepSeq;
 		this.message = '';
+		this.messageBad = false;
+		this.blockedReason = '';
+		this.reviewError = null;
 		this.applyResult = null;
-		this.applyConfirmed = false;
-		this.applyIds = [];
+		this.results = {};
 		await this.refreshInventory();
 		if (seq !== this.stepSeq || this.applying) return;
 		await this.loadReview();
 		if (seq !== this.stepSeq || this.applying) return;
-		this.step = 5;
 		this.focusHeading = true;
+		this.draw();
+	},
+
+	async retryInstall() {
+		return this.retryReview();
+	},
+
+	async retryFailed() {
+		if (this.applying || this.saving || this.readOnly) return;
+		const failedKeys = this.plan.filter((it) => this.results?.[it.key] && !this.results[it.key].ok && !this.results[it.key].skipped)
+			.map((it) => it.key);
+		if (!failedKeys.length) return;
+		const items = this.plan.filter((it) => failedKeys.includes(it.key));
+		this.applying = true;
+		this.applyResult = null;
+		this.message = '';
+		this.messageBad = false;
+		this.focusAlert = false;
+		for (const it of items) {
+			this.results[it.key] = null;
+			it.result = null;
+			it.running = false;
+			it.progress = null;
+		}
+		this.draw();
+		await this.executePlan(items);
+		await this.refreshPermissions();
+		this.applying = false;
+		this.jobProgress = null;
+		this.applyResult = this.buildApplyResult();
+		if (!this.applyResult.ok) this.focusAlert = true;
+		else this.focusHeading = true;
 		this.draw();
 	},
 
@@ -821,7 +1122,7 @@ return view.extend({
 		const index = steps.indexOf(this.step);
 		const side = E('div', { class: 'u-wiz-side' }, [
 			E('div', { class: 'u-wiz-brand' }, [ 'EasyWRT' ]),
-			this.step < 6 && this.state !== 'complete' ? E('button', { type: 'button', class: 'u-link u-wiz-skip', disabled: this.applying || this.saving ? '' : null,
+			this.step < 7 && this.state !== 'complete' ? E('button', { type: 'button', class: 'u-link u-wiz-skip', disabled: this.applying || this.saving ? '' : null,
 				click: () => { if (!this.applying && !this.saving) this.skip(); } }, [ _('Skip setup') ]) : '',
 			E('ol', { class: 'u-wiz-steps', 'aria-label': _('Setup steps') }, steps.map((n, i) => {
 				const done = i < index;
@@ -834,13 +1135,13 @@ return view.extend({
 					])
 				]);
 			})),
-			E('p', { class: 'u-muted' }, [ _('Network setup and add-ons can be changed later in Settings.') ])
+			E('p', { class: 'u-muted' }, [ _('Network setup and plugins can be changed later in Settings.') ])
 		]);
 
 		const progress = E('div', { class: 'u-wiz-prog' }, [
 			E('span', {}, [ _('Step %d of %d').format(index + 1, steps.length) ]),
 			E('div', { class: 'u-wiz-bar', 'aria-hidden': 'true' }, [ E('i', { style: `width:${Math.round((index + 1) * 100 / steps.length)}%` }) ]),
-			this.step < 6 && this.state !== 'complete' ? E('button', { type: 'button', class: 'u-link u-wiz-skip-sm', disabled: this.applying || this.saving ? '' : null,
+			this.step < 7 && this.state !== 'complete' ? E('button', { type: 'button', class: 'u-link u-wiz-skip-sm', disabled: this.applying || this.saving ? '' : null,
 				click: () => { if (!this.applying && !this.saving) this.skip(); } }, [ _('Skip setup') ]) : ''
 		]);
 
@@ -901,77 +1202,52 @@ return view.extend({
 
 	stepContent() {
 		switch (this.step) {
-			case 1: return this.welcomeStep();
-			case 2: return this.networkStep();
-			case 3: return this.basicStep();
-			case 4: return this.addonsStep();
-			case 5: return this.reviewStep();
-			case 6: return this.installStep();
-			case 7: return this.wifiStep();
-			case 8: return this.apsStep();
+			case 1: return this.connectionStep();
+			case 2: return this.modeStep();
+			case 3: return this.pluginsStep();
+			case 4: return this.reviewStep();
+			case 5: return this.wifiStep();
+			case 6: return this.apsStep();
 			default: return this.finishStep();
 		}
 	},
 
-	/* 1 · Welcome */
-	welcomeStep() {
-		const model = this.board.model || this.info.board || _('Router');
-		const mem = this.info.memory?.total;
-		const root = this.info.root;
-		const storageFree = root?.total ? kbText(root.avail ?? root.free) : kbText(this.caps().free_kb);
-		const storageUsed = root?.total ? data.fmtBytes(Math.max(0, root.total - (root.avail ?? root.free ?? 0)) * 1024) : '';
-		const storageText = root?.total
-			? _('%s free of %s.').format(storageFree, data.fmtBytes(root.total * 1024)) + (storageUsed ? ' ' + _('%s used.').format(storageUsed) : '')
-			: _('%s free.').format(storageFree);
-		const rstate = this.radioState();
-		const rcount = this.radioCount();
-		const bands = this.radioBands();
-		let radioTitle, radioDetail;
-		if (rstate === 'present') {
-			radioTitle = _('%d Wi-Fi radios').format(rcount);
-			radioDetail = bands.length ? _('%s detected. They can broadcast local Wi-Fi.').format(bands.join(' and ')) : _('Local Wi-Fi hardware was detected.');
-		} else if (rstate === 'none') {
-			radioTitle = _('No Wi-Fi radios found');
-			radioDetail = _('This router has no local Wi-Fi hardware.');
-		} else {
-			radioTitle = _('Wi-Fi hardware could not be checked');
-			radioDetail = _('Reload this page to check again before adding Wi-Fi controls.');
+	/* 1 · Connection and basics */
+	connectionStep() {
+		const conn = this.connection();
+		const sys = sections('system', 'system')[0] || {};
+		const hostname = text(sys.hostname, _('Not set'));
+		const tz = text(sys.zonename || sys.timezone, _('Not set'));
+		const rows = [
+			this.infoRow(_('Internet connection'), conn.connected ? conn.detail : _('Not online'),
+				conn.connected ? _('Online') : _('Not online'), conn.connected ? 'ok' : 'bad')
+		];
+		if (!conn.connected && conn.wans.length) {
+			conn.wans.forEach((w) => {
+				const name = text(w['.name'], text(w.interface, text(w.name, _('WAN'))));
+				const proto = text(w.proto, '');
+				rows.push(this.infoRow(name, _('Configured but not connected%s.').format(proto ? ' (' + proto + ')' : ''),
+					_('Not connected'), 'warn'));
+			});
 		}
-		const caps = this.caps();
-		let pkgTitle, pkgDetail;
-		if (!this.inv) {
-			pkgTitle = _('Package downloads could not be checked');
-			pkgDetail = _('You can still review the setup or open the panel.');
-		} else if (caps.offline) {
-			pkgTitle = _('Offline');
-			pkgDetail = _('The router is marked offline. New features cannot be downloaded right now.');
-		} else if (caps.install === true) {
-			pkgTitle = _('Package downloads available');
-			pkgDetail = _('New features can be added during setup.');
-		} else {
-			pkgTitle = _('Package installation is not available');
-			pkgDetail = text(caps.reason, _('You can finish setup with what is already installed.'));
-		}
-		const card = this.factCard(_('This router'), [
-			this.infoRow(model, [
-				boardText(this.board),
-				mem ? _('%s RAM').format(data.fmtBytes(mem)) : '',
-				this.info.ports ? _('%d ports').format(this.info.ports) : ''
-			].filter(Boolean).join(' · ')),
-			this.infoRow(radioTitle, radioDetail),
-			this.infoRow(_('Writable storage'), storageText),
-			this.infoRow(pkgTitle, pkgDetail)
-		]);
+		rows.push(this.infoRow(_('Router name'), hostname));
+		rows.push(this.infoRow(_('Time zone'), tz));
+		const body = [ this.factCard(_('This router'), rows) ];
+		if (!conn.connected) body.push(this.notice(_('The router is not online. Plugins that need OpenWrt packages will be skipped for now; you can install them later in Settings → Management.'), false));
+		else if (this.isOffline()) body.push(this.notice(_('The router is marked offline. Plugins that need OpenWrt packages will be skipped for now; you can install them later in Settings → Management.'), false));
+		body.push(E('p', {}, [ this.link(_('Change internet settings'), 'admin/settings/internet'), ' · ',
+			this.link(_('Edit router settings'), 'admin/settings/management'), ' · ',
+			this.link(_('Change password'), 'admin/settings/management#password') ]));
 		return {
-			title: _('Set up EasyWRT on this router'),
-			subtitle: _('Check what EasyWRT found on %s. Nothing has been changed yet.').format(model),
-			body: [ card ],
+			title: _('Connection'),
+			subtitle: _('Check how this router is connected to the internet. Nothing has been changed yet.'),
+			body,
 			actions: this.actionBar([ this.button(_('Get started'), () => this.start(), true) ])
 		};
 	},
 
-	/* 2 · Network setup */
-	networkStep() {
+	/* 2 · How this router is used */
+	modeStep() {
 		const rstate = this.radioState();
 		const recommended = rstate === 'present' ? 'single' : 'router';
 		const singleDisabled = rstate !== 'present';
@@ -983,7 +1259,7 @@ return view.extend({
 			{ value: 'router', title: _('Router only'), desc: _('No Wi-Fi settings. For a wired router, or when another device runs your Wi-Fi.'),
 				disabled: false, tag: recommended === 'router' ? _('Recommended for this router') : '' }
 		];
-		if (!['single', 'multiap', 'router'].includes(this.mode) || (this.mode === 'single' && singleDisabled))
+		if (![ 'single', 'multiap', 'router' ].includes(this.mode) || (this.mode === 'single' && singleDisabled))
 			this.mode = recommended;
 		const cards = E('div', { class: 'u-cards', role: 'radiogroup', 'aria-label': _('How will you use this router?'), style: 'grid-template-columns:minmax(0,1fr)' },
 			options.map((o) => {
@@ -991,7 +1267,13 @@ return view.extend({
 					checked: this.mode === o.value ? '' : null, disabled: o.disabled ? '' : null,
 					change: () => { if (!o.disabled) {
 						this.mode = o.value;
-						if (this.mode === 'router') this.addons = this.addons.filter((id) => id !== 'usteer');
+						if (this.mode === 'router') {
+							this.addons = this.addons.filter((id) => id !== 'usteer' && id !== 'chanai');
+							if (this.addons.includes('cloud') && this.autoAdded.has('storage')) {
+								this.addons = this.addons.filter((id) => id !== 'storage');
+								this.autoAdded.delete('storage');
+							}
+						}
 						this.review = null;
 						this.reviewSeq = (this.reviewSeq || 0) + 1;
 					} } });
@@ -1018,107 +1300,85 @@ return view.extend({
 		};
 	},
 
-	/* 3 · Basic settings */
-	basicStep() {
-		const sys = sections('system', 'system')[0] || {};
-		const hostname = text(sys.hostname, _('Not set'));
-		const tz = text(sys.zonename || sys.timezone, _('Not set'));
-		const wan = (typeof set.wans === 'function' ? set.wans() : [])[0] || null;
-		let wanText;
-		if (!wan) wanText = _('No internet connection is set up.');
-		else {
-			const proto = set.PROTO_LABEL?.[wan.proto] || wan.proto || _('configured');
-			const iface = (this.ifaces || []).find((i) => i.interface === wan['.name'] || i.interface === 'wan');
-			wanText = iface ? (iface.up ? _('Connected (%s)').format(proto) : _('Not connected (%s)').format(proto)) : _('Set up (%s)').format(proto);
-		}
-		const rows = [
-			this.infoRow(_('Router name'), hostname),
-			this.infoRow(_('Time zone'), tz),
-			this.infoRow(_('Internet connection'), wanText),
-			this.infoRow(_('Administrator password'), _('Not shown here.'))
-		];
-		return {
-			title: _('Check basic settings'),
-			subtitle: _('These are already set on your router. Keep them as they are, or edit them now.'),
-			body: [
-				this.factCard(_('Router settings'), rows),
-				E('p', {}, [ this.link(_('Edit router settings'), 'admin/settings/management'), ' · ',
-					this.link(_('Change internet settings'), 'admin/settings/internet'), ' · ',
-					this.link(_('Change password'), 'admin/settings/management#password') ])
-			],
-			actions: this.actionBar([
-				this.button(_('Back'), () => this.back()),
-				this.button(_('Continue'), () => this.advance(), true)
-			])
-		};
-	},
-
-	/* 4 · Add-ons */
-	addonsStep() {
+	/* 3 · Plugins */
+	pluginsStep() {
 		const caps = this.caps();
-		const optional = this.optionalIds();
-		const packages = (this.inv?.packages || []).filter((p) => optional.includes(p.id));
-		const offline = !!caps.offline;
+		const offline = this.isOffline();
+		const installOff = !this.inv || (!offline && caps.install !== true);
 		const lowStorage = caps.writable === false || (caps.free_kb != null && caps.free_kb <= 0) || (caps.tmp_kb != null && caps.tmp_kb <= 0);
-		const installOff = !this.inv || caps.install !== true;
 		const banner = !this.inv
-			? this.notice(_('Add-on availability could not be checked. You can continue without adding features.'), true)
+			? this.notice(_('Plugin availability could not be checked. You can continue without adding plugins.'), true)
 			: offline
-				? this.notice(_('No connection to the package server. New features can\'t be downloaded right now. Nothing will install on its own when the connection returns.'), true)
+				? this.notice(_('The router is offline. Plugins that need OpenWrt packages can\'t download them right now; those packages will be skipped and can be installed later in Settings → Management.'), true)
 				: lowStorage
-					? this.notice(caps.writable === false ? _('Router storage is not writable. New features can\'t be installed right now. Setup won\'t delete your files.')
-						: _('There isn\'t enough free storage to install new features. Deselect optional items or free space first; setup won\'t delete your files.'), true)
+					? this.notice(caps.writable === false ? _('Router storage is not writable. New plugins can\'t be installed right now. Setup won\'t delete your files.')
+						: _('There isn\'t enough free storage to install new plugins. Free space first; setup won\'t delete your files.'), true)
 					: installOff
 						? this.notice(text(caps.reason, _('Package installation isn\'t available right now. You can continue with what is already installed.')), true)
 						: '';
+		const packages = (this.inv?.packages || []).filter((p) => p && p.id && !this.requiredIds().includes(p.id) &&
+			p.id !== 'wifi' && p.id !== 'multiap');
 		const rows = packages.map((p) => {
-			const info = OPTIONAL_INFO[p.id] || { name: p.name || p.id, summary: p.summary || '' };
-			const broken = this.isBroken(p.id);
-			const installed = this.isInstalled(p.id);
-			const needsWifi = p.id === 'usteer' && this.mode === 'router';
-			const pendingWifi = p.id === 'usteer' && !needsWifi && this.requiredIds().includes('wifi') && !this.isInstalled('wifi');
-			const wifiPlanned = pendingWifi && p.reason === 'Missing dependency: easywrt-wifi.';
-			const deps = Array.isArray(p.dependencies) && p.dependencies.length
-				? _('Requires %s.').format(p.dependencies.map((d) => d === 'wifi' ? _('Wi-Fi controls') : d).join(', ')) : '';
-			const unavailable = !installed && (offline || lowStorage || (p.available !== true && !wifiPlanned) || installOff || needsWifi);
-			const reason = needsWifi ? _('Requires Wi-Fi controls.') : (!installed && p.reason && !wifiPlanned ? p.reason : '');
-			const checked = installed || (!broken && this.addons.includes(p.id));
-			const input = E('input', { type: 'checkbox', checked: checked ? '' : null,
-				disabled: installed || broken || (unavailable && !checked) ? '' : null,
+			const info = this.addonInfo(p.id);
+			if (!info) return '';
+			const checked = info.installed || (!info.broken && this.addons.includes(p.id));
+			const notes = [];
+			if (info.installed) notes.push(_('Installed'));
+			else if (info.broken) notes.push(info.reason || _('Needs repair'));
+			else {
+				if (info.disabled && info.reason) notes.push(info.reason);
+				if (p.id === 'cloud' && this.addons.includes('storage') && !this.isInstalled('storage'))
+					notes.push(this.autoAdded.has('storage') ? _('Log Storage is added automatically because Cloud History needs it.') : _('Requires Log Storage.'));
+				if (p.id === 'storage' && this.addons.includes('cloud') && !this.isInstalled('storage'))
+					notes.push(_('Added because Cloud History needs it.'));
+				if (info.deps.includes('wifi') && this.mode !== 'router' && !this.isInstalled('wifi') && this.requiredIds().includes('wifi'))
+					notes.push(_('Wi-Fi is installed with this setup.'));
+				if (info.feature && !info.disabled && !info.broken) {
+					if (offline) notes.push(_('OpenWrt packages will be skipped while offline. You can install them later in Settings → Management.'));
+					else if (Array.isArray(info.missing) && info.missing.length) notes.push(_('OpenWrt packages will be downloaded: %s.').format(info.missing.join(', ')));
+					else if (info.missing == null) notes.push(_('OpenWrt packages will be downloaded when this is installed.'));
+				}
+			}
+			const input = info.installed || info.broken ? null : E('input', { type: 'checkbox', checked: checked ? '' : null,
+				disabled: info.disabled && !checked ? '' : (info.disabled ? '' : null),
 				change: (ev) => {
-					if (installed || broken) return;
-					if (ev.currentTarget.checked) {
-						if (unavailable) { ev.currentTarget.checked = false; return; }
-						if (!this.addons.includes(p.id)) this.addons.push(p.id);
-					} else this.addons = this.addons.filter((id) => id !== p.id);
+					const on = ev.currentTarget.checked;
+					if (!on && info.disabled) { ev.currentTarget.checked = true; return; }
+					this.syncAddonSelection(p.id, on);
 					this.review = null;
 					this.reviewSeq = (this.reviewSeq || 0) + 1;
+					this.draw();
 				} });
-			const meta = broken ? [ _('Needs repair'), p.reason || '' ].filter(Boolean).join(' · ')
-				: installed ? _('Already installed')
-				: unavailable ? (reason || (lowStorage ? _('Not enough free storage right now') : _('Not available right now')))
-				: (deps || p.summary || info.summary);
-			return E('label', { class: `u-card${installed || unavailable || broken ? ' u-fdis' : ''}` }, [ input,
-				E('span', { class: 'u-card-txt' }, [
-					E('strong', {}, [ info.name || p.name || p.id ]),
-					E('span', {}, [ info.summary || p.summary || '' ]),
-					E('span', {}, [ meta ])
-				]),
-				E('span', { class: 'u-card-tick' }, [ data.icon('check') ])
+			const state = info.installed ? E('span', { class: 'u-wiz-pstate' }, [ _('Installed') ])
+				: info.broken ? E('span', { class: 'u-wiz-pstate' }, [ _('Needs repair') ]) : '';
+			return E('label', { class: `u-wiz-plugin${info.disabled || info.broken ? ' is-off' : ''}` }, [
+				input || E('span', { class: 'u-wiz-pdot', 'aria-hidden': 'true' }, [ '·' ]),
+				E('div', {}, [
+					E('div', { class: 'u-wiz-phead' }, [ E('strong', {}, [ info.name ]), state ]),
+					E('p', {}, [ info.summary ]),
+					notes.filter(Boolean).map((n) => E('p', { class: 'u-wiz-pnote' }, [ n ]))
+				])
 			]);
-		});
-		const list = rows.length ? E('div', { class: 'u-cards', style: 'grid-template-columns:minmax(0,1fr)' }, rows)
-			: E('p', { class: 'u-muted' }, [ _('No optional add-ons are available to choose.') ]);
+		}).filter(Boolean);
+		const list = rows.length ? E('div', { class: 'u-wiz-plugins' }, rows)
+			: E('p', { class: 'u-muted' }, [ _('No optional plugins are available to choose.') ]);
+		const count = this.addons.filter((id) => !this.isInstalled(id)).length;
+		const summary = count
+			? _('%d plugin%s selected.').format(count, count === 1 ? '' : 's')
+			: _('No plugins selected.');
 		const free = caps.free_kb != null ? _('Free storage: %s.').format(kbText(caps.free_kb)) : '';
-		const summary = this.addons.length
-			? _('%d add-on%s selected.').format(this.addons.length, this.addons.length === 1 ? '' : 's')
-			: _('No add-ons selected.');
 		const actions = [ this.button(_('Back'), () => this.back()) ];
-		if (offline || !this.inv) actions.push(this.button(_('Try again'), async () => { await this.refreshInventory(); this.draw(); }));
-		actions.push(this.button(offline ? _('Continue offline') : _('Continue'), () => this.advance(), true));
+		if (offline || !this.inv) actions.push(this.button(_('Try again'), async () => {
+			await this.refreshInventory();
+			try {
+				if (typeof data.load == 'function') this.snap = await data.load(false, { bandwidth: false });
+			} catch (e) {}
+			this.draw();
+		}));
+		actions.push(this.button(_('Continue'), () => this.advance(), true));
 		return {
-			title: _('Add optional features'),
-			subtitle: _('Choose only what you need now. You can add or remove these later in Settings → Add-ons.'),
+			title: _('Choose plugins'),
+			subtitle: _('All plugins are optional. Pick only what you need now; you can add or remove them later in Settings → Add-ons.'),
 			body: [ banner, list,
 				E('p', { class: 'u-muted' }, [ [ summary, free ].filter(Boolean).join(' ') ])
 			],
@@ -1126,138 +1386,103 @@ return view.extend({
 		};
 	},
 
-	/* 5 · Review */
+	/* 4 · Review and install */
 	reviewStep() {
-		const missing = this.missingIds().length;
-		const nothing = missing === 0 && !this.modeChanged();
-		const items = this.review?.items || [];
-		const blockers = nothing ? [] : (this.review?.blockers || []);
-		const warnings = nothing ? [] : (this.review?.warnings || []);
-		const reason = nothing ? null : (this.review?.reason || this.caps().reason);
-		const blockerText = nothing ? '' : (blockers.length ? blockers.join(' ') : (!this.review?.can_apply && reason ? reason : ''));
+		const loading = this.reviewLoading && !this.review;
+		const applied = this.applyResult;
 		const body = [];
-		if (this.reviewLoading && !this.review) body.push(this.notice(_('Checking what will change…'), false));
+		if (this.applying) body.push(this.notice(_('Installing. This can take a few minutes.'), false));
+		else if (loading) body.push(this.notice(_('Checking what will change…'), false));
 		if (this.reviewError) body.push(this.notice(this.reviewError, true));
+		const blockers = this.review?.blockers || [];
+		const warnings = this.review?.warnings || [];
+		const blockerText = blockers.length ? blockers.join(' ') : (!this.review?.can_apply && !this.reviewError && !loading && this.review?.reason ? this.review.reason : '');
 		if (blockerText) body.push(this.notice(blockerText, true));
 		warnings.forEach((w) => body.push(this.notice(w, true)));
-		const planRows = (this.reviewLoading && !this.review) ? [] : !this.review ? [ E('p', { class: 'u-muted' }, [ _('The installation plan could not be checked.') ]) ] : items.length ? items.map((it) => {
-			const p = this.pkg(it.id);
-			const broken = this.isBroken(it.id);
-			const installed = this.isInstalled(it.id);
-			const state = broken ? _('Needs repair')
-				: it.action === 'remove' ? _('Will be removed')
-					: it.action === 'keep' ? _('Kept')
-						: it.action === 'unavailable' ? _('Unavailable')
-							: installed ? _('Already installed') : _('Will be installed');
-			const detail = it.reason || p?.reason || p?.summary || '';
-			const tone = broken || it.action === 'unavailable' ? 'bad'
-				: it.action === 'remove' ? 'warn'
-					: installed || it.action === 'keep' ? 'ok' : 'info';
-			return this.infoRow(p?.name || it.name || it.id, detail, state, tone);
-		}) : [ E('p', { class: 'u-muted' }, [ _('Nothing new needs to be installed for this choice.') ]) ];
-		body.push(this.factCard(this.review?.operation === 'mode' ? _('Will be changed') : _('Will be installed'), planRows));
-		const sys = sections('system', 'system')[0] || {};
-		const hostname = text(sys.hostname, _('current value'));
-		const tz = text(sys.zonename || sys.timezone, _('current value'));
-		body.push(this.factCard(_('Settings changes'), [
-			this.infoRow(_('Keep basic settings'), _('Keep router name %s and time zone %s.').format(hostname, tz)),
-			this.infoRow(_('Keep network and Wi-Fi'), _('Leave existing Wi-Fi networks, passwords and firewall rules as they are.'))
-		]));
-		const after = this.mode === 'multiap'
-			? _('Configure Wi-Fi, then pair access points if you have any. Both steps can be skipped and finished later.')
-			: this.mode === 'single'
-				? _('Configure Wi-Fi if needed. You can finish it later in Settings.')
-				: _('Finish setup and open the dashboard. You can change add-ons later in Settings.');
-		body.push(this.factCard(_('After installation'), [ this.infoRow(_('Next steps'), after) ]));
-		const loading = this.reviewLoading && !this.review;
-		const canApply = !nothing && !!this.review?.can_apply;
-		const modeInstalls = Array.isArray(this.review?.install_ids) ? this.review.install_ids.length : 0;
-		const addonIds = Array.isArray(this.review?.ids) ? this.review.ids.length : 0;
-		const installCount = this.review?.operation === 'mode'
-			? Math.max(modeInstalls + addonIds, items.filter((it) => it.action === 'install').length)
-			: (items.filter((it) => it.action === 'install').length || missing);
-		const removeCount = Array.isArray(this.review?.remove_ids) && this.review.remove_ids.length
-			? this.review.remove_ids.length : items.filter((it) => it.action === 'remove').length;
+		if (applied && !applied.ok) {
+			body.push(this.notice(text(applied.reason, _('Some items could not be installed.')), true));
+			(applied.warnings || []).forEach((w) => body.push(this.notice(w, true)));
+		} else if (applied && applied.ok) {
+			body.push(this.notice(text(applied.reason, _('Installation finished.')), false));
+			(applied.warnings || []).forEach((w) => body.push(this.notice(w, true)));
+		}
+		if (applied) {
+			const rows = applied.items.map((it) => {
+				const status = it.status === 'ok' ? (it.kind === 'addon' ? _('Installed') : _('Done'))
+					: it.status === 'skipped' ? _('Skipped')
+						: it.status === 'failed' ? _('Failed') : _('Waiting');
+				const detail = [ it.detail, it.reason ].filter(Boolean).join(' · ');
+				const tone = it.status === 'ok' ? 'ok' : it.status === 'failed' ? 'bad' : it.status === 'skipped' ? 'warn' : 'off';
+				return this.infoRow(it.name, detail, status, tone);
+			});
+			body.push(this.factCard(_('Installation results'), rows.length ? rows : [ E('p', { class: 'u-muted' }, [ _('Nothing to install.') ]) ]));
+		} else if (!loading && !this.reviewError && this.review) {
+			const items = this.review.items || [];
+			const planRows = items.length ? items.map((it) => {
+				const p = this.pkg(it.id);
+				const broken = this.isBroken(it.id);
+				const installed = this.isInstalled(it.id);
+				const state = broken ? _('Needs repair')
+					: it.action === 'remove' ? _('Will be removed')
+						: it.action === 'keep' ? _('Kept')
+							: it.action === 'unavailable' ? _('Unavailable')
+								: installed ? _('Already installed') : _('Will be installed');
+				const detail = it.reason || p?.reason || p?.summary || '';
+				const tone = broken || it.action === 'unavailable' ? 'bad'
+					: it.action === 'remove' ? 'warn'
+						: installed || it.action === 'keep' ? 'ok' : 'info';
+				return this.infoRow(p?.name || it.name || it.id, detail, state, tone);
+			}) : [];
+			const featureRows = (this.review.featurePlans || []).map((fp) => {
+				const status = fp.skippedOffline ? _('Will be skipped') : fp.canApply ? _('Will be downloaded') : _('Unavailable');
+				const detail = [ fp.packages?.length ? _('Packages: %s').format(fp.packages.join(', ')) : '', fp.reason || '' ].filter(Boolean).join(' · ');
+				return this.infoRow(fp.name, detail, status, fp.skippedOffline ? 'warn' : fp.canApply ? 'info' : 'bad');
+			});
+			if (planRows.length || featureRows.length) {
+				if (planRows.length) body.push(this.factCard(this.review.operation === 'mode' ? _('Mode and plugins') : _('Plugins'), planRows));
+				if (featureRows.length) body.push(this.factCard(_('OpenWrt packages'), featureRows));
+			} else {
+				body.push(E('p', { class: 'u-muted' }, [ _('Nothing new needs to be installed for this choice.') ]));
+			}
+		}
+		const loadingNow = this.reviewLoading && !this.review;
+		const canApply = !loadingNow && !this.reviewError && !!this.review?.can_apply && this.plan.length > 0;
+		const removeCount = (Array.isArray(this.review?.remove_ids) && this.review.remove_ids.length)
+			? this.review.remove_ids.length : (this.review?.items || []).filter((it) => it.action === 'remove').length;
+		const addonCount = this.plan.filter((it) => it.kind === 'addon').length;
+		const featureCount = this.plan.filter((it) => it.kind === 'feature' && !it.skippedOffline).length;
+		const modeCount = this.plan.some((it) => it.kind === 'mode') ? 1 : 0;
+		const installCount = addonCount + featureCount + (removeCount ? 0 : modeCount);
 		const label = removeCount && !installCount
 			? (removeCount === 1 ? _('Remove 1 item') : _('Remove %d items').format(removeCount))
-			: removeCount && installCount
-				? _('Apply %d changes').format(removeCount + installCount)
-				: installCount === 1 ? _('Install 1 item') : _('Install %d items').format(installCount || items.length);
-		const primary = canApply
-			? this.button(label, () => this.advance(), true, loading)
-			: this.button(_('Continue'), () => this.advance(), true, loading);
+			: removeCount ? _('Apply %d changes').format(removeCount + installCount)
+				: installCount === 1 ? _('Install 1 item') : _('Install %d items').format(installCount || this.plan.length);
+		const actions = [];
+		if (this.step > 1) actions.push(this.button(_('Back'), () => this.back(), false, this.applying));
+		if (this.reviewError) actions.push(this.button(_('Try again'), () => this.retryReview(), false, this.applying || loadingNow));
+		else if (!applied && !this.review?.can_apply && this.review && !loadingNow)
+			actions.push(this.button(_('Retry'), () => this.retryReview(), false, this.applying || loadingNow));
+		if (applied) {
+			if (applied.failed?.length)
+				actions.push(this.button(_('Retry'), () => this.retryFailed(), false, this.applying));
+			actions.push(this.button(_('Continue'), () => this.advance(), true, this.applying));
+		} else if (canApply) {
+			actions.push(this.button(label, () => this.install(), true, this.applying || loadingNow));
+		} else {
+			actions.push(this.button(_('Continue'), () => this.advance(), true, this.applying || loadingNow));
+		}
+		let title = _('Review and install');
+		if (applied && !applied.ok) title = applied.partial ? _('Installation finished with a problem') : _('Installation did not start');
+		else if (applied) title = _('Installation finished');
 		return {
-			title: _('Review before installing'),
+			title,
 			subtitle: _('Check what will change. Nothing is installed or changed until you confirm.'),
-			body,
-			actions: this.actionBar([
-				this.button(_('Back'), () => this.back()),
-				this.reviewError ? this.button(_('Try again'), () => this.showStep(5)) : '',
-				primary
-			], loading || canApply || nothing ? '' : _('Installation is unavailable right now. Continue to see what happens next.'))
-		};
-	},
-
-	/* 6 · Install */
-	installStep() {
-		const missingCount = this.missingIds().length;
-		const nothing = missingCount === 0 && !this.modeChanged();
-		const applied = this.applyResult;
-		const items = this.selectedIds().map((id) => {
-			const p = this.pkg(id);
-			const it = (this.review?.items || []).find((x) => x.id === id);
-			const required = this.requiredIds().includes(id);
-			const broken = this.isBroken(id);
-			const installed = this.isInstalled(id);
-			const failed = !installed && applied && !applied.ok && applied.failedId === id;
-			const status = installed ? _('Installed')
-				: failed ? _('Failed')
-					: broken ? _('Needs repair')
-						: (it?.action === 'unavailable' ? _('Unavailable') : _('Not installed'));
-			const detail = [ required ? _('Required for %s').format(MODE_TITLE[this.mode] || _('setup')) : _('Optional add-on'),
-				failed ? applied.failedReason : (broken ? (p?.reason || it?.reason || '') : (it?.reason || '')) ].filter(Boolean).join(' · ');
-			return this.infoRow(p?.name || it?.name || id, detail,
-				status, installed ? 'ok' : (failed || broken || it?.action === 'unavailable' ? 'bad' : 'warn'));
-		});
-		const body = [];
-		if (this.applying) body.push(this.notice(this.jobProgress || _('Installing packages. This can take a few minutes.'), false));
-		else if (applied && !applied.ok) {
-			body.push(this.notice(text(applied.reason, _('The packages could not be installed.')), true));
-			if (applied.partial && applied.notAttempted?.length)
-				body.push(this.notice(_('Not attempted: %s.').format(applied.notAttempted.map((id) => this.pkg(id)?.name || id).join(', ')), true));
-			(applied.blockers || []).forEach((b) => { if (b && b !== applied.reason && b !== applied.failedReason) body.push(this.notice(b, true)); });
-			(applied.warnings || []).forEach((w) => body.push(this.notice(w, true)));
-		}
-		else if (applied && applied.ok) {
-			body.push(this.notice(text(applied.reason, _('Installation finished. Check each item below.')), false));
-			(applied.warnings || []).forEach((w) => body.push(this.notice(w, true)));
-		}
-		else if (this.reviewError) body.push(this.notice(this.reviewError, true));
-		else if (this.reviewLoading && !this.review) body.push(this.notice(_('Checking installation status…'), false));
-		else if (!nothing && this.review && !this.review.can_apply) body.push(this.notice(text(this.review.reason || this.review.blockers?.[0], _('Packages can\'t be installed right now.')), true));
-		else if (!nothing && !this.review) body.push(this.notice(_('Installation status is unavailable.'), true));
-		body.push(this.factCard(_('Installation'), items.length ? items : [ E('p', { class: 'u-muted' }, [ _('No packages need to be installed for this choice.') ]) ]));
-		if (!nothing && this.review && !this.review.can_apply && !applied)
-			body.push(E('p', { class: 'u-muted' }, [ _('Your existing settings are unchanged. You can continue with the features already installed and add more later in Settings.') ]));
-		const actions = [ this.button(_('Back'), () => this.back(), false, this.applying) ];
-		const loading = this.reviewLoading && !this.review;
-		const canApply = !nothing && !!this.review?.can_apply;
-		if (!nothing && ((applied && !applied.ok) || (!canApply && !applied && !loading)))
-			actions.push(this.button(_('Retry'), () => this.retryInstall(), false, this.applying || loading));
-		if (canApply && !applied && !this.applying)
-			actions.push(this.button(_('Review remaining changes'), () => this.showStep(5), true, loading));
-		else if (!this.applying)
-			actions.push(this.button(_('Continue with installed features'), () => this.advance(), true, loading));
-		const anyInstalled = this.selectedIds().some((id) => this.isInstalled(id));
-		return {
-			title: this.applyResult && !this.applyResult.ok ? (anyInstalled ? _('Installation finished with a problem') : _('Installation did not start')) : _('Install packages'),
-			subtitle: _('Required packages install first, then optional add-ons.'),
 			body,
 			actions: this.actionBar(actions)
 		};
 	},
 
-	/* 7 · Configure Wi-Fi */
+	/* 5 · Configure Wi-Fi */
 	wifiStep() {
 		const devices = this.wifiDevices();
 		const ifaces = this.wifiIfaces();
@@ -1287,7 +1512,7 @@ return view.extend({
 		};
 	},
 
-	/* 8 · Connect APs */
+	/* 6 · Connect APs */
 	apsStep() {
 		return {
 			title: _('Connect access points'),
@@ -1306,48 +1531,51 @@ return view.extend({
 		};
 	},
 
-	/* 9 · Finish */
+	/* 7 · Done */
 	finishStep() {
+		const body = [];
 		const rows = [];
-		const summaryIds = KNOWN.slice();
-		for (const id of this.optionalIds()) if (!summaryIds.includes(id)) summaryIds.push(id);
-		summaryIds.forEach((id) => {
-			const p = this.pkg(id);
-			if (!p) return;
-			const selected = this.selectedIds().includes(id);
-			const broken = this.isBroken(id);
-			const installed = this.isInstalled(id);
-			if (!installed && !selected && !broken) return;
-			const setup = installed && p.action === 'setup';
-			const status = installed ? (setup ? _('Needs setup') : _('Installed'))
-				: broken ? _('Needs repair') : _('Not installed');
-			const tone = installed ? (setup ? 'warn' : 'ok') : broken ? 'bad' : 'off';
-			const detail = installed ? (p.reason || p.summary || '')
-				: broken ? (p.reason || _('Reinstall this package to use it again.'))
-					: _('Selected but not installed.');
-			rows.push(this.infoRow(p.name || id, detail, status, tone));
-		});
-		if (!rows.length) rows.push(this.infoRow(_('Features'), _('Feature status could not be read.')));
+		if (this.applyResult?.items?.length) {
+			this.applyResult.items.forEach((it) => {
+				const status = it.status === 'ok' ? (it.kind === 'addon' ? _('Installed') : _('Done'))
+					: it.status === 'skipped' ? _('Skipped')
+						: it.status === 'failed' ? _('Failed') : _('Not installed');
+				const detail = [ it.detail, it.reason ].filter(Boolean).join(' · ');
+				rows.push(this.infoRow(it.name, detail, status,
+					it.status === 'ok' ? 'ok' : it.status === 'failed' ? 'bad' : it.status === 'skipped' ? 'warn' : 'off'));
+			});
+		} else {
+			if (this.mode) rows.push(this.infoRow(_('Router mode'), MODE_TITLE[this.mode] || _('Router only'), _('Selected'), 'ok'));
+			this.selectedIds().forEach((id) => {
+				const p = this.pkg(id);
+				if (!p) return;
+				const installed = this.isInstalled(id);
+				rows.push(this.infoRow(p.name || id, p.summary || '', installed ? _('Installed') : _('Not installed'), installed ? 'ok' : 'off'));
+			});
+		}
+		if (!rows.length) rows.push(this.infoRow(_('Plugins'), _('No plugins were selected.')));
+		if (this.applyResult && !this.applyResult.ok) {
+			body.push(this.notice(text(this.applyResult.reason, _('Some items were not installed.')), true));
+		} else if (this.blockedReason) {
+			body.push(this.notice(_('Nothing was installed: %s').format(this.blockedReason), true));
+		} else if (this.applyResult && this.applyResult.skipped?.length) {
+			body.push(this.notice(_('Some items were skipped and can be installed later in Settings → Management.'), false));
+		}
+		body.push(this.factCard(_('Summary'), rows));
 		const links = [];
 		[ 'adguard', 'usteer' ].forEach((id) => {
 			const p = this.pkg(id);
-			if (this.isInstalled(id) && this.routeUsable(p.route)) {
+			if (this.isInstalled(id) && this.routeUsable(p?.route)) {
 				const label = id === 'adguard' ? _('Open AdGuard Home') : _('Open uSteer');
-				links.push(E('p', {}, [ this.link(label, p.route), ' ', E('span', { class: 'u-muted' }, [ p.action === 'setup' ? _('Finish setup before relying on this feature.') : '' ]) ]));
+				links.push(E('p', {}, [ this.link(label, p.route) ]));
 			}
 		});
 		const ap = this.pkg('multiap');
 		if (this.isInstalled('multiap') && this.routeUsable(ap?.route))
 			links.push(E('p', {}, [ this.link(_('Open Access Points'), ap.route) ]));
-		const body = [ this.factCard(_('Summary'), rows) ];
-		if (this.applyResult && !this.applyResult.ok) {
-			body.push(this.applyResult.partial
-				? this.notice(_('Installation finished with a problem: %s').format(text(this.applyResult.reason, _('some packages were not installed.'))), true)
-				: this.notice(_('Installation did not run: %s').format(text(this.applyResult.reason, _('packages are unchanged.'))), true));
-		}
-		else if (this.mode && !this.isInstalled(this.mode === 'single' ? 'wifi' : this.mode === 'multiap' ? 'multiap' : null) && this.mode !== 'router')
-			body.push(this.notice(_('The selected mode is not installed yet. You can install it later in Settings → Add-ons.'), true));
-		if (links.length) body.push(this.factCard(_('Finish setting up'), links));
+		if (links.length) body.push(this.factCard(_('Open now'), links));
+		body.push(E('p', {}, [ this.link(_('Open Add-ons'), 'admin/settings/addons'), ' · ',
+			E('span', { class: 'u-muted' }, [ _('Add or remove plugins later in Settings → Add-ons.') ]) ]));
 		body.push(E('p', { class: 'u-muted' }, [ this.completed ? _('Setup is complete. You can reopen Guided setup from Settings → Management.') : _('Setup is marked complete when you open the dashboard.') ]));
 		const actions = this.completed
 			? [ this.link(_('Open dashboard'), 'admin/dashboard') ]

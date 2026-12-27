@@ -62,6 +62,7 @@ const WRITABLE_PATH = '/etc/config';
 const FEED_APK = '/etc/apk/repositories';
 const FEED_OPKG = '/etc/opkg/distfeeds.conf';
 const RPCD_INIT = '/etc/init.d/rpcd';
+const HISTORY_HOOK = '/etc/hotplug.d/iface/95-easywrt-history';
 const FEATURES = {
 	live: { name: 'Live traffic', packages: [ 'ucode-mod-uloop' ] },
 	clients: { name: 'Client identification', packages: [ 'ucode-mod-socket', 'ucode-mod-uloop', 'ucode-mod-rtnl', 'ucode-mod-digest' ] },
@@ -2418,8 +2419,16 @@ function run_feature_job(job) {
 	reload_step.status = 'ok';
 	reload_step.detail = null;
 	feature_set_reload_pending(feature, false);
+	let warnings = [];
+	if (feature == 'history' && access(HISTORY_HOOK, 'r')) {
+		let hr = sh('ACTION=install /bin/sh ' + shq(HISTORY_HOOK) + ' 2>&1');
+		if (hr.rc != 0) {
+			let out = trim(hr.out ?? '');
+			push(warnings, 'Traffic history setup hook failed (exit ' + hr.rc + ')' + (out ? ': ' + out : '.'));
+		}
+	}
 	finish_job(job, {
-		ok: true, error: null, reason: null, blockers: [], warnings: [],
+		ok: true, error: null, reason: null, blockers: [], warnings: warnings,
 		feature: feature, packages: installed, applied: true, reloaded: rr.reloaded,
 		results: results
 	}, job.owner);
