@@ -710,13 +710,9 @@ install_plugin_feed_packages() {
     missing=$(missing_packages $pkgs)
     [ -n "$missing" ] || return 0
     if [ "$feeds_refreshed" != 1 ]; then
-        if "$pm" update; then
-            feeds_refreshed=1
-        else
-            echo "EasyWRT: Could not refresh $pm feeds. Missing plugin packages: $missing" >&2
-            echo 'EasyWRT: Install them from Settings > Management > Feature dependencies or the OpenWrt package manager, then rerun the installer.' >&2
-            return 0
-        fi
+        # One bad feed fails the whole refresh; the other feeds may still work.
+        "$pm" update || echo "EasyWRT: Some $pm feeds could not be refreshed. Trying the plugin packages anyway." >&2
+        feeds_refreshed=1
     fi
     if [ "$pm" = apk ]; then apk add $missing; else opkg install $missing; fi ||
         echo "EasyWRT: Some plugin packages could not be installed: $missing" >&2

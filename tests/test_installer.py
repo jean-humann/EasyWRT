@@ -647,14 +647,21 @@ ubus() {
         self.assertNotIn('apk add ucode-mod-uloop', result.stdout)
 
     def test_feed_failure_does_not_undo_core_and_reports_recovery(self):
+        # An offline router: the refresh and the package installs both fail.
         result = self.run_script('EASYWRT_PLUGINS=history\nensure_core_deps\nextras', pm='opkg',
-                                 present=CORE_PACKAGES, online='no')
+                                 present=CORE_PACKAGES, online='no', fail='luci-app-statistics')
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn('Could not refresh opkg feeds', result.stderr)
+        self.assertIn('Some opkg feeds could not be refreshed', result.stderr)
         self.assertIn('Missing plugin packages', result.stderr)
         self.assertIn('Settings > Management', result.stderr)
         self.assertIn('Unavailable Historical throughput', result.stdout)
         self.assertIn('EasyWRT: Recovery:', result.stdout)
+
+    def test_one_bad_feed_still_installs_plugin_packages(self):
+        result = self.run_script('EASYWRT_PLUGINS=history\nextras', pm='apk', present=CORE_PACKAGES, online='no')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('apk add luci-app-statistics rrdtool1 collectd-mod-interface collectd-mod-rrdtool', result.stdout)
+        self.assertNotIn('Missing plugin packages', result.stderr)
 
 
 class InternetAndModes(unittest.TestCase):
