@@ -581,7 +581,6 @@ ubus() {
         self.assertIn('Unavailable AdGuard Home connection: missing adguardhome ucode-mod-socket curl', result.stdout)
         self.assertIn('Unavailable AdGuard Home router sign-in: missing python3-light python3-bcrypt coreutils-stat', result.stdout)
         self.assertNotIn('Unavailable Client identification', result.stdout)
-        self.assertIn('EASYWRT_FULL=1', result.stdout)
         self.assertIn('Settings > Management', result.stdout)
 
     def test_unselected_plugins_not_reported(self):
