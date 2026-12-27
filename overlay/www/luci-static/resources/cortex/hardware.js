@@ -87,7 +87,7 @@ function fmtSaved(sec) {
 	if (!finite(sec) || +sec <= 0) return '-';
 	try {
 		return new Date(+sec * 1000).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' });
-	} catch (e) {
+	} catch {
 		return new Date(+sec * 1000).toLocaleString();
 	}
 }
@@ -119,17 +119,20 @@ function tempTrend(samples, range) {
 	const pts = list.map(pt);
 	const line = svg('svg', { 'viewBox': '0 0 100 32', 'preserveAspectRatio': 'none', 'class': 'u-hw-trendline', 'aria-hidden': 'true' });
 	if (pts.length > 1) {
+		const points = pts.map(([ x, y ]) => `${x.toFixed(1)},${y.toFixed(1)}`).join(' ');
+		line.appendChild(svg('polygon', { points: `0,32 ${points} 100,32`, fill: 'currentColor', opacity: '.12' }));
 		line.appendChild(svg('polyline', {
-			'points': pts.map(([ x, y ]) => `${x.toFixed(1)},${y.toFixed(1)}`).join(' '),
+			'points': points,
 			'fill': 'none', 'stroke': 'currentColor', 'stroke-width': '1.5',
 			'vector-effect': 'non-scaling-stroke'
 		}));
 	}
-	const last = pts[pts.length - 1];
-	line.appendChild(svg('circle', { 'cx': last[0].toFixed(1), 'cy': last[1].toFixed(1), 'r': '2', 'fill': 'currentColor' }));
+	if (pts.length === 1)
+		line.appendChild(svg('line', { x1: 99, x2: 100, y1: pts[0][1], y2: pts[0][1], stroke: 'currentColor', 'stroke-width': 2, 'vector-effect': 'non-scaling-stroke' }));
+	const start = new Date(t0).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit', second: '2-digit' });
 	return E('div', { 'class': 'u-hw-trend' }, [
 		line,
-		E('div', { 'class': 'u-hw-trend-l' }, [ E('span', {}, [ _('Recent') ]), E('span', {}, [ _('Now') ]) ])
+		E('div', { 'class': 'u-hw-trend-l' }, [ E('span', {}, [ start ]), E('span', {}, [ _('Now') ]) ])
 	]);
 }
 
@@ -329,8 +332,7 @@ function specsCard(opts) {
 	const release = releaseOf(opts);
 	const kernel = hw.kernel || null;
 	const free = finite(hw.overlayFree) ? +hw.overlayFree : null;
-	const trend = tempTrend(opts.samples);
-	const live = opts.perf ? liveCharts(opts, mem) : null;
+	const live = opts.perf;
 	const rows = [];
 	if (typeof cpu == 'string' && cpu.trim())
 		rows.push([ _('Processor'), cpu.trim() ]);
@@ -346,14 +348,12 @@ function specsCard(opts) {
 	return E('section', { 'class': 'u-hw-card u-hw-specs' }, [
 		E('div', { 'class': 'u-hw-card-h' }, [ E('h2', {}, [ model ]) ]),
 		E('div', { 'class': 'u-hw-div' }),
-		live || '',
-		live ? E('div', { 'class': 'u-hw-div' }) : '',
-		E('div', { 'class': 'u-hw-temp' }, [
+		live ? '' : E('div', { 'class': 'u-hw-temp' }, [
 			E('div', { 'class': 'u-hw-temp-l' }, [ _('CPU temperature') ]),
 			E('div', { 'class': 'u-hw-temp-v' }, [ fmtTemp(temp) ]),
-			trend || ''
+			tempTrend(opts.samples) || '',
+			E('div', { 'class': 'u-hw-div' })
 		]),
-		E('div', { 'class': 'u-hw-div' }),
 		E('div', { 'class': 'u-hw-kv' }, rows.map(([ k, v ]) => E('div', { 'class': 'u-hw-kv-r' }, [
 			E('span', {}, [ k ]),
 			E('strong', {}, [ v ])
@@ -373,16 +373,43 @@ function liveCharts(opts, mem) {
 		load ? _('Load average %s').format(load.map((v) => (+v).toFixed(2)).join(', ')) : null,
 		finite(proc.cores) && +proc.cores > 0 ? (+proc.cores == 1 ? _('1 core') : _('%d cores').format(+proc.cores)) : null
 	].filter(Boolean).join(' · ');
-	const block = (label, value, samples, note) => E('div', { 'class': 'u-hw-live-c' }, [
+	const temps = opts.samples || [];
+	const block = (label, value, note, samples, range) => E('div', { 'class': range ? 'u-hw-live-c' : 'u-hw-temp' }, [
 		E('div', { 'class': 'u-hw-temp-l' }, [ label ]),
 		E('div', { 'class': 'u-hw-temp-v' }, [ value ]),
-		tempTrend(samples, [ 0, 100 ]) || '',
-		note ? E('div', { 'class': 'u-hw-live-n' }, [ note ]) : ''
+		E('div', { 'class': 'u-hw-live-n' }, [ note ]),
+		tempTrend(samples, range) || ''
 	]);
-	return E('div', { 'class': 'u-hw-live' }, [
-		block(_('Processor'), fmtPercent(cpu), opts.perf.cpu, cpuNote),
-		block(_('Memory'), mem ? fmtPercent(mem.used / mem.total * 100) : '-', opts.perf.mem,
-			mem ? `${fmtBytes(mem.used)} of ${fmtBytes(mem.total)}` : '')
+	return E('section', { 'class': 'u-hw-card u-hw-live' }, [
+		E('div', { 'class': 'u-hw-card-h' }, [ E('h2', {}, [ _('Performance') ]) ]),
+		E('div', { 'class': 'u-hw-readings' }, [
+			block(_('Processor'), fmtPercent(cpu), cpuNote, opts.perf.cpu, [ 0, 100 ]),
+			block(_('Memory used'), mem ? `${fmtBytes(mem.used)} of ${fmtBytes(mem.total)}` : '-',
+				mem ? `${fmtPercent(mem.used / mem.total * 100)} · ${_('%s available').format(fmtBytes(Math.max(0, mem.total - mem.used)))}` : '', opts.perf.mem, [ 0, 100 ]),
+			block(_('CPU temperature'), fmtTemp(opts.hardware?.temperature),
+				temps.length ? _('Peak %s').format(fmtTemp(Math.max(...temps.map((s) => s.v)))) : '', temps)
+		])
+	]);
+}
+
+const services = new Map([
+	[ 'AdGuardHome', [ 'shield', _('Ad blocking') ] ],
+	[ 'rpcd', [ 'server-cog', _('Router management') ] ],
+	[ 'ucode', [ 'square-terminal', _('System scripts') ] ],
+	[ 'lua', [ 'square-terminal', _('Lua scripts') ] ],
+	[ 'hostapd', [ 'wifi', _('Wi-Fi access point') ] ],
+	[ 'nlbwmon', [ 'chart-column', _('Bandwidth monitor') ] ],
+	[ 'gsm-sip-bridge', [ 'phone-call', _('Mobile calls') ] ],
+	[ 'dnsmasq', [ 'globe', _('DNS and DHCP') ] ],
+	[ 'uhttpd', [ 'monitor', _('Web server') ] ],
+	[ 'sleep', [ 'clock', _('Timer') ] ]
+]);
+
+function serviceName(name) {
+	const [ icon, label ] = services.get(name) || [ 'box' ];
+	return E('div', { 'class': 'u-hw-service' }, [
+		data.icon(icon),
+		E('span', {}, [ label || name, label ? E('small', {}, [ name ]) : '' ])
 	]);
 }
 
@@ -390,22 +417,29 @@ function perfCard(opts) {
 	const list = Array.isArray(opts.processes?.processes) ? opts.processes.processes.filter((p) => p && p.name) : null;
 	if (opts.remote || !list) return null;
 	const measured = list.some((p) => finite(p.cpu));
-	const byCpu = measured ? list.filter((p) => finite(p.cpu)).sort((a, b) => b.cpu - a.cpu).slice(0, 6) : [];
-	const byMem = list.filter((p) => finite(p.memory)).sort((a, b) => b.memory - a.memory).slice(0, 6);
-	const column = (title, rows, value, empty) => E('div', { 'class': 'u-hw-perf-col' }, [
-		E('h3', {}, [ title ]),
-		rows.length ? E('div', { 'class': 'u-hw-connlist' }, rows.map((p) => E('div', { 'class': 'u-hw-connrow' }, [
-			E('span', { 'class': 'u-hw-connname' }, [ String(p.name) ]),
-			E('span', { 'class': 'u-hw-conndetail' }, [ value(p) ])
-		]))) : E('p', { 'class': 'u-hw-note' }, [ empty ])
+	const sort = measured ? opts.serviceSort || 'cpu' : 'memory';
+	list.sort((a, b) => (b[sort] ?? -1) - (a[sort] ?? -1));
+	const heading = (key, label) => E('th', { 'scope': 'col', 'aria-sort': sort === key ? 'descending' : 'none' }, [
+		E('button', { 'type': 'button', 'class': 'u-hw-link', 'data-sort': key,
+			'click': () => opts.onServiceSort(key) }, [ label, data.icon(sort === key ? 'arrow-down' : 'arrow-down-up') ])
 	]);
+	const usage = (text, percent) => E('td', {}, E('div', { 'class': 'u-hw-usage' }, [
+		finite(percent) ? E('span', { 'class': 'u-hw-bar', 'aria-hidden': 'true' }, [
+			E('i', { 'style': `width:${Math.max(0, Math.min(100, percent))}%` })
+		]) : '', E('span', {}, [ text ])
+	]));
+	const total = opts.processes.memoryTotal;
 	return E('section', { 'class': 'u-hw-card u-hw-perf' }, [
-		E('div', { 'class': 'u-hw-card-h' }, [ E('h2', {}, [ _('What uses the processor and memory') ]) ]),
-		E('div', { 'class': 'u-hw-div' }),
-		E('div', { 'class': 'u-hw-perf-cols' }, [
-			column(_('Processor'), byCpu, (p) => `${(+p.cpu).toFixed(1)}%`, _('Measuring…')),
-			column(_('Memory'), byMem, (p) => fmtBytes(p.memory), _('No programs reported.'))
-		])
+		E('div', { 'class': 'u-hw-card-h' }, [ E('h2', {}, [ _('Top services') ]),
+			list.length && !measured ? E('span', { 'class': 'u-hw-muted' }, [ _('Measuring processor use…') ]) : '' ]),
+		list.length ? E('table', { 'class': 'u-hw-services' }, [
+			E('thead', {}, E('tr', {}, [ E('th', { 'scope': 'col' }, [ _('Service') ]), heading('cpu', _('Processor')), heading('memory', _('Memory')) ])),
+			E('tbody', {}, list.map((p) => E('tr', {}, [
+				E('td', {}, [ serviceName(String(p.name)) ]),
+				usage(finite(p.cpu) ? `${(+p.cpu).toFixed(1)}%` : '-', p.cpu),
+				usage(fmtBytes(p.memory), total > 0 && finite(p.memory) ? p.memory / total * 100 : null)
+			])))
+		]) : E('p', { 'class': 'u-hw-note' }, [ _('No programs reported.') ])
 	]);
 }
 
@@ -516,11 +550,10 @@ return baseclass.extend({
 	render(opts) {
 		opts = opts || {};
 		const usb = usbCard(opts);
-		const perf = perfCard(opts);
-		const cards = [ ethernetCard(opts), specsCard(opts), radiosCard(opts), connectionsCard(opts) ];
-		if (usb) cards.push(usb);
-		if (perf) cards.push(perf);
-		return E('div', { 'class': `u-hw-cards${usb ? '' : ' no-usb'}${perf ? ' has-perf' : ''}` }, cards);
+		return E('div', { 'class': `u-hw-cards${usb ? '' : ' no-usb'}` }, [
+			opts.perf ? liveCharts(opts, memoryOf(opts)) : null,
+			ethernetCard(opts), specsCard(opts), perfCard(opts), radiosCard(opts), connectionsCard(opts), usb
+		].filter(Boolean));
 	},
 
 	/* exported for tests and AP details reuse */
