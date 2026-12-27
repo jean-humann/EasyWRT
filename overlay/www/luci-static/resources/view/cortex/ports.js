@@ -339,7 +339,10 @@ return view.extend({
 		if (main)
 			this.samplePerf(hw, this.snap.processes);
 
+		const focusedSort = this.hwBox.contains(document.activeElement) && document.activeElement?.dataset?.sort;
 		const nodes = hwModule.render({
+			serviceSort: this.serviceSort,
+			onServiceSort: (key) => { this.serviceSort = key; this.drawHardware(); },
 			hardware: hw,
 			ap: selected,
 			remote: this.scope !== null,
@@ -360,6 +363,7 @@ return view.extend({
 			storageHref: this.routes?.storage ? L.url('admin/settings/storage') : null
 		});
 		dom.content(this.hwBox, nodes);
+		if (focusedSort) this.hwBox.querySelector(`[data-sort="${focusedSort}"]`)?.focus({ preventScroll: true });
 		if (this.updatedEl) {
 			const s = Math.max(0, Math.round((Date.now() - this.updated) / 1000));
 			this.updatedEl.textContent = s < 60 ? _('Updated %d s ago').format(s) : _('Updated %s').format(data.ago(this.updated / 1000, ''));
