@@ -78,14 +78,15 @@ function setup({ networks = NETWORKS, hints = HINTS, leases = {}, ident, rules =
   data.icon = () => '';
   const set = module('set', { ...base, data });
   const drawer = {};
-  const cui = { drawer: (title, build) => { drawer.node = build(() => {}); return drawer; } };
+  const cui = module('ui', { ...base, data, fs: {}, recognition: {}, cchart: {} });
+  cui.formDrawer = { open: (title, tabs) => { drawer.title = title; drawer.node = tabs[0].render(); }, close() {} };
   const editor = set.editor;
   set.editor = (o) => { drawer.o = o; return editor.call(set, o); };
   const fw = module('fw', { ...base, data, set, cui });
   const m = new fw.Model([]);
 
   return {
-    db, calls, fw, m,
+    db, calls, fw, m, data, cui, drawer,
     async open(rule) {
       await fw.editRule(null, m, rule == null ? null : find('firewall', `rule${rule}`), null, () => {});
       const form = drawer.o.form;
@@ -252,4 +253,56 @@ test('devices are read once, on the first drawer, and prefer the alias', async (
   await t.open();
   assert.equal(t.calls.filter((c) => c == 'luci-rpc.getHostHints').length, 1);
   assert.equal(t.calls.some((c) => /Wireless|iwinfo|file\./.test(c)), false);
+});
+
+test('a malformed interface address offers no network and does not block the editor', async () => {
+  const bad = [ '2001:db8:::1/64', '2001:db8::1/255.255.255.0', '2001:db8::1/64/extra', '2001:db8::1/', '2001:db8::1/129' ];
+  const d = await setup({ networks: [ { '.name': 'lan', proto: 'static', ipaddr: [ '192.168.1.1/24/extra', '192.168.2.1/24' ], ip6addr: [ ...bad, '2001:db8:1::1/64' ] } ] }).open();
+  assert.deepEqual(d.options('src_net').map((o) => o[0]), [ '192.168.2.0/24', '2001:db8:1::/64' ]);
+});
+
+test('an upper-case MAC or IPv6 subnet reopens as its choice, unchanged', async () => {
+  const t = setup({ rules: [ { src_mac: TV.toUpperCase() }, { src_ip: '2001:DB8:0:21F0::/60', dest_ip: '2001:db8:0:21F0::/60' } ] });
+  let d = await t.open(0);
+  assert.deepEqual([ d.value('src_kind'), d.value('src_dev'), d.form.dirty() ], [ 'device', TV, false ]);
+  d = await t.open(1);
+  assert.deepEqual([ 'src_kind', 'src_net', 'dest_kind', 'dest_net' ].map(d.value), [ 'network', '2001:db8:0:21f0::/60', 'network', '2001:db8:0:21f0::/60' ]);
+  assert.equal(d.form.dirty(), false);
+});
+
+test('devices are asked for again after a failure', async () => {
+  let t = setup();
+  const known = t.data.knownClients;
+  t.data.knownClients = async () => { throw new Error('timeout'); };
+  assert.equal((await t.open()).radio('src_kind', 'device').disabled, true);
+  t.data.knownClients = known;
+  assert.equal((await t.open()).radio('src_kind', 'device').disabled, false);
+
+  /* knownClients() turns a failed request into an empty list */
+  t = setup({ hints: new Error('timeout') });
+  await t.open();
+  await t.open();
+  assert.equal(t.calls.filter((c) => c == 'luci-rpc.getHostHints').length, 2);
+});
+
+test('a policy that is still loading does not replace a newer drawer', async () => {
+  const t = setup({ rules: [ {}, {} ] });
+  let done;
+  t.data.knownClients = () => new Promise((resolve) => { done = resolve; });
+  const edit = (i) => t.fw.editRule(null, t.m, t.db.firewall.find((s) => s['.name'] == `rule${i}`), null, () => {});
+
+  let first = edit(0);
+  t.cui.drawer('Port Forward', () => 'form');
+  done([]);
+  await first;
+  assert.equal(t.drawer.title, 'Port Forward');
+
+  const titles = [];
+  const open = t.cui.formDrawer.open;
+  t.cui.formDrawer.open = (title, tabs) => { titles.push(title); open(title, tabs); };
+  first = edit(0);
+  const second = edit(1);
+  done([]);
+  await Promise.all([ first, second ]);
+  assert.deepEqual(titles, [ 'Rule 1' ]);
 });

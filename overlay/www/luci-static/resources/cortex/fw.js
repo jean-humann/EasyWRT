@@ -104,21 +104,32 @@ function family(a) {
 /* "192.168.1.1/24" -> "192.168.1.0/24", IPv6 likewise; null when it is not
    a subnet (a single address, everything, link-local) */
 function subnetOf(cidr) {
-	const [ ip, mask ] = String(cidr).split('/');
-	const bits = mask ? set.mask2bits(mask) : 0;
+	const parts = String(cidr).split('/');
 
-	if (data.IP4.test(ip))
+	if (parts.length != 2)
+		return null;
+
+	const [ ip, mask ] = parts;
+	const v4 = data.IP4.test(ip);
+	const bits = v4 ? set.mask2bits(mask) : /^\d+$/.test(mask) ? +mask : 0;
+
+	if (v4)
 		return bits > 0 && bits < 32 ? `${data.n2ip(data.netOf(ip, bits))}/${bits}` : null;
 
 	if (!data.isIp6(ip) || data.isLinkLocal(ip) || !(bits > 0 && bits < 128))
 		return null;
 
-	/* URL gives the short lower-case spelling */
-	const short = (a) => new URL(`http://[${a}]/`).hostname.slice(1, -1);
-	const groups = data.v6expand(short(ip)).split(':').map((g, i) =>
-		(parseInt(g, 16) & (0xffff << Math.max(0, Math.min(16, 16 * (i + 1) - bits))) & 0xffff).toString(16));
+	/* URL gives the short lower-case spelling, and throws on a malformed address */
+	try {
+		const short = (a) => new URL(`http://[${a}]/`).hostname.slice(1, -1);
+		const groups = data.v6expand(short(ip)).split(':').map((g, i) =>
+			(parseInt(g, 16) & (0xffff << Math.max(0, Math.min(16, 16 * (i + 1) - bits))) & 0xffff).toString(16));
 
-	return `${short(groups.join(':'))}/${bits}`;
+		return `${short(groups.join(':'))}/${bits}`;
+	}
+	catch {
+		return null;
+	}
 }
 
 /* the subnets of the local networks with a static address: [ cidr, label ];
@@ -742,7 +753,15 @@ return baseclass.extend({
 
 	/* fw4 rule; r: section or null; pre: { src, dest } for a new one */
 	async editRule(root, m, r, pre, back) {
+		const turn = ++cui.drawerTurn;
 		const clients = await (m.clients ??= data.knownClients().catch(() => []));
+
+		/* failed requests also end up as an empty list: ask again next time */
+		if (!clients.length) m.clients = null;
+
+		/* another drawer was opened meanwhile */
+		if (turn != cui.drawerTurn) return;
+
 		const f = new set.Form();
 		const zones = m.order().map((n) => [ n, m.label(n) ]).concat([ [ ANY, _('Any Zone') ] ]);
 		const [ src0, dest0 ] = r ? m.ends(r) : [ pre?.src || 'lan', pre?.dest || 'wan' ];
@@ -759,9 +778,9 @@ return baseclass.extend({
 		const devChoices = deviceChoices(clients);
 		const netChoices = networkChoices();
 		const only = (v, choices) => list(v).length == 1 ? choices.map(([ c ]) => c).filter((c) => c == list(v)[0].toLowerCase())[0] : null;
-		const srcDev = so?.dir != 'src' && only(r?.src_mac, devChoices);
-		const srcNet = so?.dir != 'src' && only(r?.src_ip, netChoices);
-		const destNet = so?.dir != 'dest' && only(r?.dest_ip, netChoices);
+		const srcDev = so?.dir != 'src' ? only(r?.src_mac, devChoices) : null;
+		const srcNet = so?.dir != 'src' ? only(r?.src_ip, netChoices) : null;
+		const destNet = so?.dir != 'dest' ? only(r?.dest_ip, netChoices) : null;
 		const netHelp = _('The policy keeps this subnet if the network changes later.');
 		const sk = ob('src') ? 'object' : list(r?.src_ip).length && list(r?.src_mac).length ? 'both' : list(r?.src_mac).length ? (srcDev ? 'device' : 'mac')
 			: list(r?.src_ip).length ? (srcNet ? 'network' : 'ip') : 'any';

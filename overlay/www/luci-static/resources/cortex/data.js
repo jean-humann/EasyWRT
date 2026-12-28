@@ -1074,11 +1074,11 @@ return baseclass.extend({
 	/* The known clients, named and filtered as on the Clients page, without
 	 * the radio, bridge and traffic requests of load(). */
 	async knownClients() {
-		const ident = await hasClientid() ? quiet(shared('ident', callIdent), null) : null;
-		const [ ifaces, devices, hints, leases, netcfg, id ] = await Promise.all([ this.ifaces(), this.netDevices(),
-			quiet(shared('hints', callHints), {}), this.leases(), quiet(callUci('network'), {}), ident ]);
+		const [ ifaces, devices, hints, leases, netcfg, ident ] = await Promise.all([ this.ifaces(), this.netDevices(),
+			quiet(shared('hints', callHints), {}), this.leases(), quiet(callUci('network'), {}),
+			hasClientid().then((ok) => ok ? quiet(shared('ident', callIdent), null) : null) ]);
 
-		return this.build({ ifaces, devices, hints, leases, netcfg, ident: id, wifaces: [], fdb: {} }).clients;
+		return this.build({ ifaces, devices, hints, leases, netcfg, ident, wifaces: [], fdb: {} }).clients;
 	},
 
 	build(d) {
