@@ -80,18 +80,18 @@ function num(v, def, lo, hi) {
 }
 
 function bool(v, def) {
-	if (v == null || v == '')
+	if (v == null || v === '')
 		return def;
 	return v in [ '1', 'yes', 'on', 'true', true, 1 ];
 }
 
 export function mark_of(index) {
 	return (index + 1) << MARK_SHIFT;
-}
+};
 
 export function table_of(index) {
 	return TABLE0 + index;
-}
+};
 
 function hex(n) {
 	return sprintf('0x%08x', n);
@@ -113,7 +113,7 @@ function valid_ip4(a) {
 
 export function valid_target(a) {
 	return valid_ip4(a);
-}
+};
 
 /*
  * Settings from uci (cortex-multiwan): sections is the result of
@@ -156,7 +156,7 @@ export function parse_config(sections) {
 		up: num(main.up, DEFAULT_UP, ROUNDS_MIN, ROUNDS_MAX),
 		wans: sort(wans, (a, b) => a.priority - b.priority || a.index - b.index)
 	};
-}
+};
 
 /*
  * Limits and defaults sent by cortex.multiwan status to the web UI.
@@ -171,12 +171,12 @@ export function limits() {
 		rounds_min: ROUNDS_MIN,
 		rounds_max: ROUNDS_MAX
 	};
-}
+};
 
 /* a routing table that is the main one: unset, 'main' or 254 */
 export function main_table(t) {
 	return t == null || t === '' || ('' + t) in [ 'main', '254' ];
-}
+};
 
 /*
  * Can a wan-zone interface become a failover member? Only DHCP, static or
@@ -184,7 +184,7 @@ export function main_table(t) {
  */
 export function candidate(proto, ip4table) {
 	return (proto in WAN_PROTOS) && main_table(ip4table);
-}
+};
 
 /*
  * Pure conflict evaluator for external multi-WAN / policy-routing services
@@ -214,7 +214,7 @@ export function detect_conflicts(state) {
 			push(out, { service: name, reason });
 	}
 	return out;
-}
+};
 
 /*
  * Inspect the local system (or a test root directory) for enabled mwan3 or
@@ -265,6 +265,32 @@ export function scan_conflicts(fs_mod, uci_cursor, root) {
 		return enabled != null ? enabled : def_when_present;
 	};
 
+	const pbr_obj_running = (obj) => {
+		if (type(obj) != 'object')
+			return false;
+		if (bool(obj.running, false) || bool(obj.running_nft, false) ||
+		    bool(obj.running_nft_file, false) || bool(obj.running_iptables, false))
+			return true;
+		if (type(obj.status) == 'string' && lc(trim(obj.status)) in [ 'running', 'active' ])
+			return true;
+		return false;
+	};
+
+	const pbr_json_running = (path) => {
+		const raw = fs_mod.readfile(path);
+
+		if (raw == null || raw === '')
+			return false;
+
+		let doc = null;
+
+		try { doc = json(raw); } catch (e) { return false; }
+		if (type(doc) != 'object')
+			return false;
+		return pbr_obj_running(doc) || pbr_obj_running(doc.pbr) ||
+			pbr_obj_running(doc.data) || pbr_obj_running(doc.pbr?.data);
+	};
+
 	/* Stock OpenWrt mwan3 has no globals.enabled option; detect it via its
 	 * rc.d enable link or running state so a disabled install does not
 	 * false-positive merely because /etc/config/mwan3 exists. */
@@ -274,15 +300,17 @@ export function scan_conflicts(fs_mod, uci_cursor, root) {
 		running: !!(fs_mod.stat(`${base}/var/run/mwan3track`) || fs_mod.stat(`${base}/var/run/mwan3`) || fs_mod.stat(`${base}/tmp/run/mwan3`)),
 		uci_enabled: null
 	};
+	/* Upstream pbr writes /dev/shm/pbr.status.json even when stopped and
+	 * never removes it, so inspect its JSON rather than stat()ing the path. */
 	const pbr = {
 		installed: !!fs_mod.access(`${base}/etc/init.d/pbr`, 'x'),
 		init_enabled: has_rc('pbr'),
-		running: !!(fs_mod.stat(`${base}/var/run/pbr.json`) || fs_mod.stat(`${base}/dev/shm/pbr.status.json`)),
+		running: pbr_json_running(`${base}/var/run/pbr.json`) || pbr_json_running(`${base}/dev/shm/pbr.status.json`),
 		uci_enabled: read_uci_enabled('pbr', 'pbr', false)
 	};
 
 	return detect_conflicts({ mwan3, pbr });
-}
+};
 
 /*
  * What netifd says about one interface, from `ubus call network.interface dump`:
@@ -304,7 +332,7 @@ export function link_of(iface) {
 		address: addr,
 		dns: filter(iface['dns-server'] ?? [], valid_ip4)
 	};
-}
+};
 
 /*
  * One health round. prev: { healthy, fails, oks } (or null for a new member);
@@ -332,7 +360,7 @@ export function health_step(cfg, prev, up, ok) {
 			h.healthy = false;
 	}
 	return h;
-}
+};
 
 /*
  * Failover decision: links { name: link_of(...) }, health { name: { healthy } }.
@@ -365,7 +393,7 @@ export function decide(cfg, links, health) {
 		shares: [ { name: active.name, index: active.index, mark: mark_of(active.index), from: 0, to: SHARES - 1 } ],
 		idle
 	};
-}
+};
 
 function q(s) {
 	return '"' + replace(s, /["\\]/g, '') + '"';
@@ -384,7 +412,7 @@ export function idle_devices(decision, members) {
 		if ((w.name in idle) && w.link.device && !(w.link.device in busy) && !(w.link.device in out))
 			push(out, w.link.device);
 	return out;
-}
+};
 
 /*
  * The nftables script for a failover decision (applied with nft -f).
@@ -441,13 +469,14 @@ export function nft_script(decision, members) {
 	push(lines, '}');
 
 	return join('\n', lines) + '\n';
-}
+};
 
 /*
  * The routing state for a decision: { routes: [[table, args...]], rules:
  * [[prio, args...]] } as BusyBox-compatible `ip` argument lists (no `oif`
- * or `not`). With no enabled member up, locally-originated router traffic
- * (`iif lo`) still uses `main` while forwarded LAN packets hit `unreachable`.
+ * or `not`, and `type unreachable` instead of bare `unreachable`). With no
+ * enabled member up, locally-originated router traffic (`iif lo`) still uses
+ * `main` while forwarded LAN packets hit `type unreachable`.
  */
 export function routing(decision, members) {
 	const routes = [], rules = [];
@@ -504,11 +533,11 @@ export function routing(decision, members) {
 		push(rules, [ RULE_PRIO + P_ACTIVE, 'lookup', '' + table_of(act.index) ]);
 	else {
 		push(rules, [ RULE_PRIO + P_LOCAL_FALLBACK, 'iif', 'lo', 'lookup', 'main' ]);
-		push(rules, [ RULE_PRIO + P_ACTIVE, 'unreachable' ]);
+		push(rules, [ RULE_PRIO + P_ACTIVE, 'type', 'unreachable' ]);
 	}
 
 	return { routes, rules };
-}
+};
 
 function parse_fwmark(s) {
 	const m = match(s ?? '', /^(0x[0-9a-fA-F]+|[0-9]+)(\/(0x[0-9a-fA-F]+|[0-9]+))?$/);
@@ -565,6 +594,12 @@ function rule_line_matches(line, rule) {
 			if (!want || !got || want[0] != got[0] || want[1] != got[1])
 				return false;
 		}
+		else if (tok == 'type' && i + 1 < length(rule)) {
+			const action = '' + rule[++i];
+
+			if (index(body, ` ${action} `) < 0)
+				return false;
+		}
 		else if (tok == 'unreachable') {
 			if (index(body, ' unreachable ') < 0)
 				return false;
@@ -587,7 +622,7 @@ export function rule_in_show(show_text, rule) {
 		if (rule_line_matches(trim(line), rule))
 			return true;
 	return false;
-}
+};
 
 /* Does `ip -4 route show table <t>` output currently contain `route`? */
 export function route_in_show(show_text, route) {
@@ -617,7 +652,7 @@ export function route_in_show(show_text, route) {
 		return true;
 	}
 	return false;
-}
+};
 
 /*
  * The WANs that carry new IPv4 connections after a decision.
@@ -628,7 +663,7 @@ export function carriers(decision) {
 	if (decision.steer)
 		return map(decision.shares, (s) => s.name);
 	return decision.active ? [ decision.active ] : [];
-}
+};
 
 /*
  * Addresses whose conntrack entries to flush after a round: WANs that carried
@@ -642,7 +677,7 @@ export function flush_addresses(prev, now, addrs) {
 		if (!(n in (now ?? [])) && valid_ip4(addrs?.[n]) && !(addrs[n] in out))
 			push(out, addrs[n]);
 	return out;
-}
+};
 
 /* parses busybox/iputils ping output: { ok, rtt } */
 export function parse_ping(text) {
@@ -651,4 +686,4 @@ export function parse_ping(text) {
 	if (m)
 		return { ok: true, rtt: +m[1] };
 	return { ok: !!match(text ?? '', /[1-9][0-9]* (packets )?received/), rtt: null };
-}
+};

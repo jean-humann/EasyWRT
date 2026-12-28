@@ -170,7 +170,7 @@ export function cursor(dir) {
 			return true;
 		}
 	};
-}
+};
 '''
 
 FAKE_UBUS = r'''
@@ -187,7 +187,7 @@ export function connect() {
 		},
 		disconnect: function() {}
 	};
-}
+};
 '''
 
 
@@ -271,6 +271,26 @@ class MultiwanPackagingBoundaryTest(unittest.TestCase):
         js = JS.read_text()
         self.assertIn('luci-cortex', js)
         self.assertIn('Apache License 2.0', js)
+
+    def test_ucode_export_functions_terminate_with_semicolon(self):
+        # OpenWrt 24.10.5 ucode grammar requires `;` after every `export function` block
+        lines = HELPER.read_text().splitlines()
+        checked = 0
+        for i, line in enumerate(lines):
+            if not line.startswith('export function '):
+                continue
+            close = None
+            for j in range(i + 1, len(lines)):
+                if lines[j].startswith('}'):
+                    close = (j + 1, lines[j])
+                    break
+            self.assertIsNotNone(close, f'unclosed export function at line {i + 1}: {line}')
+            self.assertEqual(
+                close[1], '};',
+                f'export function at line {i + 1} must close with `}};` (got {close[1]!r} at line {close[0]})',
+            )
+            checked += 1
+        self.assertGreaterEqual(checked, 20)
 
 
 class MultiwanLibraryTest(unittest.TestCase):
@@ -412,9 +432,10 @@ class MultiwanLibraryTest(unittest.TestCase):
         self.assertIn([32630, 'to', '1.1.1.1', 'lookup', '201'], out['r']['rules'])
         # Idle WAN must not claim DNS rules
         self.assertFalse(any('4.2.2.1' in rule for rule in out['r']['rules']))
-        # All-WANs-off uses iif lo lookup main + unreachable
+        # All-WANs-off uses iif lo lookup main + BusyBox-compatible type unreachable
         self.assertIn([32689, 'iif', 'lo', 'lookup', 'main'], out['all_off_r']['rules'])
-        self.assertIn([32690, 'unreachable'], out['all_off_r']['rules'])
+        self.assertIn([32690, 'type', 'unreachable'], out['all_off_r']['rules'])
+        self.assertNotIn([32690, 'unreachable'], out['all_off_r']['rules'])
 
         # nft script preserves existing ct/meta mark bits and never uses numgen
         self.assertIn('table inet cortex_mwan', out['nft'])
@@ -478,7 +499,8 @@ class MultiwanLibraryTest(unittest.TestCase):
                 fwmark: mw.rule_in_show(rules_out, [32650, 'fwmark', '0x01000000/0x0f000000', 'lookup', '201']),
                 fwmark_miss: mw.rule_in_show(rules_out, [32650, 'fwmark', '0x02000000/0x0f000000', 'lookup', '201']),
                 iif_lo: mw.rule_in_show(rules_out, [32689, 'iif', 'lo', 'lookup', 'main']),
-                unreach: mw.rule_in_show(rules_out, [32690, 'unreachable']),
+                unreach: mw.rule_in_show(rules_out, [32690, 'type', 'unreachable']),
+                unreach_miss: mw.rule_in_show('32690:\tfrom all lookup 201\n', [32690, 'type', 'unreachable']),
                 rt_ok: mw.route_in_show('default via 1.0.0.1 dev eth0 onlink\n', ['201', 'default', 'via', '1.0.0.1', 'dev', 'eth0', 'onlink']),
                 rt_miss: mw.route_in_show('', ['201', 'default', 'via', '1.0.0.1', 'dev', 'eth0', 'onlink']),
             };
@@ -489,6 +511,7 @@ class MultiwanLibraryTest(unittest.TestCase):
         self.assertFalse(out['fwmark_miss'])
         self.assertTrue(out['iif_lo'])
         self.assertTrue(out['unreach'])
+        self.assertFalse(out['unreach_miss'])
         self.assertTrue(out['rt_ok'])
         self.assertFalse(out['rt_miss'])
 
@@ -546,19 +569,42 @@ class MultiwanLibraryTest(unittest.TestCase):
             found = json.loads(res.stdout)
             self.assertEqual([c['service'] for c in found], ['mwan3'])
 
-            # Running pbr detected via /dev/shm/pbr.status.json even when UCI enabled=0
+            # Stopped + disabled pbr with leftover /dev/shm/pbr.status.json must NOT conflict
             (root / 'dev/shm').mkdir(parents=True)
-            (root / 'dev/shm/pbr.status.json').write_text('{}')
-            res2 = run_ucode(
-                'import * as fs from "fs"; import { cursor } from "uci"; '
-                'import * as mw from "cortex.multiwan"; '
-                'print(sprintf("%J", mw.scan_conflicts(fs, cursor(), getenv("TEST_ROOT"))));',
-                extra_libs=(stub,),
-                env={'TEST_ROOT': str(root), 'MW_UCI_DIR': str(root / 'etc/config')},
-            )
-            self.assertEqual(res2.returncode, 0, res2.stderr)
-            found2 = json.loads(res2.stdout)
-            self.assertEqual([c['service'] for c in found2], ['mwan3', 'pbr'])
+            (root / 'etc/rc.d/S94pbr').write_text('#!/bin/sh\n')
+            for stopped_payload in (
+                '{}',
+                json.dumps({'running': False, 'status': 'stopped'}),
+                json.dumps({'pbr': {'running': False, 'running_nft': False, 'status': 'stopped'}}),
+            ):
+                (root / 'dev/shm/pbr.status.json').write_text(stopped_payload)
+                res_stopped = run_ucode(
+                    'import * as fs from "fs"; import { cursor } from "uci"; '
+                    'import * as mw from "cortex.multiwan"; '
+                    'print(sprintf("%J", mw.scan_conflicts(fs, cursor(), getenv("TEST_ROOT"))));',
+                    extra_libs=(stub,),
+                    env={'TEST_ROOT': str(root), 'MW_UCI_DIR': str(root / 'etc/config')},
+                )
+                self.assertEqual(res_stopped.returncode, 0, res_stopped.stderr)
+                self.assertEqual([c['service'] for c in json.loads(res_stopped.stdout)], ['mwan3'])
+
+            # Running pbr detected via /dev/shm/pbr.status.json JSON state even when UCI enabled=0
+            for running_payload in (
+                json.dumps({'running': True}),
+                json.dumps({'pbr': {'running': True}}),
+                json.dumps({'status': 'running'}),
+            ):
+                (root / 'dev/shm/pbr.status.json').write_text(running_payload)
+                res2 = run_ucode(
+                    'import * as fs from "fs"; import { cursor } from "uci"; '
+                    'import * as mw from "cortex.multiwan"; '
+                    'print(sprintf("%J", mw.scan_conflicts(fs, cursor(), getenv("TEST_ROOT"))));',
+                    extra_libs=(stub,),
+                    env={'TEST_ROOT': str(root), 'MW_UCI_DIR': str(root / 'etc/config')},
+                )
+                self.assertEqual(res2.returncode, 0, res2.stderr)
+                found2 = json.loads(res2.stdout)
+                self.assertEqual([c['service'] for c in found2], ['mwan3', 'pbr'])
 
 
 class MultiwanDaemonAndTeardownTest(unittest.TestCase):
@@ -596,7 +642,7 @@ class MultiwanDaemonAndTeardownTest(unittest.TestCase):
             'nft': [],
         }))
 
-        # Stateful BusyBox-strict ip stub (rejects `oif` and `not`)
+        # Stateful BusyBox-strict ip stub (rejects `oif`, `not`, and bare `unreachable`)
         (bin_dir / 'ip').write_text(r"""#!/usr/bin/env python3
 import json, os, sys
 args = sys.argv[1:]
@@ -624,6 +670,16 @@ def fmt_rule(tokens):
             v, m = rest[i + 1].split("/")
             parts.extend(["fwmark", f"{hex(int(v, 0))}/{hex(int(m, 0))}"])
             i += 2
+        elif tok == "type":
+            if i + 1 >= len(rest) or rest[i + 1] not in ("unreachable", "blackhole", "prohibit"):
+                sys.stderr.write("Error: busybox ip invalid type action\n")
+                sys.exit(1)
+            # Kernel `ip -4 rule show` prints the action (e.g. `unreachable`) without `type`
+            parts.append(rest[i + 1])
+            i += 2
+        elif tok in ("unreachable", "blackhole", "prohibit"):
+            sys.stderr.write(f"Error: busybox ip requires 'type {tok}'\n")
+            sys.exit(1)
         else:
             parts.append(tok)
             i += 1
@@ -991,6 +1047,54 @@ sys.exit(0)
         self.assertIn('traffic moved: wan -> wan2', log)
         self.assertNotIn('connections through', log)
         self.assertFalse(conntrack.exists())
+
+    def test_all_enabled_wans_down_uses_type_unreachable_without_reapply(self):
+        base, _, conf, run_dir, stub, cmd_log, _, _, env = self.make_env()
+        kernel_state = base / 'kernel.json'
+        # Verify the BusyBox-strict ip stub rejects bare `unreachable`
+        bad_ip = subprocess.run(
+            [str(base / 'bin/ip'), '-4', 'rule', 'add', 'pref', '32690', 'unreachable'],
+            capture_output=True, text=True, env=env,
+        )
+        self.assertNotEqual(bad_ip.returncode, 0)
+        self.assertIn("requires 'type unreachable'", bad_ip.stderr)
+        cmd_log.write_text('')
+
+        # Only idle WAN (wan2, enabled=0) is up; enabled WAN (wan) is down
+        (base / 'ubus.json').write_text(json.dumps({
+            'interface': [
+                {'interface': 'wan', 'up': False, 'l3_device': 'eth0'},
+                {
+                    'interface': 'wan2', 'up': True, 'l3_device': 'eth1',
+                    'ipv4-address': [{'address': '2.0.0.2', 'mask': 24}],
+                    'route': [{'target': '0.0.0.0', 'mask': 0, 'nexthop': '2.0.0.1'}],
+                },
+            ]
+        }))
+        (conf / 'cortex-multiwan').write_text(
+            "config settings 'main'\n\toption mode 'failover'\n\tlist target '1.1.1.1'\n\n"
+            "config wan 'wan'\n\toption priority '1'\n\toption enabled '1'\n\n"
+            "config wan 'wan2'\n\toption priority '2'\n\toption enabled '0'\n"
+        )
+        res = self.run_cli('daemon', stub, env, rounds=2)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        status = json.loads((run_dir / 'status.json').read_text())
+        self.assertTrue(status['steering'])
+        self.assertIsNone(status['active'])
+        self.assertIsNone(status['error'])
+        log = cmd_log.read_text()
+        self.assertEqual(log.count('ip -4 rule add pref 32690 type unreachable'), 1)
+        self.assertNotIn('kernel routing/nftables state lost: re-applying', log)
+        kernel = json.loads(kernel_state.read_text())
+        self.assertIn([32690, 'from all unreachable'], kernel['rules'])
+
+        # Clean teardown removes the `type unreachable` rule cleanly
+        cmd_log.write_text('')
+        res2 = self.run_cli('stop', stub, env)
+        self.assertEqual(res2.returncode, 0, res2.stderr)
+        self.assertIn('ip -4 rule del pref 32690 type unreachable', cmd_log.read_text())
+        kernel_after = json.loads(kernel_state.read_text())
+        self.assertNotIn([32690, 'from all unreachable'], kernel_after['rules'])
 
 
 class MultiwanRpcdTest(unittest.TestCase):
