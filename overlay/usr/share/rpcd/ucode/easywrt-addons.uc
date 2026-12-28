@@ -1122,7 +1122,10 @@ function adguard_removal_blocker() {
 
 function service_ownership_blocker(service, label) {
 	let tx = TRANSACTION_DIR + '/' + service + '.json';
-	if (lstat(tx))
+	let tx_doc = null;
+	try { tx_doc = json(readfile(tx, 65536)); } catch (e) { tx_doc = null; }
+	// A finished removal keeps a 'removed' record so a reinstall can reuse the kept config.
+	if (lstat(tx) && !(type(tx_doc) == 'object' && tx_doc.action == 'removed'))
 		return 'Cannot remove the ' + label + ' integration: an EasyWRT ' + label + ' operation did not finish. Finish or retry the operation, then remove this add-on again.';
 	let state = lstat(OWNERSHIP_STATE);
 	if (!state) return null;
