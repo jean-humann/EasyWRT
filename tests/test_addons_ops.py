@@ -301,6 +301,8 @@ ADDON_PACKAGES = {
     'cloud': 'easywrt-addon-cloud',
     'storage': 'easywrt-addon-storage',
     'sqm': 'easywrt-addon-sqm',
+    'vpn': 'easywrt-addon-vpn',
+    'multiwan': 'easywrt-addon-multiwan',
     'notify': 'easywrt-addon-notify',
 }
 ADDON_DEPENDS = {
@@ -319,6 +321,8 @@ ADDON_DEPENDS = {
     'cloud': ['luci-theme-easywrt', 'easywrt-addon-storage'],
     'storage': ['luci-theme-easywrt'],
     'sqm': ['luci-theme-easywrt'],
+    'vpn': ['luci-theme-easywrt'],
+    'multiwan': ['luci-theme-easywrt'],
     'notify': ['luci-theme-easywrt'],
 }
 
@@ -526,6 +530,21 @@ class Fixture:
             self.www / 'cortex/sqm.js',
             self.rpcd / 'acl.d/easywrt-sqm.json',
         ]
+        self.vpn_files = [
+            self.usr_share / 'luci/menu.d/easywrt-vpn.json',
+            self.rpcd / 'acl.d/easywrt-vpn.json',
+            self.www / 'cortex/wg.js',
+            self.www / 'view/cortex/set/vpn.js',
+        ]
+        self.multiwan_files = [
+            self.config / 'cortex-multiwan',
+            self.etc / 'init.d/cortex-multiwan',
+            self.sbin / 'cortex-multiwan',
+            self.rpcd / 'acl.d/cortex-multiwan.json',
+            self.rpcd / 'ucode/cortex-multiwan.uc',
+            self.usr_share / 'ucode/cortex/multiwan.uc',
+            self.www / 'cortex/multiwan.js',
+        ]
         self.notify_files = [
             self.config / 'easywrt-notify',
             self.etc / 'init.d/easywrt-notify',
@@ -552,6 +571,8 @@ class Fixture:
             'cloud': self.cloud_files,
             'storage': self.storage_files,
             'sqm': self.sqm_files,
+            'vpn': self.vpn_files,
+            'multiwan': self.multiwan_files,
             'notify': self.notify_files,
         }
         self._write_manager(self.apk, 'apk')
@@ -1062,6 +1083,32 @@ class AddonsOpsTest(unittest.TestCase):
         self.assertNotEqual(pkg['state'], 'broken')
         self.assertFalse(pkg['can_remove'])
 
+    def test_inventory_blocks_removing_an_addon_another_installed_addon_needs(self):
+        self.fx.set_packages({'luci-theme-easywrt': '1.1.0-r19'})
+        self.fx.df_tool()
+        self.fx.write_catalog(self.fx.build_catalog(packages=('storage', 'cloud')))
+        self.fx.install_addon('storage')
+        inv = {p['id']: p for p in self.fx.run(self.exe, 'inventory')['packages']}
+        self.assertTrue(inv['storage']['can_remove'])
+        self.fx.install_addon('cloud')
+        inv = {p['id']: p for p in self.fx.run(self.exe, 'inventory')['packages']}
+        self.assertFalse(inv['storage']['can_remove'])
+        self.assertEqual(inv['storage']['remove_blocker'], 'Cloud History depends on Log Storage.')
+        self.assertTrue(inv['cloud']['can_remove'])
+        review = self.fx.run(self.exe, 'review', ids=['storage'], operation='remove')
+        self.assertIn('Cloud History depends on Log Storage.', review['blockers'])
+        self.assert_no_mutation()
+        # Log Storage removed outside EasyWRT: Cloud History says it cannot work.
+        packages = self.fx.packages()
+        del packages['easywrt-addon-storage']
+        self.fx.set_packages(packages)
+        for path in self.fx.addon_files['storage']:
+            path.unlink()
+        inv = {p['id']: p for p in self.fx.run(self.exe, 'inventory')['packages']}
+        self.assertEqual(inv['cloud']['action'], 'unavailable')
+        self.assertEqual(inv['cloud']['reason'], 'Needs Log Storage. Install it again in Settings > Add-ons.')
+        self.assertTrue(inv['cloud']['can_remove'])
+
     def test_signed_catalog_install_remove_happy_path_apk(self):
         self.ready()
         inv = self.fx.run(self.exe, 'inventory')
@@ -1296,6 +1343,13 @@ class AddonsOpsTest(unittest.TestCase):
         with self.subTest('apk package lock'):
             blocked_case(setup=lambda fx: fx.hold_apk_lock(),
                          expected='package manager is busy')
+            with tempfile.TemporaryDirectory() as folder:
+                fx = Fixture(Path(folder))
+                fx.hold_apk_lock()
+                fx.write_catalog(fx.build_catalog())
+                blockers = ' '.join(fx.run(self.exe, 'review', ids=['speedtest'], operation='install')['blockers'])
+                self.assertNotIn('core', blockers)
+                self.assertNotIn('Missing dependency', blockers)
 
         with self.subTest('update job conflict'):
             def setup(fx):
@@ -1454,7 +1508,7 @@ class AddonsOpsTest(unittest.TestCase):
         self.assertEqual(self.fx.state.read_bytes(), before_state)
         calls = self.fx.calls.read_text().splitlines()
         self.assertTrue(calls)
-        self.assertTrue(all(c.startswith(('info ', 'status ', '-Pk ')) for c in calls), calls)
+        self.assertTrue(all(c.startswith(('info ', 'list -I ', 'status ', '-Pk ')) for c in calls), calls)
         self.assert_no_mutation()
 
 
@@ -1868,7 +1922,7 @@ class AddonsOpsTest(unittest.TestCase):
                 self.assertFalse(fx.mutated.exists())
                 calls = fx.calls.read_text().splitlines()
                 for call in calls:
-                    self.assertTrue(call.startswith(('info ', 'status ', '-Pk ')), call)
+                    self.assertTrue(call.startswith(('info ', 'list -I ', 'status ', '-Pk ')), call)
                 self.assertEqual(calls[:len(calls_before.splitlines())] if calls_before else [], calls_before.splitlines() if calls_before else [])
 
     def test_adguard_and_usteer_partial_and_mismatched_states_refuse_mutation(self):
@@ -2379,7 +2433,7 @@ class AddonsOpsTest(unittest.TestCase):
         inv = fx.run(self.exe, 'inventory')
         by_id = {p['id']: p for p in inv['packages']}
         self.assertEqual(set(by_id), set(all_ids))
-        for addon in ('traffic', 'latency', 'clientid', 'dns-activity', 'history', 'analytics', 'sqm', 'notify'):
+        for addon in ('traffic', 'latency', 'clientid', 'dns-activity', 'history', 'analytics', 'sqm', 'vpn', 'multiwan', 'notify'):
             item = by_id[addon]
             self.assertTrue(item['available'], (addon, item))
             self.assertEqual(item['action'], 'install')
@@ -2470,7 +2524,7 @@ class AddonsOpsTest(unittest.TestCase):
         self.assertTrue(any('catalog is invalid' in b for b in r['blockers']))
 
     def test_new_module_install_remove_and_retained_config(self):
-        simple = ('traffic', 'latency', 'clientid', 'dns-activity', 'history', 'analytics', 'sqm', 'notify')
+        simple = ('traffic', 'latency', 'clientid', 'dns-activity', 'history', 'analytics', 'sqm', 'vpn', 'multiwan', 'notify')
         fx = self.new_fixture(self.base_packages(), catalog_ids=tuple(ADDON_PACKAGES))
         for addon in simple:
             with self.subTest(addon=addon):

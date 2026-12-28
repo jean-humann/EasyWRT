@@ -160,6 +160,21 @@ SQM = {
     'www/luci-static/resources/cortex/sqm.js',
     'usr/share/rpcd/acl.d/easywrt-sqm.json',
 }
+VPN = {
+    'usr/share/luci/menu.d/easywrt-vpn.json',
+    'usr/share/rpcd/acl.d/easywrt-vpn.json',
+    'www/luci-static/resources/cortex/wg.js',
+    'www/luci-static/resources/view/cortex/set/vpn.js',
+}
+MULTIWAN = {
+    'etc/config/cortex-multiwan',
+    'etc/init.d/cortex-multiwan',
+    'usr/sbin/cortex-multiwan',
+    'usr/share/rpcd/acl.d/cortex-multiwan.json',
+    'usr/share/rpcd/ucode/cortex-multiwan.uc',
+    'usr/share/ucode/cortex/multiwan.uc',
+    'www/luci-static/resources/cortex/multiwan.js',
+}
 NOTIFY = {
     'etc/config/easywrt-notify',
     'etc/init.d/easywrt-notify',
@@ -183,6 +198,9 @@ NEW_PACKAGES = {
     'cloud': ('easywrt-addon-cloud', ['luci-theme-easywrt', 'easywrt-addon-storage'], [], CLOUD),
     'storage': ('easywrt-addon-storage', ['luci-theme-easywrt'], [], STORAGE),
     'sqm': ('easywrt-addon-sqm', ['luci-theme-easywrt'], [], SQM),
+    'vpn': ('easywrt-addon-vpn', ['luci-theme-easywrt'], [], VPN),
+    'multiwan': ('easywrt-addon-multiwan', ['luci-theme-easywrt'],
+                 ['/etc/config/cortex-multiwan'], MULTIWAN),
     'notify': ('easywrt-addon-notify', ['luci-theme-easywrt'],
                ['/etc/config/easywrt-notify'], NOTIFY),
 }
@@ -541,7 +559,7 @@ esac
         result, exists, apks = self.run_with_fake_apk('root')
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertTrue(exists)
-        self.assertEqual(len(apks), 18 if self.catalog_signed else 17)
+        self.assertEqual(len(apks), 20 if self.catalog_signed else 19)
 
     def test_simulated_apk_rejects_unsafe_or_failed_inspection(self):
         for mode in ('nonroot', 'nonroot-group', 'xattrs', 'fail', 'empty'):

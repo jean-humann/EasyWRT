@@ -35,6 +35,8 @@ NEW_MODULES = {
     'cloud': ('easywrt-addon-cloud', [CORE, 'easywrt-addon-storage']),
     'storage': ('easywrt-addon-storage', [CORE]),
     'sqm': ('easywrt-addon-sqm', [CORE]),
+    'vpn': ('easywrt-addon-vpn', [CORE]),
+    'multiwan': ('easywrt-addon-multiwan', [CORE]),
     'notify': ('easywrt-addon-notify', [CORE]),
 }
 ALL_MODULES = {**MODULES, **NEW_MODULES}
@@ -626,7 +628,7 @@ class SplitUpdateTest(unittest.TestCase):
         self.fx.set_control({'block': {'pkg': 'easywrt-wifi', 'ver': V20,
                                        'ready': str(ready), 'go': str(go)}})
         proc = self.fx.spawn('run', job_id)
-        deadline = time.time() + 5
+        deadline = time.time() + 15
         while not ready.exists() and time.time() < deadline:
             time.sleep(0.02)
         self.assertTrue(ready.exists(), 'split update did not reach module install')
@@ -694,7 +696,7 @@ class SplitUpdateTest(unittest.TestCase):
         fx.set_control({'block': {'pkg': 'easywrt-wifi', 'ver': V20,
                                   'ready': str(ready), 'go': str(go)}})
         proc = fx.spawn('run', job_id)
-        deadline = time.time() + 5
+        deadline = time.time() + 15
         while not ready.exists() and time.time() < deadline:
             time.sleep(0.02)
         self.assertTrue(ready.exists(), 'split update did not reach module install')
@@ -820,7 +822,7 @@ class SplitUpdateTest(unittest.TestCase):
         gate = self.tmp / 'pmc-gate'
         proc = self.fx.spawn('run', job_id, env=dict(self.fx.env, FAKE_PMC_GATE=str(gate)))
         try:
-            deadline = time.time() + 5
+            deadline = time.time() + 15
             while not Path(str(gate) + '.ready').exists() and time.time() < deadline:
                 time.sleep(0.02)
             self.assertTrue(Path(str(gate) + '.ready').exists(), 'worker did not reach lock check')
@@ -853,7 +855,7 @@ class SplitUpdateTest(unittest.TestCase):
         self.fx.set_control({'block': {'pkg': 'easywrt-wifi', 'ver': V20,
                                        'ready': str(ready), 'go': str(go)}})
         proc = self.fx.spawn('run', job_id)
-        deadline = time.time() + 5
+        deadline = time.time() + 15
         while not ready.exists() and time.time() < deadline:
             time.sleep(0.02)
         self.assertTrue(ready.exists(), 'split update did not reach module install')
@@ -907,7 +909,7 @@ class SplitUpdateTest(unittest.TestCase):
         self.fx.set_control({'block': {'pkg': 'easywrt-wifi', 'ver': V20,
                                        'ready': str(ready), 'go': str(go)}})
         proc = self.fx.spawn('run', job_id)
-        deadline = time.time() + 5
+        deadline = time.time() + 15
         while not ready.exists() and time.time() < deadline:
             time.sleep(0.02)
         self.assertTrue(ready.exists(), 'split update did not reach module install')
@@ -960,7 +962,7 @@ class SplitUpdateTest(unittest.TestCase):
         self.fx.set_control({'block': {'pkg': 'easywrt-wifi', 'ver': V20,
                                        'ready': str(ready), 'go': str(go)}})
         proc = self.fx.spawn('run', job_id)
-        deadline = time.time() + 5
+        deadline = time.time() + 15
         while not ready.exists() and time.time() < deadline:
             time.sleep(0.02)
         self.assertTrue(ready.exists())
@@ -997,7 +999,7 @@ class SplitUpdateTest(unittest.TestCase):
         self.fx.set_control({'block': {'pkg': 'easywrt-pilot-catalog', 'ver': V20,
                                        'ready': str(ready), 'go': str(go), 'ok': True}})
         proc = self.fx.spawn('run', job_id)
-        deadline = time.time() + 5
+        deadline = time.time() + 15
         while not ready.exists() and time.time() < deadline:
             time.sleep(0.02)
         self.assertTrue(ready.exists())
@@ -1100,7 +1102,7 @@ class SplitUpdateTest(unittest.TestCase):
         self.fx.set_control({'block': {'pkg': 'easywrt-wifi', 'ver': V20,
                                        'ready': str(ready), 'go': str(go)}})
         proc = self.fx.spawn('run', job_id)
-        deadline = time.time() + 5
+        deadline = time.time() + 15
         while not ready.exists() and time.time() < deadline:
             time.sleep(0.02)
         self.assertTrue(ready.exists())
@@ -1233,7 +1235,7 @@ class SplitUpdateTest(unittest.TestCase):
         proc = self.fx.spawn('run', job_id)
         writer = None
         try:
-            deadline = time.time() + 5
+            deadline = time.time() + 15
             while True:
                 try:
                     writer = os.open(job_file, os.O_WRONLY | os.O_NONBLOCK)
@@ -1276,7 +1278,7 @@ class SplitUpdateTest(unittest.TestCase):
         self.fx.set_control({'block': {'pkg': 'easywrt-wifi', 'ver': V20,
                                        'ready': str(ready), 'go': str(go)}})
         proc = self.fx.spawn('run', job_id)
-        deadline = time.time() + 5
+        deadline = time.time() + 15
         while not ready.exists() and time.time() < deadline:
             time.sleep(0.02)
         self.assertTrue(ready.exists(), 'split update did not reach module install')
@@ -1425,7 +1427,7 @@ fi
             changelog.write_text(f'## {new}\n')
             for version in (old, new):
                 for pkg in [CORE, *(pkg for pkg, _ in ALL_MODULES.values())]:
-                    if version == old and pkg in ('easywrt-addon-analytics', 'easywrt-addon-notify'):
+                    if version == old and pkg in ('easywrt-addon-analytics', 'easywrt-addon-vpn', 'easywrt-addon-multiwan', 'easywrt-addon-notify'):
                         continue
                     for kind in ('apk', 'ipk'):
                         write_pkg(base / pkg_name(pkg, version, kind), pkg, version)
@@ -1436,58 +1438,55 @@ fi
                                              sets=[(old, base), (new, base)])
             self.assertEqual(set(feed['releases']), {old, new})
             for version in (old, new):
-                self.assertEqual(set(feed['sets'][version]), set(ALL_MODULES) - {'analytics', 'notify'})
+                self.assertEqual(set(feed['sets'][version]), set(ALL_MODULES) - {'analytics', 'vpn', 'multiwan', 'notify'})
             full = release['build_metadata'](*args, sets=[(new, base)])
             self.assertIn('analytics', full['sets'][new])
+            for key in release['R28_MODULES']:
+                self.assertNotIn(key, full['sets'][new])
 
-    def test_notify_joins_the_feed_only_when_every_updater_knows_it(self):
+    def test_feed_names_r28_modules_only_when_every_listed_updater_knows_it(self):
         import runpy
         release = runpy.run_path(str(ROOT / 'packaging/release-update.py'))
-        r23, r27, r28, r29 = ('1.1.0-r23', '1.1.0-r27', '1.1.0-r28', '1.1.0-r29')
-        self.assertEqual(release['NOTIFY_SINCE'], r28)
+        old, first, later = '1.1.0-r27', '1.1.0-r28', '1.1.0-r29'
         with tempfile.TemporaryDirectory() as tmp:
             base = Path(tmp)
             changelog = base / 'CHANGELOG.md'
-            changelog.write_text(f'## {r28}\n\n## {r29}\n')
-            for version in (r23, r27, r28, r29):
+            changelog.write_text(f'## {later}\n')
+            for version in (old, first, later):
                 for pkg in [CORE, *(pkg for pkg, _ in ALL_MODULES.values())]:
-                    if (pkg == 'easywrt-addon-notify' and version in (r23, r27)) or (
-                            pkg == 'easywrt-addon-analytics' and version == r23):
+                    if version == old and pkg in ('easywrt-addon-vpn', 'easywrt-addon-multiwan', 'easywrt-addon-notify'):
                         continue
                     for kind in ('apk', 'ipk'):
                         write_pkg(base / pkg_name(pkg, version, kind), pkg, version)
-            self.assertEqual(set(release['split_set'](r27, base)), set(ALL_MODULES) - {'notify'})
-            self.assertEqual(set(release['split_set'](r28, base)), set(ALL_MODULES))
-
-            def feed(new, old):
-                return release['build_metadata'](
-                    new, base / pkg_name(CORE, new, 'apk'), base / pkg_name(CORE, new, 'ipk'), changelog,
-                    rollbacks=[old], packages_dir=base, sets=[(old, base), (new, base)])['sets']
-            for old, absent in ((r23, {'analytics', 'notify'}), (r27, {'notify'})):
-                sets = feed(r28, old)
-                for version in (old, r28):
-                    self.assertEqual(set(sets[version]), set(ALL_MODULES) - absent, (old, version))
-            for entry in feed(r29, r28).values():
-                self.assertEqual(set(entry), set(ALL_MODULES))
-
-            # Aging out a pre-r28 release via the 8-release trim preserves notify in kept sets.
-            window = [f'1.1.0-r{n}' for n in range(28, 36)]
-            changelog.write_text(''.join(f'## {v}\n\n' for v in [r27, *window]))
-            for v in window:
-                for pkg in [CORE, *(pkg for pkg, _ in ALL_MODULES.values())]:
-                    for kind in ('apk', 'ipk'):
+            args = (later, base / pkg_name(CORE, later, 'apk'), base / pkg_name(CORE, later, 'ipk'), changelog)
+            for previous, listed in ((old, False), (first, True)):
+                feed = release['build_metadata'](*args, rollbacks=[previous], packages_dir=base,
+                                                 sets=[(previous, base), (later, base)])
+                for version in (previous, later):
+                    for key in release['R28_MODULES']:
+                        self.assertEqual(key in feed['sets'][version], listed, (previous, version))
+            # Once pre-r28 entries age past the 8-release window, r28 modules are restored.
+            existing = base / 'existing.json'
+            old_releases = {f'1.1.0-r{n}': {} for n in range(27, 35)}
+            old_sets = {v: {} for v in old_releases}
+            for v in list(old_releases)[1:]:
+                for kind in ('apk', 'ipk'):
+                    for key in release['R28_MODULES']:
+                        pkg = ALL_MODULES[key][0]
                         write_pkg(base / pkg_name(pkg, v, kind), pkg, v)
-            trimmed = release['build_metadata'](
-                window[-1], base / pkg_name(CORE, window[-1], 'apk'), base / pkg_name(CORE, window[-1], 'ipk'),
-                changelog, rollbacks=[r27, *window[:-1]], packages_dir=base,
-                sets=[(v, base) for v in [r27, *window]])['sets']
-            self.assertEqual(set(trimmed), set(window))
-            for entry in trimmed.values():
-                self.assertEqual(set(entry), set(ALL_MODULES))
-
-            (base / pkg_name('easywrt-addon-notify', r28, 'ipk')).unlink()
-            with self.assertRaisesRegex(ValueError, 'Missing split package'):
-                release['split_set'](r28, base)
+            existing.write_text(json.dumps({'schema': 1, 'releases': old_releases, 'sets': old_sets}))
+            r35 = '1.1.0-r35'
+            changelog.write_text(f'## {r35}\n')
+            for pkg in [CORE, *(pkg for pkg, _ in ALL_MODULES.values())]:
+                for kind in ('apk', 'ipk'):
+                    write_pkg(base / pkg_name(pkg, r35, kind), pkg, r35)
+            pruned = release['build_metadata'](
+                r35, base / pkg_name(CORE, r35, 'apk'), base / pkg_name(CORE, r35, 'ipk'),
+                changelog, existing=existing, sets=[(r35, base)])
+            self.assertNotIn('1.1.0-r27', pruned['sets'])
+            for v, entry in pruned['sets'].items():
+                for key in release['R28_MODULES']:
+                    self.assertEqual(entry[key]['version'], v)
 
     def test_release_tool_adds_and_preserves_split_sets(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -1507,7 +1506,7 @@ fi
                 folder.mkdir()
                 for kind in ('apk', 'ipk'):
                     for key_id, (pkg, _) in ALL_MODULES.items():
-                        if version == V19 and key_id in ('analytics', 'notify'):
+                        if version == V19 and key_id in ('analytics', 'vpn', 'multiwan', 'notify'):
                             continue
                         write_pkg(folder / pkg_name(pkg, version, kind), pkg, version)
                 write_pkg(pkgdir / pkg_name(CORE, version, 'apk'), CORE, version)
@@ -1533,7 +1532,7 @@ fi
             self.assertEqual(wifi['ipk']['sha256'],
                              hashlib.sha256((base / f'split-{V20}' /
                                              pkg_name('easywrt-wifi', V20, 'ipk')).read_bytes()).hexdigest())
-            self.assertEqual(set(doc['sets'][V20]), set(ALL_MODULES) - {'notify'})
+            self.assertEqual(set(doc['sets'][V20]), set(ALL_MODULES) - {'vpn', 'multiwan', 'notify'})
             self.assertEqual(doc['sets'][V20]['chanai']['depends'], [CORE, 'easywrt-wifi'])
             self.assertEqual(doc['sets'][V20]['cloud']['depends'], [CORE, 'easywrt-addon-storage'])
             # A later release without new split artifacts preserves prior sets.

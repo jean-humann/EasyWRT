@@ -61,6 +61,11 @@ async function loadLatency() {
 		typeof latency != 'undefined' ? latency : null);
 }
 
+async function loadMultiwan() {
+	return optionalModule('cortex.multiwan', (m) => typeof m.status == 'function' && typeof m.settings == 'function',
+		typeof multiwan != 'undefined' ? multiwan : null);
+}
+
 async function loadSqmAvailability() {
 	if (typeof set.loadOpt != 'function') return true;
 	try {
@@ -95,26 +100,30 @@ return view.extend({
 		const speedtest = loadSpeedtest();
 		this.wifi = await loadWifi();
 		this.latency = await loadLatency();
+		this.multiwan = await loadMultiwan();
 		this.sqmAvailable = await loadSqmAvailability();
 		const sqm = this.sqmAvailable;
 		const wf = Promise.resolve().then(() => wanform.load()).then(() => {
 			if (!sqm && wanform.have) wanform.have.sqm = false;
 		});
 		const latP = this.latency ? Promise.resolve().then(() => this.latency.status()).catch(() => null) : Promise.resolve(null);
+		const mwanP = this.multiwan ? Promise.resolve().then(() => this.multiwan.status()).catch(() => null) : Promise.resolve(null);
 
 		return Promise.all([ set.useStyles(), uci.load([ 'network', 'firewall', 'system', 'dhcp' ])
 			/* no wireless config when Wi-Fi management is not installed */
 			.then(() => this.wifi ? set.quiet(uci.load('wireless'), null) : null).then(() => wf), set.ifaces(), set.ports(), data.load(false, { bandwidth: false }),
 			speedtest.then((st) => st ? st.schedule() : null),
 			speedtest.then((st) => st ? st.history(20) : null),
-			latP, data.isp(null), speedtest ]);
+			latP, data.isp(null), speedtest, mwanP ]);
 	},
 
-	render([ , , ifaces, ports, snap, sched, hist, lat, isp, speedtest ]) {
+	render([ , , ifaces, ports, snap, sched, hist, lat, isp, speedtest, mwan ]) {
 		this.isp = isp;
 		this.speedtest = speedtest;
+		this.mwan = mwan;
 		const speed = !!speedtest && location.hash == '#speedtest';
 		const latHash = location.hash == '#latency';
+		const mwanHash = !!this.multiwan && !!mwan && location.hash == '#multiwan';
 
 		this.lat = lat;
 		this.sched = sched;
@@ -128,8 +137,8 @@ return view.extend({
 		else if (location.hash == '#wifi' && this.wifi) { this.list(); this.wifi.repeater.find() ? this.editWifi(this.wifi.repeater.find(), true) : this.editWifi(this.wifi.wifiwan.uplink()); }
 		else this.list();
 
-		if (speed || (latHash && this.lat))
-			requestAnimationFrame(() => document.getElementById(speed ? 'u-speedtest' : 'u-latency')?.scrollIntoView());
+		if (speed || (latHash && this.lat) || mwanHash)
+			requestAnimationFrame(() => document.getElementById(speed ? 'u-speedtest' : mwanHash ? 'u-multiwan' : 'u-latency')?.scrollIntoView());
 
 		return this.root;
 	},
@@ -274,8 +283,9 @@ return view.extend({
 
 				return t ? `${Math.round(t.current)} ms` : null;
 			}
+			const mw = (this.mwan?.wans || []).filter((w) => w.name == n && w.up && w.rtt != null)[0];
 
-			return null;
+			return mw ? `${Math.round(mw.rtt)} ms` : null;
 		};
 		const cols = [
 			[ _('Name'), (s) => {
@@ -340,6 +350,10 @@ return view.extend({
 				[ _('Policy routing'), L.url('admin/settings/policy/table') + '#rules' ],
 				[ _('Routing table'), L.url('admin/settings/policy/routing') ]
 			]),
+			/* active WAN failover (package easywrt-addon-multiwan): only when installed */
+			this.multiwan && this.mwan ? E('div', { 'id': 'u-multiwan' }, set.box(_('WAN Failover'), 'split',
+				this.multiwan.settings(set, this.mwan, () => this.multiwan.status().then((m) => { this.mwan = m; this.list(); })),
+				null, 'internet-multiwan')) : '',
 			portRows.length ? set.box(_('Ethernet ports'), null,
 				set.table([
 					[ _('Port'), (p) => p.label ],
@@ -386,6 +400,7 @@ return view.extend({
 
 		const { form: f, before } = wanform.build(s, {
 			ports, br: br.length > 0,
+			live: this.live,
 			/* the newest speed test, for the Smart Queues rates */
 			speed: (this.hist || []).filter((r) => r.down > 0 && r.up > 0).sort((a, b) => b.time - a.time)[0],
 			up: (p) => this.snap?.ports?.find((x) => x.device === p)?.up,

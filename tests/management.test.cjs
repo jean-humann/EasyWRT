@@ -293,6 +293,13 @@ test('read-only Management hides password, settings, update and restart mutation
 	assert.equal(document.querySelector('.u-mgmt-pw'), null);
 });
 
+test('VPN packages are listed only when the VPN add-on reports them', () => {
+	const row = (missing) => setup(false, '', undefined, undefined, { missing }).view.root.querySelector('[data-feature="vpn"]');
+	assert.equal(row({ live: [] }), null);
+	const shown = row({ live: [], vpn: [ 'luci-proto-wireguard', 'wireguard-tools' ] });
+	assert.equal(shown.textContent, 'VPN serverMissing: luci-proto-wireguard, wireguard-tools');
+});
+
 test('feature dependencies show protection names and install missing packages only after confirmation', async () => {
 	let h;
 	h = setup(false, '', undefined, undefined, {

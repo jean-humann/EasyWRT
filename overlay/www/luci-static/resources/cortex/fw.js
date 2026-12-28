@@ -1,11 +1,13 @@
 'use strict';
 'require baseclass';
 'require dom';
+'require rpc';
 'require uci';
 'require ui';
 'require cortex.data as data';
 'require cortex.set as set';
 'require cortex.ui as cui';
+// Modified by EasyWRT on 2026-12-28; based on luci-cortex by dtechterminal.
 
 /*
  * Policy Engine for the Cortex settings pages: UniFi-style zones, the zone
@@ -29,6 +31,9 @@
 
 const GW = '@gw';	/* the router itself */
 const ANY = '*';
+const callCounters = rpc.declare({ object: 'cortex.fw', method: 'counters', expect: { '': {} } });
+const fw4Name = (s, type, idx) =>
+	(s?.name || (s?.['.anonymous'] === false && s['.name'] ? s['.name'] : `@${type}[${idx}]`)).replace(/"/g, "'");
 
 const VERDICTS = [ [ 'ACCEPT', _('Allow') ], [ 'REJECT', _('Reject') ], [ 'DROP', _('Block') ] ];
 const ACTION = { ACCEPT: _('Allow'), REJECT: _('Reject'), DROP: _('Block'), DNAT: _('Forward'), SNAT: _('Translate'), MARK: _('Mark'), NOTRACK: _('No tracking'), HELPER: _('Helper'), DSCP: 'DSCP', NONE: _('Count only') };
@@ -100,6 +105,61 @@ function family(a) {
 	return null;
 }
 
+/* "192.168.1.1/24" -> "192.168.1.0/24", IPv6 likewise; null when it is not
+   a subnet (a single address, everything, link-local) */
+function subnetOf(cidr) {
+	const parts = String(cidr).split('/');
+
+	if (parts.length != 2)
+		return null;
+
+	const [ ip, mask ] = parts;
+	const v4 = data.IP4.test(ip);
+	const bits = v4 ? set.mask2bits(mask) : /^\d+$/.test(mask) ? +mask : 0;
+
+	if (v4)
+		return bits > 0 && bits < 32 && (!data.IP4.test(mask) || set.bits2mask(bits) == mask) ? `${data.n2ip(data.netOf(ip, bits))}/${bits}` : null;
+
+	if (!data.isIp6(ip) || data.isLinkLocal(ip) || !(bits > 0 && bits < 128))
+		return null;
+
+	/* URL gives the short lower-case spelling, and throws on a malformed address */
+	try {
+		const short = (a) => new URL(`http://[${a}]/`).hostname.slice(1, -1);
+		const groups = data.v6expand(short(ip)).split(':').map((g, i) =>
+			(parseInt(g, 16) & (0xffff << Math.max(0, Math.min(16, 16 * (i + 1) - bits))) & 0xffff).toString(16));
+
+		return `${short(groups.join(':'))}/${bits}`;
+	}
+	catch {
+		return null;
+	}
+}
+
+/* the subnets of the local networks with a static address: [ cidr, label ];
+   networks that share a subnet share its entry */
+function networkChoices() {
+	const names = {};
+
+	set.lans().filter((s) => s.proto == 'static').forEach((s) => {
+		const v4 = list(s.ipaddr).map((a) => a.indexOf('/') > 0 ? a : `${a}/${s.netmask || '255.255.255.0'}`);
+
+		new Set(v4.concat(list(s.ip6addr)).map(subnetOf).filter(Boolean)).forEach((c) => (names[c] ??= []).push(data.netLabel(s['.name'])));
+	});
+
+	return Object.keys(names).map((c) => [ c, `${names[c].join(', ')} (${c})` ])
+		.sort((a, b) => a[1].localeCompare(b[1], undefined, { numeric: true }));
+}
+
+/* the known clients: [ mac, label ] */
+function deviceChoices(clients) {
+	return clients.map((c) => {
+		const mac = c.mac.toLowerCase();
+
+		return [ mac, c.display.toLowerCase() == mac ? mac : `${c.display} (${mac})` ];
+	}).sort((a, b) => a[1].localeCompare(b[1], undefined, { numeric: true }));
+}
+
 function vAddrs(v) {
 	const bad = list(v).filter((a) => !family(a));
 
@@ -129,8 +189,58 @@ function confirmRisk(text) {
 }
 
 const Model = baseclass.extend({
-	__init__(ifaces) {
+	__init__(ifaces, counters, pending) {
+		this.pendingFirewall = pending;
 		this.ifaces = ifaces || [];
+		this.counters = counters && counters.available === true && counters.counters && typeof counters.counters == 'object'
+			? { available: true, map: counters.counters }
+			: { available: false, map: {} };
+	},
+
+	/* enabled, counted fw4 sections sharing each !fw4: comment name, to avoid
+	   misleading double-attribution when two UCI policies share a name */
+	counterNameCounts() {
+		const counts = new Map();
+
+		for (const kind of [ 'rule', 'redirect', 'nat' ]) {
+			uci.sections('firewall', kind).forEach((s, i) => {
+				if (!on(s) || s.counter == '0') return;
+				const k = fw4Name(s, kind, i);
+				counts.set(k, (counts.get(k) || 0) + 1);
+			});
+		}
+
+		return counts;
+	},
+
+	hitCounter(key, enabled, counterOn, counts) {
+		if (!key)
+			return null;
+
+		if (!this.counters?.available)
+			return { state: 'unavailable' };
+
+		if (enabled === false || counterOn === false)
+			return { state: 'off' };
+
+		if (this.pendingFirewall && /^@(rule|redirect|nat)\[\d+\]$/.test(key))
+			return { state: 'pending' };
+
+		const map = this.counters.map || {};
+		const entry = Object.prototype.hasOwnProperty.call(map, key) ? map[key] : null;
+		const count = (counts || this.counterNameCounts()).get(key) || 0;
+
+		if (count > 1) {
+			if (entry)
+				return { state: 'shared', packets: +entry.packets || 0, bytes: +entry.bytes || 0, rules: +entry.rules || 0, count };
+
+			return { state: 'pending' };
+		}
+
+		if (entry)
+			return { state: 'ok', packets: +entry.packets || 0, bytes: +entry.bytes || 0, rules: +entry.rules || 0 };
+
+		return { state: 'pending' };
 	},
 
 	zones() {
@@ -275,16 +385,19 @@ const Model = baseclass.extend({
 			out.push({ kind: 'rule', s: r, sid: r['.name'], id: i + 1, name: r.name || r['.name'], action: (r.target || 'NONE').toUpperCase(),
 				fam: r.family || 'any', proto: protoKey(r), protoText: this.protoText(r), src, dest,
 				srcAddr: list(r.src_ip).concat(list(r.src_mac), obj('src')), srcPort: list(r.src_port), destAddr: list(r.dest_ip).concat(obj('dest')), destPort: list(r.dest_port),
-				sched: this.schedText(r), enabled: on(r) });
+				sched: this.schedText(r), enabled: on(r), counterKey: fw4Name(r, 'rule', i), counterOn: r.counter != '0' });
 		});
 
-		uci.sections('firewall', 'redirect').filter((r) => (r.target || 'DNAT').toUpperCase() == 'DNAT').forEach((r) => {
+		uci.sections('firewall', 'redirect').forEach((r, i) => {
+			if ((r.target || 'DNAT').toUpperCase() != 'DNAT')
+				return;
+
 			const [ src, dest ] = this.redirectEnds(r);
 
 			out.push({ kind: 'redirect', s: r, sid: r['.name'], name: r.name || _('Port forward'), action: 'DNAT', fam: r.family || 'any',
 				proto: protoKey(r), protoText: this.protoText(r), src, dest, srcAddr: list(r.src_ip), srcPort: list(r.src_port),
 				destAddr: list(r.dest_ip), destPort: list(r.src_dport).map((p) => r.dest_port && r.dest_port != p ? `${p} → ${r.dest_port}` : p),
-				sched: this.schedText(r), enabled: on(r) });
+				sched: this.schedText(r), enabled: on(r), counterKey: fw4Name(r, 'redirect', i), counterOn: r.counter != '0' });
 		});
 
 		const bi = (src, dest, verdict, name, why) => out.push({ kind: 'builtin', name, action: verdict, fam: 'any', proto: 'all', protoText: _('All'),
@@ -341,9 +454,59 @@ return baseclass.extend({
 	protoKey: protoKey,
 	protoVal: protoVal,
 	on: on,
+	fw4Name: fw4Name,
 
 	load() {
-		return Promise.all([ set.useStyles(), uci.load([ 'firewall', 'network' ]), set.ifaces() ]).then(([ , , ifaces ]) => new Model(ifaces));
+		return Promise.all([
+			set.useStyles(),
+			uci.load([ 'firewall', 'network' ]),
+			set.ifaces(),
+			L.resolveDefault(callCounters(), null),
+			set.pending([ 'firewall' ])
+		]).then(([ , , ifaces, counters, pending ]) => new Model(ifaces, counters, pending));
+	},
+
+	hitsHead() {
+		return E('span', {
+			'data-tip': _('Packets and bytes matched since the last firewall reload (primarily new connections for allow rules and port forwards, since established/related packets match earlier).')
+		}, [ _('Hits') ]);
+	},
+
+	hitsCell(m, r, counts) {
+		if (!r?.counterKey)
+			return '—';
+
+		const h = m.hitCounter(r.counterKey, r.enabled, r.counterOn, counts);
+
+		if (!h)
+			return '—';
+
+		if (h.state == 'ok') {
+			const pkts = h.packets.toLocaleString();
+			const bytes = data.fmtBytes(h.bytes);
+
+			return E('span', {
+				'class': 'u-fw-hits',
+				'data-tip': _('%s packets (%s) since the last firewall reload.').format(pkts, bytes)
+			}, [ pkts, ' ', E('span', { 'class': 'u-muted' }, [ `(${bytes})` ]) ]);
+		}
+
+		if (h.state == 'shared') {
+			const pkts = h.packets.toLocaleString();
+			const bytes = data.fmtBytes(h.bytes);
+
+			return E('span', {
+				'class': 'u-muted',
+				'data-tip': _('Shared name: %s packets (%s) combined across %d policies. Give each policy a unique name for separate counts.').format(pkts, bytes, h.count)
+			}, [ _('Shared') ]);
+		}
+
+		const tip = h.state == 'unavailable' ? _('Hit counters are unavailable.')
+			: h.state == 'pending' ? _('Hit counting is enabled; apply changes to start counting.')
+			: r.enabled === false ? _('Policy is disabled.')
+			: _('Hit counting is off for this policy.');
+
+		return E('span', { 'class': 'u-muted', 'data-tip': tip }, [ '—' ]);
 	},
 
 	stage() {
@@ -446,6 +609,7 @@ return baseclass.extend({
 		const mv = (p, dir, icon, label) => E('button', { 'type': 'button', 'class': 'u-icon-btn', 'aria-label': label,
 			'disabled': ruleRows[ruleRows.indexOf(p) + dir] ? null : '', 'click': (ev) => { ev.stopPropagation(); move(p, dir); } }, [ data.icon(icon) ]);
 
+		const counts = m.counterNameCounts();
 		const cols = [
 			o.order ? [ '', (p) => p.kind == 'rule' ? E('span', { 'class': 'u-mv', 'data-rule-order': p.sid }, [
 				mv(p, -1, 'chevron-up', _('Move up')), mv(p, 1, 'chevron-down', _('Move down'))
@@ -465,8 +629,7 @@ return baseclass.extend({
 			[ _('Dst. Zone'), (p) => this.zoneChip(m, p.dest) ],
 			[ _('Dst.'), (p) => addr(p.destAddr) ],
 			[ _('Dst. Port'), (p) => addr(p.destPort) ],
-			[ _('Hits'), () => '—' ],
-			[ _('Last Hit'), () => '—' ],
+			[ this.hitsHead(), (p) => this.hitsCell(m, p, counts), 'u-fw-hits-col' ],
 			[ _('ID'), (p) => p.id ? String(p.id) : '' ]
 		].filter(Boolean);
 
@@ -547,6 +710,11 @@ return baseclass.extend({
 		const b = m.base(s, d);
 		const two = s != d && s != GW && d != GW;
 		const gdef = m.defaultForward();
+
+		/* removing a forwarding blocks nothing when the default is to allow */
+		if (two && gdef == 'ACCEPT')
+			return E('p', { 'class': 'u-muted' }, [ _('This router allows traffic between zones by default. To block %s → %s, create a policy below.').format(m.label(s), m.label(d)) ]);
+
 		const where = s == GW ? _('Outgoing policy of zone %s (output)').format(d) : d == GW ? _('Incoming policy of zone %s (input)').format(s)
 			: s == d ? _('Policy within zone %s (forward)').format(s) : _('Forwarding from %s to %s; without it the global default applies (%s).').format(s, d, ACTION[gdef] || gdef);
 
@@ -696,7 +864,16 @@ return baseclass.extend({
 	},
 
 	/* fw4 rule; r: section or null; pre: { src, dest } for a new one */
-	editRule(root, m, r, pre, back) {
+	async editRule(root, m, r, pre, back) {
+		const turn = ++cui.drawerTurn;
+		const clients = await (m.clients ??= data.knownClients().catch(() => []));
+
+		/* failed requests also end up as an empty list: ask again next time */
+		if (!clients.length) m.clients = null;
+
+		/* another drawer was opened meanwhile */
+		if (turn != cui.drawerTurn) return;
+
 		const f = new set.Form();
 		const zones = m.order().map((n) => [ n, m.label(n) ]).concat([ [ ANY, _('Any Zone') ] ]);
 		const [ src0, dest0 ] = r ? m.ends(r) : [ pre?.src || 'lan', pre?.dest || 'wan' ];
@@ -708,7 +885,17 @@ return baseclass.extend({
 		const objs = uci.sections('firewall', 'ipset').map((x) => x.name).filter(Boolean);
 		const ob = (d) => so && !so.neg && so.dir == d;
 		const objChoices = objs.concat(so && objs.indexOf(so.name) < 0 ? [ so.name ] : []).map((n) => [ n, n ]);
-		const sk = ob('src') ? 'object' : list(r?.src_ip).length && list(r?.src_mac).length ? 'both' : list(r?.src_mac).length ? 'mac' : list(r?.src_ip).length ? 'ip' : 'any';
+		/* Device and Network are shown for one stored value that is exactly
+		   one of the choices; anything else stays under MAC or IP */
+		const devChoices = deviceChoices(clients);
+		const netChoices = networkChoices();
+		const only = (v, choices) => list(v).length == 1 ? choices.map(([ c ]) => c).filter((c) => c == list(v)[0].toLowerCase())[0] : null;
+		const srcDev = so?.dir != 'src' ? only(r?.src_mac, devChoices) : null;
+		const srcNet = so?.dir != 'src' ? only(r?.src_ip, netChoices) : null;
+		const destNet = so?.dir != 'dest' ? only(r?.dest_ip, netChoices) : null;
+		const netHelp = _('The policy keeps this subnet if the network changes later.');
+		const sk = ob('src') ? 'object' : list(r?.src_ip).length && list(r?.src_mac).length ? 'both' : list(r?.src_mac).length ? (srcDev ? 'device' : 'mac')
+			: list(r?.src_ip).length ? (srcNet ? 'network' : 'ip') : 'any';
 		/* a new policy matches every protocol, as UniFi's; fw4's own default for a rule without proto is TCP/UDP */
 		const pk = r ? protoKey(r) : 'all';
 		const sched = !r ? 'always' : (r.start_date || r.stop_date || list(r.monthdays).length || r.utc_time == '1') ? 'custom'
@@ -717,8 +904,8 @@ return baseclass.extend({
 
 		/* FP03: the 10.6 policy panel order: Name, Source Zone, Action,
 		   Destination Zone, then IP version, protocol and the conditions.
-		   Choices fw4 cannot match (devices, networks, apps, domains,
-		   regions, port lists) are shown disabled. */
+		   Choices fw4 cannot match (apps, domains, regions, port lists)
+		   are shown disabled; it matches a MAC only as the source. */
 		const NA = true;
 
 		f.input('name', _('Name'), r?.name || '', { validate: (v) => v ? null : _('Enter a name.') });
@@ -726,8 +913,11 @@ return baseclass.extend({
 
 		f.head(_('Source Zone'));
 		f.select('src', '', src0, zones);
-		f.radios('src_kind', '', sk, [ [ 'any', _('Any') ], [ 'device', _('Device'), NA ], [ 'network', _('Network'), NA ], [ 'ip', _('IP') ], [ 'mac', _('MAC') ],
+		f.radios('src_kind', '', sk, [ [ 'any', _('Any') ], [ 'device', _('Device'), !devChoices.length ], [ 'network', _('Network'), !netChoices.length ], [ 'ip', _('IP') ], [ 'mac', _('MAC') ],
 			[ 'object', _('Object'), !objChoices.length ] ].concat(sk == 'both' ? [ [ 'both', _('IP and MAC') ] ] : []));
+		f.select('src_dev', '', srcDev, devChoices, { show: (v) => v.src_kind == 'device',
+			validate: (v, all) => all.src == GW ? _('Choose a source zone other than Gateway for a device.') : null });
+		f.select('src_net', '', srcNet, netChoices, { show: (v) => v.src_kind == 'network', help: netHelp });
 		f.select('src_obj', '', ob('src') ? so.name : objs[0] || '', objChoices, { show: (v) => v.src_kind == 'object' });
 		f.input('src_ip', '', list(r?.src_ip).join(' '), { show: (v) => v.src_kind == 'ip' || v.src_kind == 'both', placeholder: '192.168.1.20 192.168.1.0/24',
 			validate: (v) => v ? vAddrs(v) : _('Enter one or more addresses.') });
@@ -746,8 +936,9 @@ return baseclass.extend({
 
 		f.head(_('Destination Zone'));
 		f.select('dest', '', dest0, zones, { validate: (v, all) => v == GW && all.src == GW ? _('Source and destination cannot both be the gateway.') : null });
-		f.radios('dest_kind', '', ob('dest') ? 'object' : list(r?.dest_ip).length ? 'ip' : 'any', [ [ 'any', _('Any') ], [ 'app', _('App'), NA ], [ 'ip', _('IP') ], [ 'domain', _('Domain'), NA ], [ 'region', _('Region'), NA ],
+		f.radios('dest_kind', '', ob('dest') ? 'object' : list(r?.dest_ip).length ? (destNet ? 'network' : 'ip') : 'any', [ [ 'any', _('Any') ], [ 'app', _('App'), NA ], [ 'network', _('Network'), !netChoices.length ], [ 'ip', _('IP') ], [ 'domain', _('Domain'), NA ], [ 'region', _('Region'), NA ],
 			[ 'object', _('Object'), !objChoices.length ] ], { validate: (v, a) => v == 'object' && a.src_kind == 'object' ? _('fw4 matches one object per policy: pick it for the source or the destination.') : null });
+		f.select('dest_net', '', destNet, netChoices, { show: (v) => v.dest_kind == 'network', help: netHelp });
 		f.select('dest_obj', '', ob('dest') ? so.name : objs[0] || '', objChoices, { show: (v) => v.dest_kind == 'object' });
 		f.input('dest_ip', '', list(r?.dest_ip).join(' '), { show: (v) => v.dest_kind == 'ip', placeholder: '192.168.1.20', validate: (v) => v ? vAddrs(v) : _('Enter one or more addresses.') });
 		f.radios('dest_pk', _('Port'), list(r?.dest_port).length ? 'specific' : 'any', [ [ 'any', _('Any') ], [ 'specific', _('Specific') ], [ 'list', _('List'), NA ] ], { show: tcpudp });
@@ -756,9 +947,9 @@ return baseclass.extend({
 		f.head('');
 		f.radios('family', _('IP Version'), r?.family || 'any', [ [ 'any', _('Both') ], [ 'ipv4', 'IPv4' ], [ 'ipv6', 'IPv6' ] ], {
 			validate: (v, all) => {
-				const fams = (k, on) => on ? list(all[k]).map(family) : [];
-				const s = fams('src_ip', all.src_kind == 'ip' || all.src_kind == 'both');
-				const d = fams('dest_ip', all.dest_kind == 'ip');
+				const fams = (kind, net, ip) => (kind == 'network' ? [ net ] : kind == 'ip' || kind == 'both' ? list(ip) : []).map(family);
+				const s = fams(all.src_kind, all.src_net, all.src_ip);
+				const d = fams(all.dest_kind, all.dest_net, all.dest_ip);
 				const both = s.concat(d);
 
 				if (v == 'ipv4' && both.indexOf(6) >= 0) return _('IPv6 addresses in an IPv4 policy.');
@@ -784,6 +975,8 @@ return baseclass.extend({
 		ipsec.row.querySelector('input').disabled = true;
 		ipsec.row.querySelector('label').classList.add('u-fdis');
 		f.check('log', _('Syslog Logging'), r?.log == '1', _('Log matching packets'));
+		f.check('counter', _('Hit Counter'), r?.counter != '0', _('Count matching packets'),
+			{ help: _('Counts packets and bytes matched since the last firewall reload.') });
 
 		f.radios('sched', _('Schedule'), sched, [ [ 'always', _('Always') ], [ 'daily', _('Daily') ], [ 'weekly', _('Weekly') ] ].concat(sched == 'custom' ? [ [ 'custom', _('Custom (kept as is)') ] ] : []));
 		f.multi('weekdays', _('Days'), list(r?.weekdays), DAYS, { show: (v) => v.sched == 'weekly', validate: (v) => v.length ? null : _('Pick at least one day.') });
@@ -818,10 +1011,10 @@ return baseclass.extend({
 					/* src unset = router; dest unset = router when src is set, else any */
 					put('src', v.src == GW ? null : v.src);
 					put('dest', v.dest == GW || (v.dest == ANY && v.src == GW && r && !r.src && !r.dest) ? null : v.dest);
-					put('src_ip', v.src_kind == 'ip' || v.src_kind == 'both' ? list(v.src_ip) : null);
-					put('src_mac', v.src_kind == 'mac' || v.src_kind == 'both' ? list(v.src_mac) : null);
+					put('src_ip', v.src_kind == 'network' ? [ v.src_net ] : v.src_kind == 'ip' || v.src_kind == 'both' ? list(v.src_ip) : null);
+					put('src_mac', v.src_kind == 'device' ? [ v.src_dev ] : v.src_kind == 'mac' || v.src_kind == 'both' ? list(v.src_mac) : null);
 					put('src_port', tu && v.src_pk == 'specific' ? list(v.src_port) : null);
-					put('dest_ip', v.dest_kind == 'ip' ? list(v.dest_ip) : null);
+					put('dest_ip', v.dest_kind == 'network' ? [ v.dest_net ] : v.dest_kind == 'ip' ? list(v.dest_ip) : null);
 					put('dest_port', tu && v.dest_pk == 'specific' ? list(v.dest_port) : null);
 					put('family', v.family == 'any' ? null : v.family);
 					set.put('firewall', sid, 'proto', pv);
@@ -843,6 +1036,7 @@ return baseclass.extend({
 					}
 
 					put('log', v.log ? '1' : null);
+					put('counter', v.counter ? (r?.counter == '1' ? '1' : null) : '0');
 				});
 			},
 			remove: r ? () => uci.remove('firewall', r['.name']) : null,

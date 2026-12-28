@@ -24,8 +24,7 @@ class OverlayTest(unittest.TestCase):
                     self.assertFalse(data.startswith(b'\x7fELF'))
                     self.assertEqual(data, (OVERLAY / entry.name).read_bytes())
                     if entry.name.startswith('etc/config/'):
-                        self.assertIn(Path(entry.name).name, [
-                            'cortex-speedtest', 'cortex-chanai', 'cortex-latency', 'easywrt', 'easywrt-notify'])
+                        self.assertIn(Path(entry.name).name, ['cortex-speedtest', 'cortex-chanai', 'cortex-latency', 'cortex-multiwan', 'easywrt', 'easywrt-notify'])
 
     def test_routes(self):
         menu = {}
@@ -77,6 +76,10 @@ class OverlayTest(unittest.TestCase):
             self.assertNotIn('/usr/bin/rrdtool', path)
         self.assertNotIn('sqm', core_acl['read']['uci'])
         self.assertNotIn('sqm', core_acl['write']['uci'])
+        self.assertNotIn('cortex-multiwan', core_acl['read']['uci'])
+        self.assertNotIn('cortex-multiwan', core_acl['write']['uci'])
+        self.assertNotIn('cortex.multiwan', core_acl['read']['ubus'])
+        self.assertNotIn('cortex.multiwan', core_acl['write']['ubus'])
 
         traffic = json.loads((acl_dir / 'easywrt-traffic.json').read_text())['easywrt-traffic']
         self.assertTrue(any('nlbw ' in p for p in traffic['read']['file']))
@@ -88,6 +91,15 @@ class OverlayTest(unittest.TestCase):
         sqm = json.loads((acl_dir / 'easywrt-sqm.json').read_text())['easywrt-sqm']
         self.assertEqual(sqm['read'], {'uci': ['sqm']})
         self.assertEqual(sqm['write'], {'uci': ['sqm']})
+        vpn_menu = json.loads((menu_dir / 'easywrt-vpn.json').read_text())
+        self.assertNotIn('admin/settings/vpn', core)
+        self.assertEqual(vpn_menu['admin/settings/vpn']['depends']['acl'],
+                         ['luci-app-cortex', 'easywrt-vpn'])
+        vpn = json.loads((acl_dir / 'easywrt-vpn.json').read_text())['easywrt-vpn']
+        self.assertEqual(vpn['read']['ubus'], {'luci.wireguard': ['getWgInstances']})
+        self.assertEqual(set(vpn['write']['ubus']['luci.wireguard']),
+                         {'generateKeyPair', 'generatePsk', 'getPublicAndPrivateKeyFromPrivate'})
+        self.assertNotIn('luci.wireguard', json.dumps(core_acl))
         storage_acl = json.loads((acl_dir / 'easywrt-storage.json').read_text())['easywrt-storage']
         cloud = json.loads((acl_dir / 'easywrt-cloud.json').read_text())['easywrt-cloud']
         storage_methods = storage_acl['write']['ubus']['easywrt.storage']
@@ -96,7 +108,7 @@ class OverlayTest(unittest.TestCase):
         self.assertIn('status', storage_acl['read']['ubus']['easywrt.storage'])
         self.assertEqual(cloud['read']['ubus']['easywrt.cloud'], ['status'])
         self.assertEqual(cloud['write']['ubus']['easywrt.cloud'],
-                         ['connect', 'disconnect', 'scope', 'history'])
+                         ['connect', 'disconnect', 'scope', 'interval', 'history', 'usage'])
 
         notify_acl = json.loads((acl_dir / 'easywrt-notify.json').read_text())['easywrt-notify']
         self.assertEqual(notify_acl['read'], {'ubus': {'easywrt.notify': ['status']}})
@@ -105,10 +117,11 @@ class OverlayTest(unittest.TestCase):
         services = (OVERLAY / 'usr/libexec/easywrt-services').read_text()
         for token in ('easywrt-cloud', 'easywrt-activity', 'easywrt-aps',
                       'easywrt-nlbwmon-watchdog', 'clientid', 'latency',
-                      'speedtest', 'chanai', 'notify'):
+                      'speedtest', 'chanai', 'multiwan', 'notify'):
             self.assertNotIn(token, services)
         self.assertIn('easywrt-update', services)
         self.assertIn('start_one live', services)
+        self.assertIn('start_one block', services)
 
 
 if __name__ == '__main__':

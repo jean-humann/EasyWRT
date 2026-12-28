@@ -112,7 +112,6 @@ cat "$BASE/data"
                 (base / 'aps' / 'poll-disabled').unlink()
                 self.assertTrue(run()['online'])
 
-@unittest.skipUnless(BUILDS, 'requires local ucode builds with fs.so')
 class ManagePollTest(unittest.TestCase):
     def test_manage_actions_and_path_checks(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -151,6 +150,11 @@ esac
             def run(*args):
                 return subprocess.run(['sh', str(poll), *args], capture_output=True, text=True, timeout=5, env=env)
 
+            def assert_pinned(action):
+                args = (base / 'log').read_text().splitlines()[-1]
+                self.assertTrue(args.endswith(f'root@192.168.1.5 easywrt-ctl:{action}'), args)
+                self.assertIn('-o StrictHostKeyChecking=yes -o UserKnownHostsFile=./known_hosts ', args)
+
             out = run('manage', AP, 'backup')
             self.assertEqual(out.returncode, 0)
             self.assertIn("config wifi-device 'radio0'", out.stdout)
@@ -162,6 +166,7 @@ esac
             self.assertEqual(out.returncode, 0, out.stderr)
             self.assertIn('OK 1 0', out.stdout)
             self.assertEqual((base / 'stdin').read_text(), payload.read_text())
+            assert_pinned('apply')
             # Apply only accepts request files under the cache directory.
             bad = base / 'outside'
             bad.write_text(payload.read_text())
@@ -174,6 +179,8 @@ esac
             out = run('manage', AP, 'rollback', str(backup))
             self.assertEqual(out.returncode, 0, out.stderr)
             self.assertEqual(out.stdout, 'OK\n')
+            self.assertEqual((base / 'stdin').read_text(), backup.read_text())
+            assert_pinned('rollback')
             self.assertNotEqual(run('manage', AP, 'rollback', str(bad)).returncode, 0)
             self.assertNotEqual(run('manage', AP, 'apply', str(backup)).returncode, 0)
             self.assertNotEqual(run('manage', AP, 'bogus').returncode, 0)

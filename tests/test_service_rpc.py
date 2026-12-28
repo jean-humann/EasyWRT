@@ -301,7 +301,7 @@ class ServiceRpcTest(unittest.TestCase):
         self.assertEqual(protection['read']['ubus']['easywrt.addons'], [
             'adguard_service_state', 'adguard_service_review', 'adguard_job_status'])
         self.assertEqual(protection['write']['ubus']['easywrt.protection'], [
-            'snapshot', 'configure', 'toggle', 'pair', 'unpair'])
+            'snapshot', 'services', 'configure', 'toggle', 'pair', 'unpair'])
         self.assertEqual(protection['write']['ubus']['easywrt.addons'], ['adguard_service_apply'])
         self.assertEqual(profiles['read']['ubus']['easywrt.addons'], [
             'usteer_service_state', 'usteer_service_review', 'usteer_job_status'])

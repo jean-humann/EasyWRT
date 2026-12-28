@@ -8,6 +8,7 @@ luci-app-cortex.json (Apache-2.0). Modified and split by EasyWRT:
   2026-12-25  /usr/share/luci/menu.d/easywrt.json
   2026-12-24  /usr/share/luci/menu.d/easywrt-wifi.json
   2026-12-24  /usr/share/luci/menu.d/easywrt-chanai.json
+  2026-12-28  /usr/share/luci/menu.d/easywrt-vpn.json
 
 Theme stylesheet, templates and scripts
 ---------------------------------------

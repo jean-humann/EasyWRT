@@ -51,6 +51,13 @@ function target(cfg, media) {
 	return { fd, path };
 }
 
+function hostValid(host) {
+	if (type(host) != 'string' || length(host) > 253 || !match(host, /^[a-z0-9.-]+\.[a-z][a-z0-9-]*$/)) return false;
+	for (let label in split(host, '.'))
+		if (!length(label) || length(label) > 63 || substr(label, 0, 1) == '-' || substr(label, -1) == '-') return false;
+	return true;
+}
+
 function aggregate(path, closing) {
 	let st = fs.lstat(path);
 	if (st?.type != 'file' || st.nlink != 1 || st.size > max) return null;
@@ -58,12 +65,14 @@ function aggregate(path, closing) {
 		let s = json(fs.readfile(path, max));
 		if (type(s.domains) != 'object' || length(s.domains) > 2000 || type(s.since) != 'int' ||
 		    s.since > time() + 60 || time() - s.since >= (closing ? 86520 : 86400) || type(s.dropped) != 'int' || s.dropped < 0) return null;
-		let total = 0;
+		let total = 0, dropped = s.dropped, domains = {};
 		for (let host, n in s.domains) {
-			if (length(host) > 253 || !match(host, /^([a-z0-9-]{1,63}\.)+[a-z][a-z0-9-]{0,62}$/) || type(n) != 'int' || n <= 0 || n > 2147483647) return null;
+			if (type(n) != 'int' || n <= 0 || n > 2147483647) return null;
+			if (!hostValid(host)) { dropped += n; continue; }
+			domains[host] = n;
 			total += n;
 		}
-		return { since: s.since, domains: s.domains, total, dropped: s.dropped };
+		return { since: s.since, domains, total, dropped };
 	} catch (e) { return null; }
 }
 
@@ -143,8 +152,13 @@ function locked(action, mode) {
 		if (mode === scope) return { ok: true };
 		return atomic(pref, { mode: 'cloud', key: cfg.key, scope: mode }) ? { ok: true } : { error: 'save' };
 	}
+	if (action == 'cloudInterval') {
+		if (!cloud) return { error: 'unavailable' };
+		if (!remote) return { error: 'not_configured' };
+		return cloud('interval', mode);
+	}
 	if (action == 'cloudStatus') {
-		if (!cloud) return { configured: false, origin: '', curl: false, scope, collecting, active: false, lastUpload: null, lastError: null, available: false };
+		if (!cloud) return { configured: false, provider: 'cloudflare', interval: 30, origin: '', url: '', curl: false, scope, collecting, active: false, lastUpload: null, lastError: null, available: false };
 		let info = cloud('status');
 		let synced = sync ? sync('status', null, cfg.key) : { lastUpload: null, lastError: null };
 		return { ...info, scope, collecting, active: remote && info.configured && info.curl && collecting, ...synced };

@@ -267,6 +267,10 @@ activate() {
             if ! "$speedtest" cron >/dev/null 2>&1; then
                 say 'Speed Test schedule could not be updated'
             fi
+            # start registers the reload trigger, so later schedule changes update cron
+            if [ -x "$init" ] && ! "$init" start >/dev/null 2>&1; then
+                say 'Speed Test service could not be started; schedule changes apply after a restart'
+            fi
         else
             say 'Speed Test helper is missing'
         fi

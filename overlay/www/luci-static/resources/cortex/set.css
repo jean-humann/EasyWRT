@@ -107,7 +107,9 @@
 .ew-activity .u-stbl td { height: 38px; vertical-align: middle; }
 .u-stbl { width: 100%; border-collapse: collapse; font-size: 13px; }
 .u-stbl th { height: 32px; padding: 0 8px; border-bottom: 1px solid var(--u-div); color: var(--u-t1); font-weight: 600; line-height: 16px; text-align: left; white-space: nowrap; }
+.u-stbl th [data-tip] { text-decoration: underline dotted var(--u-t4); text-underline-offset: 3px; }
 .u-stbl td { height: 32px; padding: 2px 8px; border-bottom: 1px solid var(--u-div); color: var(--u-t2); white-space: nowrap; }
+.u-fw-hits-col { font-variant-numeric: tabular-nums; }
 @media (min-width: 769px) {
 	.u-sbox:not(:has(> .u-sbox-h)) { padding-top: 16px; }
 	.u-set > .u-stabs:first-child { margin-left: -16px; }
@@ -411,8 +413,6 @@ button.u-zc:focus-visible { outline: 2px solid var(--u-blue); outline-offset: -2
 /* The rail sits centred in its own column; the step is a column that fills
    the window, its heading block centred in the window, the actions 24 px from
    the bottom. The page sets its own gutters, so #maincontent has none here. */
-body.u-wizard #maincontent { padding: 0; }
-body.u-wizard #maincontent > .alert-message { margin: 12px 12px 0; }
 .u-wiz-page { --u-wiz-err: #f03a3e; max-width: 1464px; margin: 0 auto; padding: 28px 28px 0; }
 .u-wiz { display: grid; grid-template-columns: minmax(220px, 1fr) minmax(0, 728px); gap: 60px; align-items: start; padding-right: 36px; }
 .u-wiz-side { position: sticky; top: calc(var(--u-head-h, 50px) + 28px); display: flex; flex-direction: column; justify-content: safe center; gap: 12px; height: calc(100vh - var(--u-head-h, 50px) - 28px); padding-inline: max(0px, (100% - 220px) / 2); border-right: 1px solid var(--u-div); overflow-y: auto; }
@@ -469,6 +469,16 @@ button.u-link.u-wiz-skip-sm { display: none; color: var(--u-t3) !important; font
 .u-wiz-meter[data-s="2"] > span:nth-child(-n+2) { background: var(--u-orange); }
 .u-wiz-meter[data-s="3"] > span:nth-child(-n+3) { background: var(--u-green); }
 .u-wiz-meter[data-s="4"] > span { background: var(--u-green); }
+.u-wiz-plugins { border-top: 1px solid var(--u-div); }
+.u-wiz-plugin { display: grid; grid-template-columns: 18px minmax(0, 1fr); gap: 10px; align-items: start; padding: 12px 0; border-bottom: 1px solid var(--u-div); }
+.u-wiz-plugin input { margin: 2px 0 0; }
+.u-wiz-plugin.is-off { opacity: .6; }
+.u-wiz-pdot { color: var(--u-t3); text-align: center; line-height: 18px; }
+.u-wiz-phead { display: flex; align-items: baseline; gap: 8px; }
+.u-wiz-phead strong { color: var(--u-t1); font-size: 13px; font-weight: 600; }
+.u-wiz-pstate { color: var(--u-t3); font-size: 12px; }
+.u-wiz-plugin p { margin: 2px 0 0; color: var(--u-t2); font-size: 12px; line-height: 18px; }
+.u-wiz-plugin .u-wiz-pnote { color: var(--u-t3); }
 .u-wiz-rrow { padding: 10px 0; border-bottom: 1px solid var(--u-div); }
 .u-wiz-rrow:last-child { border-bottom: 0; }
 .u-wiz-rhead { display: flex; align-items: center; gap: 8px; font-size: 13px; }
@@ -555,6 +565,7 @@ button.u-link.u-wiz-skip-sm { display: none; color: var(--u-t3) !important; font
 .u-wlist-add > .btn { flex: none; height: 32px; }
 .u-wddns .u-stbl { width: 100%; }
 .u-wddns-host { overflow-wrap: anywhere; }
+.u-wddns .u-sinfo { margin: 8px 0 0; }
 .u-wddns .u-slinks { margin-top: 6px; }
 .u-wmodal .u-form { min-width: min(420px, 80vw); }
 
@@ -563,11 +574,15 @@ button.u-link.u-wiz-skip-sm { display: none; color: var(--u-t3) !important; font
 .u-pt { display: grid; grid-template-columns: 248px minmax(0, 1fr); gap: 16px; align-items: start; }
 .u-pt-side { display: flex; flex-direction: column; gap: 8px; padding-right: 12px; border-right: 1px solid var(--u-div); }
 .u-pt-side .u-pt-new { --b-bd: var(--u-blue); --b-fg: var(--u-blue); width: 100%; }
+.u-pt-filters { display: flex; flex-direction: column; gap: 8px; }
 .u-pt-defs, .u-pt-types { padding-bottom: 8px; border-bottom: 1px solid var(--u-div); }
 .u-pt-cap { padding: 4px 0 0; color: var(--u-t3); font-size: 11px; line-height: 16px; }
 .u-pt-clear { align-self: flex-start; }
 .u-pt-main { min-width: 0; }
 .u-pt-main > .u-slinks, .u-pt-main > .u-sinfo { margin-top: 12px; }
+.u-pt-main > .u-sinfo:first-child { margin-top: 0; margin-bottom: 12px; }
+.u-pt-upnp-detail > .u-sinfo { margin-bottom: 12px; }
+.u-pt-upnp-detail > .u-slinks { margin-top: 12px; }
 .u-pt-kinds { display: grid; gap: 8px; margin-bottom: 16px; }
 .u-pt-kinds .btn { justify-content: flex-start; }
 @media (max-width: 768px) {

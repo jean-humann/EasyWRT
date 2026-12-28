@@ -120,6 +120,43 @@ class AddonsJobsTest(unittest.TestCase):
         self.assertTrue(missing['done'])
         self.assertFalse(missing['ok'])
 
+    def test_history_install_runs_the_history_hook_without_waiting(self):
+        class HookFixture(Fixture):
+            def source(self):
+                return super().source().replace("'/etc/hotplug.d/iface/95-easywrt-history'",
+                                                "'" + str(self.tmp / 'history-hook') + "'")
+        fx = self.new_fixture(packages={CORE: VERSION}, catalog_ids=('history', 'speedtest'), cls=HookFixture)
+        marker = fx.tmp / 'hook-ran'
+        (fx.tmp / 'history-hook').write_text(f'echo "$ACTION" >> {marker}\nexit 1\n')
+        for addon in ('speedtest', 'history'):
+            started = fx.run(self.exe, 'apply', ids=[addon], confirm=True, wait=False)
+            self.assertTrue(self.wait_job(fx, started['job']['id'])['ok'])
+        # Only History runs it, as an interface update (no sample wait), and a hook failure is not a job failure.
+        self.assertEqual(marker.read_text(), 'setup\n')
+
+    def test_job_runs_the_rpcd_reload_a_package_hook_asked_for(self):
+        class ReloadFixture(Fixture):
+            def source(self):
+                return super().source().replace("'/var/run/easywrt/.easywrt-rpcd-reload'",
+                                                "'" + str(self.tmp / 'reload-marker') + "'")
+        fx = self.new_fixture(packages={CORE: VERSION}, catalog_ids=('speedtest', 'adguard'), cls=ReloadFixture)
+        log = fx.tmp / 'rpcd.log'
+        rpcd = fx.etc / 'init.d/rpcd'
+        rpcd.parent.mkdir(parents=True, exist_ok=True)
+        rpcd.write_text(f'#!/bin/sh\necho "$1" >> {log}\n')
+        rpcd.chmod(0o700)
+        # Without a marker nothing is reloaded.
+        done = self.wait_job(fx, fx.run(self.exe, 'apply', ids=['speedtest'], confirm=True, wait=False)['job']['id'])
+        self.assertTrue(done['ok'], done)
+        self.assertFalse(log.exists())
+        (fx.tmp / 'reload-marker').write_text('')
+        (fx.tmp / 'reload-marker.worker').mkdir()
+        done = self.wait_job(fx, fx.run(self.exe, 'apply', ids=['adguard'], confirm=True, wait=False)['job']['id'])
+        self.assertTrue(done['ok'], done)
+        self.assertEqual(log.read_text(), 'reload\n')
+        self.assertFalse((fx.tmp / 'reload-marker').exists())
+        self.assertFalse((fx.tmp / 'reload-marker.worker').exists())
+
     def test_apply_failure_and_permission_confirm_gates(self):
         fx = self.new_fixture(packages={CORE: VERSION}, catalog_ids=('speedtest',))
         for args in ({'ids': ['speedtest']}, {'ids': ['speedtest'], 'confirm': False}):
@@ -146,8 +183,11 @@ class AddonsJobsTest(unittest.TestCase):
         started = fx.run(self.exe, 'mode_apply', mode='multiap', confirm=True, wait=False)
         self.assertTrue(started['accepted'], started)
         self.assertEqual(started['job']['kind'], 'mode')
+        # A list, not NaN: ucode's `array + array` is NaN, which broke the JSON reply on the router.
+        self.assertEqual(started['job']['ids'], ['wifi', 'multiap'])
         done = self.wait_job(fx, started['job']['id'])
         self.assertTrue(done['ok'], done)
+        self.assertEqual(done['ids'], ['wifi', 'multiap'])
         self.assertTrue(done['result']['applied'])
         self.assertEqual(done['result']['current'], 'multiap')
         self.assertEqual([r['id'] for r in done['result']['results']], ['wifi', 'multiap'])

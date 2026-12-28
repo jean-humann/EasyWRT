@@ -19,6 +19,8 @@ HOOKS = {
     'cloud': PILOT / 'cloud-hook.sh',
     'storage': PILOT / 'storage-hook.sh',
     'sqm': PILOT / 'sqm-hook.sh',
+    'vpn': PILOT / 'vpn-hook.sh',
+    'multiwan': PILOT / 'multiwan-hook.sh',
     'notify': PILOT / 'notify-hook.sh',
 }
 
@@ -372,6 +374,20 @@ class ReloadOnlyHookTest(ModuleHookBase):
         before = self.snapshot(root, names)
         for action in ('install', 'upgrade', 'remove', 'post-remove'):
             result = self.run_hook('sqm', action, env)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(self.snapshot(root, names), before)
+            self.assertFalse((log / 'init.log').exists())
+            self.assertFalse((log / 'mutation.log').exists())
+        self.assertIn('reload', self.read_log(log, 'rpcd.log'))
+
+    def test_vpn_leaves_wireguard_settings_alone(self):
+        root, log, env, _ = self.make_root('vpn', extra_commands=('wg',))
+        config = root / 'etc/config/network'
+        config.write_text("config interface 'wg0'\n\toption proto 'wireguard'\n")
+        names = ('etc/config/network',)
+        before = self.snapshot(root, names)
+        for action in ('install', 'upgrade', 'remove', 'post-remove'):
+            result = self.run_hook('vpn', action, env)
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertEqual(self.snapshot(root, names), before)
             self.assertFalse((log / 'init.log').exists())

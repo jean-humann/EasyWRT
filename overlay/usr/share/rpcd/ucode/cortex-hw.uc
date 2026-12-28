@@ -18,6 +18,7 @@ const NET_PATH = '/sys/class/net';
 const OVERLAY_PATH = '/overlay';
 const PROC_PATH = '/proc';
 const LOADAVG_PATH = '/proc/loadavg';
+const SWAPS_PATH = '/proc/swaps';
 const PROC_MAX = 400;
 const PROC_TOP = 6;
 
@@ -136,6 +137,12 @@ function memory_info() {
 	if (avail != null && avail >= 0)
 		out.memoryUsed = (total > avail ? total - avail : 0) * 1024;
 	return out;
+}
+
+// True only when every active swap device is zram.
+function swap_zram() {
+	const rows = slice(split(trim(readfile(SWAPS_PATH, 4096) ?? ''), '\n'), 1);
+	return length(rows) > 0 && !length(filter(rows, (l) => !match(l, /^\/dev\/(block\/)?zram[0-9]+\s/)));
 }
 
 function overlay_free() {
@@ -369,6 +376,7 @@ function hardware_metrics() {
 	const temp = temperature_c();
 	if (temp != null) out.temperature = temp;
 	for (let k, v in memory_info()) out[k] = v;
+	if (swap_zram()) out.swapZram = true;
 	const free = overlay_free();
 	if (free != null) out.overlayFree = free;
 	const release = release_name();

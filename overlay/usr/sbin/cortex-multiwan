@@ -1,0 +1,520 @@
+#!/usr/bin/ucode -S
+// Modified by EasyWRT on 2026-12-28; based on luci-cortex by dtechterminal.
+// cortex-multiwan: Active IPv4 WAN failover daemon with reachability probes.
+//
+//   cortex-multiwan daemon     check and steer every interval (procd)
+//   cortex-multiwan once       one round, print the status as JSON
+//   cortex-multiwan stop       remove the rules, routes and nft table
+//
+// Refuses to steer and tears down its own state if a conflicting service
+// (mwan3 or pbr) is installed and enabled. Starts disabled by default
+// (mode 'off'); no probes run and no routing tables change until enabled.
+// Licensed under the GNU General Public License v2.0 only.
+'use strict';
+
+import * as fs from 'fs';
+import * as uci from 'uci';
+import * as ubus from 'ubus';
+import * as mw from 'cortex.multiwan';
+
+const RUN = getenv('CORTEX_MULTIWAN_RUNDIR') || mw.RUN_DIR;
+const STATUS_FILE = `${RUN}/status.json`;
+const APPLIED_FILE = `${RUN}/applied.json`;
+const ROOT = getenv('CORTEX_MULTIWAN_ROOT') || '';
+const CONNTRACK = getenv('CORTEX_MULTIWAN_CONNTRACK') || '/proc/net/nf_conntrack';
+const CMD = ARGV[0] ?? 'once';
+/* once: decide and report, change nothing */
+const DRY = (CMD == 'once');
+
+function sh_quote(s) {
+	return "'" + replace('' + s, "'", "'\\''") + "'";
+}
+
+function run(cmd) {
+	const p = fs.popen(cmd + ' 2>&1', 'r');
+
+	if (!p)
+		return { code: -1, out: '' };
+
+	const out = p.read('all') ?? '';
+
+	return { code: p.close(), out };
+}
+
+function log(msg) {
+	run('logger -t cortex-multiwan ' + sh_quote(msg));
+}
+
+function make_cursor() {
+	const confdir = getenv('CORTEX_MULTIWAN_CONFDIR') || (ROOT ? `${ROOT}/etc/config` : null);
+
+	return confdir ? uci.cursor(confdir) : uci.cursor();
+}
+
+function load_config() {
+	const c = make_cursor();
+
+	c.load('cortex-multiwan');
+	return mw.parse_config(c.get_all('cortex-multiwan'));
+}
+
+function dump() {
+	const u = ubus.connect();
+	const d = u?.call('network.interface', 'dump');
+	const out = {};
+
+	for (let i in d?.interface ?? [])
+		out[i.interface] = i;
+	u?.disconnect();
+	return out;
+}
+
+/* pings every target through every listed device at once (busybox ping,
+ * -I binds to the device); returns { dev: { ok, rtt } } */
+function probe(cfg, devs) {
+	if (!length(devs))
+		return {};
+
+	let script = '';
+
+	for (let d in devs)
+		for (let t in cfg.targets)
+			script += `(r=$(ping -q -c 1 -W 2 -I ${sh_quote(d)} ${sh_quote(t)} 2>&1); printf '%s\\t%s\\n' ${sh_quote(d)} "$(echo $r)") & `;
+	script += 'wait';
+
+	const res = {};
+	const lines = split(run('sh -c ' + sh_quote(script)).out, '\n');
+
+	for (let d in devs)
+		res[d] = { ok: false, rtt: null };
+	for (let l in lines) {
+		const tab = index(l, '\t');
+
+		if (tab < 0)
+			continue;
+
+		const d = substr(l, 0, tab), p = mw.parse_ping(substr(l, tab + 1));
+
+		if (!res[d] || !p.ok)
+			continue;
+		res[d].ok = true;
+		if (p.rtt != null && (res[d].rtt == null || p.rtt < res[d].rtt))
+			res[d].rtt = p.rtt;
+	}
+	return res;
+}
+
+/* ---- applying ---- */
+
+let applied = { key: null, rules: [], tables: [], ok: false, error: null };
+
+function norm_rule(r) {
+	return map(r, (v) => '' + v);
+}
+
+function rule_key(r) {
+	return join(' ', norm_rule(r));
+}
+
+function rule_cmd(op, r) {
+	return `ip -4 rule ${op} pref ` + join(' ', map(norm_rule(r), sh_quote));
+}
+
+function read_applied_file() {
+	let data = null;
+
+	try { data = json(fs.readfile(APPLIED_FILE) ?? 'null'); } catch (e) { data = null; }
+	if (type(data) != 'object')
+		return null;
+
+	const rules = (type(data.rules) == 'array') ? filter(data.rules, (r) => type(r) == 'array' && length(r) >= 2) : [];
+	const tables = (type(data.tables) == 'array') ? filter(data.tables, (t) => type(t) == 'string' && match(t, /^[0-9]+$/)) : [];
+
+	return { rules: map(rules, norm_rule), tables };
+}
+
+function write_applied_file(rules, tables) {
+	fs.mkdir(RUN);
+	fs.writefile(`${APPLIED_FILE}.new`, sprintf('%J', { rules, tables }));
+	fs.rename(`${APPLIED_FILE}.new`, APPLIED_FILE);
+}
+
+function merge_rules(a, b) {
+	const out = [];
+	const seen = {};
+
+	for (let list in [ a, b ])
+		for (let r in list ?? []) {
+			const k = rule_key(r);
+
+			if (!seen[k]) {
+				seen[k] = true;
+				push(out, norm_rule(r));
+			}
+		}
+	return out;
+}
+
+function merge_tables(a, b) {
+	const out = [];
+
+	for (let list in [ a, b ])
+		for (let t in list ?? []) {
+			const s = '' + t;
+
+			if (!(s in out))
+				push(out, s);
+		}
+	return out;
+}
+
+function has_owned_state() {
+	return length(applied.rules) > 0 || length(applied.tables) > 0 || read_applied_file() != null;
+}
+
+/* Remove ONLY rules and routing tables that cortex-multiwan itself recorded in
+ * memory or APPLIED_FILE; never touch foreign rules (e.g. mwan3) or tables. */
+/* Tag our default routes so cleanup leaves later additions alone. */
+const ROUTE_PROTO = 242;
+
+function teardown() {
+	const disk = read_applied_file();
+	const rules = length(applied.rules) ? applied.rules : (disk?.rules ?? []);
+	const tables = length(applied.tables) ? applied.tables : (disk?.tables ?? []);
+	const owned = length(rules) > 0 || length(tables) > 0 || disk != null;
+
+	if (owned) {
+		for (let r in rules)
+			run(rule_cmd('del', r));
+		for (let t in tables)
+			run(`ip -4 route flush table ${sh_quote(t)} proto ${ROUTE_PROTO}`);
+	}
+	run(`nft delete table inet ${mw.NFT_TABLE}`);
+	fs.unlink(`${RUN}/nft`);
+	fs.unlink(APPLIED_FILE);
+	applied = { key: null, rules: [], tables: [], ok: false, error: null };
+}
+
+function verify_kernel(r) {
+	const nft_chk = run(`nft list table inet ${mw.NFT_TABLE}`);
+
+	if (nft_chk.code != 0)
+		return false;
+
+	for (let x in r.routes) {
+		const rt_chk = run(`ip -4 route show table ${sh_quote(x[0])}`);
+
+		if (rt_chk.code != 0 || !mw.route_in_show(rt_chk.out, x))
+			return false;
+	}
+
+	const rl_chk = run('ip -4 rule show');
+
+	if (rl_chk.code != 0)
+		return false;
+
+	for (let x in r.rules)
+		if (!mw.rule_in_show(rl_chk.out, x))
+			return false;
+
+	return true;
+}
+
+function fail_apply(msg) {
+	log(msg);
+	teardown();
+	applied.error = msg;
+	return { ok: false, error: msg };
+}
+
+function apply(decision, members) {
+	if (DRY)
+		return { ok: true, error: null };
+
+	const r = mw.routing(decision, members);
+	const nft = mw.nft_script(decision, members);
+	const key = sprintf('%J', [ r, nft ]);
+
+	if (!decision.steer) {
+		if (has_owned_state())
+			teardown();
+		applied = { key, rules: [], tables: [], ok: true, error: null };
+		return { ok: true, error: null };
+	}
+
+	if (key == applied.key && applied.ok && verify_kernel(r))
+		return { ok: true, error: null };
+
+	if (key == applied.key && applied.ok)
+		log('kernel routing/nftables state lost: re-applying');
+
+	const want_rules = map(r.rules, norm_rule);
+	const want_keys = map(want_rules, rule_key);
+	const want_tables = map(r.routes, (x) => '' + x[0]);
+
+	for (let t in want_tables) {
+		if (t in applied.tables) continue;
+		const check = run(`ip -4 route show table ${sh_quote(t)}`);
+		if (check.code != 0 && index(check.out, 'FIB table does not exist') < 0)
+			return fail_apply(`Cannot inspect routing table ${t}`);
+		if (check.code == 0 && trim(check.out))
+			return fail_apply(`Routing table ${t} is in use`);
+	}
+
+	/* persist union of old and new owned objects before mutating kernel so
+	 * even an interrupted apply can be torn down without touching others */
+	const union_rules = merge_rules(applied.rules, want_rules);
+	const union_tables = merge_tables(applied.tables, want_tables);
+
+	applied = { key: null, rules: union_rules, tables: union_tables, ok: false, error: null };
+	write_applied_file(union_rules, union_tables);
+
+	/* routes first, so a rule never points at an empty table it needs */
+	for (let x in r.routes) {
+		const res = run('ip -4 route replace table ' + join(' ', map(x, sh_quote)) + ` proto ${ROUTE_PROTO}`);
+
+		if (res.code != 0)
+			return fail_apply('ip route failed: ' + (trim(res.out) || `exit ${res.code}`));
+	}
+	for (let t in union_tables)
+		if (!(t in want_tables)) {
+			const res = run(`ip -4 route flush table ${sh_quote(t)} proto ${ROUTE_PROTO}`);
+
+			if (res.code != 0)
+				return fail_apply('ip route flush failed: ' + (trim(res.out) || `exit ${res.code}`));
+		}
+
+	/* inspect kernel rules before adding so repair never creates duplicates */
+	const show = run('ip -4 rule show');
+	const show_out = (show.code == 0) ? show.out : '';
+
+	for (let x in want_rules)
+		if (!mw.rule_in_show(show_out, x)) {
+			const res = run(rule_cmd('add', x));
+
+			if (res.code != 0)
+				return fail_apply('ip rule failed: ' + (trim(res.out) || `exit ${res.code}`));
+		}
+	for (let x in union_rules)
+		if (!(rule_key(x) in want_keys))
+			run(rule_cmd('del', x));
+
+	fs.mkdir(RUN);
+	fs.writefile(`${RUN}/nft`, nft);
+
+	const n = run(`nft -f ${sh_quote(RUN + '/nft')}`);
+
+	if (n.code != 0)
+		return fail_apply('nft failed: ' + (trim(n.out) || `exit ${n.code}`));
+
+	write_applied_file(want_rules, want_tables);
+	applied = { key, rules: want_rules, tables: want_tables, ok: true, error: null };
+	return { ok: true, error: null };
+}
+
+/* drops connections of a WAN address (kernel conntrack flush, one write
+ * without a trailing newline so only that address is flushed); returns
+ * only the addresses for which the conntrack write actually succeeded. */
+function flush_conntrack(addrs) {
+	if (!length(addrs) || !fs.stat(CONNTRACK))
+		return [];
+
+	const flushed = [];
+
+	for (let a in addrs) {
+		if (!mw.valid_target(a))
+			continue;
+
+		const f = fs.open(CONNTRACK, 'w');
+
+		if (!f)
+			break;
+
+		const n = f.write(a);
+		const closed = f.close();
+
+		if (n == length(a) && closed !== false)
+			push(flushed, a);
+	}
+	return flushed;
+}
+
+/* ---- one round ---- */
+
+let health = {};
+let said = 'fewer than two WANs up: not steering';
+let carried = [];
+let idle_prev = null;
+const addrs = {};
+
+function write_status(status) {
+	fs.mkdir(RUN);
+	fs.writefile(`${STATUS_FILE}.new`, sprintf('%J', status));
+	fs.rename(`${STATUS_FILE}.new`, STATUS_FILE);
+}
+
+function round_once() {
+	const cfg = load_config();
+	const conflicts = mw.scan_conflicts(fs, make_cursor(), ROOT);
+	const ifs = dump();
+	const links = {};
+
+	for (let w in cfg.wans) {
+		links[w.name] = mw.link_of(ifs[w.name]);
+		if (links[w.name].address)
+			addrs[w.name] = links[w.name].address;
+	}
+
+	if (cfg.mode == 'off' || length(conflicts)) {
+		if (!DRY && has_owned_state())
+			teardown();
+		carried = [];
+		idle_prev = null;
+
+		const say = length(conflicts)
+			? `refusing to steer: conflicting routing service enabled (${join(', ', map(conflicts, (c) => c.service))})`
+			: 'failover is off: not steering';
+
+		if (!DRY && say != said)
+			log(say);
+		said = say;
+
+		const status = {
+			updated: time(),
+			mode: cfg.mode,
+			steering: false,
+			active: null,
+			error: null,
+			conflicts,
+			targets: cfg.targets,
+			interval: cfg.interval,
+			wans: map(cfg.wans, (w) => ({
+				name: w.name, priority: w.priority, enabled: w.enabled,
+				up: links[w.name].up, device: links[w.name].device ?? null,
+				healthy: null, rtt: null, share: 0
+			}))
+		};
+
+		write_status(status);
+		return status;
+	}
+
+	const up = filter(cfg.wans, (w) => w.enabled && links[w.name].up);
+	const res = (length(up) >= 2) ? probe(cfg, map(up, (w) => links[w.name].device)) : {};
+
+	for (let w in cfg.wans) {
+		const l = links[w.name];
+		const p = l.up ? res[l.device] : null;
+
+		health[w.name] = p ? mw.health_step(cfg, health[w.name], true, p.ok) :
+			(l.up ? { healthy: true, fails: 0, oks: 0 } : mw.health_step(cfg, health[w.name], false, false));
+		health[w.name].rtt = p?.rtt;
+	}
+
+	const decision = mw.decide(cfg, links, health);
+	const members = map(filter(cfg.wans, (w) => links[w.name].up && (w.enabled || w.name in decision.idle)),
+		(w) => ({ ...w, link: links[w.name], healthy: health[w.name]?.healthy !== false }));
+
+	const apply_res = apply(decision, members);
+	const steering = decision.steer && (DRY || apply_res.ok);
+	const now = mw.carriers(decision);
+
+	if (!DRY && apply_res.ok && length(carried) && sprintf('%J', now) != sprintf('%J', carried)) {
+		const gone = mw.flush_addresses(carried, now, addrs);
+		const flushed = flush_conntrack(gone);
+
+		log(`traffic moved: ${join(', ', carried)} -> ${join(', ', now) || 'none'}` +
+			(length(flushed) ? ` (connections through ${join(', ', flushed)} restarted)` : ''));
+	}
+	if (!DRY && apply_res.ok) {
+		const fresh = mw.flush_addresses(decision.idle, idle_prev ?? [], addrs);
+		const flushed = flush_conntrack(fresh);
+
+		if (length(flushed))
+			log(`connections through ${join(', ', flushed)} restarted (WAN not used)`);
+		carried = now;
+		idle_prev = decision.idle;
+	}
+
+	const unused = length(decision.idle) ? `; not used: ${join(', ', decision.idle)}` : '';
+	const say = !apply_res.ok ? `failed to apply steering: ${apply_res.error}` :
+		!decision.steer ? 'fewer than two WANs up: not steering' :
+		decision.active ? `steering failover over ${join(', ', map(up, (w) => w.name))}${unused}` :
+		`no WAN in use is up: the LAN has no Internet${unused}`;
+
+	if (!DRY && say != said)
+		log(say);
+	said = say;
+
+	const total = mw.SHARES;
+	const status = {
+		updated: time(),
+		mode: cfg.mode,
+		steering,
+		active: steering ? decision.active : (decision.steer ? null : decision.active),
+		error: apply_res.error ?? null,
+		conflicts: [],
+		targets: cfg.targets,
+		interval: cfg.interval,
+		wans: map(cfg.wans, (w) => {
+			const s = steering ? filter(decision.shares, (x) => x.name == w.name)[0] : null;
+
+			return {
+				name: w.name, priority: w.priority, enabled: w.enabled,
+				up: links[w.name].up, device: links[w.name].device ?? null,
+				healthy: health[w.name]?.healthy ?? false, rtt: health[w.name]?.rtt ?? null,
+				share: s ? int((s.to - s.from + 1) * 100 / total) : 0
+			};
+		})
+	};
+
+	write_status(status);
+	return status;
+}
+
+/* ---- commands ---- */
+
+if (CMD == 'stop') {
+	teardown();
+	fs.unlink(STATUS_FILE);
+	exit(0);
+}
+
+if (CMD == 'once') {
+	print(sprintf('%.J\n', round_once()));
+	exit(0);
+}
+
+if (CMD != 'daemon') {
+	warn('usage: cortex-multiwan daemon|once|stop\n');
+	exit(2);
+}
+
+/* a restart starts from a clean state (rules of a previous run included) */
+teardown();
+
+const max_rounds = +(getenv('CORTEX_MULTIWAN_ROUNDS') || 0);
+
+if (max_rounds > 0) {
+	for (let i = 0; i < max_rounds; i++)
+		round_once();
+	exit(0);
+}
+
+const uloop = require('uloop');
+
+uloop.init();
+
+let timer;
+
+function tick() {
+	const st = round_once();
+
+	timer.set((st.interval ?? mw.DEFAULT_INTERVAL) * 1000);
+}
+
+timer = uloop.timer(10, tick);
+uloop.run();
+
+teardown();
+fs.unlink(STATUS_FILE);

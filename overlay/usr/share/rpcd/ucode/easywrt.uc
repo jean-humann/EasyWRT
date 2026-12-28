@@ -37,7 +37,9 @@ const optional_modules = {
     storage: { marker: '/usr/share/rpcd/ucode/easywrt-storage.uc',
         packages: [] },
     sqm: { marker: '/www/luci-static/resources/cortex/sqm.js',
-        packages: [] }
+        packages: [] },
+    vpn: { marker: '/www/luci-static/resources/cortex/wg.js',
+        packages: ['luci-proto-wireguard', 'wireguard-tools'] }
 };
 const PROTECTION = '/usr/share/rpcd/ucode/easywrt-protection.uc';
 function executable(path) {
@@ -94,6 +96,8 @@ function package_ok(name) {
     if (name == 'rrdtool1') return executable('/usr/bin/rrdtool');
     if (name == 'collectd-mod-interface') return present('/usr/lib/collectd/interface.so');
     if (name == 'collectd-mod-rrdtool') return present('/usr/lib/collectd/rrdtool.so');
+    if (name == 'luci-proto-wireguard') return present('/www/luci-static/resources/protocol/wireguard.js');
+    if (name == 'wireguard-tools') return executable('/usr/bin/wg');
     return false;
 }
 function package_checked(name, cache) {
@@ -164,6 +168,7 @@ return { 'easywrt': {
             const gaps = installed ? filter(def.packages, (name) => !package_checked(name, cache)) : [];
             module_status[id] = { installed, healthy: installed && length(gaps) == 0, missing: gaps };
         }
+        if (module_status.vpn.installed) missing.vpn = module_status.vpn.missing;
         return { missing, modules: module_status };
     } }
 } };
