@@ -1019,11 +1019,18 @@ installed_at() {{ return 0; }}
 extras() {{ :; }}
 install_easywrt
 '''
+            # an unreadable owner id blocks
+            (lock / 'pid').write_text('bad')
             result = run_sh(SOURCE + script)
             self.assertEqual(result.returncode, 1)
             self.assertIn('Another EasyWRT installation is running.', result.stderr)
             self.assertNotIn('PREFLIGHT', result.stdout)
             self.assertTrue(lock.exists())
+            # no pid even after the grace second: the owner was killed before writing it
+            (lock / 'pid').unlink()
+            result = run_sh(SOURCE + script)
+            self.assertIn('PREFLIGHT', result.stdout, result.stderr)
+            lock.mkdir(exist_ok=True)
             (lock / 'pid').write_text('12345')
             result = run_sh(SOURCE + f'''lock='{lock}'
 release_lock

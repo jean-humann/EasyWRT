@@ -903,13 +903,15 @@ fetch_release() {
 
 install_easywrt() {
     while ! mkdir "$lock" 2>/dev/null; do
-        pid=
-        [ -r "$lock/pid" ] && pid=$(cat "$lock/pid" 2>/dev/null) || :
+        pid=$(cat "$lock/pid" 2>/dev/null || :)
+        # a new owner writes its pid right after mkdir; give it a moment
+        [ -n "$pid" ] || { sleep 1; pid=$(cat "$lock/pid" 2>/dev/null || :); }
         case "$pid" in
-            ''|*[!0-9]*)
+            *[!0-9]*)
                 fail 'Another EasyWRT installation is running. Wait for it to finish, then try again.' ;;
         esac
-        kill -0 "$pid" 2>/dev/null &&
+        # no pid after the wait: the owner was killed before writing it
+        [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null &&
             fail 'Another EasyWRT installation is running. Wait for it to finish, then try again.'
         # The recorded owner is gone; move its lock aside before taking over.
         if mv "$lock" "$lock.dead.$$" 2>/dev/null; then
