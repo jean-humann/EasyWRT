@@ -254,9 +254,11 @@ test('adopted APs and their mesh/port MACs are excluded from Clients', async () 
 /* LuCI's uci.js semantics: add() appends, move() puts sid before or after another section */
 function fakeUci(sections) {
 	const calls = [];
+	let added = 0;
 	return { calls, all: sections,
 		sections: (conf, type) => sections.filter(s => !type || s['.type'] == type),
-		add(conf, type) { sections.push({ '.type': type, '.name': 'new1' }); return 'new1'; },
+		add(conf, type) { const sid = `new${++added}`; sections.push({ '.type': type, '.name': sid }); return sid; },
+		remove(conf, sid) { sections.splice(sections.findIndex(s => s['.name'] == sid), 1); },
 		set(conf, sid, key, value) { sections.find(s => s['.name'] == sid)[key] = value; },
 		move(conf, sid, other, after) {
 			const [ s ] = sections.splice(sections.findIndex(x => x['.name'] == sid), 1);
@@ -271,26 +273,40 @@ test('Block stages a rule for every protocol ahead of the rules that accept', as
 	const format = String.prototype.format;
 	String.prototype.format = function (...a) { let i = 0; return this.replace(/%[sd]/g, () => a[i++]); };
 	try {
-		const press = async sections => {
+		const press = async (sections, again) => {
 			const uci = fakeUci(sections);
-			let modal, danger;
+			let modal, danger, unblock;
 			const ui = { showModal: (title, body) => { modal = body; }, hideModal() {}, changes: { async init() { uci.calls.push('changes'); } } };
-			const cui = { section: () => null, quick: () => null, danger: rows => { danger = rows; } };
+			const cui = { section: (title, body) => { if (title === null) unblock = body[0].children[1]; }, quick: () => null, danger: rows => { danger = rows; } };
 			const { view } = await clients(() => ({ aps: [] }), { snap: { clients: [] }, cui, uci, ui });
 			view.panel = { draw() {} };
-			view.actions({ mac: '02:00:00:00:00:AA', display: 'Phone' });
-			danger[0][1]();
-			await modal.at(-1).children.at(-1).attrs.click();
-			assert.deepEqual(uci.calls, [ 'save', 'changes' ]);
+			const block = async () => {
+				view.actions({ mac: '02:00:00:00:00:AA', display: 'Phone' });
+				danger[0][1]();
+				await modal.at(-1).children.at(-1).attrs.click();
+				assert.deepEqual(uci.calls.splice(0), [ 'save', 'changes' ]);
+			};
+			await block();
+			if (again) {
+				view.actions({ mac: '02:00:00:00:00:AA', display: 'Phone' });
+				await unblock.attrs.click();
+				assert.deepEqual(uci.calls.splice(0), [ 'save', 'changes' ]);
+				assert.ok(!uci.all.some(s => s.src_mac));
+				await block();
+			}
 			return uci.all;
 		};
 		const rule = { '.type': 'rule', '.name': 'new1', name: 'Block Phone', src: '*', src_mac: '02:00:00:00:00:AA', dest: '*', proto: 'all', target: 'REJECT' };
-		const sections = await press([
+		const config = () => [
 			{ '.type': 'defaults', '.name': 'd' }, { '.type': 'zone', '.name': 'lan' },
 			{ '.type': 'rule', '.name': 'allow', src: '*', dest: '*', target: 'ACCEPT' },
-			{ '.type': 'forwarding', '.name': 'fwd' }, { '.type': 'rule', '.name': 'later', target: 'ACCEPT' } ]);
+			{ '.type': 'forwarding', '.name': 'fwd' }, { '.type': 'rule', '.name': 'later', target: 'ACCEPT' } ];
+		const sections = await press(config());
 		assert.deepEqual(sections.map(s => s['.name']), [ 'd', 'lan', 'new1', 'allow', 'fwd', 'later' ]);
 		assert.deepEqual(sections[2], rule);
+		const again = await press(config(), true);
+		assert.deepEqual(again.map(s => s['.name']), [ 'd', 'lan', 'new2', 'allow', 'fwd', 'later' ]);
+		assert.deepEqual(again[2], { ...rule, '.name': 'new2' });
 		assert.deepEqual(await press([ { '.type': 'defaults', '.name': 'd' } ]), [ { '.type': 'defaults', '.name': 'd' }, rule ]);
 	}
 	finally { delete globalThis.L; String.prototype.format = format; }

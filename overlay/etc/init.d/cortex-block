@@ -15,33 +15,37 @@ CT=${CORTEX_CONNTRACK:-/proc/net/nf_conntrack}
 # Collects the MAC addresses of rules that block a device entirely. A rule for
 # some ports, addresses or hours leaves the device's other connections alone.
 blocked() {
-	local o v mac enabled src dest target src_mac proto family
+	local o v enabled src dest target src_mac proto family
 	for o in enabled src dest target src_mac proto family; do
 		config_get "$o" "$1" "$o"
 	done
 	[ "$enabled" != 0 ] && [ "$src" = '*' ] && [ "$dest" = '*' ] || return 0
 	case "$target" in REJECT|DROP) ;; *) return 0 ;; esac
 	case "$family" in ''|any) ;; *) return 0 ;; esac
-	case "$proto" in ''|all|any|'*'|'tcp udp'|tcpudp) ;; *) return 0 ;; esac
-	for o in src_ip src_port dest_ip dest_port ipset mark start_date stop_date start_time stop_time weekdays monthdays; do
+	case "$proto" in ''|0|all|any|'*'|'tcp udp'|tcpudp) ;; *) return 0 ;; esac
+	for o in src_ip src_port dest_ip dest_port device ipset mark start_date stop_date start_time stop_time weekdays monthdays; do
 		config_get v "$1" "$o"
 		[ -z "$v" ] || return 0
 	done
-	for mac in $src_mac; do
-		case "$mac" in *[!0-9a-fA-F:]*) ;; *) macs="$macs $mac" ;; esac
-	done
+	# set -f: a stray * must not turn into file names
+	macs="$macs $(set -f; printf '%s\n' $src_mac | grep -xE '([0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2}')"
 }
 
 # OpenWrt ends the connections of the address written here. A write that is
 # not an address, even a lone newline, ends EVERY connection on the router.
+# iptoarr alone is not enough: it accepts a %zone with anything after it.
 flush() {
+	[ -e "$CT" ] || return 0
+	case "$1" in ''|*[!0-9a-fA-F.:]*) return 0 ;; esac
 	ucode -e 'exit(iptoarr(ARGV[0]) ? 0 : 1);' -- "$1" 2>/dev/null || return 0
-	printf %s "$1" > "$CT"
+	printf %s "$1" 2>/dev/null > "$CT" || :
 }
 
 end_open() {
+	# -e, not -w: OpenWrt gives this file mode 0440
+	[ -e "$CT" ] || return 0
 	. "${CORTEX_FUNCTIONS:-/lib/functions.sh}"
-	local macs= mac a n=0
+	local macs= mac a n=0 # n: all devices share one 20-second wait
 	config_load firewall
 	config_foreach blocked rule
 	for mac in $macs; do

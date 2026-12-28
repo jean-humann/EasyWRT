@@ -101,6 +101,7 @@ class OverlayTest(unittest.TestCase):
             self.assertNotIn(token, services)
         self.assertIn('easywrt-update', services)
         self.assertIn('start_one live', services)
+        self.assertIn('start_one block', services)
 
 
 if __name__ == '__main__':
