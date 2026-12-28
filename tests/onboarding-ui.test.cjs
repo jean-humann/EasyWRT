@@ -1208,11 +1208,12 @@ test('QA2 fixes: retry through the rpcd reload, plain session message, Wi-Fi ste
 	const t = makeHarness({ inventory: installedInventory([ 'wifi' ], 'single'), onboarding: { state: 'in_progress', step: 2, mode: 'single', addons: [] } });
 	await t.run();
 	t.calls.saves.length = 0;
-	t.env.rpc; /* the other tab completes setup */
+	/* the other tab completes setup */
 	await t.view.saveOnboarding({ state: 'complete' });
 	t.view.state = 'in_progress';
 	t.calls.saves.length = 0;
-	await t.click('Continue');
+	await t.view.advance();
+	await flush();
 	assert.equal(t.calls.saves.length, 0);
 	assert.equal(t.onboarding.state, 'complete');
 	assert.match(t.document.body.textContent, /Setup was finished in another tab or window/);
