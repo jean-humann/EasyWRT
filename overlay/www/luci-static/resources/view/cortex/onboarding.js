@@ -25,6 +25,7 @@ const callJobStatus = rpc.declare({ object: 'easywrt.addons', method: 'job_statu
 const callFeatureReview = rpc.declare({ object: 'easywrt.addons', method: 'feature_review', params: [ 'feature' ] });
 const callFeatureApply = rpc.declare({ object: 'easywrt.addons', method: 'feature_apply', params: [ 'feature', 'confirm' ] });
 const callDependencies = rpc.declare({ object: 'easywrt', method: 'dependencies' });
+const SNAPSHOT_FAILED = {};
 
 const FEATURE_BY_ADDON = {
 	traffic: 'activity', history: 'history', latency: 'measurements', clientid: 'clients',
@@ -155,7 +156,7 @@ return view.extend({
 			Promise.resolve(callInventory()).catch(() => null),
 			Promise.resolve(callOnboarding()).catch(() => null),
 			routeWritable([ 'admin', 'settings', 'onboarding' ]),
-			typeof data.load == 'function' ? Promise.resolve(data.load(false, { bandwidth: false })).catch(() => null) : Promise.resolve(null),
+			typeof data.load == 'function' ? Promise.resolve(data.load(false, { bandwidth: false })).catch(() => SNAPSHOT_FAILED) : Promise.resolve(null),
 			Promise.resolve(callDependencies()).catch(() => null)
 		]);
 	},
@@ -170,7 +171,10 @@ return view.extend({
 		this.radios = radios || {};
 		this.ifaces = ifaces || [];
 		this.inv = inventory || null;
-		this.snap = snapshot || null;
+		this.snapUnknown = snapshot === SNAPSHOT_FAILED;
+		this.snap = this.snapUnknown ? null : (snapshot || null);
+		const sys = sections('system', 'system')[0] || {};
+		this.basicsOriginal = { hostname: sys.hostname || '', zonename: sys.zonename || 'UTC' };
 		this.deps = dependencies || null;
 		this.confirmedInstalled = new Set();
 		this.onboarding = onboarding && onboarding.state ? onboarding : { state: 'none', step: null, mode: null, addons: [] };
@@ -182,8 +186,13 @@ return view.extend({
 			!this.isInstalled(id) && !this.depBlockedReason(id));
 		this.addons.forEach((id) => this.autoIncludeDeps(id));
 		const savedStep = this.state === 'in_progress' && this.onboarding.step ? Number(this.onboarding.step) : null;
-		this.step = savedStep > 7 ? 7 : (savedStep || 1);
-		if (!this.visibleSteps().includes(this.step)) this.step = 1;
+		this.step = Math.min(7, Math.max(1, savedStep || 1));
+		if (this.step > 4 && (this.missingIds().length > 0 || this.modeChanged() || this.featureIds().length > 0))
+			this.step = 4;
+		else if (!this.visibleSteps().includes(this.step)) {
+			const earlier = this.visibleSteps().filter((n) => n < this.step);
+			this.step = earlier.length ? earlier[earlier.length - 1] : 1;
+		}
 		this.review = null;
 		this.reviewError = null;
 		this.reviewLoading = false;
@@ -618,20 +627,13 @@ return view.extend({
 		const sys = sections('system', 'system')[0] || {};
 		const sid = sys['.name'];
 		const v = bf.values();
-		const hostChanged = v.hostname !== (sys.hostname || '');
-		const zoneChanged = v.zonename !== (sys.zonename || 'UTC');
+		const orig = this.basicsOriginal || { hostname: sys.hostname || '', zonename: sys.zonename || 'UTC' };
+		const hostChanged = v.hostname !== orig.hostname;
+		const zoneChanged = v.zonename !== orig.zonename;
 		this.busy = true;
 		this.message = '';
 		this.messageBad = false;
 		try {
-			if (hostChanged || zoneChanged) {
-				if (hostChanged) set.put('system', sid, 'hostname', v.hostname);
-				if (zoneChanged) {
-					set.put('system', sid, 'zonename', v.zonename);
-					set.put('system', sid, 'timezone', this.zones[v.zonename]?.tzstring || 'UTC0');
-				}
-				await uci.save();
-			}
 			if (wantPw) {
 				const ok = await Promise.resolve(set.setPassword('root', pv.pw)).catch(() => false);
 				if (!ok) {
@@ -647,6 +649,15 @@ return view.extend({
 					document.getElementById('u-nopw')?.remove();
 					document.querySelector('#u-header .u-setpw')?.remove();
 				}
+			}
+			if (hostChanged || zoneChanged) {
+				if (hostChanged) set.put('system', sid, 'hostname', v.hostname);
+				if (zoneChanged) {
+					set.put('system', sid, 'zonename', v.zonename);
+					set.put('system', sid, 'timezone', this.zones[v.zonename]?.tzstring || 'UTC0');
+				}
+				await uci.save();
+				this.basicsOriginal = { hostname: v.hostname, zonename: v.zonename };
 			}
 			this.basicsDraft = null;
 			if (!(await this.persistProgress(2))) { this.busy = false; this.draw(); return; }
@@ -844,7 +855,7 @@ return view.extend({
 			const p = this.pkg(id);
 			const required = this.requiredIds().includes(id);
 			plan.push({ key: 'addon:' + id, kind: 'addon', id, name: p?.name || id,
-				detail: required ? _('Required for %s').format(MODE_TITLE[this.mode] || _('setup')) : _('Optional add-on'),
+				detail: required ? _('Required for %s').format(MODE_TITLE[this.mode] || _('setup')) : _('Optional plugin'),
 				packages: [] });
 		}
 		for (const fp of featurePlans) {
@@ -876,10 +887,22 @@ return view.extend({
 		if (typeof callJobStatus !== 'function')
 			return { ok: false, error: 'unavailable', reason: _('The router cannot report progress for this installation.') };
 		const deadline = Date.now() + (this.jobTimeoutMs ?? 120000);
+		const TIMEOUT = {};
+		const timeoutResult = () => ({ ok: false, error: 'timeout', reason: _('The installation is still running. Reload this page to check the result.') });
 		for (;;) {
+			const remaining = deadline - Date.now();
+			if (remaining <= 0) return timeoutResult();
 			let raw;
-			try { raw = await callJobStatus(id); }
+			let timer = null;
+			try {
+				raw = await Promise.race([
+					callJobStatus(id),
+					new Promise((resolve) => { timer = setTimeout(() => resolve(TIMEOUT), remaining); })
+				]);
+			}
 			catch (e) { return { ok: false, error: 'status', reason: _('Could not check the installation progress. Check the router connection.') }; }
+			finally { if (timer) clearTimeout(timer); }
+			if (raw === TIMEOUT) return timeoutResult();
 			if (raw && typeof raw === 'object' && raw.ok === false && !raw.job && raw.done !== true) {
 				return { ok: false, error: text(raw.error, 'status'),
 					reason: text(raw.reason, _('The router could not report the result of this installation.')) };
@@ -894,8 +917,7 @@ return view.extend({
 				});
 			}
 			if (onProgress) onProgress(job);
-			if (Date.now() >= deadline)
-				return { ok: false, error: 'timeout', reason: _('The installation is still running. Reload this page to check the result.') };
+			if (Date.now() >= deadline) return timeoutResult();
 			await new Promise((resolve) => setTimeout(resolve, this.jobPollMs ?? 1000));
 		}
 	},
@@ -1290,11 +1312,13 @@ return view.extend({
 	connectionStep() {
 		const conn = this.connection();
 		const sys = sections('system', 'system')[0] || {};
+		const unknown = this.snapUnknown;
 		const rows = [
-			this.infoRow(_('Internet connection'), conn.connected ? conn.detail : _('Not online'),
-				conn.connected ? _('Online') : _('Not online'), conn.connected ? 'ok' : 'bad')
+			this.infoRow(_('Internet connection'),
+				unknown ? _('Could not check the Internet connection.') : (conn.connected ? conn.detail : _('Not online')),
+				unknown || conn.connected ? '' : _('Not online'), 'bad')
 		];
-		if (!conn.connected && conn.wans.length) {
+		if (!unknown && !conn.connected && conn.wans.length) {
 			conn.wans.forEach((w) => {
 				const name = text(w['.name'], text(w.interface, text(w.name, _('WAN'))));
 				const proto = text(w.proto, '');
@@ -1302,7 +1326,12 @@ return view.extend({
 					_('Not connected'), 'warn'));
 			});
 		}
-		const body = [ this.factCard(_('Internet'), rows) ];
+		const body = [];
+		const noPw = typeof document !== 'undefined' && !!document.getElementById('u-nopw');
+		if (noPw) body.push(E('p', { class: 'u-muted' }, [
+			_('This router has no administrator password yet. Set one so only you can sign in and change settings.')
+		]));
+		body.push(this.factCard(_('Internet'), rows));
 		const draft = this.basicsDraft;
 		const bf = new set.Form(() => { bf.validate(); });
 		bf.head(_('This router'));
@@ -1316,7 +1345,6 @@ return view.extend({
 		bf.select('zonename', _('Time zone'), draft ? draft.zonename : currentZone,
 			zn.map((z) => [ z, z.replace(/_/g, ' ') ]));
 		this.basicsForm = bf;
-		const noPw = typeof document !== 'undefined' && !!document.getElementById('u-nopw');
 		const pf = new set.Form(() => { pf.validate(); });
 		pf.input('pw', _('New password'), '', {
 			password: true, trim: false,
@@ -1331,11 +1359,8 @@ return view.extend({
 		this.pwForm = pf;
 		body.push(bf.node);
 		body.push(E('div', { class: 'u-fhead' }, [ _('Administrator password') ]));
-		if (noPw) body.push(E('p', { class: 'u-muted' }, [
-			_('This router has no administrator password yet. Set one so only you can sign in and change settings.')
-		]));
 		body.push(pf.node);
-		if (!conn.connected) body.push(this.notice(_('The router is not online. Plugins that need OpenWrt packages will be skipped for now; you can install them later in Settings → Management.'), false));
+		if (!unknown && !conn.connected) body.push(this.notice(_('The router is not online. Plugins that need OpenWrt packages will be skipped for now; you can install them later in Settings → Management.'), false));
 		else if (this.isOffline()) body.push(this.notice(_('The router is marked offline. Plugins that need OpenWrt packages will be skipped for now; you can install them later in Settings → Management.'), false));
 		body.push(E('p', {}, [ this.link(_('Change internet settings'), 'admin/settings/internet') ]));
 		return {
@@ -1468,8 +1493,11 @@ return view.extend({
 		if (offline || !this.inv) actions.push(this.button(_('Try again'), async () => {
 			await this.refreshInventory();
 			try {
-				if (typeof data.load == 'function') this.snap = await data.load(false, { bandwidth: false });
-			} catch (e) {}
+				if (typeof data.load == 'function') {
+					this.snap = await data.load(false, { bandwidth: false });
+					this.snapUnknown = !this.snap;
+				}
+			} catch (e) { this.snap = null; this.snapUnknown = true; }
 			this.draw();
 		}));
 		actions.push(this.button(_('Continue'), () => this.advance(), true));
@@ -1538,6 +1566,10 @@ return view.extend({
 			if (planRows.length || featureRows.length) {
 				if (planRows.length) body.push(this.factCard(this.review.operation === 'mode' ? _('Mode and plugins') : _('Plugins'), planRows));
 				if (featureRows.length) body.push(this.factCard(_('OpenWrt packages'), featureRows));
+			} else if (this.plan.length) {
+				const planRows = this.plan.map((it) => this.infoRow(it.name,
+					it.detail || '', it.kind === 'addon' ? _('Will be installed') : _('Will be changed'), 'info'));
+				body.push(this.factCard(this.review.operation === 'mode' ? _('Mode and plugins') : _('Plugins'), planRows));
 			} else {
 				body.push(E('p', { class: 'u-muted' }, [ _('Nothing new needs to be installed for this choice.') ]));
 			}
@@ -1573,7 +1605,9 @@ return view.extend({
 		else if (applied) title = _('Installation finished');
 		return {
 			title,
-			subtitle: _('Check what will change. Nothing is installed or changed until you confirm.'),
+			subtitle: applied && !applied.ok
+				? _('Some items were not installed. Retry them or continue.')
+				: _('Check what will change. Nothing is installed or changed until you confirm.'),
 			body,
 			actions: this.actionBar(actions)
 		};

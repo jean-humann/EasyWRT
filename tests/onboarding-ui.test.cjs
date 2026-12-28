@@ -930,3 +930,164 @@ test('successful password change calls setPassword once and never stores the pas
 	assert.equal(h.view.pwForm.values().pw, '');
 	assert.equal(h.view.pwForm.values().pw2, '');
 });
+
+test('hung job_status RPC still times out and reports the existing timeout message', async () => {
+	const inv = installedInventory([ 'wifi' ], 'single');
+	const h = makeHarness({
+		inventory: inv,
+		onboarding: { state: 'in_progress', step: 3, mode: 'single', addons: [ 'speedtest' ] },
+		jobPollMs: 2,
+		jobTimeoutMs: 20,
+		applyFn: () => ({ ok: true, accepted: true, job: { id: 'hung' } }),
+		jobStatusFn: () => new Promise(() => {})
+	});
+	await h.run();
+	await h.click('Continue');
+	let timer;
+	const result = await Promise.race([
+		h.view.install().then(() => 'resolved'),
+		new Promise((resolve) => { timer = setTimeout(() => resolve('hung'), 500); })
+	]);
+	clearTimeout(timer);
+	assert.equal(result, 'resolved');
+	assert.match(h.document.body.textContent, /still running|Reload this page/);
+	assert.equal(h.view.applying, false);
+});
+
+test('old 9-step saved progress resumes safely with and without pending installs', async () => {
+	const inv = installedInventory([ 'wifi' ], 'single');
+	for (const step of [ 5, 6, 7, 8, 9 ]) {
+		const pending = makeHarness({
+			inventory: inv,
+			onboarding: { state: 'in_progress', step, mode: 'single', addons: [ 'speedtest' ] }
+		});
+		await pending.run();
+		assert.equal(pending.view.step, 4, `step ${step} with pending installs should resume at review`);
+	}
+	const expected = { 5: 5, 6: 5, 7: 7, 8: 7, 9: 7 };
+	for (const step of [ 5, 6, 7, 8, 9 ]) {
+		const settled = makeHarness({
+			inventory: inv,
+			onboarding: { state: 'in_progress', step, mode: 'single', addons: [] }
+		});
+		await settled.run();
+		assert.equal(settled.view.step, expected[step], `step ${step} without pending installs`);
+	}
+});
+
+test('password failure stages nothing and retry saves and applies hostname once', async () => {
+	const h = makeHarness({ noPassword: true, passwordFails: true });
+	await h.run();
+	setField(h, 'Router name', 'HomeRouter');
+	setField(h, 'New password', 'newpass123');
+	setField(h, 'Confirm password', 'newpass123');
+	await h.click('Get started');
+	assert.match(h.document.body.textContent, /The password could not be set/);
+	assert.equal(h.calls.uciSaves.length, 0);
+	assert.equal(h.calls.changesInit, 0);
+	assert.equal(h.calls.changesApply.length, 0);
+	assert.equal(h.document.querySelector('input[aria-label="Router name"]').value, 'HomeRouter');
+	h.env.set.setPassword = async (user, pw) => { h.calls.setPassword.push([ user, pw ]); return true; };
+	setField(h, 'New password', 'newpass123');
+	setField(h, 'Confirm password', 'newpass123');
+	await h.click('Get started');
+	assert.equal(h.calls.uciSaves.length, 1);
+	assert.equal(h.calls.uciSaves[0].system.system[0].hostname, 'HomeRouter');
+	assert.equal(h.calls.changesInit, 1);
+	assert.deepEqual(h.calls.changesApply, [ true ]);
+	assert.equal(h.calls.saves.at(-1).step, 2);
+});
+
+test('uci.save failure retries the staged hostname save and apply', async () => {
+	const h = makeHarness({ uciSaveFails: true });
+	await h.run();
+	setField(h, 'Router name', 'HomeRouter');
+	await h.click('Get started');
+	assert.match(h.document.body.textContent, /Could not save these settings/);
+	assert.equal(h.view.step, 1);
+	const failedSaves = h.calls.uciSaves.length;
+	let retrySaves = 0;
+	h.uci.save = async () => { retrySaves++; h.calls.uciSaves.push('retry'); };
+	await h.click('Get started');
+	assert.equal(retrySaves, 1);
+	assert.equal(h.calls.uciSaves.length, failedSaves + 1);
+	assert.equal(h.calls.changesInit, 1);
+	assert.deepEqual(h.calls.changesApply, [ true ]);
+	assert.equal(h.calls.saves.at(-1).step, 2);
+});
+
+test('review with empty items does not claim nothing to install while missing plugins exist', async () => {
+	const inv = installedInventory([ 'wifi' ], 'single');
+	const h = makeHarness({
+		inventory: inv,
+		onboarding: { state: 'in_progress', step: 3, mode: 'single', addons: [ 'speedtest' ] },
+		reviewFn: () => ({ ok: true, can_apply: true, items: [], blockers: [], warnings: [] })
+	});
+	await h.run();
+	await h.click('Continue');
+	assert.doesNotMatch(h.document.body.textContent, /Nothing new needs to be installed/);
+	assert.match(h.document.body.textContent, /Speed Test/);
+	assert.ok(h.byText('button', 'Install 1 item')[0]);
+});
+
+test('failed snapshot shows unknown connection instead of offline', async () => {
+	const h = makeHarness({
+		onboarding: { state: 'pending', step: null, mode: null, addons: [] },
+		snapshotFn: () => { throw new Error('rpc failed'); }
+	});
+	await h.run();
+	assert.match(h.document.body.textContent, /Could not check the Internet connection\./);
+	assert.doesNotMatch(h.document.body.textContent, /Not online/);
+	assert.doesNotMatch(h.document.body.textContent, /The router is not online/);
+	assert.equal(h.document.querySelector('.u-chip.bad'), null);
+	await h.click('Get started');
+	await h.click('Continue');
+	assert.doesNotMatch(h.document.body.textContent, /router is offline|router is not online/i);
+});
+
+test('passwordless warning renders at the top of the step before router fields', async () => {
+	const h = makeHarness({ noPassword: true });
+	await h.run();
+	const body = h.document.querySelector('.u-wiz-body');
+	const warning = body.firstElementChild;
+	assert.ok(warning);
+	assert.match(warning.textContent, /has no administrator password yet/);
+	const nodes = h.nodes();
+	assert.ok(nodes.indexOf(warning) < nodes.indexOf(h.document.querySelector('input[aria-label="Router name"]')));
+	assert.ok(nodes.indexOf(warning) < nodes.indexOf(h.document.querySelector('select[aria-label="Time zone"]')));
+});
+
+test('failed install uses a subtitle that matches the result', async () => {
+	const inv = installedInventory([ 'wifi' ], 'single');
+	const h = makeHarness({
+		inventory: inv,
+		onboarding: { state: 'in_progress', step: 3, mode: 'single', addons: [ 'speedtest' ] },
+		applyFn: () => ({ ok: false, error: 'failed', reason: 'Install failed.' })
+	});
+	await h.run();
+	await h.click('Continue');
+	await h.click('Install 1 item');
+	assert.match(h.document.body.textContent, /Some items were not installed\. Retry them or continue\./);
+	assert.doesNotMatch(h.document.body.textContent, /Nothing is installed or changed until you confirm/);
+});
+
+test('online connection has no default-state badge but offline keeps its badge', async () => {
+	const up = makeHarness();
+	await up.run();
+	assert.match(up.document.body.textContent, /Online through WAN/);
+	assert.equal(up.byText('.u-chip', 'Online').length, 0);
+	const down = makeHarness({
+		onboarding: { state: 'pending', step: null, mode: null, addons: [] },
+		snapshot: { uplink: null, wans: [ { '.name': 'wan', proto: 'dhcp', up: false } ] },
+		ifaces: [ { interface: 'wan', up: false } ]
+	});
+	await down.run();
+	assert.equal(down.byText('.u-chip', 'Not online').length, 1);
+});
+
+test('dead body.u-wizard CSS rules are removed', () => {
+	const setCss = fs.readFileSync(require.resolve('../overlay/www/luci-static/resources/cortex/set.css'), 'utf8');
+	const cascadeCss = fs.readFileSync(require.resolve('../overlay/www/luci-static/easywrt/cascade.css'), 'utf8');
+	assert.doesNotMatch(setCss, /body\.u-wizard\b/);
+	assert.doesNotMatch(cascadeCss, /body\.u-wizard\b/);
+});

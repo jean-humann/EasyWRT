@@ -411,8 +411,6 @@ button.u-zc:focus-visible { outline: 2px solid var(--u-blue); outline-offset: -2
 /* The rail sits centred in its own column; the step is a column that fills
    the window, its heading block centred in the window, the actions 24 px from
    the bottom. The page sets its own gutters, so #maincontent has none here. */
-body.u-wizard #maincontent { padding: 0; }
-body.u-wizard #maincontent > .alert-message { margin: 12px 12px 0; }
 .u-wiz-page { --u-wiz-err: #f03a3e; max-width: 1464px; margin: 0 auto; padding: 28px 28px 0; }
 .u-wiz { display: grid; grid-template-columns: minmax(220px, 1fr) minmax(0, 728px); gap: 60px; align-items: start; padding-right: 36px; }
 .u-wiz-side { position: sticky; top: calc(var(--u-head-h, 50px) + 28px); display: flex; flex-direction: column; justify-content: safe center; gap: 12px; height: calc(100vh - var(--u-head-h, 50px) - 28px); padding-inline: max(0px, (100% - 220px) / 2); border-right: 1px solid var(--u-div); overflow-y: auto; }
