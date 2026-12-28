@@ -1486,8 +1486,9 @@ return view.extend({
 			if (!info) return '';
 			const checked = info.installed || (!info.broken && this.addons.includes(p.id));
 			const notes = [];
-			if (info.installed) notes.push(_('Installed'));
-			else if (info.broken) notes.push(info.reason || _('Needs repair'));
+			/* the state label next to the name already says Installed / Needs repair */
+			if (info.installed) { /* nothing more to say */ }
+			else if (info.broken) { if (info.reason) notes.push(info.reason); }
 			else {
 				if (info.disabled && info.reason) notes.push(info.reason);
 				if (p.id === 'cloud' && this.addons.includes('storage') && !this.isInstalled('storage'))
@@ -1665,7 +1666,7 @@ return view.extend({
 			actions.push(this.button(_('Continue'), () => this.advance(), true, this.applying || loadingNow));
 		}
 		let title = _('Review and install');
-		if (applied && !applied.ok) title = applied.partial ? _('Installation finished with a problem') : _('Installation did not start');
+		if (applied && !applied.ok) title = applied.partial ? _('Installation finished with a problem') : _('Installation failed');
 		else if (applied) title = _('Installation finished');
 		return {
 			title,

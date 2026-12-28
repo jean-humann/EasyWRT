@@ -606,7 +606,7 @@ test('job polling success, per-item failure isolation, retry only failed items, 
 	await timeout.run();
 	await timeout.click('Continue');
 	await timeout.click('Install 1 item');
-	assert.match(timeout.document.body.textContent, /Installation did not start|Installation finished with a problem/);
+	assert.match(timeout.document.body.textContent, /Installation failed|Installation finished with a problem/);
 	assert.match(timeout.document.body.textContent, /still running|Reload this page/);
 });
 
