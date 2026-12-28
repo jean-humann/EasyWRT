@@ -259,7 +259,10 @@ return view.extend({
 				render: (p) => { if (p.remote) return null; const n = (p.stats.rx_errors || 0) + (p.stats.tx_errors || 0); return E('span', { 'class': n ? 'u-bad' : '' }, [ String(n) ]); } },
 			{ key: 'drops', title: _('Drops'), hidden: true, value: (p) => p.remote ? null : (p.stats.rx_dropped || 0) + (p.stats.tx_dropped || 0) }
 		];
-		this.table = new cui.Table(this.baseCols.slice(), { id: 'ports', rowKey: 'device', noun: _('Ports'), onclick: (p) => this.open(p.device),
+		const connIdx = this.baseCols.findIndex((c) => c.key === 'conn');
+		this.allCols = [ ...this.baseCols.slice(0, connIdx + 1), this.lldpCol, ...this.baseCols.slice(connIdx + 1) ];
+		this.table = new cui.Table(this.baseCols.slice(), { id: 'ports', rowKey: 'device', noun: _('Ports'),
+			allCols: this.allCols, onclick: (p) => this.open(p.device),
 			noData: [ _('No ports available'), _('The router did not report any network ports.') ] });
 
 		this.panel = new cui.Panel({ onclose: () => {
@@ -656,10 +659,7 @@ return view.extend({
 	draw() {
 		this.scopePorts();
 		const showLldp = this.scope === null && !!this.snap?.lldp?.available && this.localPorts.some((p) => p.lldp?.length);
-		const connIdx = this.baseCols.findIndex((c) => c.key === 'conn');
-		this.table.cols = showLldp
-			? [ ...this.baseCols.slice(0, connIdx + 1), this.lldpCol, ...this.baseCols.slice(connIdx + 1) ]
-			: this.baseCols.slice();
+		this.table.cols = showLldp ? this.allCols.slice() : this.baseCols.slice();
 		const q = this.query;
 		const searched = this.ports.filter((p) => !q || [ p.label, p.device, p.conn, lldpSearchText(p) ].some((v) => v && String(v).toLowerCase().indexOf(q) >= 0));
 		const rows = searched.filter((p) => GROUPS.every(([ id, , fn ]) => !this.filters[id] || this.filters[id].indexOf(fn(p)) >= 0));

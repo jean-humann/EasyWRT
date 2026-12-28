@@ -96,7 +96,33 @@ function makePanel(E, content) {
   };
 }
 
-function makeCui(env, storage = {}) {
+function loadRealTable(env, store) {
+  const { window, document, E, content, svgEl } = env;
+  const CSS = window.CSS || { escape: (s) => String(s).replace(/["\\]/g, '\\$&') };
+  const extend = (obj) => obj.__init__
+    ? class { constructor(...args) { Object.assign(this, obj); this.__init__(...args); } }
+    : obj;
+  const realCui = Function(
+    'baseclass', 'dom', 'fs', 'data', 'recognition', 'cchart', 'E', '_', 'window', 'document', 'innerHeight', 'CSS',
+    read('cortex/ui.js')
+  )(
+    { extend },
+    { content },
+    {},
+    { svgEl, store, icon: (n) => svgEl('svg', { 'data-icon': n }) },
+    {},
+    {},
+    E,
+    env._,
+    window,
+    document,
+    window.innerHeight || 900,
+    CSS
+  );
+  return realCui.Table;
+}
+
+function makeCui(env, storage = {}, opts = {}) {
   const { E, content } = env;
   function store(k, v) {
     if (arguments.length > 1) { storage[k] = v; return v; }
@@ -107,7 +133,7 @@ function makeCui(env, storage = {}) {
     svgEl: env.svgEl,
     icon: () => env.svgEl('svg'),
     client: (c) => E('span', {}, [c.display || c.mac]),
-    Table: makeTable(E, content, store),
+    Table: opts.realTable ? loadRealTable(env, store) : makeTable(E, content, store),
     Panel: makePanel(E, content),
     side: (items) => E('div', { class: 'u-side-inline' }, items),
     links: (items) => E('div', {}, items.filter(Boolean).map(([label]) => E('button', {}, [label]))),
@@ -202,7 +228,8 @@ async function mountPorts(opts = {}) {
     load: async () => { loadCalls++; return typeof currentSnap === 'function' ? currentSnap() : currentSnap; },
     poll: (fn) => { pollers.push(fn); }
   };
-  const cui = makeCui(env, opts.storage ? { ...opts.storage } : {});
+  const storage = opts.storage ? { ...opts.storage } : {};
+  const cui = makeCui(env, storage, { realTable: !!opts.realTable });
   const chart = { card: () => { const el = E('div'); el.resume = () => {}; return el; }, rrd: async () => null };
   const vui = {
     fromSnap: () => ({ bridge: { ports: [] } }),
@@ -221,7 +248,7 @@ async function mountPorts(opts = {}) {
   document.body.append(root, view.panel.node);
   await tick();
   return {
-    view, root, window, document, lldpCalls, rpcDeclared,
+    view, root, window, document, storage, lldpCalls, rpcDeclared,
     get loadCalls() { return loadCalls; },
     get savedHandler() { return savedHandler; },
     setSnap(next) { currentSnap = next; },
@@ -648,4 +675,236 @@ test('migrates older saved Ports column lists once to include lldp while respect
     storage: { 'cortex.cols.ports': ['name', 'conn', 'speed'], 'cortex.cols.ports.v2': 1, 'cortex.cols.ports.v3': 1 }
   });
   assert.equal(hiddenByUser.root.querySelector('th[data-col="lldp"]'), null, 'explicit user choice to hide lldp after v3 must be respected');
+});
+
+function pickerCheckbox(root, labelText) {
+  const labels = [...root.querySelectorAll('.u-colpick label.u-check')];
+  const label = labels.find((l) => l.textContent.trim() === labelText);
+  return label ? label.querySelector('input[type="checkbox"]') : null;
+}
+
+function toggleCheckbox(window, box, checked) {
+  box.checked = checked;
+  box.dispatchEvent(new window.Event('change', { bubbles: true }));
+}
+
+function hasColHeader(root, key) {
+  return !!root.querySelector(`th button[data-table-focus="sort:${key}"]`);
+}
+
+function lldpFixture() {
+  return {
+    available: true,
+    neighbors: {
+      lan1: [{
+        sysname: 'CoreSwitch',
+        sysdescr: 'Managed Switch',
+        chassis_id: 'aa:bb:cc:dd:ee:01',
+        port_id: 'Gi1/0/1',
+        port_desc: 'Uplink',
+        mgmt_ips: ['192.168.1.2'],
+        capabilities: ['Bridge']
+      }]
+    }
+  };
+}
+
+function apFixture() {
+  return [{
+    id: 'ap-office',
+    name: 'Office AP',
+    online: true,
+    pending: false,
+    ports: [{ device: 'lan1', label: 'LAN 1', up: true, speed: 1000, duplex: 'full', rx_bytes: 10, tx_bytes: 20 }]
+  }];
+}
+
+test('Customize Columns on AP preserves visible Neighbor choice when returning to router', async () => {
+  const ctx = await mountPorts({
+    realTable: true,
+    lldp: lldpFixture(),
+    aps: apFixture(),
+    storage: {
+      'cortex.cols.ports': ['name', 'conn', 'lldp', 'speed'],
+      'cortex.cols.ports.v2': 1,
+      'cortex.cols.ports.v3': 1
+    }
+  });
+
+  // Neighbor is visible on main router.
+  assert.equal(hasColHeader(ctx.root, 'lldp'), true);
+  assert.match(ctx.root.textContent, /CoreSwitch/);
+
+  // Switch to AP: Neighbor is unavailable and absent from Customize Columns picker.
+  ctx.view.setScope('ap-office');
+  await tick();
+  assert.equal(hasColHeader(ctx.root, 'lldp'), false);
+
+  ctx.view.table.customize();
+  assert.equal(pickerCheckbox(ctx.root, 'Neighbor'), null, 'Neighbor must not appear in AP picker');
+
+  // Toggle Duplex ON and Speed OFF while on AP.
+  const duplex = pickerCheckbox(ctx.root, 'Duplex');
+  const speed = pickerCheckbox(ctx.root, 'Speed');
+  assert.ok(duplex && speed);
+  toggleCheckbox(ctx.window, duplex, true);
+  toggleCheckbox(ctx.window, speed, false);
+  ctx.view.table.closePicker();
+
+  assert.ok(ctx.storage['cortex.cols.ports'].includes('lldp'), 'lldp must stay preserved in cortex.cols.ports');
+  assert.ok(ctx.storage['cortex.cols.ports'].includes('duplex'));
+  assert.equal(ctx.storage['cortex.cols.ports'].includes('speed'), false);
+
+  // Returning to main router keeps Neighbor visible alongside the updated column choices.
+  ctx.view.setScope(null);
+  await tick();
+  assert.equal(hasColHeader(ctx.root, 'lldp'), true);
+  assert.equal(hasColHeader(ctx.root, 'duplex'), true);
+  assert.equal(hasColHeader(ctx.root, 'speed'), false);
+  assert.match(ctx.root.textContent, /CoreSwitch/);
+
+  // Reloading Ports with the persisted storage still shows Neighbor.
+  const reloaded = await mountPorts({
+    realTable: true,
+    lldp: lldpFixture(),
+    aps: apFixture(),
+    storage: ctx.storage
+  });
+  assert.equal(hasColHeader(reloaded.root, 'lldp'), true);
+  assert.equal(hasColHeader(reloaded.root, 'duplex'), true);
+  assert.equal(hasColHeader(reloaded.root, 'speed'), false);
+});
+
+test('Customize Columns on AP preserves explicit user hide of Neighbor when returning to router', async () => {
+  const ctx = await mountPorts({
+    realTable: true,
+    lldp: lldpFixture(),
+    aps: apFixture()
+  });
+
+  // Explicitly hide Neighbor on router.
+  assert.equal(hasColHeader(ctx.root, 'lldp'), true);
+  ctx.view.table.customize();
+  const neighbor = pickerCheckbox(ctx.root, 'Neighbor');
+  assert.ok(neighbor && neighbor.checked === true);
+  toggleCheckbox(ctx.window, neighbor, false);
+  ctx.view.table.closePicker();
+  assert.equal(hasColHeader(ctx.root, 'lldp'), false);
+  assert.equal(ctx.storage['cortex.cols.ports'].includes('lldp'), false);
+
+  // Switch to AP and toggle another column (and toggle All on/off).
+  ctx.view.setScope('ap-office');
+  await tick();
+  ctx.view.table.customize();
+  const duplex = pickerCheckbox(ctx.root, 'Duplex');
+  assert.ok(duplex);
+  toggleCheckbox(ctx.window, duplex, true);
+  const all = pickerCheckbox(ctx.root, 'All');
+  assert.ok(all);
+  toggleCheckbox(ctx.window, all, true);
+  ctx.view.table.closePicker();
+
+  assert.equal(ctx.storage['cortex.cols.ports'].includes('lldp'), false, 'explicit hide of lldp must stay hidden');
+
+  // Returning to router keeps Neighbor hidden.
+  ctx.view.setScope(null);
+  await tick();
+  assert.equal(hasColHeader(ctx.root, 'lldp'), false);
+  assert.equal(hasColHeader(ctx.root, 'duplex'), true);
+
+  // Reloading Ports with the persisted storage still keeps Neighbor hidden.
+  const reloaded = await mountPorts({
+    realTable: true,
+    lldp: lldpFixture(),
+    aps: apFixture(),
+    storage: ctx.storage
+  });
+  assert.equal(hasColHeader(reloaded.root, 'lldp'), false);
+});
+
+test('Customize Columns on AP before ever saving cortex.cols.ports preserves default-on Neighbor', async () => {
+  const ctx = await mountPorts({
+    realTable: true,
+    url: 'https://router.test/admin/ports#ports&ap=ap-office',
+    lldp: lldpFixture(),
+    aps: apFixture()
+  });
+
+  assert.equal(ctx.storage['cortex.cols.ports'], undefined, 'starts with fresh unsaved defaults');
+  assert.equal(hasColHeader(ctx.root, 'lldp'), false);
+
+  // Toggle Duplex ON and Name OFF on AP before ever having customized on router.
+  ctx.view.table.customize();
+  assert.equal(pickerCheckbox(ctx.root, 'Neighbor'), null);
+  const duplex = pickerCheckbox(ctx.root, 'Duplex');
+  const name = pickerCheckbox(ctx.root, 'Name');
+  assert.ok(duplex && name);
+  toggleCheckbox(ctx.window, duplex, true);
+  toggleCheckbox(ctx.window, name, false);
+  ctx.view.table.closePicker();
+
+  assert.ok(Array.isArray(ctx.storage['cortex.cols.ports']));
+  assert.ok(ctx.storage['cortex.cols.ports'].includes('lldp'), 'default-on lldp must be preserved on first save from AP');
+  assert.ok(ctx.storage['cortex.cols.ports'].includes('duplex'));
+  assert.equal(ctx.storage['cortex.cols.ports'].includes('name'), false);
+
+  // Switch back to router: Neighbor is visible by default while AP column edits apply.
+  ctx.view.setScope(null);
+  await tick();
+  assert.equal(hasColHeader(ctx.root, 'lldp'), true);
+  assert.equal(hasColHeader(ctx.root, 'duplex'), true);
+  assert.equal(hasColHeader(ctx.root, 'name'), false);
+  assert.match(ctx.root.textContent, /CoreSwitch/);
+
+  // Reloading Ports with the persisted storage keeps Neighbor visible.
+  const reloaded = await mountPorts({
+    realTable: true,
+    lldp: lldpFixture(),
+    aps: apFixture(),
+    storage: ctx.storage
+  });
+  assert.equal(hasColHeader(reloaded.root, 'lldp'), true);
+  assert.equal(hasColHeader(reloaded.root, 'duplex'), true);
+  assert.equal(hasColHeader(reloaded.root, 'name'), false);
+});
+
+test('Customize Columns while router lldp is unavailable preserves default-on Neighbor and Restore resets', async () => {
+  const ctx = await mountPorts({
+    realTable: true,
+    lldp: { available: false, neighbors: {} },
+    aps: apFixture()
+  });
+
+  assert.equal(hasColHeader(ctx.root, 'lldp'), false);
+  ctx.view.table.customize();
+  assert.equal(pickerCheckbox(ctx.root, 'Neighbor'), null);
+  toggleCheckbox(ctx.window, pickerCheckbox(ctx.root, 'Duplex'), true);
+  ctx.view.table.closePicker();
+
+  assert.ok(ctx.storage['cortex.cols.ports'].includes('lldp'));
+
+  // Later when LLDP becomes available, Neighbor is visible.
+  const withLldp = await mountPorts({
+    realTable: true,
+    lldp: lldpFixture(),
+    aps: apFixture(),
+    storage: ctx.storage
+  });
+  assert.equal(hasColHeader(withLldp.root, 'lldp'), true);
+  assert.equal(hasColHeader(withLldp.root, 'duplex'), true);
+
+  // Clicking Restore clears saved customization back to null defaults.
+  withLldp.view.setScope('ap-office');
+  await tick();
+  withLldp.view.table.customize();
+  const restore = [...withLldp.root.querySelectorAll('.u-colpick button')].find((b) => b.textContent === 'Restore');
+  assert.ok(restore);
+  restore.click();
+  withLldp.view.table.closePicker();
+  assert.equal(withLldp.storage['cortex.cols.ports'], null);
+
+  withLldp.view.setScope(null);
+  await tick();
+  assert.equal(hasColHeader(withLldp.root, 'lldp'), true);
+  assert.equal(hasColHeader(withLldp.root, 'duplex'), false);
 });
