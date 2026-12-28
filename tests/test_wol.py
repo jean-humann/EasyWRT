@@ -111,9 +111,21 @@ class WolUcodeTest(unittest.TestCase):
         return json.loads(out)
 
     def test_status_missing_present_non_executable_dir_and_symlinks(self):
+        missing = self.bin_dir / 'absent-etherwake'
+        non_exec = self.make_etherwake('etherwake-noexec', executable=False)
+        present = self.make_etherwake('etherwake-sbin', executable=True)
+        dir_bin = self.bin_dir / 'etherwake-dir'
+        dir_bin.mkdir()
+        dir_bin.chmod(0o755)
+        sym_dir = self.bin_dir / 'etherwake-symdir'
+        sym_dir.symlink_to(dir_bin)
+        sym_bin = self.bin_dir / 'etherwake-symbin'
+        sym_bin.symlink_to(present)
+        broken_sym = self.bin_dir / 'etherwake-broken'
+        broken_sym.symlink_to(missing)
+
         for exe in BINS:
             with self.subTest(exe=exe):
-                missing = self.bin_dir / 'absent-etherwake'
                 res = self.run_ucode(exe, f"""
 import * as wol from 'cortex.wol';
 print(sprintf('%J', {{
@@ -127,18 +139,6 @@ print(sprintf('%J', {{
                 self.assertEqual(res['missing'], {'available': False})
                 self.assertFalse(res['wake_missing']['ok'])
                 self.assertIn('not installed', res['wake_missing']['error'])
-
-                non_exec = self.make_etherwake('etherwake-noexec', executable=False)
-                present = self.make_etherwake('etherwake-sbin', executable=True)
-                dir_bin = self.bin_dir / 'etherwake-dir'
-                dir_bin.mkdir()
-                dir_bin.chmod(0o755)
-                sym_dir = self.bin_dir / 'etherwake-symdir'
-                sym_dir.symlink_to(dir_bin)
-                sym_bin = self.bin_dir / 'etherwake-symbin'
-                sym_bin.symlink_to(present)
-                broken_sym = self.bin_dir / 'etherwake-broken'
-                broken_sym.symlink_to(missing)
 
                 res2 = self.run_ucode(exe, f"""
 import * as wol from 'cortex.wol';
