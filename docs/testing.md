@@ -42,7 +42,7 @@ Files are under `tests/` unless noted. Run a single file by replacing the Node g
 | LuCI | `navigation.test.cjs`, `releases.test.cjs` | Navigation, native tabs, update eligibility and review |
 | Dashboard | `dashboard.test.cjs`, `dashboard-tiles.test.cjs` | Module imports, WAN counters, sampling and fallback, chart labels, widgets and protection switches |
 | APs | `test_adoption.py`, `test_ap_poll.py`, `test_ap_controller.py`, `ap-inventory.test.cjs`, `apview.test.cjs` | Pairing, permissions, polling, inventory, AP details/actions, Wi-Fi provisioning, groups, backups and rollback |
-| Clients | `clients.test.cjs`, `topology.test.cjs` | Association filters, placement, missing data and pagination |
+| Clients | `clients.test.cjs`, `topology.test.cjs`, `test_block.py` | Association filters, placement, missing data, pagination, block rule order and ending a blocked device's open connections |
 | Recognition | `identity.uc`, `brands.test.cjs`, `recognition.test.cjs` | Identity conflicts, device models, local marks and domain grouping |
 | DNS activity | `test_activity.py`, `test_activity_collector.py` | Catalog, ACLs, source parsing, counts, reset and collector fixtures |
 | nlbwmon watchdog | `test_nlbwmon_watchdog.py` | Bounded probes, stall detection/recovery, idle/disabled/changed-PID safety, cooldown, no orphan clients, lifecycle and pilot packaging |

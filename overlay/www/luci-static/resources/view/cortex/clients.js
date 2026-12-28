@@ -8,7 +8,7 @@
 'require rpc';
 'require fs';
 'require cortex.chart as chart';
-// Modified by EasyWRT on 2026-12-24; based on luci-cortex by dtechterminal.
+// Modified by EasyWRT on 2026-12-28; based on luci-cortex by dtechterminal.
 
 let apModule = null;
 let wifiRoute = true;
@@ -1033,13 +1033,19 @@ return view.extend({
 			E('div', { 'class': 'right' }, [
 				E('button', { 'class': 'btn', 'click': ui.hideModal }, [ _('Cancel') ]), ' ',
 				E('button', { 'class': 'btn cbi-button-negative important', 'click': () => {
+					const first = uci.sections('firewall', 'rule')[0];
 					const sid = uci.add('firewall', 'rule');
 
 					uci.set('firewall', sid, 'name', `Block ${String(c.display).slice(0, 40)}`);
 					uci.set('firewall', sid, 'src', '*');
 					uci.set('firewall', sid, 'src_mac', c.mac);
 					uci.set('firewall', sid, 'dest', '*');
+					/* fw4 takes only TCP and UDP when proto is unset */
+					uci.set('firewall', sid, 'proto', 'all');
 					uci.set('firewall', sid, 'target', 'REJECT');
+					/* the first matching rule wins, so go before any that accept */
+					if (first)
+						uci.move('firewall', sid, first['.name'], false);
 					ui.hideModal();
 
 					return stage(_('Block rule staged.'));
