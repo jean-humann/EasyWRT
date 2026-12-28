@@ -781,7 +781,12 @@ return view.extend({
 					}) : fa;
 					if (fj && Array.isArray(fj.warnings))
 						packageWarnings = fj.warnings.map(str).filter(Boolean);
-					if (!fj || fj.ok !== true)
+					/* still running, or installed but the reload after it failed: not "not installed" */
+					if (fj && (fj.error === 'timeout' || fj.error === 'progress' || fj.error === 'reload_failed'))
+						packageWarnings.push(fj.error === 'reload_failed'
+							? _('Its OpenWrt packages were installed, but the router did not reload them: %s').format(jobFailureText(fj, ''))
+							: _('Its OpenWrt packages may still be installing. Refresh the add-ons list to check them.'));
+					else if (!fj || fj.ok !== true)
 						packagesNote = jobFailureText(fj, _('Its OpenWrt packages could not be installed.'));
 				}
 			}

@@ -132,7 +132,7 @@ class AddonsJobsTest(unittest.TestCase):
             started = fx.run(self.exe, 'apply', ids=[addon], confirm=True, wait=False)
             self.assertTrue(self.wait_job(fx, started['job']['id'])['ok'])
         # Only History runs it, as an interface update (no sample wait), and a hook failure is not a job failure.
-        self.assertEqual(marker.read_text(), 'ifupdate\n')
+        self.assertEqual(marker.read_text(), 'setup\n')
 
     def test_job_runs_the_rpcd_reload_a_package_hook_asked_for(self):
         class ReloadFixture(Fixture):

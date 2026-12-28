@@ -516,8 +516,8 @@ return view.extend({
 		const out = [];
 		for (const id of this.addons) {
 			if (this.isInstalled(id)) continue;
-			const f = this.featureFor(id);
-			if (f && !out.includes(f)) out.push(f);
+			for (const f of [ this.featureFor(id), ...(EXTRA_FEATURES[id] || []) ])
+				if (f && !out.includes(f)) out.push(f);
 		}
 		/* missing packages of installed plugins, unless the user unticked them */
 		if (!this.isOffline()) {

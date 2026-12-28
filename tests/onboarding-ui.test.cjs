@@ -1170,6 +1170,10 @@ test('no missing-packages section when every installed plugin has its packages, 
 	assert.match(off.document.body.textContent, /can be installed when the router is online/);
 	assert.equal(off.document.querySelector('input[data-feature="measurements"]').disabled, true);
 	assert.equal(off.view.featureIds().length, 0);
+	/* a newly selected AdGuard Home also brings its router sign-in packages */
+	const ag = makeHarness({ onboarding: { state: 'in_progress', step: 3, mode: 'single', addons: [ 'adguard' ] } });
+	await ag.run();
+	assert.ok(ag.view.featureIds().includes('protection_pairing'), ag.view.featureIds().join());
 });
 
 test('Configure Wi-Fi shows after a mode install even when the menu lags behind the rpcd reload', async () => {

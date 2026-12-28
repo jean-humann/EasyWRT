@@ -1086,6 +1086,26 @@ test('add-on install retries the feature review and apply after the rpcd reload'
 	assert.equal(applyCalls, 3);
 });
 
+test('add-on install does not call packages "not installed" when only the reload after them failed', async () => {
+	const inv = () => fixture([ { id: 'history', name: 'History', summary: 'Long-term history.', installed: false, available: true,
+		state: 'available', version: '1.1.0-r27', action: 'install' } ]);
+	const m = await mount({
+		review: async () => ({ ok: true, ids: ['history'], items: [{ id: 'history', name: 'History', action: 'install' }],
+			blockers: [], warnings: [], can_apply: true, reason: '' }),
+		apply: async () => ({ ok: true, operation: 'install', ids: ['history'], applied: true }),
+		feature_review: async (f) => ({ ok: true, feature: f, can_apply: true, missing: [ 'collectd' ] }),
+		feature_apply: async () => ({ ok: true, accepted: true, job: { id: 'f1' } }),
+		job_status: async (id) => ({ id, done: true, ok: false, error: 'reload_failed', reason: 'rpcd did not reload.' })
+	}, inv());
+	filter(m.root, 'available').click();
+	button(m.root.querySelector('[data-addon="history"]'), 'Install').click();
+	await tick();
+	button(m.document.getElementById('test-modal'), 'Install History').click();
+	for (let i = 0; i < 20; i++) await tick();
+	assert.match(m.root.textContent, /were installed, but the router did not reload them: rpcd did not reload\./);
+	assert.doesNotMatch(m.root.textContent, /were not installed/);
+});
+
 test('add-on install keeps warnings from a successful OpenWrt package job', async () => {
 	const inv = () => fixture([ { id: 'history', name: 'History', summary: 'Long-term history.', installed: false, available: true,
 		state: 'available', version: '1.1.0-r27', action: 'install' } ]);

@@ -412,7 +412,10 @@ setup_history() (
         uci commit luci_statistics || exit 1
         "$service" restart || exit 1
     elif { [ "$ACTION" = install ] || [ "$ACTION" = setup ]; } && ! /etc/init.d/collectd running; then
-        "$service" start || :
+        if ! "$service" start && [ "$ACTION" = setup ]; then
+            echo 'EasyWRT: History not configured: collectd could not be started.'
+            exit 1
+        fi
     fi
     [ "$ACTION" = install ] || [ "$ACTION" = setup ] || exit 0
     "$service" enabled || "$service" enable || :
@@ -924,15 +927,11 @@ install_easywrt() {
         owner=$(readlink "$lock" 2>/dev/null) || continue
         case "$owner" in ''|*[!0-9]*) fail 'Another EasyWRT installation is running. Wait for it to finish, then try again.' ;; esac
         kill -0 "$owner" 2>/dev/null && fail 'Another EasyWRT installation is running. Wait for it to finish, then try again.'
-        # the owner is gone: move its link aside and delete it only if it is still that owner's
-        mv "$lock" "$lock.$$" 2>/dev/null || continue
-        if [ "$(readlink "$lock.$$" 2>/dev/null)" != "$owner" ]; then
-            # a new installer took the lock meanwhile: put it back and stop
-            ln -s "$(readlink "$lock.$$")" "$lock" 2>/dev/null || :
-            rm -f "$lock.$$"
-            fail 'Another EasyWRT installation is running. Wait for it to finish, then try again.'
-        fi
-        rm -f "$lock.$$"
+        # the owner is gone: remove its link, but only while it still names that owner
+        command -v flock >/dev/null 2>&1 ||
+            fail "An earlier installation stopped without cleaning up. Remove $lock, then try again."
+        flock "$lock.guard" sh -c '[ "$(readlink "$1")" = "$2" ] && rm -f "$1"; :' sh "$lock" "$owner" ||
+            fail 'Cannot create the installer lock.'
     done
     trap 'release_lock' EXIT
     trap 'exit 130' INT

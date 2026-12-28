@@ -24,6 +24,11 @@ def run_sh(script, env=None):
     return subprocess.run(['sh'], input=script, capture_output=True, text=True, env=env)
 
 
+# BusyBox flock on the router; the host may not have one
+FLOCK_STUB = 'flock() { shift; "$@"; }\n'
+SOURCE_HOST = SOURCE if os.path.exists('/usr/bin/flock') else FLOCK_STUB + SOURCE
+
+
 def history_hook():
     hook = SOURCE.split("<<'HISTORY' || return 1\n")[1].split('\nHISTORY\n')[0]
     return hook.replace(
@@ -1053,7 +1058,7 @@ installed_at() {{ return 0; }}
 extras() {{ :; }}
 install_easywrt
 '''
-            result = run_sh(SOURCE + script)
+            result = run_sh(SOURCE_HOST + script)
             self.assertEqual(result.returncode, 1)
             self.assertIn('Another EasyWRT installation is running. Wait for it to finish, then try again.', result.stderr)
             self.assertNotIn('PREFLIGHT', result.stdout)
@@ -1063,10 +1068,10 @@ install_easywrt
             self.assertTrue(lock.is_symlink())
             lock.unlink()
             lock.symlink_to('999999')
-            result = run_sh(SOURCE + script)
+            result = run_sh(SOURCE_HOST + script)
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertIn('PREFLIGHT', result.stdout)
-            self.assertFalse(lock.exists())
+            self.assertFalse(os.path.lexists(lock))
             for preflight in ('preflight() { :; }', "preflight() { fail 'preflight failed'; }"):
                 lock2 = Path(tmp) / ('lock2' if ':' in preflight else 'lock3')
                 script = f'''lock='{lock2}'
@@ -1075,9 +1080,9 @@ installed_at() {{ return 0; }}
 extras() {{ :; }}
 install_easywrt
 '''
-                result = run_sh(SOURCE + script)
+                result = run_sh(SOURCE_HOST + script)
                 self.assertEqual(result.returncode, 0 if ':' in preflight else 1, result.stderr)
-                self.assertFalse(lock2.exists())
+                self.assertFalse(os.path.lexists(lock2))
 
     def test_installer_lock_requires_owner_pid_and_only_removes_own_lock(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -1090,7 +1095,7 @@ install_easywrt
 '''
             # a non-numeric owner id blocks
             lock.symlink_to('bad')
-            result = run_sh(SOURCE + script)
+            result = run_sh(SOURCE_HOST + script)
             self.assertEqual(result.returncode, 1)
             self.assertIn('Another EasyWRT installation is running.', result.stderr)
             self.assertNotIn('PREFLIGHT', result.stdout)
@@ -1111,7 +1116,7 @@ installed_at() {{ return 0; }}
 extras() {{ :; }}
 install_easywrt
 '''
-            result = run_sh(SOURCE + script)
+            result = run_sh(SOURCE_HOST + script)
             self.assertEqual(result.returncode, 1)
             self.assertIn('Cannot create the installer lock.', result.stderr)
             self.assertNotIn('PREFLIGHT', result.stdout)
@@ -1173,7 +1178,7 @@ sh() {{
 }}
 install_easywrt
 '''
-            result = run_sh(SOURCE + script)
+            result = run_sh(SOURCE_HOST + script)
             self.assertEqual(result.returncode, 0, result.stderr)
             lines = log.read_text().splitlines()
             self.assertTrue(any(line.startswith('SH ') and '--mode full' in line for line in lines))
@@ -1189,7 +1194,7 @@ download() { echo DOWNLOAD; }
 extras() { echo EXTRAS; }
 install_easywrt
 '''
-        result = run_sh(SOURCE + script)
+        result = run_sh(SOURCE_HOST + script)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertNotIn('DOWNLOAD', result.stdout)
         self.assertNotIn('CHECK_INTERNET', result.stdout)
@@ -1205,7 +1210,7 @@ mktemp() { echo MKTEMP; }
 download() { echo DOWNLOAD; }
 install_easywrt
 """
-        result = run_sh(SOURCE + script)
+        result = run_sh(SOURCE_HOST + script)
         self.assertNotEqual(result.returncode, 0)
         self.assertIn('Not enough free space in /tmp (3000 KB free, 16 MB needed)', result.stderr)
         self.assertNotIn('DOWNLOAD', result.stdout)
@@ -1217,7 +1222,7 @@ install_easywrt
             (work / 'easywrt-pilot-catalog-1.1.0-r27.apk').write_text('')
             log = Path(tmp) / 'log'
             script = self.fresh_script(str(work), str(log)).replace('theme_current=0', 'theme_current=1')
-            result = run_sh(SOURCE + script)
+            result = run_sh(SOURCE_HOST + script)
             self.assertEqual(result.returncode, 0, result.stderr)
             lines = log.read_text().splitlines()
             self.assertTrue(any(line.startswith('DOWNLOAD ') for line in lines))
