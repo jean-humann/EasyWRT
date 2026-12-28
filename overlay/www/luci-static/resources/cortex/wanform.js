@@ -1,32 +1,90 @@
 'use strict';
 'require baseclass';
 'require dom';
+'require fs';
 'require uci';
+'require ui';
 'require cortex.data as data';
 'require cortex.set as set';
 'require cortex.wan as wan';
 'require rpc';
-// Modified by EasyWRT on 2026-12-24; based on luci-cortex by dtechterminal.
+// Modified by EasyWRT on 2026-12-28; adapted from luci-cortex by dtechterminal (commit 380e4cf3).
 
 /*
  * Settings › Internet: the WAN connection editor. build(s) lays out the
- * Ethernet, IP, PPPoE and optional Smart Queues form.
+ * Ethernet, IP, PPPoE and optional Smart Queues and Dynamic DNS form.
+ * Dynamic DNS support adapted from luci-cortex (commit 380e4cf3d90f5f99cc245714e3a757414c0d3e60).
  * Licensed to the public under the Apache License 2.0.
  */
 
+const CF = 'cloudflare.com-v4';
 const callMtu = rpc.declare({ object: 'cortex.wan', method: 'mtu_probe', params: [ 'iface' ] });
+const callDdnsStatus = rpc.declare({ object: 'luci.ddns', method: 'get_services_status', expect: { '': {} } });
 const HEX = /^[0-9a-f]{2}([:-]?[0-9a-f]{2})*$/i;
 const INT = /^\d+$/;
 const OPT4 = /^(\d{1,3}|0x[0-9a-f]{1,2}|[a-z][a-z0-9]*):\S+$/i;
 const OPT6 = /^(\d{1,5}|0x[0-9a-f]{1,4}|[a-z][a-z0-9]*):\S+$/i;
 const CODES4 = [ [ '43', 'Vendor-Specific' ], [ '77', 'User Class' ], [ '124', 'V-I Vendor Class' ], [ '125', 'V-I Vendor-Specific' ] ];
 const CODES6 = [ [ '15', 'User Class' ], [ '16', 'Vendor Class' ], [ '17', 'Vendor-Specific' ], [ '39', 'Client FQDN' ] ];
+const DNS_LABEL = '[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?';
+const DNS_HOST = new RegExp(`^${DNS_LABEL}(?:\\.${DNS_LABEL})+$`);
+const DDNS_FQDN = new RegExp(`^(?:\\*\\.)?${DNS_LABEL}(?:\\.${DNS_LABEL})+$`);
+const DDNS_SHORT = new RegExp(`^(?:${DNS_LABEL}|${DNS_LABEL}@${DNS_LABEL}(?:\\.${DNS_LABEL})+)$`);
 const words = data.splitList;
 
 function getLoader() {
 	if (typeof L != 'undefined' && L && typeof L.require == 'function') return L;
 	if (typeof window != 'undefined' && window.L && typeof window.L.require == 'function') return window.L;
 	return null;
+}
+
+function resolveDefault(p, fallback) {
+	const loader = getLoader();
+	if (loader && typeof loader.resolveDefault == 'function')
+		return loader.resolveDefault(p, fallback);
+	return Promise.resolve(p).catch(() => fallback);
+}
+
+/* RFC 1918 + CGNAT (100.64.0.0/10) check for WAN IPv4 addresses */
+function isPrivateWan4(ip) {
+	const m = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(String(ip || '').trim());
+	if (!m) return false;
+	const a = +m[1], b = +m[2], c = +m[3], d = +m[4];
+	if (a > 255 || b > 255 || c > 255 || d > 255) return false;
+	return a === 10 || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168) || (a === 100 && b >= 64 && b <= 127);
+}
+
+function jsonNames(entries) {
+	return (Array.isArray(entries) ? entries : [])
+		.map((e) => typeof e == 'string' ? e : e?.name)
+		.filter((x) => typeof x == 'string' && /\.json$/.test(x))
+		.map((x) => x.slice(0, -5));
+}
+
+function parseProviderList(text) {
+	const raw = String(text || '').trim();
+	if (!raw) return [];
+	if (raw[0] == '{') {
+		try {
+			const obj = JSON.parse(raw);
+			return obj && typeof obj == 'object' ? Object.keys(obj).filter(Boolean) : [];
+		} catch (e) { return []; }
+	}
+	return raw.split(/\r?\n/).map((line) => {
+		const s = line.trim();
+		if (!s || s[0] == '#') return '';
+		const m = /^"([^"]+)"/.exec(s) || /^(\S+)/.exec(s);
+		return m ? m[1] : '';
+	}).filter(Boolean);
+}
+
+function ddnsNamesOf(n) {
+	return n ? [ n, `${n}6`, `${n}_6` ] : [];
+}
+
+function ddnsBelongsTo(d, n) {
+	const names = ddnsNamesOf(n);
+	return names.some((i) => d.interface == i || d.ip_network == i);
 }
 
 /* optional Smart Queue helper: absent package files leave the WAN editor core-only */
@@ -47,11 +105,67 @@ const vIp4s = (req) => (v) => (words(v).length || !req) && words(v).every((a) =>
 const vIp6s = (req) => (v) => (words(v).length || !req) && words(v).every(set.isIp6) ? null : _('Enter a valid IPv6 address.');
 
 return baseclass.extend({
-	have: { sqm: false },
+	have: { sqm: false, ddns: false },
 	sqm: null,
+	providers: [],
+	ifs: [],
+	ddnsStatus: null,
+
+	loadDdns() {
+		const fsMod = typeof fs != 'undefined' ? fs : null;
+
+		this.have.ddns = false;
+		this.providers = [];
+		this.ifs = [];
+		this.ddnsStatus = null;
+
+		if (!uci || typeof uci.load != 'function')
+			return Promise.resolve(false);
+
+		return resolveDefault(
+			Promise.resolve().then(() => uci.load('ddns')).then((res) => res !== undefined ? !!res : null),
+			false
+		).then((loaded) => {
+			if (loaded === false)
+				return false;
+
+			const listDir = (dir) => fsMod && typeof fsMod.list == 'function'
+				? resolveDefault(fsMod.list(dir), [])
+				: Promise.resolve([]);
+			const readList = () => fsMod && typeof fsMod.read == 'function'
+				? resolveDefault(fsMod.read('/usr/share/ddns/list'), '')
+				: Promise.resolve('');
+			const loadIfs = typeof data.ifaces == 'function'
+				? resolveDefault(data.ifaces(), [])
+				: Promise.resolve([]);
+			const loadStatus = resolveDefault(callDdnsStatus(), null);
+
+			return Promise.all([
+				listDir('/usr/share/ddns/default'),
+				listDir('/usr/share/ddns/custom'),
+				loadIfs,
+				loadStatus
+			]).then(([ defList, custList, ifs, status ]) => {
+				const discovered = Array.from(new Set(jsonNames(defList).concat(jsonNames(custList)))).sort();
+				const finish = (list) => {
+					this.providers = list;
+					this.ifs = Array.isArray(ifs) ? ifs : [];
+					this.ddnsStatus = status && typeof status == 'object' ? status : null;
+					const hasSections = typeof uci.sections == 'function' && (uci.sections('ddns') || []).length > 0;
+					this.have.ddns = loaded === true || this.providers.length > 0 || hasSections;
+					return this.have.ddns;
+				};
+
+				if (discovered.length)
+					return finish(discovered);
+
+				return readList().then((text) => finish(Array.from(new Set(parseProviderList(text))).sort()));
+			});
+		});
+	},
 
 	load() {
-		return loadSqm().then((mod) => {
+		const sqmP = loadSqm().then((mod) => {
 			this.sqm = mod;
 			this.have.sqm = false;
 			if (!mod) return false;
@@ -61,9 +175,258 @@ return baseclass.extend({
 				return have;
 			});
 		});
+
+		return Promise.all([ sqmP, this.loadDdns() ]).then(([ sqmHave ]) => sqmHave);
 	},
 
 	portLabel: (p) => data.portLabel(p),
+
+	/* Private/CGNAT IPv4 address currently assigned to WAN interface n, or null */
+	privateWan4(n, live) {
+		if (!n) return null;
+		const iface = live?.[n] || (this.ifs || []).find((i) => i.interface == n);
+		if (!iface || iface.up === false) return null;
+		const a4 = (iface['ipv4-address'] || []).map((a) => a?.address).filter(Boolean);
+		if (!a4.length || a4.some((a) => !isPrivateWan4(a))) return null;
+		return a4.find(isPrivateWan4) || null;
+	},
+
+	/*
+	 * Dynamic DNS services bound to connection n (or its IPv6 companion).
+	 * Supports discovered ddns-scripts providers, Cloudflare API token UX
+	 * when cloudflare.com-v4 is present, optional live status from
+	 * luci.ddns.get_services_status, and CGNAT/private WAN warnings.
+	 */
+	ddns(f, n, show, ctx) {
+		const keys = [ 'service', 'host', 'lookup', 'zone', 'token', 'user', 'pass', 'enabled', 'ipv' ];
+		const privIp = this.privateWan4(n, ctx?.live);
+		const uiMod = typeof ui != 'undefined' ? ui : null;
+		const items = (n ? (uci.sections('ddns', 'service') || []).filter((d) => ddnsBelongsTo(d, n)) : []).map((d) => {
+			const cf = d.service_name == CF;
+			const domStr = String(d.domain || '');
+			const at = domStr.indexOf('@');
+			const zone = cf && at >= 0 ? domStr.slice(at + 1) : '';
+			const host = cf ? (d.lookup_host || (at > 0 ? `${domStr.slice(0, at)}.${zone}` : zone)) : (d.domain || d.lookup_host || '');
+			const lookup = !cf && d.lookup_host && d.lookup_host != host ? d.lookup_host : '';
+			const it = {
+				sid: d['.name'],
+				iface: d.interface || n,
+				service: d.service_name || '',
+				host,
+				lookup,
+				zone,
+				token: cf ? (d.password || '') : '',
+				user: cf ? '' : (d.username || ''),
+				pass: cf ? '' : (d.password || ''),
+				enabled: d.enabled == '1',
+				url: d.update_url || '',
+				ipv: d.use_ipv6 == '1' ? '6' : '4',
+				ipSource: d.ip_source || 'network'
+			};
+
+			it.was = Object.assign({}, it);
+			return it;
+		});
+		const wrap = E('div', { 'class': 'u-wddns' });
+		const done = () => { uiMod?.hideModal(); draw(); f.changed(); };
+		const label = (s) => s == CF ? 'Cloudflare' : s;
+		const cgnatMsg = () => _('WAN IP %s is private or CGNAT; interface-based DDNS will publish a non-routable IP. Use external IP detection or a public WAN.').format(privIp);
+		const statusCell = (i) => {
+			if (!i.enabled) return E('span', { 'class': 'u-muted' }, [ _('Off') ]);
+			if (!i.sid) return E('span', { 'class': 'u-muted' }, [ _('Unsaved') ]);
+			const st = this.ddnsStatus?.[i.sid];
+			if (!st) return '-';
+			const running = +st.pid > 0;
+			const txt = running ? (st.ip || _('Running')) : (st.ip ? `${_('Stopped')} · ${st.ip}` : _('Stopped'));
+			const el = typeof set.status == 'function' ? set.status(running, txt) : E('span', {}, [ txt ]);
+			const lu = st.last_update;
+			if (typeof lu == 'number' && lu > 0)
+				el.dataset.tip = _('Last update: %s').format(typeof data.ago == 'function' ? data.ago(lu) : new Date(lu * 1000).toLocaleString());
+			else if (typeof lu == 'string' && lu && lu != '0')
+				el.dataset.tip = _('Last update: %s').format(lu);
+			return el;
+		};
+		const draw = () => {
+			const shown = items.filter((i) => !i.del);
+			const hasStatus = !!(this.ddnsStatus && typeof this.ddnsStatus == 'object' && shown.some((i) => i.sid && this.ddnsStatus[i.sid]));
+			const showCgnat = !!privIp && shown.some((i) => i.ipv != '6' && i.ipSource == 'network');
+			const cols = [
+				[ _('Service'), (i) => i.service ? label(i.service) : (i.url ? _('Custom') : '-') ],
+				[ _('Hostname'), (i) => E('span', { 'class': 'u-wddns-host' }, [ i.host || '-' ]) ],
+				[ _('Address'), (i) => `${i.ipv == '6' ? 'IPv6' : 'IPv4'}${!hasStatus && !i.enabled ? ` · ${_('Off')}` : ''}` ]
+			];
+			if (hasStatus) cols.push([ _('Status'), statusCell ]);
+
+			dom.content(wrap, [
+				shown.length && typeof set.table == 'function'
+					? set.table(cols, shown, (i) => edit(i))
+					: E('div', { 'class': 'u-muted' }, [ _('No Dynamic DNS service uses this connection.') ]),
+				showCgnat ? E('div', { 'class': 'u-sinfo warn u-wddns-cgnat' }, [ data.icon('triangle-alert'), E('span', {}, [ cgnatMsg() ]) ]) : '',
+				typeof set.links == 'function' ? set.links([ [ _('Create New'), () => edit(null) ] ]) : ''
+			]);
+		};
+		const edit = (it) => {
+			const m = new set.Form();
+			const hasCf = this.providers.indexOf(CF) >= 0;
+			const provs = (hasCf ? [ CF ].concat(this.providers.filter((p) => p != CF)) : this.providers.slice());
+			if (it?.service && provs.indexOf(it.service) < 0)
+				provs.push(it.service);
+			const provSet = new Set(provs);
+			const choices = provs.map((p) => [ p, label(p) ]);
+			if (!it && !choices.length) choices.push([ '', _('No providers installed') ]);
+			else if (it && !it.service && it.url) choices.unshift([ '', _('Custom') ]);
+			const cf = (v) => v.service == CF;
+			const ipvs = [ [ '4', 'IPv4' ], [ '6', 'IPv6' ], ...(!it ? [ [ 'both', _('IPv4 + IPv6') ] ] : []) ];
+
+			m.select('service', _('Service'), it ? it.service : (provs[0] || ''), choices, {
+				validate: (v) => (v && provSet.has(v)) || (!v && !!it?.url) ? null : _('Select a valid provider.')
+			});
+			m.input('host', _('Hostname'), it?.host || '', {
+				placeholder: 'home.example.com',
+				validate: (v, all) => {
+					if (!v) return _('Enter a host name, such as home.example.com.');
+					if (cf(all)) return DDNS_FQDN.test(v) ? null : _('Enter a host name, such as home.example.com.');
+					if (all.lookup && DDNS_SHORT.test(v)) return null;
+					return DDNS_FQDN.test(v) ? null : _('Enter a host name, such as home.example.com.');
+				}
+			});
+			m.input('zone', _('Zone Name'), it?.zone || '', {
+				show: cf,
+				placeholder: 'example.com',
+				validate: (v, all) => !cf(all) || (DNS_HOST.test(v) && (all.host.toLowerCase() == v.toLowerCase() || all.host.toLowerCase().endsWith(`.${v.toLowerCase()}`))) ? null : _('Enter the zone the hostname belongs to, such as example.com.')
+			});
+			m.input('lookup', _('Lookup Hostname'), it?.lookup || '', {
+				show: (v) => !cf(v),
+				placeholder: _('Same as Hostname'),
+				validate: (v, all) => cf(all) || !v || DNS_HOST.test(v) ? null : _('Enter a valid lookup hostname, such as home.example.com.')
+			});
+			m.input('token', _('API Token'), it?.token || '', {
+				show: cf,
+				password: true,
+				trim: true,
+				help: _('Cloudflare Zone › DNS › Edit token. Stored in /etc/config/ddns (standard OpenWrt UCI config).'),
+				validate: (v, all) => !cf(all) || v ? null : _('Enter the API token.')
+			});
+			m.input('user', _('Username'), it?.user || '', { show: (v) => !cf(v) });
+			m.input('pass', _('Password / Token'), it?.pass || '', {
+				show: (v) => !cf(v),
+				password: true,
+				trim: false,
+				help: _('Stored in /etc/config/ddns (standard OpenWrt UCI config).'),
+				validate: (v, all) => cf(all) || v ? null : _('Enter the password or token.')
+			});
+			m.radios('ipv', _('Address'), it?.ipv || '4', ipvs, {
+				help: _('Which record it keeps up to date: A (IPv4) or AAAA (IPv6).')
+			});
+			m.text('', E('div', { 'class': 'u-sinfo warn u-wddns-cgnat' }, [ data.icon('triangle-alert'), E('span', {}, [ cgnatMsg() ]) ]), {
+				show: (v) => !!privIp && v.ipv != '6' && (!it || it.ipSource == 'network')
+			});
+			m.check('enabled', _('Status'), it ? it.enabled : true, _('Enabled'));
+			m.refresh();
+
+			const ok = () => {
+				if (!m.validate()) return;
+				const v = m.values();
+				if (it) Object.assign(it, v);
+				else if (v.ipv == 'both') {
+					items.push(Object.assign({ sid: null, iface: n, ipSource: 'network' }, v, { ipv: '4' }));
+					items.push(Object.assign({ sid: null, iface: n, ipSource: 'network' }, v, { ipv: '6' }));
+				}
+				else items.push(Object.assign({ sid: null, iface: n, ipSource: 'network' }, v));
+				done();
+			};
+
+			uiMod?.showModal(it ? _('Dynamic DNS') : _('Create Dynamic DNS'), [ E('div', { 'class': 'u-wmodal' }, [ m.node ]), E('div', { 'class': 'right' }, [
+				it ? E('button', { 'type': 'button', 'class': 'btn cbi-button-negative', 'click': () => {
+					if (it.sid) it.del = true; else items.splice(items.indexOf(it), 1);
+					done();
+				} }, [ _('Remove') ]) : '', ' ',
+				E('button', { 'type': 'button', 'class': 'btn', 'click': () => uiMod?.hideModal() }, [ _('Cancel') ]), ' ',
+				E('button', { 'type': 'button', 'class': 'btn cbi-button-positive important', 'click': ok }, [ it ? _('Done') : _('Create') ])
+			]) ]);
+		};
+
+		draw();
+
+		return f.add({
+			key: 'ddns',
+			ctl: wrap,
+			show,
+			get: () => items
+				.filter((i) => !i.sid || i.del || keys.some((k) => i[k] !== i.was[k]))
+				.map((i) => Object.assign({ sid: i.sid, del: !!i.del, ipSource: i.ipSource, was: i.was || null },
+					Object.fromEntries(keys.map((k) => [ k, i[k] ]))))
+		}, _('Dynamic DNS'));
+	},
+
+	saveDdns(name, list) {
+		if (!this.have.ddns || !Array.isArray(list) || !list.length)
+			return;
+
+		const used = new Set((uci.sections('ddns', 'service') || []).map((x) => x['.name']));
+		const clean = String(name || 'wan').replace(/[^A-Za-z0-9_]/g, '_') || 'wan';
+		const six = uci.get('network', `${name}6`) ? `${name}6` : `${name}_6`;
+
+		list.forEach((d) => {
+			let sid = d.sid;
+			const was = d.was || {};
+			const cf = d.service == CF;
+			const net = d.ipv == '6' ? six : name;
+
+			if (d.del) {
+				if (sid) uci.remove('ddns', sid);
+				return;
+			}
+
+			const fresh = !sid;
+			if (fresh) {
+				const base = `${clean}_ddns${d.ipv == '6' ? '6' : ''}`;
+				sid = base;
+				for (let i = 2; uci.get('ddns', sid) || used.has(sid); i++)
+					sid = `${base}${i}`;
+				used.add(sid);
+				uci.add('ddns', 'service', sid);
+				set.put('ddns', sid, 'ip_source', 'network');
+				set.put('ddns', sid, 'interface', net);
+				set.put('ddns', sid, 'ip_network', net);
+				set.put('ddns', sid, 'use_ipv6', d.ipv == '6' ? '1' : null);
+			}
+			else if (d.ipv !== was.ipv) {
+				set.put('ddns', sid, 'interface', net);
+				if (d.ipSource == 'network' || uci.get('ddns', sid, 'ip_network') != null)
+					set.put('ddns', sid, 'ip_network', net);
+				set.put('ddns', sid, 'use_ipv6', d.ipv == '6' ? '1' : null);
+			}
+
+			if (fresh || d.service !== was.service)
+				set.put('ddns', sid, 'service_name', d.service || null);
+
+			if (cf) {
+				if (fresh || d.host !== was.host || d.zone !== was.zone || was.service !== CF) {
+					const pre = d.host.toLowerCase() == d.zone.toLowerCase() ? '' : d.host.slice(0, -(d.zone.length + 1));
+					set.put('ddns', sid, 'domain', `${pre}@${d.zone}`);
+					set.put('ddns', sid, 'lookup_host', d.host);
+				}
+				if (fresh || was.service !== CF)
+					set.put('ddns', sid, 'username', 'Bearer');
+				if (fresh || d.token !== was.token || was.service !== CF)
+					set.put('ddns', sid, 'password', d.token);
+			}
+			else {
+				if (fresh || d.host !== was.host || was.service === CF)
+					set.put('ddns', sid, 'domain', d.host);
+				if (fresh || d.lookup !== was.lookup || d.host !== was.host || was.service === CF)
+					set.put('ddns', sid, 'lookup_host', d.lookup || d.host.replace(/^\*\./, ''));
+				if (fresh || d.user !== was.user || was.service === CF)
+					set.put('ddns', sid, 'username', d.user || null);
+				if (fresh || d.pass !== was.pass || was.service === CF)
+					set.put('ddns', sid, 'password', d.pass);
+			}
+
+			if (fresh || d.enabled !== was.enabled)
+				set.put('ddns', sid, 'enabled', d.enabled ? '1' : '0');
+		});
+	},
 
 	/*
 	 * A list of strings: rows with a remove button and an add line.
@@ -138,7 +501,8 @@ return baseclass.extend({
 		const v6 = (...m) => (v) => m.indexOf(v.v6mode) >= 0;
 		const needs6 = (v) => v.v6mode != 'off' && (!ppp(v) || v.v6mode == 'static');
 		const custom = [ r.macaddr, r.mtu1500 ? '' : r.mtu, r.service, r.ac, r.hostuniq, r.demand, r.padiattempts, r.paditimeout, r.pppdopts, r.hostname, r.vendorid, r.clientid ].some(Boolean) ||
-			r.proto == 'pppoe' && (r.lcpfail != '5' || r.lcpint != '1' || !r.lcpadaptive) || x.sqm;
+			r.proto == 'pppoe' && (r.lcpfail != '5' || r.lcpint != '1' || !r.lcpadaptive) || x.sqm ||
+			this.have.ddns && !!n && (uci.sections('ddns', 'service') || []).some((d) => ddnsBelongsTo(d, n));
 		let last = r.mtu1500;
 		const f = new set.Form(() => {
 			const box = c1500.ctl.querySelector('input');
@@ -186,7 +550,9 @@ return baseclass.extend({
 				help: _('Lower numbers take priority for matching routes in the same table. Leave blank for the default.') });
 
 		const adv = f.radios('advmode', _('Advanced'), custom ? 'manual' : 'auto', [ [ 'auto', _('Auto') ], [ 'manual', _('Manual') ] ],
-			{ help: _('Auto uses the defaults: switching back to Auto clears the settings below.') });
+			{ help: this.have.ddns
+				? _('Auto uses the defaults: switching back to Auto clears the settings below, except Dynamic DNS.')
+				: _('Auto uses the defaults: switching back to Auto clears the settings below.') });
 
 		f.check('macclone', _('MAC Address Clone'), !!r.macaddr, _('Use a different MAC address on this port'), { show: man });
 		f.input('macaddr', '', r.macaddr, { show: (v) => man(v) && v.macclone, placeholder: 'aa:bb:cc:dd:ee:ff',
@@ -196,6 +562,9 @@ return baseclass.extend({
 
 		if (this.have.sqm && this.sqm)
 			this.sqm.fields(f, x, ctx.speed);
+
+		if (this.have.ddns)
+			this.ddns(f, n, man, ctx);
 
 		const mtu = f.input('mtu', _('MTU'), r.mtu, { show: (v) => { mtu.ctl.placeholder = ppp(v) ? '1492' : '1500'; return man(v); },
 			validate: (v) => set.vMtu(v) });
@@ -297,15 +666,22 @@ return baseclass.extend({
 
 		const w = Object.assign({}, v, { macaddr: v.macclone ? v.macaddr : '' });
 
-		[ 'advmode', 'macclone', 'override', 'sqm', 'sqmdown', 'sqmup', 'mtudet' ].forEach((k) => delete w[k]);
+		[ 'advmode', 'macclone', 'override', 'sqm', 'sqmdown', 'sqmup', 'ddns', 'mtudet' ].forEach((k) => delete w[k]);
 		wan.save(n, w, ports);
 		if (n && v.metric !== undefined && v.metric !== (uci.get('network', n, 'metric') ?? ''))
 			set.put('network', n, 'metric', v.metric || null);
 		if (this.have.sqm && this.sqm)
 			this.sqm.save(name, v, before || this.sqm.extras(null, null));
+		if (this.have.ddns && v.ddns)
+			this.saveDdns(name, v.ddns);
 	},
 
 	removeExtras(n) {
 		if (this.have.sqm && this.sqm) this.sqm.remove(n);
+		if (this.have.ddns)
+			(uci.sections('ddns', 'service') || []).forEach((d) => {
+				if (ddnsBelongsTo(d, n) && d.enabled == '1')
+					set.put('ddns', d['.name'], 'enabled', '0');
+			});
 	}
 });
