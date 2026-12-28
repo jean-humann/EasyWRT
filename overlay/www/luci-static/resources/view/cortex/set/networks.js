@@ -77,6 +77,23 @@ return view.extend({
 		return s?.device ? uci.sections('network', 'device').filter((d) => d.type == 'bridge' && d.name == s.device)[0] || null : null;
 	},
 
+	/* a local network must not overlap an Internet connection's subnet: the router would
+	   route its own uplink into the LAN and hand out addresses that already exist upstream */
+	vUplinkClash(v) {
+		const m = /^([\d.]+)\/(\d+)$/.exec(v || '');
+		if (!m) return null;
+		const wans = set.wans().map((w) => w['.name']);
+		for (const i of Object.values(this.live || {})) {
+			if (!wans.includes(i.interface.replace(/_6$/, ''))) continue;
+			for (const a of i['ipv4-address'] || []) {
+				const bits = Math.min(+m[2], +a.mask);
+				if (data.netOf(m[1], bits) == data.netOf(a.address, bits))
+					return _('This overlaps the Internet connection %s (%s/%s). Choose a different subnet.').format(data.netLabel(i.interface), a.address, a.mask);
+			}
+		}
+		return null;
+	},
+
 	/* { net, bits, ip } of a network */
 	sub(s) {
 		const c = set.cidr(s);
@@ -249,7 +266,7 @@ return view.extend({
 		}
 
 		f.head(_('IPv4'));
-		f.input('cidr', _('Gateway IP/Subnet'), sb ? `${sb.ip}/${sb.bits}` : '', { placeholder: '192.168.10.1/24', validate: (v) => set.vCidr(v),
+		f.input('cidr', _('Gateway IP/Subnet'), sb ? `${sb.ip}/${sb.bits}` : '', { placeholder: '192.168.10.1/24', validate: (v) => set.vCidr(v) || this.vUplinkClash(v),
 			helpPopover: true, help: _('The address of this router on the network, with the subnet size.') });
 
 		/* the 10.6 summary under the address: computed from the field, read-only */
