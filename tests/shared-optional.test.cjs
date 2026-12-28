@@ -508,12 +508,21 @@ test('Storage renders without its helper and hides missing cloud controls while 
 
 async function onboarding(inventory, onboardingState = { state: 'in_progress', step: 3, mode: 'single', addons: [] }) {
   const { window, document, E } = makeDom('https://router.test/admin/settings/onboarding');
+  class Form {
+    constructor() { this.rows = []; this.node = E('div', { class: 'u-form' }); }
+    head(title) { this.node.append(E('div', { class: 'u-fhead' }, [title])); }
+    add(f) { f.err = E('div', { class: 'u-ferr' }); f.row = E('div', { class: 'u-frow' }, [f.ctl]); this.rows.push(f); this.node.append(f.row); }
+    input(key, label, val, o = {}) { const i = E('input', { 'aria-label': label }); i.value = val ?? ''; const f = { key, ctl: i, get: () => i.value }; this.add(f); return f; }
+    select(key, label, val, choices) { const s = E('select', { 'aria-label': label }); s.value = val ?? ''; const f = { key, ctl: s, get: () => s.value }; this.add(f); return f; }
+    values() { return {}; }
+    validate() { return true; }
+  }
   const env = {
     E, _: s => s, view: { extend: x => x }, window,
     rpc: { declare: () => async () => null },
     uci: { sections: () => [], get: () => null },
     data: { icon: () => '', fmtBytes: n => `${n} B`, info: async () => ({}), board: async () => ({ model: 'Router' }), radios: async () => ({ radio0: {} }), ifaces: async () => [] },
-    set: { useStyles: async () => null, loadOpt: async () => ['system', 'network', 'wireless', 'firewall'], wans: () => [{ '.name': 'wan', proto: 'dhcp' }], PROTO_LABEL: { dhcp: 'DHCP' } },
+    set: { useStyles: async () => null, loadOpt: async () => ['system', 'network', 'wireless', 'firewall'], timezones: async () => ({}), wans: () => [{ '.name': 'wan', proto: 'dhcp' }], PROTO_LABEL: { dhcp: 'DHCP' }, ADMIN_PW_MIN: 8, vHost: () => null, vAdminPw: () => null, Form },
     ui: { menu: { load: async () => ({ children: { admin: { children: { settings: { children: {
       onboarding: { satisfied: true, readonly: false },
       wifi: { satisfied: true }, accesspoints: { satisfied: true }, profiles: { satisfied: true }, protection: { satisfied: true }, internet: { satisfied: true }
@@ -522,7 +531,7 @@ async function onboarding(inventory, onboardingState = { state: 'in_progress', s
     L: { url: p => '/' + p, toArray: v => v == null ? [] : Array.isArray(v) ? v : [v] }
   };
   const view = window.Function(...Object.keys(env), source('view/cortex/onboarding.js'))(...Object.values(env));
-  const root = view.render([ , [ 'system', 'network', 'wireless', 'firewall' ], {}, { model: 'Router' }, { radio0: {} }, [], inventory, onboardingState, true ]);
+  const root = view.render([ , [ 'system', 'network', 'wireless', 'firewall' ], {}, {}, { model: 'Router' }, { radio0: {} }, [], inventory, onboardingState, true ]);
   document.body.append(root);
   await tick();
   return { view, root, window };

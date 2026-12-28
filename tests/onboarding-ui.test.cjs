@@ -64,7 +64,8 @@ function makeHarness(opts = {}) {
 	}
 
 	const calls = { inventory: 0, review: [], apply: [], mode_review: [], mode_apply: [],
-		feature_review: [], feature_apply: [], job_status: [], onboarding: 0, saves: [], dependencies: 0 };
+		feature_review: [], feature_apply: [], job_status: [], onboarding: 0, saves: [], dependencies: 0,
+		uciSaves: [], changesInit: 0, changesApply: [], setPassword: [] };
 	let onboarding = opts.onboarding || { state: 'pending', step: null, mode: null, addons: [] };
 	let inventory = opts.inventory === undefined ? defaultInventory() : opts.inventory;
 	let snapshot = opts.snapshot === undefined
@@ -83,12 +84,32 @@ function makeHarness(opts = {}) {
 		},
 		firewall: { zone: [ { '.name': 'wan', name: 'wan', network: [ 'wan' ] } ] }
 	}, opts.uci || {});
+	const findUciRow = (config, section) => {
+		for (const list of Object.values(uciData[config] || {})) {
+			if (!Array.isArray(list)) continue;
+			const row = list.find((r) => r && r['.name'] === section);
+			if (row) return row;
+		}
+		return null;
+	};
 	const uci = {
 		sections: (config, type) => (uciData[config] && uciData[config][type]) || [],
 		get: (config, section, option) => {
 			const rows = uciData[config] && uciData[config][section];
 			if (Array.isArray(rows)) return option ? rows[0]?.[option] : rows[0];
 			return rows ? (option ? rows[option] : rows) : null;
+		},
+		set: (config, section, option, value) => {
+			const row = findUciRow(config, section);
+			if (row) row[option] = Array.isArray(value) ? value.slice() : value;
+		},
+		unset: (config, section, option) => {
+			const row = findUciRow(config, section);
+			if (row) delete row[option];
+		},
+		save: async () => {
+			calls.uciSaves.push(JSON.parse(JSON.stringify(uciData)));
+			if (opts.uciSaveFails) throw new Error('save failed');
 		}
 	};
 
@@ -205,15 +226,96 @@ function makeHarness(opts = {}) {
 		ifaces: async () => opts.ifaces || [ { interface: 'wan', up: true } ],
 		load: async () => opts.snapshotFn ? opts.snapshotFn() : snapshot
 	};
+	const L = { url: (p) => '/' + p, toArray: (v) => v == null ? [] : Array.isArray(v) ? v : [ v ] };
+	class Form {
+		constructor(onchange) {
+			this.onchange = onchange;
+			this.rows = [];
+			this.node = E('div', { class: 'u-form' });
+		}
+		head(title) { this.node.append(E('div', { class: 'u-fhead' }, [ title ])); }
+		add(f) {
+			f.err = E('div', { class: 'u-ferr' });
+			f.row = E('div', { class: 'u-frow' }, [
+				E('div', { class: 'u-flabel' }, [ f.label ]),
+				E('div', { class: 'u-fctl' }, [ f.ctl, f.help ? E('div', { class: 'u-fhelp' }, [ f.help ]) : '', f.err ])
+			]);
+			this.rows.push(f);
+			this.node.append(f.row);
+		}
+		input(key, label, val, o = {}) {
+			const i = E('input', { class: 'cbi-input-text', type: o.password ? 'password' : 'text', 'aria-label': label });
+			i.value = val == null ? '' : String(val);
+			i.addEventListener('input', () => this.changed());
+			const f = { key, label, ctl: i, help: o.help || '', validate: o.validate,
+				get: () => o.trim === false ? i.value : i.value.trim(),
+				set: (v) => { i.value = v == null ? '' : String(v); } };
+			this.add(f);
+			return f;
+		}
+		select(key, label, val, choices, o = {}) {
+			const s = E('select', { class: 'cbi-input-select', 'aria-label': label },
+				choices.map(([ v, t ]) => E('option', { value: v }, [ t ])));
+			s.value = val == null ? '' : String(val);
+			s.addEventListener('change', () => this.changed());
+			const f = { key, label, ctl: s, help: o.help || '', validate: o.validate,
+				get: () => s.value, set: (v) => { s.value = v == null ? '' : String(v); } };
+			this.add(f);
+			return f;
+		}
+		changed() { if (this.onchange) this.onchange(); }
+		values() {
+			const out = {};
+			for (const f of this.rows) if (f.key) out[f.key] = f.get();
+			return out;
+		}
+		validate() {
+			const v = this.values();
+			let ok = true;
+			for (const f of this.rows) {
+				if (!f.key || !f.validate) continue;
+				const msg = f.validate(v[f.key], v) || '';
+				f.err.textContent = msg;
+				f.row.classList.toggle('u-invalid', !!msg);
+				if (msg) ok = false;
+			}
+			return ok;
+		}
+	}
 	const set = {
 		useStyles: async () => null,
 		loadOpt: async () => opts.configs || [ 'system', 'network', 'wireless', 'firewall' ],
 		wans: () => [ { '.name': 'wan', proto: 'dhcp' } ],
-		PROTO_LABEL: { dhcp: 'DHCP', pppoe: 'PPPoE', dhcpv6: 'DHCPv6' }
+		PROTO_LABEL: { dhcp: 'DHCP', pppoe: 'PPPoE', dhcpv6: 'DHCPv6' },
+		ADMIN_PW_MIN: 8,
+		vHost: (v, opt) => (opt && !v) || /^[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?$/.test(v || '') ? null
+			: 'Letters, digits and hyphens (not at the start or end), up to 63 characters.',
+		vAdminPw: (v) => String(v ?? '').length >= 8 ? null : 'Use at least 8 characters.',
+		timezones: async () => opts.zones || {
+			'Asia/Kolkata': { tzstring: 'IST-5:30' },
+			'Europe/Berlin': { tzstring: 'CET-1CEST,M3.5.0,M10.5.0/3' },
+			'UTC': { tzstring: 'UTC0' }
+		},
+		put: (conf, sid, opt, val) => {
+			const cur = uci.get(conf, sid, opt);
+			const empty = val == null || val === '' || (Array.isArray(val) && !val.length);
+			if (empty) { if (cur != null) uci.unset(conf, sid, opt); return; }
+			if (cur != null && JSON.stringify(L.toArray(cur)) === JSON.stringify(L.toArray(val))) return;
+			uci.set(conf, sid, opt, val);
+		},
+		setPassword: async (user, pw) => {
+			calls.setPassword.push([ user, pw ]);
+			return opts.passwordFails ? false : true;
+		},
+		Form
 	};
 	const location = { href: 'https://router.test/admin/settings/onboarding' };
 	const menuFlushes = [];
 	const ui = {
+		changes: {
+			init: async () => { calls.changesInit++; },
+			apply: async (rollback) => { calls.changesApply.push(rollback); }
+		},
 		menu: {
 			load: async () => opts.menuTree || ({ children: { admin: { children: { settings: { children: {
 				onboarding: { satisfied: true, readonly: opts.readOnly === true },
@@ -230,12 +332,14 @@ function makeHarness(opts = {}) {
 	};
 	const env = {
 		E, _: (s) => s, view: { extend: (x) => x }, rpc, uci, data, set, location, ui,
-		L: { url: (p) => '/' + p, toArray: (v) => v == null ? [] : Array.isArray(v) ? v : [ v ] },
+		L,
 		window
 	};
 	const load = (name, source) => window.Function(...Object.keys(env), source)(...Object.values(env));
 	const view = load('view/cortex/onboarding', onboardingSource);
 	const run = async () => {
+		if (opts.noPassword && !document.getElementById('u-nopw'))
+			document.body.append(E('span', { id: 'u-nopw', hidden: true }));
 		if (opts.jobPollMs != null) view.jobPollMs = opts.jobPollMs;
 		if (opts.jobTimeoutMs != null) view.jobTimeoutMs = opts.jobTimeoutMs;
 		const loaded = await view.load();
@@ -337,6 +441,7 @@ test('read-only sessions render setup state without mutation actions', async () 
 	assert.match(h.document.body.textContent, /Changing setup requires administrator write access/);
 	assert.equal(h.byText('button', 'Get started').length, 0);
 	assert.equal(h.byText('button', 'Skip setup').length, 0);
+	assert.equal(h.document.querySelectorAll('input, select').length, 0);
 	assert.equal(h.calls.saves.length, 0);
 	await h.view.runApply();
 	assert.equal(h.calls.apply.length, 0);
@@ -738,4 +843,90 @@ test('reviewed offline skip is honored even if the router comes back online', as
 	item.skippedOffline = true;
 	await h.view.executePlan(h.view.plan);
 	assert.deepEqual(h.calls.feature_apply, []);
+});
+
+const setField = (h, label, value) => {
+	const el = h.document.querySelector(`[aria-label="${label}"]`);
+	assert.ok(el, `missing field "${label}"`);
+	el.value = value;
+	el.dispatchEvent(new h.window.Event(el.tagName === 'SELECT' ? 'change' : 'input', { bubbles: true }));
+};
+
+test('connection step prefills router basics and saves nothing when unchanged', async () => {
+	const h = makeHarness();
+	await h.run();
+	const host = h.document.querySelector('input[aria-label="Router name"]');
+	const zone = h.document.querySelector('select[aria-label="Time zone"]');
+	assert.equal(host.value, 'OpenWrt');
+	assert.equal(zone.value, 'Asia/Kolkata');
+	await h.click('Get started');
+	assert.equal(h.calls.uciSaves.length, 0);
+	assert.equal(h.calls.changesInit, 0);
+	assert.equal(h.calls.changesApply.length, 0);
+	assert.equal(h.calls.setPassword.length, 0);
+	assert.equal(h.calls.saves.at(-1).step, 2);
+});
+
+test('changed router name and time zone are saved as system uci values', async () => {
+	const h = makeHarness();
+	await h.run();
+	setField(h, 'Router name', 'HomeRouter');
+	setField(h, 'Time zone', 'Europe/Berlin');
+	await h.click('Get started');
+	assert.equal(h.calls.uciSaves.length, 1);
+	const saved = h.calls.uciSaves[0].system.system[0];
+	assert.equal(saved.hostname, 'HomeRouter');
+	assert.equal(saved.zonename, 'Europe/Berlin');
+	assert.equal(saved.timezone, 'CET-1CEST,M3.5.0,M10.5.0/3');
+	assert.equal(h.calls.changesInit, 1);
+	assert.deepEqual(h.calls.changesApply, [ true ]);
+	assert.equal(h.calls.saves.at(-1).step, 2);
+});
+
+test('invalid router name blocks continuing and shows an inline error', async () => {
+	const h = makeHarness();
+	await h.run();
+	setField(h, 'Router name', '-bad-');
+	await h.click('Get started');
+	assert.equal(h.calls.uciSaves.length, 0);
+	assert.equal(h.calls.saves.length, 0);
+	assert.match(h.document.body.textContent, /Letters, digits and hyphens/);
+	assert.ok(h.document.querySelector('input[aria-label="Router name"]'));
+});
+
+test('failed router basics save stays on connection step with the error', async () => {
+	const h = makeHarness({ uciSaveFails: true });
+	await h.run();
+	setField(h, 'Router name', 'HomeRouter');
+	await h.click('Get started');
+	assert.match(h.document.body.textContent, /Could not save these settings/);
+	assert.equal(h.document.querySelector('input[aria-label="Router name"]').value, 'HomeRouter');
+	assert.equal(h.calls.saves.length, 0);
+});
+
+test('password mismatch blocks continuing and shows an inline error', async () => {
+	const h = makeHarness();
+	await h.run();
+	setField(h, 'New password', 'secret123');
+	setField(h, 'Confirm password', 'secret124');
+	await h.click('Get started');
+	assert.equal(h.calls.setPassword.length, 0);
+	assert.equal(h.calls.saves.length, 0);
+	assert.match(h.document.body.textContent, /The passwords do not match/);
+});
+
+test('successful password change calls setPassword once and never stores the password', async () => {
+	const h = makeHarness({ noPassword: true });
+	await h.run();
+	assert.match(h.document.body.textContent, /has no administrator password/);
+	setField(h, 'New password', 'newpass123');
+	setField(h, 'Confirm password', 'newpass123');
+	await h.click('Get started');
+	assert.deepEqual(h.calls.setPassword, [ [ 'root', 'newpass123' ] ]);
+	assert.equal(h.calls.uciSaves.length, 0);
+	assert.equal(h.calls.saves.every((s) => !JSON.stringify(s).includes('newpass123')), true);
+	assert.equal(h.document.getElementById('u-nopw'), null);
+	assert.equal(h.calls.saves.at(-1).step, 2);
+	assert.equal(h.view.pwForm.values().pw, '');
+	assert.equal(h.view.pwForm.values().pw2, '');
 });

@@ -147,6 +147,7 @@ return view.extend({
 		return Promise.all([
 			set.useStyles(),
 			set.loadOpt([ 'system', 'network', 'wireless', 'firewall' ]),
+			Promise.resolve(set.timezones()).catch(() => ({})),
 			data.info(),
 			data.board(),
 			data.radios(),
@@ -160,9 +161,10 @@ return view.extend({
 	},
 
 	render(loaded) {
-		const [ , configs, info, board, radios, ifaces, inventory, onboarding, writable, snapshot, dependencies ] = loaded || [];
+		const [ , configs, zones, info, board, radios, ifaces, inventory, onboarding, writable, snapshot, dependencies ] = loaded || [];
 		this.readOnly = writable === false;
 		this.configs = configs || [];
+		this.zones = zones && typeof zones === 'object' ? zones : {};
 		this.info = info || {};
 		this.board = board || {};
 		this.radios = radios || {};
@@ -605,10 +607,66 @@ return view.extend({
 	},
 
 	async start() {
-		if (this.applying || this.saving) return;
-		if (!(await this.persistProgress(2))) { this.draw(); return; }
-		if (this.applying) return;
-		await this.showStep(2);
+		if (this.applying || this.saving || this.busy) return;
+		const bf = this.basicsForm, pf = this.pwForm;
+		if (!bf || !pf) return;
+		const basicsOk = bf.validate();
+		const pv = pf.values();
+		const wantPw = !!(pv.pw || pv.pw2);
+		const pwOk = wantPw ? pf.validate() : true;
+		if (!basicsOk || !pwOk) return;
+		const sys = sections('system', 'system')[0] || {};
+		const sid = sys['.name'];
+		const v = bf.values();
+		const hostChanged = v.hostname !== (sys.hostname || '');
+		const zoneChanged = v.zonename !== (sys.zonename || 'UTC');
+		this.busy = true;
+		this.message = '';
+		this.messageBad = false;
+		try {
+			if (hostChanged || zoneChanged) {
+				if (hostChanged) set.put('system', sid, 'hostname', v.hostname);
+				if (zoneChanged) {
+					set.put('system', sid, 'zonename', v.zonename);
+					set.put('system', sid, 'timezone', this.zones[v.zonename]?.tzstring || 'UTC0');
+				}
+				await uci.save();
+			}
+			if (wantPw) {
+				const ok = await Promise.resolve(set.setPassword('root', pv.pw)).catch(() => false);
+				if (!ok) {
+					this.basicsDraft = { hostname: v.hostname, zonename: v.zonename };
+					this.message = _('The password could not be set. Try again.');
+					this.messageBad = true;
+					this.busy = false;
+					this.draw();
+					return;
+				}
+				pf.rows.forEach((f) => { if (f.key && f.set) f.set(''); });
+				if (typeof document !== 'undefined') {
+					document.getElementById('u-nopw')?.remove();
+					document.querySelector('#u-header .u-setpw')?.remove();
+				}
+			}
+			this.basicsDraft = null;
+			if (!(await this.persistProgress(2))) { this.busy = false; this.draw(); return; }
+			if (this.applying) { this.busy = false; return; }
+			this.busy = false;
+			await this.showStep(2);
+			/* last: LuCI reloads the page once the change is applied, which resumes at step 2 */
+			if (hostChanged || zoneChanged) {
+				await ui.changes.init();
+				ui.changes.apply(true);
+			}
+		} catch {
+			this.basicsDraft = { hostname: v.hostname, zonename: v.zonename };
+			this.message = _('Could not save these settings. Try again.');
+			this.messageBad = true;
+			this.busy = false;
+			this.draw();
+		} finally {
+			this.busy = false;
+		}
 	},
 
 	/* ---------- review and install ---------- */
@@ -1232,8 +1290,6 @@ return view.extend({
 	connectionStep() {
 		const conn = this.connection();
 		const sys = sections('system', 'system')[0] || {};
-		const hostname = text(sys.hostname, _('Not set'));
-		const tz = text(sys.zonename || sys.timezone, _('Not set'));
 		const rows = [
 			this.infoRow(_('Internet connection'), conn.connected ? conn.detail : _('Not online'),
 				conn.connected ? _('Online') : _('Not online'), conn.connected ? 'ok' : 'bad')
@@ -1246,14 +1302,42 @@ return view.extend({
 					_('Not connected'), 'warn'));
 			});
 		}
-		rows.push(this.infoRow(_('Router name'), hostname));
-		rows.push(this.infoRow(_('Time zone'), tz));
-		const body = [ this.factCard(_('This router'), rows) ];
+		const body = [ this.factCard(_('Internet'), rows) ];
+		const draft = this.basicsDraft;
+		const bf = new set.Form(() => { bf.validate(); });
+		bf.head(_('This router'));
+		bf.input('hostname', _('Router name'), draft ? draft.hostname : (sys.hostname || ''), {
+			validate: (v) => set.vHost(v)
+		});
+		const zones = this.zones || {};
+		const currentZone = sys.zonename || 'UTC';
+		const zn = Object.keys(zones).sort();
+		if (!zn.includes(currentZone)) zn.unshift(currentZone);
+		bf.select('zonename', _('Time zone'), draft ? draft.zonename : currentZone,
+			zn.map((z) => [ z, z.replace(/_/g, ' ') ]));
+		this.basicsForm = bf;
+		const noPw = typeof document !== 'undefined' && !!document.getElementById('u-nopw');
+		const pf = new set.Form(() => { pf.validate(); });
+		pf.input('pw', _('New password'), '', {
+			password: true, trim: false,
+			help: _('At least %d characters.').format(set.ADMIN_PW_MIN) +
+				(noPw ? '' : _(' Leave both fields empty to keep the current password.')),
+			validate: (v, a) => (!v && !a.pw2) ? null : set.vAdminPw(v)
+		});
+		pf.input('pw2', _('Confirm password'), '', {
+			password: true, trim: false,
+			validate: (v, a) => (!v && !a.pw) ? null : (v === a.pw ? null : _('The passwords do not match.'))
+		});
+		this.pwForm = pf;
+		body.push(bf.node);
+		body.push(E('div', { class: 'u-fhead' }, [ _('Administrator password') ]));
+		if (noPw) body.push(E('p', { class: 'u-muted' }, [
+			_('This router has no administrator password yet. Set one so only you can sign in and change settings.')
+		]));
+		body.push(pf.node);
 		if (!conn.connected) body.push(this.notice(_('The router is not online. Plugins that need OpenWrt packages will be skipped for now; you can install them later in Settings → Management.'), false));
 		else if (this.isOffline()) body.push(this.notice(_('The router is marked offline. Plugins that need OpenWrt packages will be skipped for now; you can install them later in Settings → Management.'), false));
-		body.push(E('p', {}, [ this.link(_('Change internet settings'), 'admin/settings/internet'), ' · ',
-			this.link(_('Edit router settings'), 'admin/settings/management'), ' · ',
-			this.link(_('Change password'), 'admin/settings/management#password') ]));
+		body.push(E('p', {}, [ this.link(_('Change internet settings'), 'admin/settings/internet') ]));
 		return {
 			title: _('Connection'),
 			subtitle: _('Check how this router is connected to the internet. Nothing has been changed yet.'),

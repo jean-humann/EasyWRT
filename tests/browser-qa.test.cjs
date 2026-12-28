@@ -98,7 +98,10 @@ function makeOnboarding(opts = {}) {
 			const rows = uciData[config] && uciData[config][section];
 			if (Array.isArray(rows)) return option ? rows[0]?.[option] : rows[0];
 			return rows ? (option ? rows[option] : rows) : null;
-		}
+		},
+		set: () => {},
+		unset: () => {},
+		save: async () => {}
 	};
 
 	const saveResult = (args, record = true) => {
@@ -201,15 +204,67 @@ function makeOnboarding(opts = {}) {
 		load: async () => opts.snapshot || { uplink: { iface: { interface: 'wan', up: true }, kind: 'wan', proto: 'dhcp', gateway: '192.168.1.1' },
 			wans: [ { '.name': 'wan', proto: 'dhcp', up: true } ] }
 	};
+	class Form {
+		constructor(onchange) { this.onchange = onchange; this.rows = []; this.node = E('div', { class: 'u-form' }); }
+		head(title) { this.node.append(E('div', { class: 'u-fhead' }, [ title ])); }
+		add(f) {
+			f.err = E('div', { class: 'u-ferr' });
+			f.row = E('div', { class: 'u-frow' }, [
+				E('div', { class: 'u-flabel' }, [ f.label ]),
+				E('div', { class: 'u-fctl' }, [ f.ctl, f.help ? E('div', { class: 'u-fhelp' }, [ f.help ]) : '', f.err ])
+			]);
+			this.rows.push(f); this.node.append(f.row);
+		}
+		input(key, label, val, o = {}) {
+			const i = E('input', { class: 'cbi-input-text', type: o.password ? 'password' : 'text', 'aria-label': label });
+			i.value = val == null ? '' : String(val);
+			i.addEventListener('input', () => this.changed());
+			const f = { key, label, ctl: i, help: o.help || '', validate: o.validate,
+				get: () => o.trim === false ? i.value : i.value.trim(),
+				set: (v) => { i.value = v == null ? '' : String(v); } };
+			this.add(f); return f;
+		}
+		select(key, label, val, choices, o = {}) {
+			const s = E('select', { class: 'cbi-input-select', 'aria-label': label },
+				choices.map(([ v, t ]) => E('option', { value: v }, [ t ])));
+			s.value = val == null ? '' : String(val);
+			s.addEventListener('change', () => this.changed());
+			const f = { key, label, ctl: s, help: o.help || '', validate: o.validate,
+				get: () => s.value, set: (v) => { s.value = v == null ? '' : String(v); } };
+			this.add(f); return f;
+		}
+		changed() { if (this.onchange) this.onchange(); }
+		values() { const out = {}; for (const f of this.rows) if (f.key) out[f.key] = f.get(); return out; }
+		validate() {
+			const v = this.values(); let ok = true;
+			for (const f of this.rows) {
+				if (!f.key || !f.validate) continue;
+				const msg = f.validate(v[f.key], v) || '';
+				f.err.textContent = msg;
+				f.row.classList.toggle('u-invalid', !!msg);
+				if (msg) ok = false;
+			}
+			return ok;
+		}
+	}
 	const set = {
 		useStyles: async () => null,
 		loadOpt: async () => opts.configs || [ 'system', 'network', 'wireless', 'firewall' ],
+		timezones: async () => ({ 'Asia/Kolkata': { tzstring: 'IST-5:30' }, 'UTC': { tzstring: 'UTC0' } }),
 		wans: () => [ { '.name': 'wan', proto: 'dhcp' } ],
-		PROTO_LABEL: { dhcp: 'DHCP' }
+		PROTO_LABEL: { dhcp: 'DHCP' },
+		ADMIN_PW_MIN: 8,
+		vHost: (v, opt) => (opt && !v) || /^[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?$/.test(v || '') ? null
+			: 'Letters, digits and hyphens (not at the start or end), up to 63 characters.',
+		vAdminPw: (v) => String(v ?? '').length >= 8 ? null : 'Use at least 8 characters.',
+		put: () => {},
+		setPassword: async () => true,
+		Form
 	};
 	const location = { href: 'https://router.test/admin/settings/onboarding' };
 	const menuFlushes = [];
 	const ui = {
+		changes: { init: async () => {}, apply: async () => {} },
 		menu: {
 			load: async () => opts.menuTree || ({ children: { admin: { children: { settings: { children: {
 				onboarding: { satisfied: opts.menuSatisfied !== false, readonly: opts.readOnly === true },
@@ -286,6 +341,7 @@ async function makeAddons(handlers = {}, inventoryResult, options = {}) {
 		return el;
 	}
 	const ui = {
+		changes: { init: async () => {}, apply: async () => {} },
 		menu: { load: async () => ({ children: { admin: { children: { settings: { children: {
 			addons: { satisfied: options.menuSatisfied !== false, readonly: options.readOnly === true }
 		} } } } } }), flushCache() { menuFlushes.push(1); } },
