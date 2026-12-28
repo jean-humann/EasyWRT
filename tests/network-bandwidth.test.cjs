@@ -987,3 +987,259 @@ test('Dashboard sqm.widget() recognizes Wi-Fi WAN, VLAN WAN, and custom static u
   assert.match(staticCard.textContent, /Active/);
   assert.match(staticCard.textContent, /Smart Queues on eth0\.100: ↓ 500, ↑ 250 Mbit\/s/);
 });
+
+
+test('legacy ifname bindings: single ifname shapes directly without creating a bridge; multi/unsupported ifname hides control', async () => {
+  const h = makeHarness();
+
+  // Unit coverage on sqm.netIface
+  assert.equal(h.sqm.netIface({ '.name': 'guest', proto: 'static', ifname: 'eth0.30' }, 'guest'), 'eth0.30');
+  assert.equal(h.sqm.netIface({ '.name': 'guest', proto: 'static', ifname: ['eth0.30'] }, 'guest'), 'eth0.30');
+  assert.equal(h.sqm.netIface({ '.name': 'guest', proto: 'static', device: 'br-guest', ifname: 'eth0.30' }, 'guest'), 'br-guest');
+  assert.equal(h.sqm.netIface({ '.name': 'guest', proto: 'static', type: 'bridge', ifname: 'eth0.30 eth0.31' }, 'guest'), 'br-guest');
+  assert.equal(h.sqm.netIface({ '.name': 'guest', proto: 'static', ifname: 'eth0.30 eth0.31' }, 'guest'), null);
+  assert.equal(h.sqm.netIface({ '.name': 'guest', proto: 'static', ifname: ['eth0.30', 'eth0.31'] }, 'guest'), null);
+  assert.equal(h.sqm.netIface({ '.name': 'guest', proto: 'static', ifname: '@lan' }, 'guest'), null);
+  assert.equal(h.sqm.netIface({ '.name': 'guest', proto: 'static', ifname: 'tailscale0' }, 'guest'), null);
+  assert.equal(h.sqm.netIface({ '.name': 'guest', proto: 'static', ifname: 'lo' }, 'guest'), null);
+
+  // 1. Static wired guest with legacy single ifname='eth0.30' and no device
+  const hSingle = makeHarness({
+    uciData: {
+      system: [{ '.type': 'system', '.name': 'cfg01', hostname: 'Gateway' }],
+      network: [
+        { '.type': 'interface', '.name': 'loopback', device: 'lo', proto: 'static', ipaddr: '127.0.0.1', netmask: '255.0.0.0' },
+        { '.type': 'device', '.name': 'br_lan_dev', name: 'br-lan', type: 'bridge', ports: ['lan1', 'lan2'] },
+        { '.type': 'interface', '.name': 'lan', device: 'br-lan', proto: 'static', ipaddr: '192.168.1.1', netmask: '255.255.255.0' },
+        { '.type': 'interface', '.name': 'guest', ifname: 'eth0.30', proto: 'static', ipaddr: '192.168.30.1', netmask: '255.255.255.0' },
+        { '.type': 'interface', '.name': 'wan', device: 'eth0', proto: 'dhcp' },
+      ],
+      dhcp: [
+        { '.type': 'dhcp', '.name': 'guest', interface: 'guest', start: '100', limit: '150', leasetime: '1h' },
+      ],
+      firewall: [
+        { '.type': 'zone', '.name': 'z_lan', name: 'lan', network: ['lan'], input: 'ACCEPT', output: 'ACCEPT', forward: 'ACCEPT' },
+        { '.type': 'zone', '.name': 'z_guest', name: 'net_guest', network: ['guest'], input: 'REJECT', output: 'ACCEPT', forward: 'REJECT' },
+        { '.type': 'zone', '.name': 'z_wan', name: 'wan', network: ['wan'], input: 'REJECT', output: 'ACCEPT', forward: 'REJECT' },
+      ],
+      sqm: [],
+    },
+  });
+  await hSingle.mount();
+
+  hSingle.networks.edit(hSingle.uci.get('network', 'guest'));
+  assert.equal(findRow(hSingle.drawer.box, 'VLAN ID'), undefined, 'legacy wired ifname network is not treated as WiFi-only');
+  findButton(hSingle.drawer.box, 'Advanced').click();
+  const bwRow = findRow(hSingle.drawer.box, 'Bandwidth Limit');
+  assert.ok(bwRow, 'Bandwidth Limit shown for single legacy ifname');
+  setCheck(bwRow.querySelector('input'), true);
+  setInput(findRow(hSingle.drawer.box, 'Download limit (Mbit/s)').querySelector('input'), '25');
+  setInput(findRow(hSingle.drawer.box, 'Upload limit (Mbit/s)').querySelector('input'), '10');
+  findButton(hSingle.drawer.box, 'Apply Changes').click();
+  await tick();
+
+  assert.equal(hSingle.uci.get('network', 'guest', 'device'), null, 'must NOT overwrite device with br-guest');
+  assert.equal(hSingle.uci.get('network', 'guest', 'ifname'), 'eth0.30', 'existing ifname preserved');
+  assert.equal(hSingle.uci.sections('network', 'device').some((d) => d.name === 'br-guest'), false, 'no empty bridge created');
+  const q = hSingle.uci.get('sqm', 'eth0_30');
+  assert.ok(q, 'sqm queue targets eth0.30 directly');
+  assert.equal(q.interface, 'eth0.30');
+  assert.equal(q.upload, '25000');
+  assert.equal(q.download, '10000');
+  assert.equal(q.enabled, '1');
+
+  // Reopen reads back the queue on eth0.30, Dashboard ignores it as LAN, and remove disables it
+  assert.deepEqual(hSingle.sqm.netExtras(hSingle.uci.get('network', 'guest'), 'guest'), {
+    q: 'eth0_30', bwLimit: true, bwDown: '25', bwUp: '10',
+  });
+  assert.match(hSingle.sqm.widget({ haveSqm: true }).textContent, /Off/);
+  hSingle.networks.remove('guest');
+  assert.equal(hSingle.uci.get('sqm', 'eth0_30', 'enabled'), '0');
+
+  // 2. Unsupported multi-ifname legacy bindings (space-separated string and array) hide Bandwidth Limit and never create a bridge
+  for (const multiIfname of ['eth0.30 eth0.31', ['eth0.30', 'eth0.31']]) {
+    const hMulti = makeHarness({
+      uciData: {
+        system: [{ '.type': 'system', '.name': 'cfg01', hostname: 'Gateway' }],
+        network: [
+          { '.type': 'interface', '.name': 'loopback', device: 'lo', proto: 'static', ipaddr: '127.0.0.1', netmask: '255.0.0.0' },
+          { '.type': 'device', '.name': 'br_lan_dev', name: 'br-lan', type: 'bridge', ports: ['lan1', 'lan2'] },
+          { '.type': 'interface', '.name': 'lan', device: 'br-lan', proto: 'static', ipaddr: '192.168.1.1', netmask: '255.255.255.0' },
+          { '.type': 'interface', '.name': 'legacy', ifname: multiIfname, proto: 'static', ipaddr: '192.168.40.1', netmask: '255.255.255.0' },
+        ],
+        dhcp: [
+          { '.type': 'dhcp', '.name': 'legacy', interface: 'legacy', start: '100', limit: '150', leasetime: '1h' },
+        ],
+        firewall: [
+          { '.type': 'zone', '.name': 'z_lan', name: 'lan', network: ['lan'], input: 'ACCEPT', output: 'ACCEPT', forward: 'ACCEPT' },
+        ],
+        sqm: [],
+      },
+    });
+    await hMulti.mount();
+    hMulti.networks.edit(hMulti.uci.get('network', 'legacy'));
+    assert.equal(findRow(hMulti.drawer.box, 'Bandwidth Limit'), undefined, 'hidden for multi-ifname legacy binding');
+    setInput(findRow(hMulti.drawer.box, 'Lease Time').querySelector('input'), '2h');
+    findButton(hMulti.drawer.box, 'Apply Changes').click();
+    await tick();
+    assert.equal(hMulti.uci.get('network', 'legacy', 'device'), null);
+    assert.equal(hMulti.uci.sections('network', 'device').some((d) => d.name === 'br-legacy'), false);
+
+    // Defensive save() guard: even direct call with bwLimit=true must not clobber device
+    hMulti.networks.save('legacy', {
+      cidr: '192.168.40.1/24', dhcp: 'server', start: '', end: '', dnsmode: 'auto', dns: '', lease: '2h',
+      v6: 'off', gateway: '', rdns: '', bwLimit: true, bwDown: '10', bwUp: '',
+    });
+    assert.equal(hMulti.uci.get('network', 'legacy', 'device'), null);
+    assert.equal(hMulti.uci.sections('network', 'device').some((d) => d.name === 'br-legacy'), false);
+    assert.equal(hMulti.uci.sections('sqm', 'queue').length, 0);
+  }
+});
+
+test('clearing VLAN with a cap keeps VLAN ID editable on reopen and cleans up empty bridge when reassigned back to a VLAN', async () => {
+  const h = makeHarness();
+  h.uci.store.sqm = [
+    { '.type': 'queue', '.name': 'br_lan_20', interface: 'br-lan.20', enabled: '1', upload: '20000', download: '5000' },
+  ];
+  await h.mount();
+
+  // 1. Clear VLAN 20 on capped iot -> creates empty br-iot and migrates SQM queue to br-iot
+  h.networks.edit(h.uci.get('network', 'iot'));
+  setInput(findRow(h.drawer.box, 'VLAN ID').querySelector('input'), '');
+  findButton(h.drawer.box, 'Apply Changes').click();
+  await tick();
+
+  assert.equal(h.uci.get('network', 'iot', 'device'), 'br-iot');
+  assert.ok(h.uci.sections('network', 'device').some((d) => d.name === 'br-iot' && d.type === 'bridge' && d.bridge_empty === '1'));
+  assert.equal(h.uci.get('sqm', 'br_lan_20', 'interface'), 'br-iot');
+  assert.equal(h.uci.get('sqm', 'br_lan_20', 'enabled'), '1');
+
+  // 2. Reopen iot -> VLAN ID input MUST still be visible and editable
+  h.networks.edit(h.uci.get('network', 'iot'));
+  const vlanRow = findRow(h.drawer.box, 'VLAN ID');
+  assert.ok(vlanRow, 'VLAN ID field remains visible for empty WiFi-only bridge');
+  const vlanInput = vlanRow.querySelector('input');
+  assert.ok(vlanInput, 'VLAN ID is an editable input');
+  assert.equal(vlanInput.value, '');
+
+  // 3. Reassign VLAN 25 -> moves device to br-lan.25, migrates SQM queue, writes bridge-vlan 25, removes orphaned br-iot
+  setInput(vlanInput, '25');
+  findButton(h.drawer.box, 'Apply Changes').click();
+  await tick();
+
+  assert.equal(h.uci.get('network', 'iot', 'device'), 'br-lan.25');
+  assert.equal(h.uci.sections('network', 'device').some((d) => d.name === 'br-iot'), false, 'orphaned empty br-iot cleaned up');
+  assert.ok(h.uci.sections('network', 'bridge-vlan').some((bv) => bv.device === 'br-lan' && bv.vlan === '25'), 'bridge-vlan 25 created');
+  assert.equal(h.uci.get('sqm', 'br_lan_20', 'interface'), 'br-lan.25', 'SQM queue migrated to br-lan.25');
+  assert.equal(h.uci.get('sqm', 'br_lan_20', 'enabled'), '1');
+  assert.equal(h.uci.get('sqm', 'br_lan_20', 'upload'), '20000');
+  assert.equal(h.uci.get('sqm', 'br_lan_20', 'download'), '5000');
+
+  // 4. Non-empty (wired) bridge, LAN bridge, and shared empty bridge do NOT expose editable VLAN ID
+  h.uci.store.network.push(
+    { '.type': 'device', '.name': 'br_wired_dev', name: 'br-wired', type: 'bridge', bridge_empty: '1', ports: ['lan4'] },
+    { '.type': 'interface', '.name': 'wired', device: 'br-wired', proto: 'static', ipaddr: '192.168.50.1', netmask: '255.255.255.0' },
+    { '.type': 'device', '.name': 'br_shared_dev', name: 'br-shared', type: 'bridge', bridge_empty: '1' },
+    { '.type': 'interface', '.name': 'sh1', device: 'br-shared', proto: 'static', ipaddr: '192.168.51.1', netmask: '255.255.255.0' },
+    { '.type': 'interface', '.name': 'sh2', device: 'br-shared', proto: 'static', ipaddr: '192.168.52.1', netmask: '255.255.255.0' },
+  );
+
+  h.networks.edit(h.uci.get('network', 'wired'));
+  assert.equal(findRow(h.drawer.box, 'VLAN ID'), undefined, 'wired bridge with ports has no VLAN ID input');
+
+  h.networks.edit(h.uci.get('network', 'sh1'));
+  assert.equal(findRow(h.drawer.box, 'VLAN ID'), undefined, 'shared empty bridge has no VLAN ID input');
+
+  h.networks.edit(h.uci.get('network', 'lan'));
+  assert.equal(findRow(h.drawer.box, 'VLAN ID').querySelector('input'), null, 'LAN bridge keeps read-only Default VLAN label');
+
+  // Editing an empty-bridge network (guest on br-guest) without changing VLAN ID preserves br-guest
+  h.networks.edit(h.uci.get('network', 'guest'));
+  assert.ok(findRow(h.drawer.box, 'VLAN ID')?.querySelector('input'));
+  setInput(findRow(h.drawer.box, 'Lease Time').querySelector('input'), '3h');
+  findButton(h.drawer.box, 'Apply Changes').click();
+  await tick();
+  assert.equal(h.uci.get('network', 'guest', 'device'), 'br-guest');
+  assert.ok(h.uci.sections('network', 'device').some((d) => d.name === 'br-guest'));
+});
+
+test('existing out-of-range rate (e.g. upload=50 kbit/s) does not block unrelated edits, preserves exact kbit/s, and still validates edits or re-enabling', async () => {
+  // 1. Enabled br-guest queue at upload='50' kbit/s (0.05 Mbit/s): changing only DHCP Lease Time to 2h succeeds with zero sqm writes
+  const h = makeHarness();
+  h.uci.store.sqm = [
+    { '.type': 'queue', '.name': 'br_guest', interface: 'br-guest', enabled: '1', upload: '50', download: '0' },
+  ];
+  await h.mount();
+
+  h.networks.edit(h.uci.get('network', 'guest'));
+  h.uci.ops.length = 0;
+  setInput(findRow(h.drawer.box, 'Lease Time').querySelector('input'), '2h');
+  findButton(h.drawer.box, 'Apply Changes').click();
+  await tick();
+
+  assert.equal(h.uci.saves, 1, 'unrelated DHCP edit saves cleanly with untouched 0.05 Mbit/s rate');
+  assert.equal(h.uci.get('dhcp', 'guest', 'leasetime'), '2h');
+  assert.equal(h.uci.get('sqm', 'br_guest', 'upload'), '50', 'exact original kbit/s preserved');
+  assert.equal(h.uci.ops.some(([op, cfg]) => (op === 'set' || op === 'unset') && cfg === 'sqm'), false);
+
+  // 2. Editing only Upload limit while leaving low Download limit (0.05) untouched succeeds and keeps upload='50'
+  h.networks.edit(h.uci.get('network', 'guest'));
+  findButton(h.drawer.box, 'Advanced').click();
+  h.uci.ops.length = 0;
+  setInput(findRow(h.drawer.box, 'Upload limit (Mbit/s)').querySelector('input'), '10');
+  findButton(h.drawer.box, 'Apply Changes').click();
+  await tick();
+
+  assert.equal(h.uci.saves, 2);
+  assert.equal(h.uci.get('sqm', 'br_guest', 'upload'), '50', 'untouched low rate stays exactly 50 kbit/s');
+  assert.equal(h.uci.get('sqm', 'br_guest', 'download'), '10000');
+
+  // 3. Editing the low rate itself (to 0.04 or reformatted 0.050) still fails validation
+  h.networks.edit(h.uci.get('network', 'guest'));
+  findButton(h.drawer.box, 'Advanced').click();
+  const downRow = findRow(h.drawer.box, 'Download limit (Mbit/s)');
+  const downInput = downRow.querySelector('input');
+  for (const edited of ['0.04', '0.050']) {
+    setInput(downInput, edited);
+    findButton(h.drawer.box, 'Apply Changes').click();
+    await tick();
+    assert.equal(h.uci.saves, 2, `edited rate "${edited}" must still be rejected`);
+    assert.ok(downRow.classList.contains('u-invalid'));
+  }
+
+  // 4. Clearing the only set rate (upload='50', download='0') to blank still fails validation
+  const hBlank = makeHarness();
+  hBlank.uci.store.sqm = [
+    { '.type': 'queue', '.name': 'br_guest', interface: 'br-guest', enabled: '1', upload: '50', download: '0' },
+  ];
+  await hBlank.mount();
+  hBlank.networks.edit(hBlank.uci.get('network', 'guest'));
+  findButton(hBlank.drawer.box, 'Advanced').click();
+  setInput(findRow(hBlank.drawer.box, 'Download limit (Mbit/s)').querySelector('input'), '');
+  findButton(hBlank.drawer.box, 'Apply Changes').click();
+  await tick();
+  assert.equal(hBlank.uci.saves, 0, 'clearing the only rate fails validation');
+  assert.ok(findRow(hBlank.drawer.box, 'Download limit (Mbit/s)').classList.contains('u-invalid'));
+
+  // 5. Disabled queue with upload='50' kbit/s: turning Bandwidth Limit ON from disabled MUST validate and reject 0.05
+  const hDis = makeHarness();
+  hDis.uci.store.sqm = [
+    { '.type': 'queue', '.name': 'br_guest', interface: 'br-guest', enabled: '0', upload: '50', download: '0' },
+  ];
+  await hDis.mount();
+  hDis.networks.edit(hDis.uci.get('network', 'guest'));
+  findButton(hDis.drawer.box, 'Advanced').click();
+  setCheck(findRow(hDis.drawer.box, 'Bandwidth Limit').querySelector('input'), true);
+  findButton(hDis.drawer.box, 'Apply Changes').click();
+  await tick();
+  assert.equal(hDis.uci.saves, 0, 'enabling SQM from disabled validates low rate');
+  assert.ok(findRow(hDis.drawer.box, 'Download limit (Mbit/s)').classList.contains('u-invalid'));
+
+  // Fixing to 0.1 Mbit/s allows enabling
+  setInput(findRow(hDis.drawer.box, 'Download limit (Mbit/s)').querySelector('input'), '0.1');
+  findButton(hDis.drawer.box, 'Apply Changes').click();
+  await tick();
+  assert.equal(hDis.uci.saves, 1);
+  assert.equal(hDis.uci.get('sqm', 'br_guest', 'enabled'), '1');
+  assert.equal(hDis.uci.get('sqm', 'br_guest', 'upload'), '100');
+});

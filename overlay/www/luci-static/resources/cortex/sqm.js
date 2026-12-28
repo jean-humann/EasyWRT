@@ -118,9 +118,9 @@ return baseclass.extend({
 	 * A UCI rate of '0' disables shaping in that direction (unlimited).
 	 */
 
-	/* Linux device shaped for a local network (`s.device`, or `br-<name>` for
-	   legacy `type 'bridge'` interfaces); returns null for VPN/Tailscale/unmanaged
-	   or device-less static interfaces */
+	/* Linux device shaped for a local network (`s.device`, `br-<name>` for
+	   legacy `type 'bridge'`, or a single legacy `s.ifname`); returns null
+	   for VPN/Tailscale/unmanaged, multi-ifname, or unbound static interfaces */
 	netIface(s, name) {
 		if (!s)
 			return null;
@@ -131,8 +131,19 @@ return baseclass.extend({
 		if (n == 'loopback' || isBlockedProto(proto))
 			return null;
 
-		const raw = typeof s.device == 'string' ? s.device.trim() : '';
-		const dev = raw || (s.type == 'bridge' && n ? `br-${n}`.slice(0, 15) : '');
+		const hasDev = toList(s.device).some((x) => String(x ?? '').trim().length > 0);
+		let dev = '';
+
+		if (hasDev) {
+			dev = typeof s.device == 'string' ? s.device.trim() : '';
+		}
+		else if (s.type == 'bridge') {
+			dev = n ? `br-${n}`.slice(0, 15) : '';
+		}
+		else {
+			const ifns = toList(s.ifname).flatMap((x) => String(x ?? '').trim().split(/\s+/)).filter(Boolean);
+			dev = ifns.length == 1 ? ifns[0] : '';
+		}
 
 		if (!dev || /\s/.test(dev) || dev == 'lo' || dev[0] == '@' || /^tailscale/i.test(dev))
 			return null;
@@ -158,10 +169,14 @@ return baseclass.extend({
 	/* Bandwidth Limit fields for the Settings > Networks editor */
 	netFields(f, x) {
 		x = x || { q: null, bwLimit: false, bwDown: '', bwUp: '' };
-		const vLim = (other) => (v, a) => {
+		const initDown = x.bwDown || '';
+		const initUp = x.bwUp || '';
+		const vLim = (init, other, otherInit) => (v, a) => {
 			if (a && !a.bwLimit) return null;
 			const s = String(v ?? '').trim();
 			const oVal = String(a?.[other] ?? '').trim();
+			if (x.bwLimit && s == init && (s || oVal == otherInit))
+				return null;
 			if (!s) return oVal ? null : _('Enter at least one download or upload limit.');
 			return vNetRate(s);
 		};
@@ -170,17 +185,17 @@ return baseclass.extend({
 			adv: true,
 			help: _('Caps shared speed for devices on this network. Hardware flow offloading skips software queues, so offloaded traffic is not capped.')
 		});
-		f.input('bwDown', _('Download limit (Mbit/s)'), x.bwDown || '', {
+		f.input('bwDown', _('Download limit (Mbit/s)'), initDown, {
 			adv: true,
 			show: (v) => v.bwLimit,
 			placeholder: _('Unlimited'),
-			validate: vLim('bwUp')
+			validate: vLim(initDown, 'bwUp', initUp)
 		});
-		f.input('bwUp', _('Upload limit (Mbit/s)'), x.bwUp || '', {
+		f.input('bwUp', _('Upload limit (Mbit/s)'), initUp, {
 			adv: true,
 			show: (v) => v.bwLimit,
 			placeholder: _('Unlimited'),
-			validate: vLim('bwDown')
+			validate: vLim(initUp, 'bwDown', initDown)
 		});
 	},
 
@@ -227,14 +242,16 @@ return baseclass.extend({
 			});
 		}
 		else if (!v.bwLimit) {
+			const oldIface = q?.interface || null;
+
 			if (q) {
 				if (ch) set.put('sqm', q['.name'], 'enabled', '0');
 				if (moved && !(uci.sections('sqm', 'queue') || []).some((x) => x['.name'] != q['.name'] && x.interface == iface))
 					set.put('sqm', q['.name'], 'interface', iface);
 			}
-			if (ch && iface) {
+			if (ch && (iface || oldIface)) {
 				(uci.sections('sqm', 'queue') || []).forEach((x) => {
-					if (x.interface == iface && x.enabled == '1')
+					if ((x.interface == iface || (oldIface && x.interface == oldIface)) && x.enabled == '1')
 						set.put('sqm', x['.name'], 'enabled', '0');
 				});
 			}
