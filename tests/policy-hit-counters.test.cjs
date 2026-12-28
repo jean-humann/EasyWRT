@@ -121,6 +121,7 @@ function createHarness({ firewall = {}, dhcp = {}, network = {}, countersResult 
   };
 
   const data = {
+    knownClients: async () => [],
     IP4: /^(25[0-5]|2[0-4]\d|1?\d?\d)(\.(25[0-5]|2[0-4]\d|1?\d?\d)){3}$/,
     MAC: /^([0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2}$/,
     isIp: () => true,
@@ -160,6 +161,7 @@ function createHarness({ firewall = {}, dhcp = {}, network = {}, countersResult 
 
   let lastDrawer = null;
   const cui = {
+    drawerTurn: 0,
     chip: (text, cls) => E('span', { class: `u-chip ${cls || ''}` }, [text]),
     icon: (name) => E('span', { class: `icon-${name}` }),
     check: (label, count, checked, onchange) => E('label', {}, [
@@ -460,7 +462,7 @@ test('fw.editRule toggles option counter with fw4 default-on semantics on create
   };
 
   // 1. Existing rule with unset counter: starts checked; unchecking stores counter='0'.
-  h.fw.editRule(h.document.body, m, h.uci.get('firewall', 'r_unset'), null, () => {});
+  await h.fw.editRule(h.document.body, m, h.uci.get('firewall', 'r_unset'), null, () => {});
   let drawer = h.getDrawer().node;
   const box1 = findCounterBox(drawer);
   assert.ok(box1, 'Hit Counter checkbox should be rendered in fw.editRule');
@@ -472,7 +474,7 @@ test('fw.editRule toggles option counter with fw4 default-on semantics on create
 
   // 2. Existing rule with counter='1': starts checked; saving without unchecking keeps '1' untouched.
   h.uciOps.length = 0;
-  h.fw.editRule(h.document.body, m, h.uci.get('firewall', 'r_one'), null, () => {});
+  await h.fw.editRule(h.document.body, m, h.uci.get('firewall', 'r_one'), null, () => {});
   drawer = h.getDrawer().node;
   assert.equal(findCounterBox(drawer).checked, true);
   const name1 = findNameInput(drawer);
@@ -483,7 +485,7 @@ test('fw.editRule toggles option counter with fw4 default-on semantics on create
   assert.ok(!h.uciOps.some((op) => op[3] === 'counter'), 'should not touch unchanged counter=1');
 
   // 3. Existing rule with counter='0': starts unchecked; checking and saving unsets counter (back to default on).
-  h.fw.editRule(h.document.body, m, h.uci.get('firewall', 'r_zero'), null, () => {});
+  await h.fw.editRule(h.document.body, m, h.uci.get('firewall', 'r_zero'), null, () => {});
   drawer = h.getDrawer().node;
   const box3 = findCounterBox(drawer);
   assert.equal(box3.checked, false);
@@ -494,7 +496,7 @@ test('fw.editRule toggles option counter with fw4 default-on semantics on create
 
   // 4. New rule starts checked and writes NO counter option when left checked.
   h.uciOps.length = 0;
-  h.fw.editRule(h.document.body, m, null, { src: 'lan', dest: 'wan' }, () => {});
+  await h.fw.editRule(h.document.body, m, null, { src: 'lan', dest: 'wan' }, () => {});
   drawer = h.getDrawer().node;
   const newCounter = findCounterBox(drawer);
   assert.equal(newCounter.checked, true);
@@ -508,7 +510,7 @@ test('fw.editRule toggles option counter with fw4 default-on semantics on create
   assert.ok(!h.uciOps.some((op) => op[3] === 'counter'), 'should not write counter option on new rule when left checked');
 
   // 5. New rule unchecked writes counter='0'.
-  h.fw.editRule(h.document.body, m, null, { src: 'lan', dest: 'wan' }, () => {});
+  await h.fw.editRule(h.document.body, m, null, { src: 'lan', dest: 'wan' }, () => {});
   drawer = h.getDrawer().node;
   const offCounter = findCounterBox(drawer);
   assert.equal(offCounter.checked, true);
