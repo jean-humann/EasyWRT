@@ -17,6 +17,9 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 VERSION_RE = re.compile(r'^([0-9]{1,5})\.([0-9]{1,5})\.([0-9]{1,5})-r([0-9]{1,5})$')
 NAME = 'luci-theme-easywrt'
+SPLIT_COMPAT_MIN = '1.1.0-r23'
+ANALYTICS_SINCE = '1.1.0-r25'
+MULTIWAN_SINCE = '1.1.0-r28'
 SPLIT_MODULES = {
     'wifi': ('easywrt-wifi', [NAME]),
     'multiap': ('easywrt-multiap', [NAME, 'easywrt-wifi']),
@@ -84,10 +87,15 @@ def module_package_name(pkg, version, kind):
 def split_set(version, folder):
     folder = Path(folder)
     version_key(version)
+    module_since = {
+        'analytics': ANALYTICS_SINCE,
+        'multiwan': MULTIWAN_SINCE,
+    }
     result = {}
     for key, (pkg, depends) in SPLIT_MODULES.items():
-        # An r24 transition feed uses only the 16 packages known to r24.
-        if key in ('analytics', 'multiwan') and version_key(version) < version_key('1.1.0-r25') and not any(
+        # Releases before a module was introduced do not ship its packages.
+        since = module_since.get(key)
+        if since and version_key(version) < version_key(since) and not any(
                 (folder / module_package_name(pkg, version, kind)).exists() for kind in ('apk', 'ipk')):
             continue
         entry = {'package': pkg, 'version': version, 'depends': list(depends)}
@@ -143,11 +151,15 @@ def build_metadata(version, apk, ipk, changelog, existing=None, rollbacks=(), pa
     if version in sets_doc:
         # Bundled updaters ignore sets. Listing them would permit a core-only migration.
         releases = {v: entry for v, entry in releases.items() if v in sets_doc}
-    # r23/r24 reject unknown IDs anywhere in the feed. Analytics remains
-    # available through the upgraded catalog, not as part of this transition.
-    if '1.1.0-r23' in sets_doc or '1.1.0-r24' in sets_doc:
+    # Older updaters reject unknown module IDs anywhere in the feed.
+    # Analytics was added in r25 (r23..r24 reject it) and multiwan in r28
+    # (r23..r27 reject it); new modules remain available through the upgraded
+    # catalog rather than breaking transition feeds.
+    if any(version_key(SPLIT_COMPAT_MIN) <= version_key(v) < version_key(ANALYTICS_SINCE) for v in sets_doc):
         for entry in sets_doc.values():
             entry.pop('analytics', None)
+    if any(version_key(SPLIT_COMPAT_MIN) <= version_key(v) < version_key(MULTIWAN_SINCE) for v in sets_doc):
+        for entry in sets_doc.values():
             entry.pop('multiwan', None)
     if len(releases) > 8:
         keep = sorted(releases, key=version_key, reverse=True)[:8]

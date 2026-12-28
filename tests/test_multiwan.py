@@ -364,30 +364,133 @@ class MultiwanLibraryTest(unittest.TestCase):
         self.assertIsNone(out['only_idle_up']['active'])
         self.assertEqual(out['only_idle_up']['idle'], ['wan2'])
 
-    def test_routing_and_nft_script_use_dedicated_table_without_numgen(self):
+    def test_routing_and_nft_script_priority_marks_busybox_and_dns(self):
         out = self.run_json('''(() => {
             const members = [
-                { name: 'wan', index: 0, priority: 1, enabled: true, link: { up: true, device: 'eth0', gateway: '1.0.0.1', address: '1.0.0.2', dns: [] } },
-                { name: 'wan2', index: 1, priority: 2, enabled: false, link: { up: true, device: 'eth1', gateway: '2.0.0.1', address: '2.0.0.2', dns: [] } }
+                { name: 'wan', index: 0, priority: 1, enabled: true, healthy: true,
+                  link: { up: true, device: 'eth0', gateway: '1.0.0.1', address: '1.0.0.2', dns: ['1.1.1.1', '8.8.8.8'] } },
+                { name: 'wan2', index: 1, priority: 2, enabled: false, healthy: true,
+                  link: { up: true, device: 'eth1', gateway: '2.0.0.1', address: '2.0.0.2', dns: ['4.2.2.1'] } }
             ];
             const dec = { steer: true, active: 'wan', shares: [{ name: 'wan', index: 0, mark: mw.mark_of(0), from: 0, to: 99 }], idle: ['wan2'] };
             const r = mw.routing(dec, members);
             const nft = mw.nft_script(dec, members);
             const off_nft = mw.nft_script({ steer: false, active: null, shares: [], idle: [] }, []);
-            return { r, nft, off_nft };
+            // All-idle decision (active: null) uses BusyBox-safe iif lo + unreachable (no `not`)
+            const all_off_r = mw.routing({ steer: true, active: null, shares: [], idle: ['wan', 'wan2'] }, members);
+            return {
+                prio: mw.RULE_PRIO, span: mw.RULE_SPAN,
+                mask: mw.MARK_MASK, clear: mw.MARK_CLEAR, m0: mw.mark_of(0), m1: mw.mark_of(1),
+                r, nft, off_nft, all_off_r
+            };
         })()''')
+        # Priority range sits just before main (32766) and strictly after Tailscale (~5270)
+        self.assertEqual(out['prio'], 32600)
+        for rule in out['r']['rules'] + out['all_off_r']['rules']:
+            self.assertGreater(rule[0], 5270)
+            self.assertLess(rule[0], 32766)
+            # BusyBox-compatible: never emit `oif` or `not`
+            self.assertNotIn('oif', rule)
+            self.assertNotIn('not', rule)
+        # Mark field uses bits 24..27 (0x0f000000), never colliding with Tailscale (0x00ff0000) or mwan3 (0x00003f00) or 0x1
+        self.assertEqual(out['mask'], 0x0f000000)
+        self.assertEqual(out['clear'], 0xf0ffffff)
+        self.assertEqual(out['mask'] & 0x00040000, 0)
+        self.assertEqual(out['mask'] & 0x00080000, 0)
+        self.assertEqual(out['mask'] & 0x00003f00, 0)
+        self.assertEqual(out['mask'] & 0x00000001, 0)
+        # Bitmask math preserves 0x1 and Tailscale 0x40000/0x80000
+        self.assertEqual((0x00040001 & out['clear']) | out['m0'], 0x01040001)
+        self.assertEqual((0x00080001 & out['clear']) | out['m1'], 0x02080001)
+
         self.assertEqual(out['r']['routes'], [
             ['201', 'default', 'via', '1.0.0.1', 'dev', 'eth0', 'onlink'],
             ['202', 'default', 'via', '2.0.0.1', 'dev', 'eth1', 'onlink'],
         ])
-        self.assertEqual(out['r']['rules'][0], [2000, 'lookup', 'main', 'suppress_prefixlength', '0'])
-        self.assertIn([2050, 'fwmark', '0x00010000/0x00ff0000', 'lookup', '201'], out['r']['rules'])
+        self.assertEqual(out['r']['rules'][0], [32600, 'lookup', 'main', 'suppress_prefixlength', '0'])
+        self.assertIn([32650, 'fwmark', '0x01000000/0x0f000000', 'lookup', '201'], out['r']['rules'])
+        self.assertIn([32630, 'to', '1.1.1.1', 'lookup', '201'], out['r']['rules'])
+        # Idle WAN must not claim DNS rules
+        self.assertFalse(any('4.2.2.1' in rule for rule in out['r']['rules']))
+        # All-WANs-off uses iif lo lookup main + unreachable
+        self.assertIn([32689, 'iif', 'lo', 'lookup', 'main'], out['all_off_r']['rules'])
+        self.assertIn([32690, 'unreachable'], out['all_off_r']['rules'])
+
+        # nft script preserves existing ct/meta mark bits and never uses numgen
         self.assertIn('table inet cortex_mwan', out['nft'])
         self.assertNotIn('numgen', out['nft'])
-        self.assertIn('ct state new ct mark set 0x00010000', out['nft'])
+        self.assertIn('ct mark and 0x0f000000 == 0x01000000 meta mark set meta mark and 0xf0ffffff or 0x01000000 return', out['nft'])
+        self.assertIn('ct state new ct mark set ct mark and 0xf0ffffff or 0x01000000', out['nft'])
+        self.assertNotIn('meta mark set ct mark and', out['nft'])
         self.assertIn('chain unused', out['nft'])
         self.assertIn('meta nfproto ipv6 oifname { "eth1" } ct state new reject', out['nft'])
         self.assertEqual(out['off_nft'], 'table inet cortex_mwan\ndelete table inet cortex_mwan\n')
+
+    def test_dns_skips_unhealthy_wan_and_active_wan_claims_shared_resolver(self):
+        out = self.run_json('''(() => {
+            // Case 1: wan (prio 1) failed probes, wan2 (prio 2) is active and healthy, sharing 1.1.1.1
+            const failed_members = [
+                { name: 'wan', index: 0, priority: 1, enabled: true, healthy: false,
+                  link: { up: true, device: 'eth0', gateway: '1.0.0.1', address: '1.0.0.2', dns: ['1.1.1.1', '10.0.0.53'] } },
+                { name: 'wan2', index: 1, priority: 2, enabled: true, healthy: true,
+                  link: { up: true, device: 'eth1', gateway: '2.0.0.1', address: '2.0.0.2', dns: ['1.1.1.1', '20.0.0.53'] } }
+            ];
+            const dec1 = { steer: true, active: 'wan2', shares: [{ name: 'wan2', index: 1, mark: mw.mark_of(1), from: 0, to: 99 }], idle: [] };
+            const r1 = mw.routing(dec1, failed_members);
+
+            // Case 2: both healthy, wan2 (index 1) is active and shares 1.1.1.1 with backup wan (index 0)
+            const both_ok = [
+                { name: 'wan', index: 0, priority: 1, enabled: true, healthy: true,
+                  link: { up: true, device: 'eth0', gateway: '1.0.0.1', address: '1.0.0.2', dns: ['1.1.1.1', '8.8.8.8'] } },
+                { name: 'wan2', index: 1, priority: 2, enabled: true, healthy: true,
+                  link: { up: true, device: 'eth1', gateway: '2.0.0.1', address: '2.0.0.2', dns: ['1.1.1.1', '9.9.9.9'] } }
+            ];
+            const r2 = mw.routing(dec1, both_ok);
+            return { r1: r1.rules, r2: r2.rules };
+        })()''')
+        # Failed wan must NOT have any `to <dns>` rules (1.1.1.1 goes only to wan2 / table 202)
+        dns1 = [r for r in out['r1'] if 'to' in r]
+        self.assertEqual(dns1, [
+            [32631, 'to', '1.1.1.1', 'lookup', '202'],
+            [32631, 'to', '20.0.0.53', 'lookup', '202'],
+        ])
+        # Shared resolver 1.1.1.1 claimed by active wan2 (table 202), backup wan only gets 8.8.8.8
+        dns2 = [r for r in out['r2'] if 'to' in r]
+        self.assertIn([32631, 'to', '1.1.1.1', 'lookup', '202'], dns2)
+        self.assertIn([32631, 'to', '9.9.9.9', 'lookup', '202'], dns2)
+        self.assertIn([32630, 'to', '8.8.8.8', 'lookup', '201'], dns2)
+        self.assertNotIn([32630, 'to', '1.1.1.1', 'lookup', '201'], dns2)
+
+    def test_rule_and_route_show_matchers_handle_busybox_hex_formatting(self):
+        out = self.run_json(r'''(() => {
+            const rules_out = join('\n', [
+                '0:\tfrom all lookup local',
+                '5270:\tfrom all lookup 52',
+                '32600:\tfrom all lookup main suppress_prefixlength 0',
+                '32620:\tfrom 1.0.0.2 lookup 201',
+                '32650:\tfrom all fwmark 0x1000000/0xf000000 lookup 201',
+                '32689:\tfrom all iif lo lookup main',
+                '32690:\tfrom all unreachable',
+            ]);
+            return {
+                main: mw.rule_in_show(rules_out, [32600, 'lookup', 'main', 'suppress_prefixlength', '0']),
+                from: mw.rule_in_show(rules_out, [32620, 'from', '1.0.0.2', 'lookup', '201']),
+                fwmark: mw.rule_in_show(rules_out, [32650, 'fwmark', '0x01000000/0x0f000000', 'lookup', '201']),
+                fwmark_miss: mw.rule_in_show(rules_out, [32650, 'fwmark', '0x02000000/0x0f000000', 'lookup', '201']),
+                iif_lo: mw.rule_in_show(rules_out, [32689, 'iif', 'lo', 'lookup', 'main']),
+                unreach: mw.rule_in_show(rules_out, [32690, 'unreachable']),
+                rt_ok: mw.route_in_show('default via 1.0.0.1 dev eth0 onlink\n', ['201', 'default', 'via', '1.0.0.1', 'dev', 'eth0', 'onlink']),
+                rt_miss: mw.route_in_show('', ['201', 'default', 'via', '1.0.0.1', 'dev', 'eth0', 'onlink']),
+            };
+        })()''')
+        self.assertTrue(out['main'])
+        self.assertTrue(out['from'])
+        self.assertTrue(out['fwmark'])
+        self.assertFalse(out['fwmark_miss'])
+        self.assertTrue(out['iif_lo'])
+        self.assertTrue(out['unreach'])
+        self.assertTrue(out['rt_ok'])
+        self.assertFalse(out['rt_miss'])
 
     def test_detect_conflicts_pure_and_scan_conflicts_fs(self):
         pure = self.run_json('''(() => ({
@@ -412,14 +515,26 @@ class MultiwanLibraryTest(unittest.TestCase):
             stub.mkdir()
             (stub / 'uci.uc').write_text(FAKE_UCI)
 
-            # Installed but disabled pbr + enabled mwan3
+            # Stock mwan3 config (no globals.enabled) with disabled rc.d and not running must NOT false-positive
             (root / 'etc/init.d/pbr').write_text('#!/bin/sh\n')
             (root / 'etc/init.d/pbr').chmod(0o755)
             (root / 'etc/config/pbr').write_text("config pbr 'config'\n\toption enabled '0'\n")
             (root / 'etc/init.d/mwan3').write_text('#!/bin/sh\n')
             (root / 'etc/init.d/mwan3').chmod(0o755)
-            (root / 'etc/config/mwan3').write_text("config globals 'globals'\n\toption enabled '1'\n")
+            (root / 'etc/config/mwan3').write_text("config globals 'globals'\n\toption mmx_mask '0x3F00'\n")
 
+            res0 = run_ucode(
+                'import * as fs from "fs"; import { cursor } from "uci"; '
+                'import * as mw from "cortex.multiwan"; '
+                'print(sprintf("%J", mw.scan_conflicts(fs, cursor(), getenv("TEST_ROOT"))));',
+                extra_libs=(stub,),
+                env={'TEST_ROOT': str(root), 'MW_UCI_DIR': str(root / 'etc/config')},
+            )
+            self.assertEqual(res0.returncode, 0, res0.stderr)
+            self.assertEqual(json.loads(res0.stdout), [])
+
+            # Enabling mwan3 via /etc/rc.d/S19mwan3 triggers conflict
+            (root / 'etc/rc.d/S19mwan3').write_text('#!/bin/sh\n')
             res = run_ucode(
                 'import * as fs from "fs"; import { cursor } from "uci"; '
                 'import * as mw from "cortex.multiwan"; '
@@ -431,8 +546,9 @@ class MultiwanLibraryTest(unittest.TestCase):
             found = json.loads(res.stdout)
             self.assertEqual([c['service'] for c in found], ['mwan3'])
 
-            # Enable pbr in UCI as well
-            (root / 'etc/config/pbr').write_text("config pbr 'config'\n\toption enabled '1'\n")
+            # Running pbr detected via /dev/shm/pbr.status.json even when UCI enabled=0
+            (root / 'dev/shm').mkdir(parents=True)
+            (root / 'dev/shm/pbr.status.json').write_text('{}')
             res2 = run_ucode(
                 'import * as fs from "fs"; import { cursor } from "uci"; '
                 'import * as mw from "cortex.multiwan"; '
@@ -466,21 +582,125 @@ class MultiwanDaemonAndTeardownTest(unittest.TestCase):
         conntrack = base / 'nf_conntrack'
         ping_state = base / 'ping.json'
         ubus_file = base / 'ubus.json'
+        kernel_state = base / 'kernel.json'
+        kernel_state.write_text(json.dumps({
+            'rules': [
+                [0, 'from all lookup local'],
+                [2001, 'from all fwmark 0x100/0x3f00 lookup 1'],
+                [5270, 'from all lookup 52'],
+                [32766, 'from all lookup main'],
+            ],
+            'routes': {
+                '1': ['default via 9.9.9.1 dev eth9'],
+            },
+            'nft': [],
+        }))
 
-        # Stub ip, nft, ping, logger
-        (bin_dir / 'ip').write_text(
-            '#!/bin/sh\n'
-            'echo "ip $*" >> "$MW_CMD_LOG"\n'
-            'if [ "$1" = "-4" ] && [ "$2" = "rule" ] && [ "$3" = "show" ]; then\n'
-            '  printf "0:\\tfrom all lookup local\\n2000:\\tfrom all fwmark 0x10000/0xff0000 lookup 201\\n2001:\\tfrom all from 1.0.0.2 lookup 201\\n32766:\\tfrom all lookup main\\n"\n'
-            'fi\n'
-            'exit 0\n'
-        )
-        (bin_dir / 'nft').write_text(
-            '#!/bin/sh\n'
-            'echo "nft $*" >> "$MW_CMD_LOG"\n'
-            'exit 0\n'
-        )
+        # Stateful BusyBox-strict ip stub (rejects `oif` and `not`)
+        (bin_dir / 'ip').write_text(r"""#!/usr/bin/env python3
+import json, os, sys
+args = sys.argv[1:]
+with open(os.environ["MW_CMD_LOG"], "a") as f:
+    f.write("ip " + " ".join(args) + "\n")
+st_path = os.environ["MW_KERNEL_STATE"]
+st = json.load(open(st_path))
+def fmt_rule(tokens):
+    pref = int(tokens[1])
+    rest = tokens[2:]
+    for t in rest:
+        if t in ("oif", "not"):
+            sys.stderr.write(f"Error: busybox ip does not support {t}\n")
+            sys.exit(1)
+    parts = []
+    has_from = False
+    i = 0
+    while i < len(rest):
+        tok = rest[i]
+        if tok == "from":
+            has_from = True
+            parts.extend(["from", rest[i + 1]])
+            i += 2
+        elif tok == "fwmark":
+            v, m = rest[i + 1].split("/")
+            parts.extend(["fwmark", f"{hex(int(v, 0))}/{hex(int(m, 0))}"])
+            i += 2
+        else:
+            parts.append(tok)
+            i += 1
+    if not has_from:
+        parts = ["from", "all"] + parts
+    return [pref, " ".join(parts)]
+if args[:3] == ["-4", "rule", "show"]:
+    for pref, body in sorted(st["rules"], key=lambda x: x[0]):
+        print(f"{pref}:\t{body}")
+    sys.exit(0)
+if args[:3] == ["-4", "rule", "add"]:
+    if os.environ.get("MW_FAIL_IP_RULE") == "1":
+        sys.stderr.write("RTNETLINK answers: Operation not supported\n")
+        sys.exit(1)
+    st["rules"].append(fmt_rule(args[3:]))
+    json.dump(st, open(st_path, "w"))
+    sys.exit(0)
+if args[:3] == ["-4", "rule", "del"]:
+    if len(args) == 5 and args[3] == "pref":
+        pref = int(args[4])
+        for idx, r in enumerate(st["rules"]):
+            if r[0] == pref:
+                st["rules"].pop(idx)
+                break
+    else:
+        target = fmt_rule(args[3:])
+        if target in st["rules"]:
+            st["rules"].remove(target)
+    json.dump(st, open(st_path, "w"))
+    sys.exit(0)
+if args[:3] == ["-4", "route", "replace"] and args[3] == "table":
+    if os.environ.get("MW_FAIL_IP_ROUTE") == "1":
+        sys.stderr.write("RTNETLINK answers: Network is unreachable\n")
+        sys.exit(1)
+    tbl = args[4]
+    st["routes"][tbl] = [" ".join(args[5:])]
+    json.dump(st, open(st_path, "w"))
+    sys.exit(0)
+if args[:3] == ["-4", "route", "show"] and args[3] == "table":
+    for line in st["routes"].get(args[4], []):
+        print(line)
+    sys.exit(0)
+if args[:3] == ["-4", "route", "flush"] and args[3] == "table":
+    st["routes"].pop(args[4], None)
+    json.dump(st, open(st_path, "w"))
+    sys.exit(0)
+sys.exit(0)
+""")
+        (bin_dir / 'nft').write_text(r"""#!/usr/bin/env python3
+import json, os, sys
+args = sys.argv[1:]
+with open(os.environ["MW_CMD_LOG"], "a") as f:
+    f.write("nft " + " ".join(args) + "\n")
+st_path = os.environ["MW_KERNEL_STATE"]
+st = json.load(open(st_path))
+if args[:1] == ["-f"]:
+    fail_flag = os.environ.get("MW_FAIL_NFT_ONCE")
+    if fail_flag and os.path.exists(fail_flag):
+        os.unlink(fail_flag)
+        sys.stderr.write("Error: simulated nft failure\n")
+        sys.exit(1)
+    if os.environ.get("MW_FAIL_NFT") == "1":
+        sys.stderr.write("Error: simulated nft failure\n")
+        sys.exit(1)
+    if "cortex_mwan" not in st["nft"]:
+        st["nft"].append("cortex_mwan")
+    json.dump(st, open(st_path, "w"))
+    sys.exit(0)
+if args[:3] == ["list", "table", "inet"]:
+    sys.exit(0 if args[3] in st["nft"] else 1)
+if args[:3] == ["delete", "table", "inet"]:
+    if args[3] in st["nft"]:
+        st["nft"].remove(args[3])
+    json.dump(st, open(st_path, "w"))
+    sys.exit(0)
+sys.exit(0)
+""")
         (bin_dir / 'logger').write_text(
             '#!/bin/sh\n'
             'echo "logger $*" >> "$MW_CMD_LOG"\n'
@@ -529,6 +749,7 @@ class MultiwanDaemonAndTeardownTest(unittest.TestCase):
         env.update({
             'PATH': f'{bin_dir}:{env["PATH"]}',
             'MW_CMD_LOG': str(cmd_log),
+            'MW_KERNEL_STATE': str(kernel_state),
             'MW_PING_STATE': str(ping_state),
             'MW_PING_IDX': str(base / 'ping.idx'),
             'MW_UBUS_FILE': str(ubus_file),
@@ -565,6 +786,7 @@ class MultiwanDaemonAndTeardownTest(unittest.TestCase):
 
     def test_failover_and_recovery_rounds_with_conntrack_flush(self):
         _, _, conf, run_dir, stub, cmd_log, conntrack, ping_state, env = self.make_env()
+        conntrack.write_text('')
         (conf / 'cortex-multiwan').write_text(
             "config settings 'main'\n"
             "\toption mode 'failover'\n"
@@ -591,7 +813,8 @@ class MultiwanDaemonAndTeardownTest(unittest.TestCase):
         self.assertIn('traffic moved: wan -> wan2', log)
         self.assertIn('traffic moved: wan2 -> wan', log)
         self.assertIn('ip -4 route replace table 201 default via 1.0.0.1 dev eth0 onlink', log)
-        self.assertIn('ip -4 rule add pref 2050 fwmark 0x00010000/0x00ff0000 lookup 201', log)
+        self.assertIn('ip -4 rule add pref 32650 fwmark 0x01000000/0x0f000000 lookup 201', log)
+        self.assertIn('connections through 1.0.0.2 restarted', log)
         self.assertIn(f'nft -f {run_dir}/nft', log)
         # Last conntrack write was 2.0.0.2 on failback
         self.assertEqual(conntrack.read_text(), '2.0.0.2')
@@ -605,7 +828,8 @@ class MultiwanDaemonAndTeardownTest(unittest.TestCase):
         )
         (root / 'etc/init.d/mwan3').write_text('#!/bin/sh\n')
         (root / 'etc/init.d/mwan3').chmod(0o755)
-        (conf / 'mwan3').write_text("config globals 'globals'\n\toption enabled '1'\n")
+        (root / 'etc/rc.d/S19mwan3').write_text('#!/bin/sh\n')
+        (conf / 'mwan3').write_text("config globals 'globals'\n\toption mmx_mask '0x3F00'\n")
         res = self.run_cli('daemon', stub, env, rounds=1)
         self.assertEqual(res.returncode, 0, res.stderr)
         status = json.loads((run_dir / 'status.json').read_text())
@@ -617,21 +841,156 @@ class MultiwanDaemonAndTeardownTest(unittest.TestCase):
         self.assertNotIn('nft -f', log)
         self.assertIn('refusing to steer', log)
 
-    def test_stop_cleanly_tears_down_rules_tables_nft_and_runtime_files(self):
-        _, _, conf, run_dir, stub, cmd_log, _, _, env = self.make_env()
-        (run_dir / 'status.json').write_text('{"mode":"failover"}')
-        (run_dir / 'nft').write_text('table inet cortex_mwan {}\n')
+    def test_stop_never_enabled_preserves_mwan3_and_other_rules(self):
+        base, _, _, run_dir, stub, cmd_log, _, _, env = self.make_env()
+        kernel_state = base / 'kernel.json'
+        before = json.loads(kernel_state.read_text())
+        # No applied.json exists (cortex-multiwan was never enabled)
         res = self.run_cli('stop', stub, env)
         self.assertEqual(res.returncode, 0, res.stderr)
         log = cmd_log.read_text()
-        self.assertIn('ip -4 rule del pref 2000', log)
-        self.assertIn('ip -4 rule del pref 2001', log)
-        self.assertNotIn('ip -4 rule del pref 32766', log)
-        for t in range(201, 209):
-            self.assertIn(f'ip -4 route flush table {t}', log)
+        self.assertNotIn('ip -4 rule del', log)
+        self.assertNotIn('ip -4 route flush', log)
+        self.assertIn('nft delete table inet cortex_mwan', log)
+        after = json.loads(kernel_state.read_text())
+        self.assertEqual(after['rules'], before['rules'])
+        self.assertEqual(after['routes'], before['routes'])
+
+    def test_stop_tears_down_only_owned_rules_and_tables_preserving_mwan3_and_tailscale(self):
+        base, _, conf, run_dir, stub, cmd_log, _, _, env = self.make_env()
+        kernel_state = base / 'kernel.json'
+        (conf / 'cortex-multiwan').write_text(
+            "config settings 'main'\n\toption mode 'failover'\n\tlist target '1.1.1.1'\n\n"
+            "config wan 'wan'\n\toption priority '1'\n\toption enabled '1'\n\n"
+            "config wan 'wan2'\n\toption priority '2'\n\toption enabled '1'\n"
+        )
+        res = self.run_cli('daemon', stub, env, rounds=1)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertTrue((run_dir / 'applied.json').is_file())
+        applied = json.loads((run_dir / 'applied.json').read_text())
+        self.assertEqual(applied['tables'], ['201', '202'])
+
+        # Run stop in a separate process (simulating service stop / package remove)
+        cmd_log.write_text('')
+        res2 = self.run_cli('stop', stub, env)
+        self.assertEqual(res2.returncode, 0, res2.stderr)
+        log = cmd_log.read_text()
+        # Deleted by full selector, never bare pref
+        self.assertIn('ip -4 rule del pref 32650 fwmark 0x01000000/0x0f000000 lookup 201', log)
+        self.assertIn('ip -4 route flush table 201', log)
+        self.assertIn('ip -4 route flush table 202', log)
+        self.assertNotIn('ip -4 route flush table 203', log)
+        self.assertNotIn('ip -4 route flush table 1\n', log)
         self.assertIn('nft delete table inet cortex_mwan', log)
         self.assertFalse((run_dir / 'status.json').exists())
         self.assertFalse((run_dir / 'nft').exists())
+        self.assertFalse((run_dir / 'applied.json').exists())
+        after = json.loads(kernel_state.read_text())
+        # mwan3 (pref 2001, table 1) and Tailscale (pref 5270) remain untouched
+        self.assertEqual(after['rules'], [
+            [0, 'from all lookup local'],
+            [2001, 'from all fwmark 0x100/0x3f00 lookup 1'],
+            [5270, 'from all lookup 52'],
+            [32766, 'from all lookup main'],
+        ])
+        self.assertEqual(after['routes'], {'1': ['default via 9.9.9.1 dev eth9']})
+
+    def test_failed_nft_reports_steering_false_and_retries_next_round(self):
+        base, _, conf, run_dir, stub, cmd_log, _, _, env = self.make_env()
+        (conf / 'cortex-multiwan').write_text(
+            "config settings 'main'\n\toption mode 'failover'\n\tlist target '1.1.1.1'\n\n"
+            "config wan 'wan'\n\toption priority '1'\n\toption enabled '1'\n\n"
+            "config wan 'wan2'\n\toption priority '2'\n\toption enabled '1'\n"
+        )
+        # Round 1: nft fails -> steering must be false with error, partial rules rolled back
+        fail_env = dict(env, MW_FAIL_NFT='1')
+        res = self.run_cli('daemon', stub, fail_env, rounds=1)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        status = json.loads((run_dir / 'status.json').read_text())
+        self.assertFalse(status['steering'])
+        self.assertIsNone(status['active'])
+        self.assertIn('nft failed', status['error'])
+        kernel = json.loads((base / 'kernel.json').read_text())
+        self.assertNotIn('201', kernel['routes'])
+
+        # Fail once on round 1, succeed on round 2 within a single daemon run
+        fail_once = base / 'fail_nft_once'
+        fail_once.write_text('1')
+        retry_env = dict(env, MW_FAIL_NFT_ONCE=str(fail_once))
+        res2 = self.run_cli('daemon', stub, retry_env, rounds=2)
+        self.assertEqual(res2.returncode, 0, res2.stderr)
+        status2 = json.loads((run_dir / 'status.json').read_text())
+        self.assertTrue(status2['steering'])
+        self.assertEqual(status2['active'], 'wan')
+        self.assertIsNone(status2['error'])
+
+        # ip route and ip rule failures also report steering: false with clear errors
+        res_rt = self.run_cli('daemon', stub, dict(env, MW_FAIL_IP_ROUTE='1'), rounds=1)
+        self.assertEqual(res_rt.returncode, 0, res_rt.stderr)
+        st_rt = json.loads((run_dir / 'status.json').read_text())
+        self.assertFalse(st_rt['steering'])
+        self.assertIn('ip route failed', st_rt['error'])
+
+        res_rl = self.run_cli('daemon', stub, dict(env, MW_FAIL_IP_RULE='1'), rounds=1)
+        self.assertEqual(res_rl.returncode, 0, res_rl.stderr)
+        st_rl = json.loads((run_dir / 'status.json').read_text())
+        self.assertFalse(st_rl['steering'])
+        self.assertIn('ip rule failed', st_rl['error'])
+
+    def test_link_flap_lost_route_is_repaired_without_duplicating_rules(self):
+        base, _, conf, run_dir, stub, cmd_log, _, _, env = self.make_env()
+        kernel_state = base / 'kernel.json'
+        (conf / 'cortex-multiwan').write_text(
+            "config settings 'main'\n\toption mode 'failover'\n\tlist target '1.1.1.1'\n\n"
+            "config wan 'wan'\n\toption priority '1'\n\toption enabled '1'\n\n"
+            "config wan 'wan2'\n\toption priority '2'\n\toption enabled '1'\n"
+        )
+        # Hook ping to flush table 201 right before round 2 (simulating a kernel link flap)
+        flap_flag = base / 'flap_once'
+        flap_flag.write_text('1')
+        ping_path = base / 'bin/ping'
+        ping_src = ping_path.read_text()
+        ping_path.write_text(ping_src.replace(
+            'open(idx_file, "w").write(str(n + 1))',
+            'open(idx_file, "w").write(str(n + 1))\n'
+            'ff = os.environ.get("MW_FLAP_ONCE")\n'
+            'if ff and os.path.exists(ff) and dev == "eth0" and n == 1:\n'
+            '    os.unlink(ff)\n'
+            '    ks = json.load(open(os.environ["MW_KERNEL_STATE"]))\n'
+            '    ks["routes"].pop("201", None)\n'
+            '    json.dump(ks, open(os.environ["MW_KERNEL_STATE"], "w"))'
+        ))
+        res = self.run_cli('daemon', stub, dict(env, MW_FLAP_ONCE=str(flap_flag)), rounds=2)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        status = json.loads((run_dir / 'status.json').read_text())
+        self.assertTrue(status['steering'])
+        log = cmd_log.read_text()
+        self.assertIn('kernel routing/nftables state lost: re-applying', log)
+        kernel = json.loads(kernel_state.read_text())
+        self.assertEqual(kernel['routes']['201'], ['default via 1.0.0.1 dev eth0 onlink'])
+        # Rules must not be duplicated during repair
+        rule_tuples = [tuple(r) for r in kernel['rules']]
+        self.assertEqual(len(rule_tuples), len(set(rule_tuples)))
+
+    def test_conntrack_absent_does_not_log_restarted_connections(self):
+        _, _, conf, run_dir, stub, cmd_log, conntrack, ping_state, env = self.make_env()
+        self.assertFalse(conntrack.exists())
+        (conf / 'cortex-multiwan').write_text(
+            "config settings 'main'\n"
+            "\toption mode 'failover'\n"
+            "\tlist target '1.1.1.1'\n"
+            "\toption down '1'\n"
+            "\toption up '1'\n\n"
+            "config wan 'wan'\n\toption priority '1'\n\toption enabled '1'\n\n"
+            "config wan 'wan2'\n\toption priority '2'\n\toption enabled '1'\n"
+        )
+        ping_state.write_text(json.dumps({'eth0': [True, False], 'eth1': [True, True]}))
+        res = self.run_cli('daemon', stub, env, rounds=2)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        log = cmd_log.read_text()
+        self.assertIn('traffic moved: wan -> wan2', log)
+        self.assertNotIn('connections through', log)
+        self.assertFalse(conntrack.exists())
 
 
 class MultiwanRpcdTest(unittest.TestCase):
@@ -665,6 +1024,8 @@ class MultiwanRpcdTest(unittest.TestCase):
         rpcd_copy.write_text(src)
 
         (conf / 'network').write_text(
+            "config interface 'loopback'\n\toption proto 'static'\n\n"
+            "config interface 'lan'\n\toption proto 'static'\n\n"
             "config interface 'wan'\n\toption proto 'dhcp'\n\n"
             "config interface 'wan6'\n\toption proto 'dhcpv6'\n\n"
             "config interface 'wan2'\n\toption proto 'static'\n\n"
@@ -733,6 +1094,11 @@ class MultiwanRpcdTest(unittest.TestCase):
         self.assertFalse(call('set', {'down': 99})['ok'])
         self.assertFalse(call('set', {'wans': [{'name': 'wan'}, {'name': 'wan'}]})['ok'])
         self.assertFalse(call('set', {'wans': [{'name': 'ghost'}]})['ok'])
+        self.assertFalse(call('set', {'wans': [{'name': 'loopback'}]})['ok'])
+        self.assertFalse(call('set', {'wans': [{'name': 'lan'}]})['ok'])
+        self.assertFalse(call('set', {'wans': [{'name': 'wan6'}]})['ok'])
+        self.assertFalse(call('set', {'wans': [{'name': 'vpn'}]})['ok'])
+        self.assertFalse(call('set', {'wans': [{'name': 'pbrwan'}]})['ok'])
         self.assertFalse(uci_log.exists())
 
         ok = call('set', {'mode': 'failover', 'interval': 20, 'targets': ['1.1.1.1', '9.9.9.9'],

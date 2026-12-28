@@ -31,13 +31,21 @@ function err(msg, extra) {
 
 function candidates(c, members) {
 	const fw = c.get_all('firewall');
-	const zone = filter(fw ? values(fw) : [], (s) => s['.type'] == 'zone' && s.name == 'wan')[0];
-	let nets = zone?.network ?? [];
+	const nets = [];
 
-	if (type(nets) != 'array')
-		nets = split(nets, /\s+/);
+	for (let s in (fw ? values(fw) : [])) {
+		if (s['.type'] != 'zone' || s.name != 'wan')
+			continue;
+		const list = type(s.network) == 'array' ? s.network : (s.network ? split(s.network, /\s+/) : []);
 
-	return filter(nets, (n) => !(n in members) && mw.candidate(c.get('network', n, 'proto'), c.get('network', n, 'ip4table')));
+		for (let n in list)
+			if (n && !(n in nets))
+				push(nets, n);
+	}
+
+	return filter(nets, (n) => !(n in members) && n != 'loopback' &&
+		c.get('network', n) == 'interface' &&
+		mw.candidate(c.get('network', n, 'proto'), c.get('network', n, 'ip4table')));
 }
 
 function status() {
@@ -73,6 +81,7 @@ function status() {
 		up: cfg.up,
 		steering: running && !length(conflicts) ? !!st.steering : false,
 		active: running && !length(conflicts) ? (st.active ?? null) : null,
+		error: running && !length(conflicts) && type(st.error) == 'string' && st.error ? st.error : null,
 		updated,
 		ipv4_only: true,
 		conflicts,
@@ -98,6 +107,7 @@ function set(req) {
 
 	c.load(CONF);
 	c.load('network');
+	c.load('firewall');
 
 	const cur = mw.parse_config(c.get_all(CONF));
 
@@ -131,6 +141,8 @@ function set(req) {
 		if (type(a.wans) != 'array' || length(a.wans) > mw.MAX_WANS)
 			return err(`wans: at most ${mw.MAX_WANS}`);
 
+		const eligible = candidates(c, []);
+		const existing_members = map(cur.wans, (w) => w.name);
 		const seen = {};
 
 		for (let w in a.wans) {
@@ -138,8 +150,14 @@ function set(req) {
 				return err('wans: bad interface name');
 			if (seen[w.name]++)
 				return err(`wans: ${w.name} twice`);
-			if (c.get('network', w.name) == null)
+			if (w.name == 'loopback')
+				return err(`wans: ${w.name} is not an eligible IPv4 WAN interface`);
+			if (next_mode == 'off' && (w.name in existing_members))
+				continue;
+			if (c.get('network', w.name) != 'interface')
 				return err(`wans: no interface ${w.name}`);
+			if (!(w.name in eligible))
+				return err(`wans: ${w.name} is not an eligible IPv4 WAN interface`);
 		}
 	}
 

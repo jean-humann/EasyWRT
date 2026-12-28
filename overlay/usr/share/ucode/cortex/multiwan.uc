@@ -10,13 +10,18 @@
 // How IPv4 traffic is steered:
 //   - every member WAN gets its own routing table (TABLE0 + index) holding
 //     a copy of the default route netifd gave it in main;
-//   - policy rules (RULE_PRIO..RULE_PRIO+RULE_SPAN-1): connected/LAN routes
-//     from main first (suppress_prefixlength 0), then per WAN: sockets bound
-//     to its device, packets from its address, its DNS servers, and packets
-//     carrying its mark; last, everything else goes to the active WAN;
+//   - policy rules (RULE_PRIO..RULE_PRIO+RULE_SPAN-1, just before main at
+//     32766 so external policy rules such as Tailscale at ~5270 run first):
+//     connected/LAN routes from main first (suppress_prefixlength 0), then
+//     per WAN: packets from its address, DNS servers of healthy enabled WANs
+//     (active WAN claiming shared resolvers first), and packets carrying its
+//     mark; last, everything else goes to the active WAN (or local lookup +
+//     unreachable if no enabled WAN is up);
 //   - nftables (table inet cortex_mwan) marks each new IPv4 connection with
-//     the mark of the active WAN (MARK_MASK bits of the conntrack mark) and
-//     keeps inbound connections on the WAN they arrived on.
+//     the mark of the active WAN in MARK_MASK bits (bits 24..27, outside
+//     Tailscale's 0x00ff0000 and mwan3's 0x00003f00) while preserving all
+//     other ct/meta mark bits, and keeps inbound connections on the WAN
+//     they arrived on.
 //
 // The service starts disabled by default (mode 'off'). When enabled
 // (mode 'failover'), it only steers when at least two enabled member WANs
@@ -33,17 +38,19 @@ import { PROBE_TARGETS } from 'cortex.common';
 export const MODES = [ 'off', 'failover' ];
 export const DEFAULT_MODE = 'off';
 export const TABLE0 = 201;		/* routing table of member 0 */
-export const RULE_PRIO = 2000;		/* rules use RULE_PRIO .. RULE_PRIO + RULE_SPAN - 1 */
+export const RULE_PRIO = 32600;		/* rules use 32600..32699, just before main (32766) */
 export const RULE_SPAN = 100;
 export const MAX_WANS = 8;
-export const MARK_SHIFT = 16;
-export const MARK_MASK = 0xff << MARK_SHIFT;
+export const MARK_SHIFT = 24;
+export const MARK_MASK = 0x0f << MARK_SHIFT;	/* 0x0f000000: avoids Tailscale (0x00ff0000) & mwan3 (0x00003f00) */
+export const MARK_CLEAR = 0xffffffff ^ MARK_MASK;	/* 0xf0ffffff */
 export const SHARES = 100;
 export const NFT_TABLE = 'cortex_mwan';
 
 /* where the daemon keeps its state; rpcd reads STATUS_FILE */
 export const RUN_DIR = '/tmp/cortex-multiwan';
 export const STATUS_FILE = RUN_DIR + '/status.json';
+export const APPLIED_FILE = RUN_DIR + '/applied.json';
 
 /* health checks: hosts pinged through every enabled WAN (at most MAX_TARGETS),
  * every INTERVALS seconds; a WAN turns unhealthy after DEFAULT_DOWN failed
@@ -59,7 +66,7 @@ export const ROUNDS_MIN = 1, ROUNDS_MAX = 10;
 export const WAN_PROTOS = [ 'dhcp', 'static', 'pppoe' ];
 
 /* rule priorities, relative to RULE_PRIO */
-const P_MAIN = 0, P_OIF = 10, P_FROM = 20, P_DNS = 30, P_MARK = 50, P_ACTIVE = 90;
+const P_MAIN = 0, P_FROM = 20, P_DNS = 30, P_MARK = 50, P_LOCAL_FALLBACK = 89, P_ACTIVE = 90;
 
 function num(v, def, lo, hi) {
 	if (v == null || v == '')
@@ -258,16 +265,19 @@ export function scan_conflicts(fs_mod, uci_cursor, root) {
 		return enabled != null ? enabled : def_when_present;
 	};
 
+	/* Stock OpenWrt mwan3 has no globals.enabled option; detect it via its
+	 * rc.d enable link or running state so a disabled install does not
+	 * false-positive merely because /etc/config/mwan3 exists. */
 	const mwan3 = {
 		installed: !!(fs_mod.access(`${base}/etc/init.d/mwan3`, 'x') || fs_mod.access(`${base}/usr/sbin/mwan3`, 'x')),
 		init_enabled: has_rc('mwan3'),
-		running: !!(fs_mod.stat(`${base}/var/run/mwan3track`) || fs_mod.stat(`${base}/tmp/run/mwan3`)),
-		uci_enabled: read_uci_enabled('mwan3', 'globals', true)
+		running: !!(fs_mod.stat(`${base}/var/run/mwan3track`) || fs_mod.stat(`${base}/var/run/mwan3`) || fs_mod.stat(`${base}/tmp/run/mwan3`)),
+		uci_enabled: null
 	};
 	const pbr = {
 		installed: !!fs_mod.access(`${base}/etc/init.d/pbr`, 'x'),
 		init_enabled: has_rc('pbr'),
-		running: !!fs_mod.stat(`${base}/var/run/pbr.json`),
+		running: !!(fs_mod.stat(`${base}/var/run/pbr.json`) || fs_mod.stat(`${base}/dev/shm/pbr.status.json`)),
 		uci_enabled: read_uci_enabled('pbr', 'pbr', false)
 	};
 
@@ -379,6 +389,7 @@ export function idle_devices(decision, members) {
 /*
  * The nftables script for a failover decision (applied with nft -f).
  * Deletes and recreates table inet cortex_mwan atomically.
+ * Preserves all ct mark and meta mark bits outside MARK_MASK (0x0f000000).
  */
 export function nft_script(decision, members) {
 	const lines = [ `table inet ${NFT_TABLE}`, `delete table inet ${NFT_TABLE}` ];
@@ -387,16 +398,22 @@ export function nft_script(decision, members) {
 		return join('\n', lines) + '\n';
 
 	const shares = decision.shares ?? [];
+	const mask = hex(MARK_MASK);
+	const clear = hex(MARK_CLEAR);
+	const restore = [];
 	const inbound = [];
 
-	for (let w in members)
-		push(inbound, `\t\tiifname ${q(w.link.device)} ct state new ct mark set ${hex(mark_of(w.index))}`);
+	for (let w in members) {
+		const m = hex(mark_of(w.index));
 
-	const restore = `\t\tct mark and ${hex(MARK_MASK)} != 0 meta mark set ct mark and ${hex(MARK_MASK)} return`;
+		push(restore, `\t\tct mark and ${mask} == ${m} meta mark set meta mark and ${clear} or ${m} return`);
+		push(inbound, `\t\tiifname ${q(w.link.device)} ct state new ct mark set ct mark and ${clear} or ${m} return`);
+	}
+
 	const pick = length(shares) ? [
 		'\t\tfib daddr type local return',
-		`\t\tct state new ct mark set ${hex(shares[0].mark)}`,
-		`\t\tmeta mark set ct mark and ${hex(MARK_MASK)}`
+		`\t\tct state new ct mark set ct mark and ${clear} or ${hex(shares[0].mark)}`,
+		`\t\tct mark and ${mask} == ${hex(shares[0].mark)} meta mark set meta mark and ${clear} or ${hex(shares[0].mark)}`
 	] : [];
 	const idle = idle_devices(decision, members);
 
@@ -405,14 +422,14 @@ export function nft_script(decision, members) {
 		'\tchain pre {',
 		'\t\ttype filter hook prerouting priority mangle + 1; policy accept;',
 		'\t\tmeta nfproto != ipv4 return',
-		restore,
+		...restore,
 		...inbound,
 		...pick,
 		'\t}',
 		'\tchain out {',
 		'\t\ttype route hook output priority mangle + 1; policy accept;',
 		'\t\tmeta nfproto != ipv4 return',
-		restore,
+		...restore,
 		...pick,
 		'\t}');
 	if (length(idle))
@@ -428,14 +445,18 @@ export function nft_script(decision, members) {
 
 /*
  * The routing state for a decision: { routes: [[table, args...]], rules:
- * [[prio, args...]] } as `ip` argument lists. With no enabled member up,
- * the last rule refuses forwarded packets ("not iif lo").
+ * [[prio, args...]] } as BusyBox-compatible `ip` argument lists (no `oif`
+ * or `not`). With no enabled member up, locally-originated router traffic
+ * (`iif lo`) still uses `main` while forwarded LAN packets hit `unreachable`.
  */
 export function routing(decision, members) {
 	const routes = [], rules = [];
 
 	if (!decision.steer)
 		return { routes, rules };
+
+	const idle = decision.idle ?? [];
+	const act = filter(members, (w) => w.name == decision.active)[0];
 
 	push(rules, [ RULE_PRIO + P_MAIN, 'lookup', 'main', 'suppress_prefixlength', '0' ]);
 
@@ -444,22 +465,158 @@ export function routing(decision, members) {
 		const l = w.link;
 
 		push(routes, [ t, 'default', ...(l.gateway ? [ 'via', l.gateway ] : []), 'dev', l.device, ...(l.gateway ? [ 'onlink' ] : []) ]);
-		push(rules, [ RULE_PRIO + P_OIF + w.index, 'oif', l.device, 'lookup', t ]);
 		if (l.address)
 			push(rules, [ RULE_PRIO + P_FROM + w.index, 'from', l.address, 'lookup', t ]);
-		for (let d in slice(l.dns, 0, 2))
+	}
+
+	/* Pin DNS servers only for healthy enabled WANs; let the active WAN claim
+	 * any shared resolver IP first so failover never pins DNS to a dead WAN. */
+	const dns_seen = {};
+	const dns_order = [];
+
+	if (act)
+		push(dns_order, act);
+	for (let w in members)
+		if (w != act)
+			push(dns_order, w);
+
+	for (let w in dns_order) {
+		if ((w.name in idle) || w.enabled === false || w.healthy === false || w.ok === false)
+			continue;
+
+		const t = '' + table_of(w.index);
+
+		for (let d in slice(w.link?.dns ?? [], 0, 2)) {
+			if (dns_seen[d])
+				continue;
+			dns_seen[d] = true;
 			push(rules, [ RULE_PRIO + P_DNS + w.index, 'to', d, 'lookup', t ]);
+		}
+	}
+
+	for (let w in members) {
+		const t = '' + table_of(w.index);
+
 		push(rules, [ RULE_PRIO + P_MARK + w.index, 'fwmark', `${hex(mark_of(w.index))}/${hex(MARK_MASK)}`, 'lookup', t ]);
 	}
 
-	const act = filter(members, (w) => w.name == decision.active)[0];
-
 	if (act)
 		push(rules, [ RULE_PRIO + P_ACTIVE, 'lookup', '' + table_of(act.index) ]);
-	else
-		push(rules, [ RULE_PRIO + P_ACTIVE, 'not', 'iif', 'lo', 'unreachable' ]);
+	else {
+		push(rules, [ RULE_PRIO + P_LOCAL_FALLBACK, 'iif', 'lo', 'lookup', 'main' ]);
+		push(rules, [ RULE_PRIO + P_ACTIVE, 'unreachable' ]);
+	}
 
 	return { routes, rules };
+}
+
+function parse_fwmark(s) {
+	const m = match(s ?? '', /^(0x[0-9a-fA-F]+|[0-9]+)(\/(0x[0-9a-fA-F]+|[0-9]+))?$/);
+
+	if (!m)
+		return null;
+	return [ int(m[1], 0), m[3] != null && m[3] !== '' ? int(m[3], 0) : 0xffffffff ];
+}
+
+function rule_line_matches(line, rule) {
+	const prio = '' + rule[0];
+	const m = match(line, /^([0-9]+):[ \t]+(.+)$/);
+
+	if (!m || m[1] != prio)
+		return false;
+
+	const body = ' ' + trim(m[2]) + ' ';
+	let has_from = false;
+
+	for (let i = 1; i < length(rule); i++) {
+		const tok = '' + rule[i];
+
+		if (tok == 'from' && i + 1 < length(rule)) {
+			has_from = true;
+			if (index(body, ` from ${rule[++i]} `) < 0)
+				return false;
+		}
+		else if (tok == 'to' && i + 1 < length(rule)) {
+			if (index(body, ` to ${rule[++i]} `) < 0)
+				return false;
+		}
+		else if (tok == 'iif' && i + 1 < length(rule)) {
+			if (index(body, ` iif ${rule[++i]} `) < 0)
+				return false;
+		}
+		else if (tok == 'lookup' && i + 1 < length(rule)) {
+			const tbl = '' + rule[++i];
+			const ok = tbl == 'main'
+				? (index(body, ' lookup main ') >= 0 || index(body, ' lookup 254 ') >= 0)
+				: (index(body, ` lookup ${tbl} `) >= 0);
+
+			if (!ok)
+				return false;
+		}
+		else if (tok == 'suppress_prefixlength' && i + 1 < length(rule)) {
+			if (index(body, ` suppress_prefixlength ${rule[++i]} `) < 0)
+				return false;
+		}
+		else if (tok == 'fwmark' && i + 1 < length(rule)) {
+			const want = parse_fwmark('' + rule[++i]);
+			const fm = match(body, / fwmark ([^ ]+) /);
+			const got = fm ? parse_fwmark(fm[1]) : null;
+
+			if (!want || !got || want[0] != got[0] || want[1] != got[1])
+				return false;
+		}
+		else if (tok == 'unreachable') {
+			if (index(body, ' unreachable ') < 0)
+				return false;
+		}
+		else {
+			if (index(body, ` ${tok} `) < 0)
+				return false;
+		}
+	}
+	if (!has_from && index(body, ' from all ') < 0)
+		return false;
+	return true;
+}
+
+/* Does `ip -4 rule show` output currently contain `rule`? */
+export function rule_in_show(show_text, rule) {
+	if (type(show_text) != 'string' || type(rule) != 'array' || !length(rule))
+		return false;
+	for (let line in split(show_text, '\n'))
+		if (rule_line_matches(trim(line), rule))
+			return true;
+	return false;
+}
+
+/* Does `ip -4 route show table <t>` output currently contain `route`? */
+export function route_in_show(show_text, route) {
+	if (type(show_text) != 'string' || type(route) != 'array' || length(route) < 4)
+		return false;
+
+	let dev = null, via = null;
+
+	for (let i = 1; i < length(route); i++) {
+		if (route[i] == 'dev' && i + 1 < length(route))
+			dev = '' + route[++i];
+		else if (route[i] == 'via' && i + 1 < length(route))
+			via = '' + route[++i];
+	}
+	if (!dev)
+		return false;
+
+	for (let raw in split(show_text, '\n')) {
+		const line = ' ' + trim(raw) + ' ';
+
+		if (index(line, ' default ') != 0)
+			continue;
+		if (index(line, ` dev ${dev} `) < 0)
+			continue;
+		if (via && index(line, ` via ${via} `) < 0)
+			continue;
+		return true;
+	}
+	return false;
 }
 
 /*

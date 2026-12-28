@@ -214,3 +214,44 @@ test('priority reorder, candidate add, IPv4 validation and active failover save 
   ]);
   assert.equal(reloaded, 1);
 });
+
+test('warns before saving when every connected WAN has Use turned off and surfaces steering errors', () => {
+  const { mod, set, window } = loadMultiwan();
+  const node = mod.settings(set, {
+    running: true,
+    mode: 'failover',
+    targets: ['1.1.1.1'],
+    interval: 10,
+    down: 3,
+    up: 3,
+    steering: false,
+    active: null,
+    error: 'nft failed: syntax error',
+    conflicts: [],
+    wans: [
+      { name: 'wan', priority: 1, enabled: true, exists: true, up: true, healthy: true, rtt: 10, share: 0 },
+      { name: 'wan2', priority: 2, enabled: false, exists: true, up: false, healthy: false, rtt: null, share: 0 },
+    ],
+    candidates: [],
+  });
+
+  // Top status banner shows steering error
+  assert.match(node.textContent, /Failover steering error: nft failed: syntax error/);
+
+  // Before toggling wan off, no all-off alert
+  const alertBox = node.querySelector('[role="alert"]');
+  assert.equal(alertBox.textContent, '');
+
+  // Toggling the only connected WAN's Use switch off immediately shows the warning
+  const toggles = node.querySelectorAll('input[aria-label="Use"]');
+  toggles[0].checked = false;
+  toggles[0].dispatchEvent(new window.Event('change'));
+  assert.match(alertBox.textContent, /Every connected WAN has Use turned off/);
+  assert.match(alertBox.textContent, /block LAN Internet access/);
+
+  // Switching mode to off clears the warning
+  const modeSel = node.querySelector('select[aria-label="Failover Mode"]');
+  modeSel.value = 'off';
+  modeSel.dispatchEvent(new window.Event('change'));
+  assert.equal(alertBox.textContent, '');
+});

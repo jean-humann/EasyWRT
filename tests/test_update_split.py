@@ -1439,6 +1439,38 @@ fi
                 self.assertEqual(set(feed['sets'][version]), set(ALL_MODULES) - {'analytics', 'multiwan'})
             full = release['build_metadata'](*args, sets=[(new, base)])
             self.assertIn('analytics', full['sets'][new])
+            self.assertNotIn('multiwan', full['sets'][new])
+
+    def test_r27_transition_feed_omits_multiwan_and_r28_includes_it(self):
+        import runpy
+        release = runpy.run_path(str(ROOT / 'packaging/release-update.py'))
+        old, new = '1.1.0-r27', '1.1.0-r28'
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            changelog = base / 'CHANGELOG.md'
+            changelog.write_text(f'## {new}\n')
+            for version in (old, new):
+                for pkg in [CORE, *(pkg for pkg, _ in ALL_MODULES.values())]:
+                    if version == old and pkg == 'easywrt-addon-multiwan':
+                        continue
+                    for kind in ('apk', 'ipk'):
+                        write_pkg(base / pkg_name(pkg, version, kind), pkg, version)
+            # split_set('1.1.0-r27') succeeds without multiwan packages, keeping analytics.
+            r27_set = release['split_set'](old, base)
+            self.assertIn('analytics', r27_set)
+            self.assertNotIn('multiwan', r27_set)
+            self.assertEqual(set(r27_set), set(ALL_MODULES) - {'multiwan'})
+            # Transition feed r27 -> r28 strips multiwan from both sets so r27 routers accept it.
+            args = (new, base / pkg_name(CORE, new, 'apk'), base / pkg_name(CORE, new, 'ipk'), changelog)
+            feed = release['build_metadata'](*args, rollbacks=[old], packages_dir=base,
+                                             sets=[(old, base), (new, base)])
+            self.assertEqual(set(feed['releases']), {old, new})
+            for version in (old, new):
+                self.assertIn('analytics', feed['sets'][version])
+                self.assertNotIn('multiwan', feed['sets'][version])
+            # Pure r28 feed includes both analytics and multiwan.
+            full = release['build_metadata'](*args, sets=[(new, base)])
+            self.assertIn('analytics', full['sets'][new])
             self.assertIn('multiwan', full['sets'][new])
 
     def test_release_tool_adds_and_preserves_split_sets(self):

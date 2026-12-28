@@ -69,6 +69,7 @@ function normalize(raw) {
 		up,
 		steering: !!raw.steering,
 		active: typeof raw.active == 'string' ? raw.active : null,
+		error: typeof raw.error == 'string' && raw.error ? raw.error : null,
 		updated: Number.isFinite(+raw.updated) && raw.updated !== null ? +raw.updated : null,
 		ipv4_only: raw.ipv4_only !== false,
 		conflicts,
@@ -102,6 +103,25 @@ return baseclass.extend({
 		};
 
 		const rows_box = E('div', {});
+		const off_warn = E('div', { 'role': 'alert' });
+
+		const syncOffWarn = () => {
+			if (mode != 'failover' || !wans.length) {
+				dom.content(off_warn, []);
+				return;
+			}
+			const connected = wans.filter((w) => w.up);
+			const allOff = connected.length ? connected.every((w) => !w.enabled) : wans.every((w) => !w.enabled);
+
+			dom.content(off_warn, allOff ? [
+				E('div', { 'class': 'u-sinfo warn' }, [
+					data.icon('triangle-alert'),
+					E('span', {}, [ connected.length
+						? _('Every connected WAN has Use turned off. Saving will block LAN Internet access.')
+						: _('Every WAN has Use turned off. Saving will block LAN Internet access.') ])
+				])
+			] : []);
+		};
 
 		const draw = () => {
 			const rows = wans.map((w, i) => {
@@ -110,7 +130,7 @@ return baseclass.extend({
 				const down = E('button', { 'type': 'button', 'class': 'btn cbi-button', 'title': _('Lower priority'), 'disabled': i == wans.length - 1 ? '' : null,
 					'click': () => { wans.splice(i + 1, 0, wans.splice(i, 1)[0]); draw(); } }, [ data.icon('arrow-down') ]);
 				const on = E('input', { 'type': 'checkbox', 'class': 'u-toggle', 'role': 'switch', 'checked': w.enabled ? '' : null, 'aria-label': _('Use'),
-					'change': (ev) => { w.enabled = ev.target.checked; } });
+					'change': (ev) => { w.enabled = ev.target.checked; syncOffWarn(); } });
 				const del = E('button', { 'type': 'button', 'class': 'btn cbi-button', 'title': _('Remove'),
 					'click': () => { wans.splice(i, 1); draw(); } }, [ data.icon('trash-2') ]);
 
@@ -134,6 +154,7 @@ return baseclass.extend({
 			} }, [ E('option', { 'value': '' }, [ _('Add a WAN…') ]) ].concat(extra.map((n) => E('option', { 'value': n }, [ data.netLabel(n) ])))) : '';
 
 			dom.content(rows_box, [ table, add ]);
+			syncOffWarn();
 		};
 
 		const save = E('button', { 'type': 'button', 'class': 'btn cbi-button-action' }, [ _('Save') ]);
@@ -172,6 +193,10 @@ return baseclass.extend({
 		else if (!st.running) {
 			warn = true;
 			state = [ 'triangle-alert', _('The failover monitor is not running.') ];
+		}
+		else if (st.error) {
+			warn = true;
+			state = [ 'triangle-alert', _('Failover steering error: %s').format(st.error) ];
 		}
 		else if (!st.steering) {
 			state = [ 'info', _('Waiting for a second WAN. With only one WAN up, all traffic goes through it.') ];
@@ -220,6 +245,7 @@ return baseclass.extend({
 				row(_('WAN Priority'), rows_box),
 				row(_('Health Check Targets'), targets, _('Pinged through each enabled WAN. A WAN fails after %d missed rounds and recovers after %d good rounds.').format(st.down, st.up)),
 				row(_('Check Every'), interval),
+				off_warn,
 				E('div', { 'class': 'u-frow' }, [ E('div', { 'class': 'u-flabel' }), E('div', { 'class': 'u-sacts' }, [ save, msg ]) ])
 			])
 		]);

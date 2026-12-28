@@ -19,6 +19,7 @@ import * as mw from 'cortex.multiwan';
 
 const RUN = getenv('CORTEX_MULTIWAN_RUNDIR') || mw.RUN_DIR;
 const STATUS_FILE = `${RUN}/status.json`;
+const APPLIED_FILE = `${RUN}/applied.json`;
 const ROOT = getenv('CORTEX_MULTIWAN_ROOT') || '';
 const CONNTRACK = getenv('CORTEX_MULTIWAN_CONNTRACK') || '/proc/net/nf_conntrack';
 const CMD = ARGV[0] ?? 'once';
@@ -105,61 +106,186 @@ function probe(cfg, devs) {
 
 /* ---- applying ---- */
 
-let applied = { key: null, rules: [], tables: [] };
+let applied = { key: null, rules: [], tables: [], ok: false, error: null };
 
+function norm_rule(r) {
+	return map(r, (v) => '' + v);
+}
+
+function rule_key(r) {
+	return join(' ', norm_rule(r));
+}
+
+function rule_cmd(op, r) {
+	return `ip -4 rule ${op} pref ` + join(' ', map(norm_rule(r), sh_quote));
+}
+
+function read_applied_file() {
+	let data = null;
+
+	try { data = json(fs.readfile(APPLIED_FILE) ?? 'null'); } catch (e) { data = null; }
+	if (type(data) != 'object')
+		return null;
+
+	const rules = (type(data.rules) == 'array') ? filter(data.rules, (r) => type(r) == 'array' && length(r) >= 2) : [];
+	const tables = (type(data.tables) == 'array') ? filter(data.tables, (t) => type(t) == 'string' && match(t, /^[0-9]+$/)) : [];
+
+	return { rules: map(rules, norm_rule), tables };
+}
+
+function write_applied_file(rules, tables) {
+	fs.mkdir(RUN);
+	fs.writefile(`${APPLIED_FILE}.new`, sprintf('%J', { rules, tables }));
+	fs.rename(`${APPLIED_FILE}.new`, APPLIED_FILE);
+}
+
+function merge_rules(a, b) {
+	const out = [];
+	const seen = {};
+
+	for (let list in [ a, b ])
+		for (let r in list ?? []) {
+			const k = rule_key(r);
+
+			if (!seen[k]) {
+				seen[k] = true;
+				push(out, norm_rule(r));
+			}
+		}
+	return out;
+}
+
+function merge_tables(a, b) {
+	const out = [];
+
+	for (let list in [ a, b ])
+		for (let t in list ?? []) {
+			const s = '' + t;
+
+			if (!(s in out))
+				push(out, s);
+		}
+	return out;
+}
+
+function has_owned_state() {
+	return length(applied.rules) > 0 || length(applied.tables) > 0 || read_applied_file() != null;
+}
+
+/* Remove ONLY rules and routing tables that cortex-multiwan itself recorded in
+ * memory or APPLIED_FILE; never touch foreign rules (e.g. mwan3) or tables. */
 function teardown() {
-	for (let l in split(run('ip -4 rule show').out, '\n')) {
-		const m = match(l, /^([0-9]+):/);
+	const disk = read_applied_file();
+	const rules = length(applied.rules) ? applied.rules : (disk?.rules ?? []);
+	const tables = length(applied.tables) ? applied.tables : (disk?.tables ?? []);
+	const owned = length(rules) > 0 || length(tables) > 0 || disk != null;
 
-		if (m && +m[1] >= mw.RULE_PRIO && +m[1] < mw.RULE_PRIO + mw.RULE_SPAN)
-			run(`ip -4 rule del pref ${m[1]}`);
+	if (owned) {
+		for (let r in rules)
+			run(rule_cmd('del', r));
+		for (let t in tables)
+			run(`ip -4 route flush table ${sh_quote(t)}`);
 	}
-	for (let i = 0; i < mw.MAX_WANS; i++)
-		run(`ip -4 route flush table ${mw.table_of(i)}`);
 	run(`nft delete table inet ${mw.NFT_TABLE}`);
 	fs.unlink(`${RUN}/nft`);
-	applied = { key: null, rules: [], tables: [] };
+	fs.unlink(APPLIED_FILE);
+	applied = { key: null, rules: [], tables: [], ok: false, error: null };
+}
+
+function verify_kernel(r) {
+	const nft_chk = run(`nft list table inet ${mw.NFT_TABLE}`);
+
+	if (nft_chk.code != 0)
+		return false;
+
+	for (let x in r.routes) {
+		const rt_chk = run(`ip -4 route show table ${sh_quote(x[0])}`);
+
+		if (rt_chk.code != 0 || !mw.route_in_show(rt_chk.out, x))
+			return false;
+	}
+
+	const rl_chk = run('ip -4 rule show');
+
+	if (rl_chk.code != 0)
+		return false;
+
+	for (let x in r.rules)
+		if (!mw.rule_in_show(rl_chk.out, x))
+			return false;
+
+	return true;
+}
+
+function fail_apply(msg) {
+	log(msg);
+	teardown();
+	applied.error = msg;
+	return { ok: false, error: msg };
 }
 
 function apply(decision, members) {
 	if (DRY)
-		return false;
+		return { ok: true, error: null };
 
 	const r = mw.routing(decision, members);
 	const nft = mw.nft_script(decision, members);
 	const key = sprintf('%J', [ r, nft ]);
 
-	if (key == applied.key)
-		return false;
-
 	if (!decision.steer) {
-		if (applied.key != null)
+		if (has_owned_state())
 			teardown();
-		applied.key = key;
-		return true;
+		applied = { key, rules: [], tables: [], ok: true, error: null };
+		return { ok: true, error: null };
 	}
 
+	if (key == applied.key && applied.ok && verify_kernel(r))
+		return { ok: true, error: null };
+
+	if (key == applied.key && applied.ok)
+		log('kernel routing/nftables state lost: re-applying');
+
+	const want_rules = map(r.rules, norm_rule);
+	const want_keys = map(want_rules, rule_key);
+	const want_tables = map(r.routes, (x) => '' + x[0]);
+
+	/* persist union of old and new owned objects before mutating kernel so
+	 * even an interrupted apply can be torn down without touching others */
+	const union_rules = merge_rules(applied.rules, want_rules);
+	const union_tables = merge_tables(applied.tables, want_tables);
+
+	applied = { key: null, rules: union_rules, tables: union_tables, ok: false, error: null };
+	write_applied_file(union_rules, union_tables);
+
 	/* routes first, so a rule never points at an empty table it needs */
-	const tables = map(r.routes, (x) => x[0]);
+	for (let x in r.routes) {
+		const res = run('ip -4 route replace table ' + join(' ', map(x, sh_quote)));
 
-	for (let x in r.routes)
-		run('ip -4 route replace table ' + join(' ', map(x, sh_quote)));
-	for (let t in applied.tables)
-		if (!(t in tables))
-			run(`ip -4 route flush table ${t}`);
+		if (res.code != 0)
+			return fail_apply('ip route failed: ' + (trim(res.out) || `exit ${res.code}`));
+	}
+	for (let t in union_tables)
+		if (!(t in want_tables)) {
+			const res = run(`ip -4 route flush table ${sh_quote(t)}`);
 
-	/* rules: add the new set, then remove obsolete ones */
-	const want = map(r.rules, (x) => join(' ', x));
-
-	for (let x in r.rules)
-		if (!(join(' ', x) in applied.rules))
-			run('ip -4 rule add pref ' + join(' ', map(x, sh_quote)));
-	for (let x in applied.rules)
-		if (!(x in want)) {
-			const parts = split(x, ' ');
-
-			run('ip -4 rule del pref ' + join(' ', map(parts, sh_quote)));
+			if (res.code != 0)
+				return fail_apply('ip route flush failed: ' + (trim(res.out) || `exit ${res.code}`));
 		}
+
+	/* inspect kernel rules before adding so repair never creates duplicates */
+	const show = run('ip -4 rule show');
+	const show_out = (show.code == 0) ? show.out : '';
+
+	for (let x in want_rules)
+		if (!mw.rule_in_show(show_out, x)) {
+			const res = run(rule_cmd('add', x));
+
+			if (res.code != 0)
+				return fail_apply('ip rule failed: ' + (trim(res.out) || `exit ${res.code}`));
+		}
+	for (let x in union_rules)
+		if (!(rule_key(x) in want_keys))
+			run(rule_cmd('del', x));
 
 	fs.mkdir(RUN);
 	fs.writefile(`${RUN}/nft`, nft);
@@ -167,15 +293,22 @@ function apply(decision, members) {
 	const n = run(`nft -f ${sh_quote(RUN + '/nft')}`);
 
 	if (n.code != 0)
-		log('nft failed: ' + trim(n.out));
+		return fail_apply('nft failed: ' + (trim(n.out) || `exit ${n.code}`));
 
-	applied = { key, rules: want, tables };
-	return true;
+	write_applied_file(want_rules, want_tables);
+	applied = { key, rules: want_rules, tables: want_tables, ok: true, error: null };
+	return { ok: true, error: null };
 }
 
 /* drops connections of a WAN address (kernel conntrack flush, one write
- * without a trailing newline so only that address is flushed) */
+ * without a trailing newline so only that address is flushed); returns
+ * only the addresses for which the conntrack write actually succeeded. */
 function flush_conntrack(addrs) {
+	if (!length(addrs) || !fs.stat(CONNTRACK))
+		return [];
+
+	const flushed = [];
+
 	for (let a in addrs) {
 		if (!mw.valid_target(a))
 			continue;
@@ -183,10 +316,15 @@ function flush_conntrack(addrs) {
 		const f = fs.open(CONNTRACK, 'w');
 
 		if (!f)
-			return;
-		f.write(a);
-		f.close();
+			break;
+
+		const n = f.write(a);
+		const closed = f.close();
+
+		if (n == length(a) && closed !== false)
+			push(flushed, a);
 	}
+	return flushed;
 }
 
 /* ---- one round ---- */
@@ -216,7 +354,7 @@ function round_once() {
 	}
 
 	if (cfg.mode == 'off' || length(conflicts)) {
-		if (!DRY && applied.key != null)
+		if (!DRY && has_owned_state())
 			teardown();
 		carried = [];
 		idle_prev = null;
@@ -234,6 +372,7 @@ function round_once() {
 			mode: cfg.mode,
 			steering: false,
 			active: null,
+			error: null,
 			conflicts,
 			targets: cfg.targets,
 			interval: cfg.interval,
@@ -262,32 +401,32 @@ function round_once() {
 
 	const decision = mw.decide(cfg, links, health);
 	const members = map(filter(cfg.wans, (w) => links[w.name].up && (w.enabled || w.name in decision.idle)),
-		(w) => ({ ...w, link: links[w.name] }));
+		(w) => ({ ...w, link: links[w.name], healthy: health[w.name]?.healthy !== false }));
 
-	apply(decision, members);
-
+	const apply_res = apply(decision, members);
+	const steering = decision.steer && (DRY || apply_res.ok);
 	const now = mw.carriers(decision);
 
-	if (!DRY && length(carried) && sprintf('%J', now) != sprintf('%J', carried)) {
+	if (!DRY && apply_res.ok && length(carried) && sprintf('%J', now) != sprintf('%J', carried)) {
 		const gone = mw.flush_addresses(carried, now, addrs);
+		const flushed = flush_conntrack(gone);
 
-		flush_conntrack(gone);
 		log(`traffic moved: ${join(', ', carried)} -> ${join(', ', now) || 'none'}` +
-			(length(gone) ? ` (connections through ${join(', ', gone)} restarted)` : ''));
+			(length(flushed) ? ` (connections through ${join(', ', flushed)} restarted)` : ''));
 	}
-	if (!DRY) {
+	if (!DRY && apply_res.ok) {
 		const fresh = mw.flush_addresses(decision.idle, idle_prev ?? [], addrs);
+		const flushed = flush_conntrack(fresh);
 
-		if (length(fresh)) {
-			flush_conntrack(fresh);
-			log(`connections through ${join(', ', fresh)} restarted (WAN not used)`);
-		}
+		if (length(flushed))
+			log(`connections through ${join(', ', flushed)} restarted (WAN not used)`);
 		carried = now;
 		idle_prev = decision.idle;
 	}
 
 	const unused = length(decision.idle) ? `; not used: ${join(', ', decision.idle)}` : '';
-	const say = !decision.steer ? 'fewer than two WANs up: not steering' :
+	const say = !apply_res.ok ? `failed to apply steering: ${apply_res.error}` :
+		!decision.steer ? 'fewer than two WANs up: not steering' :
 		decision.active ? `steering failover over ${join(', ', map(up, (w) => w.name))}${unused}` :
 		`no WAN in use is up: the LAN has no Internet${unused}`;
 
@@ -299,13 +438,14 @@ function round_once() {
 	const status = {
 		updated: time(),
 		mode: cfg.mode,
-		steering: decision.steer,
-		active: decision.active,
+		steering,
+		active: steering ? decision.active : (decision.steer ? null : decision.active),
+		error: apply_res.error ?? null,
 		conflicts: [],
 		targets: cfg.targets,
 		interval: cfg.interval,
 		wans: map(cfg.wans, (w) => {
-			const s = filter(decision.shares, (x) => x.name == w.name)[0];
+			const s = steering ? filter(decision.shares, (x) => x.name == w.name)[0] : null;
 
 			return {
 				name: w.name, priority: w.priority, enabled: w.enabled,
