@@ -933,8 +933,31 @@ esac
             self.assertEqual(apply_blocked['results'][0]['required'], 2)
             self.assertEqual(calls.read_text(), '')
 
-            # CTL 2 AP deploys isolate + 802.11k/v end-to-end with deploy_confirm.
+            # CTL 2 AP that rejects O records (earlier CTL 2 helper from main) reports helper_refresh on apply failure.
             (cache / (ID + '.json')).write_text(json.dumps(make_report(ctl=2)))
+            apply_fail = tmp / 'apply-fail'
+            poll.write_text(f'''#!/bin/sh
+echo "$@" >> "{calls}"
+case "$3" in
+  backup) cat "{wireless}";;
+  apply) [ ! -f "{apply_fail}" ] || exit 1; cp "$4" "{applied}" && echo 'OK 1 0 {'b' * 64}';;
+  keep) echo KEPT;;
+  *) exit 1;;
+esac
+''')
+            poll.chmod(0o700)
+            apply_fail.write_text('1')
+            legacy_ctl2_fail = rpc('deploy_apply', defs=['wifi2'], aps=[MAC], confirm=True)
+            self.assertFalse(legacy_ctl2_fail['ok'])
+            self.assertEqual(legacy_ctl2_fail['results'][0]['error'], 'apply')
+            self.assertTrue(legacy_ctl2_fail['results'][0].get('helper_refresh'))
+            plain_fail = rpc('deploy_apply', defs=['wifi1'], aps=[MAC], confirm=True)
+            self.assertFalse(plain_fail['ok'])
+            self.assertEqual(plain_fail['results'][0]['error'], 'apply')
+            self.assertNotIn('helper_refresh', plain_fail['results'][0])
+            apply_fail.unlink()
+
+            # CTL 2 AP deploys isolate + 802.11k/v end-to-end with deploy_confirm.
             prev_v2 = rpc('deploy_preview', defs=['wifi2'], aps=[MAC])
             self.assertEqual(prev_v2['eligible'], 1)
             dep_v2 = rpc('deploy_apply', defs=['wifi2'], aps=[MAC], confirm=True)

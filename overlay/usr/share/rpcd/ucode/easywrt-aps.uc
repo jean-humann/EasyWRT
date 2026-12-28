@@ -652,13 +652,14 @@ function deployApply(req) {
 			continue;
 		}
 		let lines = ['EASYWRT-WIFI 1'];
+		let needsV2 = false;
 		for (let s in t.sections) {
 			let d = keys[s.def];
 			let key = (d.encryption == 'none' || d.encryption == 'owe') ? '' : (d.key || '');
 			push(lines, join('\t', ['D', d.id, s.band, d.network, d.encryption, d.ssid, key]));
-			if (d.isolate === true) push(lines, join('\t', ['O', d.id, s.band, 'isolate', '1']));
-			if (d.ieee80211k === true) push(lines, join('\t', ['O', d.id, s.band, 'ieee80211k', '1']));
-			if (d.bss_transition === true) push(lines, join('\t', ['O', d.id, s.band, 'bss_transition', '1']));
+			if (d.isolate === true) { needsV2 = true; push(lines, join('\t', ['O', d.id, s.band, 'isolate', '1'])); }
+			if (d.ieee80211k === true) { needsV2 = true; push(lines, join('\t', ['O', d.id, s.band, 'ieee80211k', '1'])); }
+			if (d.bss_transition === true) { needsV2 = true; push(lines, join('\t', ['O', d.id, s.band, 'bss_transition', '1'])); }
 		}
 		let payload = join('\n', lines) + '\n';
 		if (length(payload) > 8192) {
@@ -681,7 +682,9 @@ function deployApply(req) {
 		fs.unlink(tmp);
 		let reply = out && match(trim(out), /^OK [0-9]+ [0-9]+( ([a-f0-9]{64}))?$/);
 		if (!reply || (t.ctl >= 2 && !reply[2])) {
-			push(results, { id: t.id, mac: t.mac, name: t.name, ok: false, error: 'apply', backup: ts });
+			let res = { id: t.id, mac: t.mac, name: t.name, ok: false, error: 'apply', backup: ts };
+			if (needsV2 && t.ctl >= 2) res.helper_refresh = true;
+			push(results, res);
 			continue;
 		}
 		let ctl = t.ctl || 1;

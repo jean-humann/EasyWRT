@@ -258,6 +258,33 @@ test('devices.js definitionDialog saves and displays client isolation and 802.11
   [...modal.querySelectorAll('button')].find(b => b.textContent === 'Save definition').click();
   await new Promise(r => setImmediate(r));
   assert.deepEqual(saved[1].slice(7), [false, false, false]);
+
+  // Renaming a definition with asymmetric 802.11k / 802.11v preserves the original pair unless toggled.
+  for (const [k, v] of [[true, false], [false, true]]) {
+    const asym = { id: 'wifi3', name: 'Roam', ssid: 'Roam', encryption: 'none', bands: ['5g'], network: 'lan', has_key: false, isolate: false, ieee80211k: k, bss_transition: v };
+    ctx.view.definitionDialog(asym, () => {});
+    modal = ctx.getModal();
+    const asymInputs = [...modal.querySelectorAll('input')];
+    asymInputs[0].value = 'Roam Renamed';
+    const asymChecks = asymInputs.filter(i => i.type === 'checkbox');
+    assert.equal(asymChecks[4].checked, true);
+    [...modal.querySelectorAll('button')].find(b => b.textContent === 'Save definition').click();
+    await new Promise(r => setImmediate(r));
+    assert.deepEqual(saved.at(-1).slice(7), [false, k, v]);
+  }
+
+  // Toggling off and back on via change event explicitly enables both 802.11k and 802.11v.
+  const asymToggle = { id: 'wifi4', name: 'Toggle', ssid: 'Toggle', encryption: 'none', bands: ['5g'], network: 'lan', has_key: false, isolate: false, ieee80211k: true, bss_transition: false };
+  ctx.view.definitionDialog(asymToggle, () => {});
+  modal = ctx.getModal();
+  const toggleKv = [...modal.querySelectorAll('input[type="checkbox"]')][4];
+  toggleKv.checked = false;
+  toggleKv.dispatchEvent(new modal.ownerDocument.defaultView.Event('change'));
+  toggleKv.checked = true;
+  toggleKv.dispatchEvent(new modal.ownerDocument.defaultView.Event('change'));
+  [...modal.querySelectorAll('button')].find(b => b.textContent === 'Save definition').click();
+  await new Promise(r => setImmediate(r));
+  assert.deepEqual(saved.at(-1).slice(7), [false, true, true]);
 });
 
 test('devices.js reviewDeploy shows Get command prompt for CTL 1 helper_upgrade and fetches command preserving permissions', async () => {
@@ -289,6 +316,60 @@ test('devices.js reviewDeploy shows Get command prompt for CTL 1 helper_upgrade 
   const cmdModal = ctx.getModal();
   assert.equal(cmdModal.getAttribute('data-title'), 'Update device management');
   assert.equal(cmdModal.querySelector('textarea').value, 'upgrade-helper-cmd');
+});
+
+test('devices.js reviewDeploy offers Get command when earlier CTL 2 helper rejects v2 Wi-Fi options', async () => {
+  const prepared = [];
+  const ap = {
+    id: '02aabbccddee', mac: '02:AA:BB:CC:DD:EE', name: 'Office AP', address: '192.168.1.5', port: 22,
+    source: 'native', online: true, manage: true, ctl: 2, chanai: false, upgrade: 'ready'
+  };
+  const ctx = await loadDevices({
+    withAp: true, writable: true, ap,
+    deployApply: async () => ({
+      ok: false,
+      results: [{ id: ap.id, mac: ap.mac, name: ap.name, ok: false, error: 'apply', backup: 123, helper_refresh: true }]
+    }),
+    prepare: async (...args) => { prepared.push(args); return { command: 'refresh-ctl2-cmd', paired: true }; }
+  });
+  ctx.view.reviewDeploy({ ap }, {
+    plan: {
+      definitions: [{ id: 'wifi2', isolate: true }],
+      targets: [{ id: ap.id, mac: ap.mac, name: ap.name, address: ap.address, eligible: true, ctl: 2, sections: [{ section: 'ew_wifi2_2g', isolate: true }] }]
+    }
+  }, [['wifi2'], [], [ap.mac]], () => {});
+  const modal = ctx.getModal();
+  [...modal.querySelectorAll('button')].find(b => /Deploy/.test(b.textContent)).click();
+  await new Promise(r => setTimeout(r, 20));
+  assert.match(modal.textContent, /Earlier device management installs must be updated/);
+  assert.doesNotMatch(modal.textContent, /CTL 2|helper \(v2\)|Helper v2/i);
+  const getCmd = [...modal.querySelectorAll('button')].find(b => b.textContent === 'Get command');
+  assert.ok(getCmd, 'Get command button missing on earlier CTL 2 apply failure');
+  getCmd.click();
+  await new Promise(r => setImmediate(r));
+  assert.deepEqual(prepared, [['02:AA:BB:CC:DD:EE', 'Office AP', '192.168.1.5', 22, true, false, true]]);
+  assert.equal(ctx.getModal().querySelector('textarea').value, 'refresh-ctl2-cmd');
+
+  // Plain non-v2 apply failure does not show the v2 helper refresh prompt.
+  const plainCtx = await loadDevices({
+    withAp: true, writable: true, ap,
+    deployApply: async () => ({
+      ok: false,
+      results: [{ id: ap.id, mac: ap.mac, name: ap.name, ok: false, error: 'apply', backup: 123 }]
+    }),
+    prepare: async () => ({ command: 'should-not-be-offered' })
+  });
+  plainCtx.view.reviewDeploy({ ap }, {
+    plan: {
+      definitions: [{ id: 'wifi1' }],
+      targets: [{ id: ap.id, mac: ap.mac, name: ap.name, address: ap.address, eligible: true, ctl: 2, sections: [{ section: 'ew_wifi1_2g' }] }]
+    }
+  }, [['wifi1'], [], [ap.mac]], () => {});
+  const plainModal = plainCtx.getModal();
+  [...plainModal.querySelectorAll('button')].find(b => /Deploy/.test(b.textContent)).click();
+  await new Promise(r => setTimeout(r, 20));
+  assert.doesNotMatch(plainModal.textContent, /Earlier device management installs/);
+  assert.equal([...plainModal.querySelectorAll('button')].find(b => b.textContent === 'Get command'), undefined);
 });
 
 test('devices.js has zero bleed when easywrt-multiap is absent', async () => {

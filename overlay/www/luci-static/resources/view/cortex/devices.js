@@ -860,16 +860,23 @@ return view.extend({
 		const bands = [ '2g', '5g', '6g' ].map((b) => E('label', { class: 'u-check' }, [
 			E('input', { type: 'checkbox', checked: (def?.bands || [ '2g', '5g' ]).includes(b) ? '' : null }), E('span', {}, [ apBand(b) ])
 		]));
+		const origK = !!def?.ieee80211k;
+		const origV = !!def?.bss_transition;
+		const origKv = origK || origV;
+		let kvTouched = false;
 		const isolate = E('input', { type: 'checkbox', checked: def?.isolate ? '' : null });
-		const kv = E('input', { type: 'checkbox', checked: (def?.ieee80211k || def?.bss_transition) ? '' : null });
+		const kv = E('input', { type: 'checkbox', checked: origKv ? '' : null, change: () => { kvTouched = true; } });
 		const error = E('p', { role: 'alert', class: 'u-bad', style: 'display:none' });
 		const cancel = E('button', { type: 'button', class: 'btn', click: () => ui.hideModal() }, [ _('Cancel') ]);
 		const save = E('button', { type: 'button', class: 'btn cbi-button-action', click: async () => {
 			cancel.disabled = save.disabled = true; error.style.display = 'none';
 			try {
 				const chosen = [ '2g', '5g', '6g' ].filter((b, i) => bands[i].querySelector('input').checked);
+				const kvChanged = kvTouched || kv.checked !== origKv;
+				const nextK = kvChanged ? kv.checked : origK;
+				const nextV = kvChanged ? kv.checked : origV;
 				const r = await apModule.wifiSave(def?.id || '', name.value.trim(), ssid.value, enc.value, key.value, network.value.trim(), chosen,
-					isolate.checked, kv.checked, kv.checked);
+					isolate.checked, nextK, nextV);
 				if (r?.error) throw new Error(apError(r.error));
 				ui.hideModal(); reload();
 			} catch (e) {
@@ -993,6 +1000,7 @@ return view.extend({
 		const plan = preview.plan || { targets: [], definitions: [] };
 		const targets = plan.targets || [];
 		const eligible = targets.filter((t) => t.eligible);
+		const targetUsesV2 = (t) => (t.sections || []).some((s) => s.isolate || s.ieee80211k || s.bss_transition);
 		const findTargetAp = (t) => (this.snap?.aps || []).find((a) =>
 			(t.id && a.id === t.id) || (t.mac && String(a.mac || '').toUpperCase() === String(t.mac).toUpperCase()));
 		const upgradeAction = (t) => {
@@ -1026,12 +1034,15 @@ return view.extend({
 						.catch(() => ({ error: 'apply' }));
 					const x = r.results?.[0] || { name: target.name, error: r.error || 'apply' };
 					const backupNote = x.backup ? ' · ' + _('backup saved') : '';
+					const needsRefresh = !x.ok && (x.error === 'helper_upgrade' || (x.error === 'apply' && (x.helper_refresh || targetUsesV2(target))));
 					const text = x.ok
 						? x.name + ': ' + (x.pending_confirm ? _('Applied · confirming…') : x.confirmed ? _('Applied and confirmed') : _('Applied')) + backupNote
-						: x.name + ': ' + apError(x.error);
+						: x.error === 'apply' && needsRefresh
+							? x.name + ': ' + apError(x.error) + ' ' + _('Earlier device management installs must be updated on this AP before deploying 802.11k/v or client isolation.')
+							: x.name + ': ' + apError(x.error);
 					const row = E('p', { class: x.ok ? '' : 'u-bad' }, [
 						text,
-						...(!x.ok && x.error === 'helper_upgrade' ? upgradeAction(target) : [])
+						...(needsRefresh ? upgradeAction(target) : [])
 					]);
 					results.appendChild(row);
 					if (x.ok && x.pending_confirm) {
