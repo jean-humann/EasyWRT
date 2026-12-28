@@ -10,7 +10,7 @@ const SCHEMA = [
 	"CREATE INDEX IF NOT EXISTS snapshots_at ON snapshots(at)",
 	"CREATE INDEX IF NOT EXISTS pending ON snapshots(at) WHERE archived = 0"
 ];
-const UPSERT = "INSERT INTO snapshots(id, since, at, domains, total, dropped) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET since=excluded.since, at=excluded.at, domains=excluded.domains, total=excluded.total, dropped=excluded.dropped, archived=0 WHERE excluded.at > snapshots.at OR (excluded.at = snapshots.at AND excluded.total > snapshots.total)";
+const UPSERT = "INSERT INTO snapshots(id, since, at, domains, total, dropped) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET since=excluded.since, at=excluded.at, domains=excluded.domains, total=excluded.total, dropped=excluded.dropped, archived=0 WHERE excluded.at > snapshots.at OR (excluded.at = snapshots.at AND (excluded.total > snapshots.total OR (excluded.total = snapshots.total AND excluded.domains != snapshots.domains)))";
 
 function interval_ok(n) {
 	return type(n) == 'int' && (n == 1 || n == 5 || n == 15 || n == 30 || n == 60);

@@ -64,7 +64,7 @@ async function ingest(request, db) {
     VALUES (?, ?, ?, ?, ?, ?)
     ON CONFLICT(id) DO UPDATE SET since=excluded.since, at=excluded.at,
       domains=excluded.domains, total=excluded.total, dropped=excluded.dropped, archived=0
-    WHERE excluded.at > snapshots.at OR (excluded.at = snapshots.at AND excluded.total > snapshots.total)`)
+    WHERE excluded.at > snapshots.at OR (excluded.at = snapshots.at AND (excluded.total > snapshots.total OR (excluded.total = snapshots.total AND excluded.domains != snapshots.domains)))`)
     .bind(id.toLowerCase(), since, at, totalsOnly ? TOTALS_MARKER : JSON.stringify(domains), total, dropped).run();
   return ok();
 }

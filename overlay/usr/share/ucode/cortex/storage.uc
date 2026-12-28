@@ -52,7 +52,7 @@ function target(cfg, media) {
 }
 
 function hostValid(host) {
-	if (type(host) != 'string' || length(host) > 253 || !match(host, /^[a-z0-9.-]+\.[a-z][^.]*$/)) return false;
+	if (type(host) != 'string' || length(host) > 253 || !match(host, /^[a-z0-9.-]+\.[a-z][a-z0-9-]*$/)) return false;
 	for (let label in split(host, '.'))
 		if (!length(label) || length(label) > 63 || substr(label, 0, 1) == '-' || substr(label, -1) == '-') return false;
 	return true;

@@ -96,6 +96,10 @@ test('equal timestamp replaces only when total increases', async () => {
   assert.deepEqual(await (await call('history')).json(), {
     days: 7, windows: 1, total: 5, dropped: 1, domains: [{ name: 'a.example', queries: 5 }],
   });
+  // a scope change in the same second with the same total still replaces the names
+  await put({ ...snap, scope: 'totals', total: 5, domains: {} });
+  assert.deepEqual((await (await call('history')).json()).domains, []);
+  assert.equal((await (await call('history')).json()).total, 5);
 });
 
 test('scope changes replace names and totals only on newer timestamps', async () => {

@@ -323,7 +323,7 @@ print(Path('code').read_text(), end='')
                 reqs = body['requests']
                 self.assertEqual(len(reqs), 3)
                 self.assertIn('INSERT INTO snapshots', reqs[0]['stmt']['sql'])
-                self.assertIn('excluded.total > snapshots.total', reqs[0]['stmt']['sql'])
+                self.assertIn('excluded.total > snapshots.total OR (excluded.total = snapshots.total AND excluded.domains != snapshots.domains)', reqs[0]['stmt']['sql'])
                 args = reqs[0]['stmt']['args']
                 self.assertEqual([a['type'] for a in args],
                                  ['text', 'integer', 'integer', 'text', 'integer', 'integer'])
@@ -364,7 +364,9 @@ print(Path('code').read_text(), end='')
                 response.write_text(json.dumps(history_reply))
                 expected = dict(days=90, windows=7, total=42, dropped=2,
                                 domains=[dict(name='example.org', queries=40), dict(name='a.test', queries=2)])
+                before = int(time.time())
                 self.assertEqual(run('history', days=90), expected)
+                after = int(time.time())
                 body = json.loads((base / 'last_body').read_text())
                 reqs = body['requests']
                 self.assertEqual(len(reqs), 3)
@@ -372,7 +374,7 @@ print(Path('code').read_text(), end='')
                 self.assertIn('json_each(s.domains)', reqs[1]['stmt']['sql'])
                 self.assertEqual(reqs[0]['stmt']['args'][0]['type'], 'integer')
                 cutoff = int(reqs[0]['stmt']['args'][0]['value'])
-                self.assertTrue(now - 90 * 86400 - 2 <= cutoff <= now - 90 * 86400 + 2)
+                self.assertTrue(before - 90 * 86400 <= cutoff <= after - 90 * 86400)
                 self.assertEqual(reqs[2], {'type': 'close'})
                 self.assertIn('error', run('history', days=2))
                 self.assertIn('error', run('history', days=31))
