@@ -79,12 +79,12 @@ test('storage and cloud own separate files, RPCs and ACL grants', () => {
   assert.deepEqual(storageAcl.write.file, { '/usr/libexec/easywrt-usb-prepare *': ['exec'] });
   const cloudAcl = JSON.parse(read('usr/share/rpcd/acl.d/easywrt-cloud.json'))['easywrt-cloud'];
   assert.deepEqual(cloudAcl.read, { ubus: { 'easywrt.cloud': ['status'] } });
-  assert.deepEqual(cloudAcl.write, { ubus: { 'easywrt.cloud': ['connect', 'disconnect', 'scope', 'history'] } });
+  assert.deepEqual(cloudAcl.write, { ubus: { 'easywrt.cloud': ['connect', 'disconnect', 'scope', 'interval', 'history'] } });
 
   const storageRpc = read('usr/share/rpcd/ucode/easywrt-storage.uc');
   assert.doesNotMatch(storageRpc, /easywrt\.cloud|cloudStatus|cloudScope|cloudDisconnect|\bconnect:/);
   const cloudRpc = read('usr/share/rpcd/ucode/easywrt-cloud.uc');
-  for (const method of ['status', 'connect', 'disconnect', 'scope', 'history'])
+  for (const method of ['status', 'connect', 'disconnect', 'scope', 'history', 'interval'])
     assert.match(cloudRpc, new RegExp(`\\b${method}:`), method);
   assert.match(cloudRpc, /'easywrt\.cloud'/);
 
@@ -92,7 +92,8 @@ test('storage and cloud own separate files, RPCs and ACL grants', () => {
   assert.doesNotMatch(storage, /^import .*cortex\.(cloud|sync)/m);
   assert.doesNotMatch(storage, /\/etc\/easywrt-cloud/);
   const cloud = read('usr/share/ucode/cortex/cloud.uc');
-  assert.doesNotMatch(cloud, /https?:\/\/(?!.*workers\.dev)/);
+  for (const line of cloud.split('\n'))
+    if (line.includes('https://') && !line.includes('workers.dev') && !line.includes("'https://'")) assert.fail(line);
   assert.doesNotMatch(cloud, /fetch\(/);
 
   const init = read('etc/init.d/easywrt-cloud');

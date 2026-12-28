@@ -143,8 +143,13 @@ function locked(action, mode) {
 		if (mode === scope) return { ok: true };
 		return atomic(pref, { mode: 'cloud', key: cfg.key, scope: mode }) ? { ok: true } : { error: 'save' };
 	}
+	if (action == 'cloudInterval') {
+		if (!cloud) return { error: 'unavailable' };
+		if (!remote) return { error: 'not_configured' };
+		return cloud('interval', mode);
+	}
 	if (action == 'cloudStatus') {
-		if (!cloud) return { configured: false, origin: '', curl: false, scope, collecting, active: false, lastUpload: null, lastError: null, available: false };
+		if (!cloud) return { configured: false, provider: 'cloudflare', interval: 30, origin: '', url: '', curl: false, scope, collecting, active: false, lastUpload: null, lastError: null, available: false };
 		let info = cloud('status');
 		let synced = sync ? sync('status', null, cfg.key) : { lastUpload: null, lastError: null };
 		return { ...info, scope, collecting, active: remote && info.configured && info.curl && collecting, ...synced };

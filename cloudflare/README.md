@@ -21,7 +21,7 @@ From `cloudflare/`, with Wrangler installed and authenticated to your account:
    wrangler secret put EASYWRT_TOKEN
    ```
 
-3. On a build with Cloudflare support, install `curl` and `ca-bundle` on the router. Open **Settings → Log Storage → Cloudflare** over HTTPS or a trusted localhost tunnel. Enter the exact `https://worker.account.workers.dev` origin and matching secret. Review the private data notice and confirm. Only the Worker status endpoint is used to validate the settings. Collection must also be enabled under **DNS Activity**. Use **1 day**, **7 days** or **30 days** to request uploaded history. To rotate, disconnect first, change the Worker secret, then reconnect. Disable router uploads before retiring the deployment; delete both storage resources separately if you want to erase the history.
+3. On a build with Cloudflare support, install `curl` and `ca-bundle` on the router. Open **Settings → Log Storage → Cloud → Cloudflare** over HTTPS or a trusted localhost tunnel. Enter the exact `https://worker.account.workers.dev` origin and matching secret. Review the private data notice and confirm. Only the Worker status endpoint is used to validate the settings. Collection must also be enabled under **DNS Activity**. Choose an upload interval of 1, 5, 15, 30 (default) or 60 minutes. Use **1 day**, **7 days**, **30 days**, **90 days** or **1 year** to request uploaded history. To rotate, disconnect first, change the Worker secret, then reconnect. Disable router uploads before retiring the deployment; delete both storage resources separately if you want to erase the history.
 
 ## HTTP contract
 
@@ -40,8 +40,8 @@ Send `Authorization: Bearer <token>` on every request. Responses are JSON, uncac
   {"id":"0e4d7389-93d3-41b6-8b9c-a27d4c2aab09","since":1760000000,"at":1760086400,"scope":"totals","domains":{},"total":12,"dropped":0}
   ```
 
-  Use one UUID per 24-hour window. Every five minutes send cumulative counts and the nonnegative dropped count. A single SQL upsert replaces the window only for a strictly newer `at`. Equal timestamps and older retries are successful no-ops. On a network failure the router retries with the latest cumulative counts and the same window UUID. `at` must be within 30 days of receipt and no more than five minutes ahead. Success: `{"ok":true}`.
-- `GET /v1/history?days=7` accepts 1, 7 (default), or 30. Includes whole windows by latest `at` in a rolling interval, not prorated counts. Returns `{"days":7,"windows":1,"total":12,"dropped":0,"domains":[{"name":"example.org","queries":12}]}`. Total includes both scopes, excluding drops. Domains are the top 50 by count, then name, from domain uploads only.
+  Use one UUID per 24-hour window. At the chosen upload interval (or after 2,000 new queries in the same window), send cumulative counts and the nonnegative dropped count. A single SQL upsert replaces the window only for a strictly newer `at`. Equal timestamps and older retries are successful no-ops. On a network failure the router retries with the latest cumulative counts and the same window UUID. `at` must be within 30 days of receipt and no more than five minutes ahead. Success: `{"ok":true}`.
+- `GET /v1/history?days=7` accepts 1, 7 (default), 30, 90 or 365. Includes whole windows by latest `at` in a rolling interval, not prorated counts. Returns `{"days":7,"windows":1,"total":12,"dropped":0,"domains":[{"name":"example.org","queries":12}]}`. Total includes both scopes, excluding drops. Domains are the top 50 by count, then name, from domain uploads only.
 
 ## Archives and retention
 
@@ -49,7 +49,7 @@ Changing scope with a newer timestamp replaces the entire D1 window, including a
 
 At 02:15 UTC daily the Worker treats snapshots quiet for over 24 hours as finalized. It writes up to 15 oldest pending windows per run as gzip JSON (`windows/YYYY-MM-DD/<id>/<at>.json.gz`, UTC date of `at`). Repeating a write uses the same key. If a late correction creates another version, restore only the largest `at` per UUID; never sum versions. Decompress once if the download client has not already processed `Content-Encoding: gzip`.
 
-D1 history is limited to 30 days. The job deletes expired rows only after R2 confirms storage and D1 marks the matching version. Failed or interrupted uploads leave pending rows for later runs, even beyond 30 days. A concurrent newer snapshot clears the archive flag. Monitor scheduled failures and backlog if the router frequently resets windows. R2 archives persist independently until deleted; set a bucket lifecycle policy for your desired archive lifetime. This is not a backup against manual bucket deletion.
+D1 history is limited to 365 days. The job deletes expired rows only after R2 confirms storage and D1 marks the matching version. Failed or interrupted uploads leave pending rows for later runs, even beyond 30 days. A concurrent newer snapshot clears the archive flag. Each scheduled run also deletes up to 100 R2 archive objects older than 365 days under `windows/`. Monitor scheduled failures and backlog if the router frequently resets windows. R2 archives are deleted after 365 days automatically; a bucket lifecycle policy can shorten that. This is not a backup against manual bucket deletion.
 
 ## Offline tests
 

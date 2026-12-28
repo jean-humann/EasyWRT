@@ -3,12 +3,57 @@ import * as fs from 'fs';
 const DIR = '/etc/easywrt-cloud';
 const FILE = DIR + '/config.json';
 const CURL = '/usr/bin/curl';
+const DAY = 86400;
+const TOTALS_MARKER = '{"scope":"totals"}';
+const SCHEMA = [
+	"CREATE TABLE IF NOT EXISTS snapshots (id TEXT PRIMARY KEY NOT NULL, since INTEGER NOT NULL, at INTEGER NOT NULL CHECK (at >= since), domains TEXT NOT NULL CHECK (json_type(domains) = 'object'), total INTEGER NOT NULL CHECK (total >= 0), dropped INTEGER NOT NULL CHECK (dropped >= 0), archived INTEGER NOT NULL DEFAULT 0 CHECK (archived IN (0, 1))) STRICT",
+	"CREATE INDEX IF NOT EXISTS snapshots_at ON snapshots(at)",
+	"CREATE INDEX IF NOT EXISTS pending ON snapshots(at) WHERE archived = 0"
+];
+const UPSERT = "INSERT INTO snapshots(id, since, at, domains, total, dropped) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET since=excluded.since, at=excluded.at, domains=excluded.domains, total=excluded.total, dropped=excluded.dropped, archived=0 WHERE excluded.at > snapshots.at";
+
+function interval_ok(n) {
+	return type(n) == 'int' && (n == 1 || n == 5 || n == 15 || n == 30 || n == 60);
+}
+
+function provider(c) {
+	return c?.provider == null ? 'cloudflare' : c.provider;
+}
+
+function turso_url(u) {
+	if (type(u) != 'string' || index(u, '\x00') >= 0 || index(u, '\n') >= 0) return null;
+	let host;
+	if (substr(u, 0, 9) == 'libsql://') host = substr(u, 9);
+	else if (substr(u, 0, 8) == 'https://') host = substr(u, 8);
+	else return null;
+	if (length(host) > 253 || !match(host, /^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9-]+)*\.turso\.io$/)) return null;
+	return 'https://' + host;
+}
 
 function credentials(c) {
-	return type(c) == 'object' && type(c.origin) == 'string' &&
-		index(c.origin, '\x00') < 0 && index(c.origin, '\n') < 0 && length(c.origin) <= 147 &&
-		match(c.origin, /^https:\/\/[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.workers\.dev$/) &&
-		type(c.token) == 'string' && length(c.token) == 64 && match(c.token, /^[0-9a-f]{64}$/);
+	if (type(c) != 'object') return false;
+	if (exists(c, 'interval') && !interval_ok(c.interval)) return false;
+	let p = provider(c);
+	if (p == 'cloudflare') {
+		return type(c.origin) == 'string' &&
+			index(c.origin, '\x00') < 0 && index(c.origin, '\n') < 0 && length(c.origin) <= 147 &&
+			match(c.origin, /^https:\/\/[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.workers\.dev$/) &&
+			type(c.token) == 'string' && length(c.token) == 64 && match(c.token, /^[0-9a-f]{64}$/);
+	}
+	if (p == 'turso') {
+		return turso_url(c.url) != null &&
+			type(c.token) == 'string' && length(c.token) <= 2048 &&
+			match(c.token, /^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/);
+	}
+	return false;
+}
+
+function normalized(c) {
+	let p = provider(c);
+	let out = { provider: p, token: c.token, interval: interval_ok(c.interval) ? c.interval : 30 };
+	if (p == 'turso') out.url = turso_url(c.url);
+	else out.origin = c.origin;
+	return out;
 }
 
 function decode(path, limit) {
@@ -25,8 +70,8 @@ function load_config() {
 	if (!private_dir()) return null;
 	let st = fs.lstat(FILE);
 	if (st?.type != 'file' || st.uid != 0 || st.mode != 0o600) return null;
-	let c = decode(FILE, 512);
-	return credentials(c) ? c : null;
+	let c = decode(FILE, 4096);
+	return credentials(c) ? normalized(c) : null;
 }
 
 function write_private(path, data) {
@@ -40,7 +85,7 @@ function write_private(path, data) {
 function save(c, id) {
 	if (!private_dir() && (!fs.mkdir(DIR, 0o700) || !private_dir())) return false;
 	let tmp = FILE + '.' + id;
-	if (write_private(tmp, sprintf('%J', { origin: c.origin, token: c.token })) && fs.rename(tmp, FILE)) return true;
+	if (write_private(tmp, sprintf('%J', normalized(c))) && fs.rename(tmp, FILE)) return true;
 	fs.unlink(tmp);
 	return false;
 }
@@ -66,15 +111,146 @@ function history(r, days) {
 	return { days, windows: r.windows, total: r.total, dropped: r.dropped, domains };
 }
 
+function host_valid(host) {
+	if (type(host) != 'string' || length(host) > 253 || !match(host, /^[a-z0-9.-]+\.[a-z][a-z0-9-]*$/)) return false;
+	for (let label in split(host, '.'))
+		if (!length(label) || length(label) > 63 || substr(label, 0, 1) == '-' || substr(label, -1) == '-') return false;
+	return true;
+}
+
+// Mirror the Worker's snapshot validation so only valid rows reach Turso.
+function snapshot_row(s, now) {
+	if (type(s) != 'object') return null;
+	let id = s.id, since = s.since, at = s.at, dropped = s.dropped, domains = s.domains;
+	if (type(id) != 'string' || !match(id, /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i)) return null;
+	if (!count_ok(since) || !count_ok(at) || since > at || at < now - 30 * DAY || at > now + 300) return null;
+	if (!count_ok(dropped) || type(domains) != 'object') return null;
+	if (length(keys(domains)) > 2000) return null;
+	let scope = s.scope == null ? 'domains' : s.scope;
+	let total = 0, count = 0;
+	if (scope == 'totals') {
+		if (length(keys(domains)) || length(keys(s)) != 7 || !count_ok(s.total)) return null;
+		total = s.total;
+	} else if (scope == 'domains') {
+		if (length(keys(s)) != (exists(s, 'scope') ? 6 : 5)) return null;
+		for (let name, n in domains) {
+			if (!host_valid(name) || !count_ok(n) || n <= 0) return null;
+			total += n;
+			if (!count_ok(total)) return null;
+		}
+	} else return null;
+	return {
+		id: lc(id), since, at, dropped, total,
+		domains: scope == 'totals' ? TOTALS_MARKER : sprintf('%J', domains)
+	};
+}
+
+function text_arg(v) { return { type: 'text', value: v }; }
+function int_arg(v) { return { type: 'integer', value: sprintf('%d', v) }; }
+function stmt(sql, args) {
+	let out = { type: 'execute', stmt: { sql } };
+	if (args) out.stmt.args = args;
+	return out;
+}
+function pipeline(list) {
+	push(list, { type: 'close' });
+	return sprintf('%J', { requests: list });
+}
+
+function turso_connect_body() {
+	let req = [];
+	for (let sql in SCHEMA) push(req, stmt(sql));
+	push(req, stmt('SELECT count(*) AS windows FROM snapshots'));
+	return pipeline(req);
+}
+
+function results_ok(reply, expected) {
+	if (type(reply) != 'object' || type(reply.results) != 'array' || length(reply.results) != expected) return false;
+	for (let i = 0; i < expected; i++) {
+		let r = reply.results[i];
+		if (type(r) != 'object' || r.type != 'ok' || type(r.response) != 'object') return false;
+		if (i == expected - 1) {
+			if (r.response.type != 'close') return false;
+		} else if (r.response.type != 'execute' || type(r.response.result) != 'object') return false;
+	}
+	return true;
+}
+
+function cell_int(c) {
+	if (type(c) != 'object' || c.type != 'integer') return null;
+	if (type(c.value) == 'int') return count_ok(c.value) ? c.value : null;
+	if (type(c.value) != 'string' || !match(c.value, /^[0-9]+$/)) return null;
+	let n = int(c.value);
+	return count_ok(n) ? n : null;
+}
+
+function cell_text(c) {
+	return type(c) == 'object' && c.type == 'text' && type(c.value) == 'string' ? c.value : null;
+}
+
+function turso_connect_ok(reply) {
+	if (!results_ok(reply, 5)) return { error: 'invalid_response' };
+	let rows = reply.results[3].response.result.rows;
+	if (type(rows) != 'array' || length(rows) != 1 || type(rows[0]) != 'array' ||
+	    length(rows[0]) < 1 || cell_int(rows[0][0]) == null) return { error: 'invalid_response' };
+	return { ok: true };
+}
+
+function turso_upload_body(row, now) {
+	let req = [
+		stmt(UPSERT, [
+			text_arg(row.id), int_arg(row.since), int_arg(row.at), text_arg(row.domains),
+			int_arg(row.total), int_arg(row.dropped)
+		]),
+		stmt('DELETE FROM snapshots WHERE at < ?', [int_arg(now - 365 * DAY)])
+	];
+	return pipeline(req);
+}
+
+function turso_upload_ok(reply) {
+	return results_ok(reply, 3) ? { ok: true } : { error: 'invalid_response' };
+}
+
+function turso_history_body(days, now) {
+	let cutoff = now - days * DAY;
+	let req = [
+		stmt('SELECT count(*) AS windows, coalesce(sum(total),0) AS total, coalesce(sum(dropped),0) AS dropped FROM snapshots WHERE at >= ?', [int_arg(cutoff)]),
+		stmt("SELECT j.key AS name, sum(j.value) AS queries FROM snapshots s, json_each(s.domains) j WHERE s.at >= ? AND j.type = 'integer' GROUP BY j.key ORDER BY queries DESC, name LIMIT 50", [int_arg(cutoff)])
+	];
+	return pipeline(req);
+}
+
+function turso_history(reply, days) {
+	let bad = { error: 'invalid_response' };
+	if (!results_ok(reply, 3)) return bad;
+	let summary = reply.results[0].response.result;
+	let hosts = reply.results[1].response.result;
+	if (type(summary.rows) != 'array' || length(summary.rows) != 1) return bad;
+	let row = summary.rows[0];
+	if (type(row) != 'array' || length(row) < 3) return bad;
+	let windows = cell_int(row[0]), total = cell_int(row[1]), dropped = cell_int(row[2]);
+	if (windows == null || total == null || dropped == null) return bad;
+	if (type(hosts.rows) != 'array') return bad;
+	let domains = [];
+	for (let r in hosts.rows) {
+		if (type(r) != 'array' || length(r) < 2) return bad;
+		let name = cell_text(r[0]), queries = cell_int(r[1]);
+		if (name == null || queries == null) return bad;
+		push(domains, { name, queries });
+	}
+	return history({ days, windows, total, dropped, domains }, days);
+}
+
 // Only fixed options, a random RAM path and a validated URL reach the shell.
-function request(tmp, c, path, body) {
+function request(tmp, c, method, path, body) {
 	let cfg = 'header = "Authorization: Bearer ' + c.token + '"\n';
 	if (!write_private(tmp + '/auth', cfg) || (body && !write_private(tmp + '/body', body)))
 		return { error: 'storage' };
+	let origin = c.provider == 'turso' ? c.url : c.origin;
 	let cmd = CURL + " -q --silent --proto '=https' --max-redirs 0 --connect-timeout 4 --max-time " + (body ? '20' : '4') +
 		" --noproxy '*' --max-filesize 600000 --config " + tmp + '/auth' +
-		(body ? " -X PUT -H 'Content-Type: application/json' --data-binary @" + tmp + '/body' : '') +
-		" -o " + tmp + "/reply -w '%{http_code}' '" + c.origin + path + "' 2>/dev/null";
+		(body ? " -X " + method + " -H 'Content-Type: application/json' --data-binary @" + tmp + '/body' : '') +
+		" -o " + tmp + "/reply -w '%{http_code}' '" + origin + path + "' 2>/dev/null";
 	let p = fs.popen(cmd, 'r');
 	if (!p) return { error: 'transport' };
 	let status = p.read(4);
@@ -86,35 +262,67 @@ function request(tmp, c, path, body) {
 
 export function cloud(action, args) {
 	let c = load_config(), curl = !!fs.access(CURL, 'x');
-	if (action == 'status') return { configured: !!c, origin: c?.origin || '', curl };
+	if (action == 'status') return {
+		configured: !!c, provider: c?.provider || 'cloudflare', interval: c?.interval || 30,
+		origin: c?.origin || '', url: c?.url || '', curl
+	};
 	if (action == 'disconnect') {
 		if (!fs.lstat(DIR) || (private_dir() && (!fs.lstat(FILE) || fs.unlink(FILE)))) return { ok: true };
 		return { error: 'storage' };
 	}
-	let path, body, days = args?.days;
+	if (action == 'interval') {
+		if (!c) return { error: 'not_configured' };
+		if (!interval_ok(args?.interval)) return { error: 'invalid_interval' };
+		let id = trim(fs.readfile('/proc/sys/kernel/random/uuid') || '');
+		if (!match(id, /^[0-9a-f-]{36}$/)) return { error: 'storage' };
+		return save({ ...c, interval: args.interval }, id) ? { ok: true } : { error: 'storage' };
+	}
+	let path, body, method = 'GET', days = args?.days;
 	if (action == 'connect') {
+		if (args?.interval != null && !interval_ok(args.interval)) return { error: 'invalid_interval' };
 		if (!credentials(args)) return { error: 'invalid_credentials' };
-		c = args;
-		path = '/v1/status';
+		c = normalized(args);
+		if (c.provider == 'turso') {
+			path = '/v2/pipeline';
+			body = turso_connect_body();
+			method = 'POST';
+		} else path = '/v1/status';
 	} else if (action == 'upload') {
 		if (type(args?.snapshot) != 'object') return { error: 'invalid_snapshot' };
-		body = sprintf('%J', args.snapshot);
-		if (length(body) > 600000) return { error: 'too_large' };
-		path = '/v1/snapshots';
+		let raw = sprintf('%J', args.snapshot);
+		if (length(raw) > 600000) return { error: 'too_large' };
+		if (c?.provider == 'turso') {
+			let row = snapshot_row(args.snapshot, time());
+			if (!row) return { error: 'invalid_snapshot' };
+			body = turso_upload_body(row, time());
+			path = '/v2/pipeline';
+			method = 'POST';
+		} else {
+			body = raw;
+			path = '/v1/snapshots';
+			method = 'PUT';
+		}
 	} else if (action == 'history') {
-		if (type(days) != 'int' || (days != 1 && days != 7 && days != 30)) return { error: 'invalid_days' };
-		path = '/v1/history?days=' + days;
+		if (type(days) != 'int' || (days != 1 && days != 7 && days != 30 && days != 90 && days != 365)) return { error: 'invalid_days' };
+		if (c?.provider == 'turso') {
+			body = turso_history_body(days, time());
+			path = '/v2/pipeline';
+			method = 'POST';
+		} else path = '/v1/history?days=' + days;
 	} else return { error: 'invalid_action' };
 	if (!c) return { error: 'not_configured' };
 	if (!curl) return { error: 'curl_missing' };
 	let id = trim(fs.readfile('/proc/sys/kernel/random/uuid') || '');
 	let tmp = '/tmp/easywrt-cloud-' + id;
 	if (!match(id, /^[0-9a-f-]{36}$/) || !fs.mkdir(tmp, 0o700)) return { error: 'storage' };
-	let result = request(tmp, c, path, body);
+	let result = request(tmp, c, method, path, body);
 	if (result.ok) {
 		let reply = decode(tmp + '/reply', 600000);
-		if (action == 'history') result = history(reply, days);
-		else if (type(reply) != 'object' || reply.ok !== true) result = { error: 'invalid_response' };
+		if (action == 'history') result = c.provider == 'turso' ? turso_history(reply, days) : history(reply, days);
+		else if (action == 'connect') result = c.provider == 'turso' ? turso_connect_ok(reply) :
+			(type(reply) == 'object' && reply.ok === true ? { ok: true } : { error: 'invalid_response' });
+		else result = c.provider == 'turso' ? turso_upload_ok(reply) :
+			(type(reply) == 'object' && reply.ok === true ? { ok: true } : { error: 'invalid_response' });
 	}
 	for (let file in ['auth', 'body', 'reply']) fs.unlink(tmp + '/' + file);
 	fs.rmdir(tmp);

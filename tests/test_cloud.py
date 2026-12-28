@@ -44,7 +44,8 @@ class CloudTest(unittest.TestCase):
                     self.assertNotIn(token, out.decode())
                     return json.loads(out)
 
-                self.assertEqual(run('status'), dict(configured=False, origin='', curl=False))
+                self.assertEqual(run('status'), {'configured': False, 'provider': 'cloudflare',
+                    'interval': 30, 'origin': '', 'url': '', 'curl': False})
                 (base / 'expected').write_text(token)
                 curl.write_text('''#!/usr/bin/env python3
 import sys
@@ -74,7 +75,8 @@ print(Path('code').read_text(), end='')
                 self.assertFalse(calls.exists())
                 self.assertEqual(run('connect', **creds), {'ok': True})
                 self.assertEqual(conf.stat().st_mode & 0o777, 0o600)
-                self.assertEqual(run('status'), dict(configured=True, origin=origin, curl=True))
+                self.assertEqual(run('status'), {'configured': True, 'provider': 'cloudflare',
+                    'interval': 30, 'origin': origin, 'url': '', 'curl': True})
                 self.assertEqual(calls.read_text(), origin+'/v1/status\n')
                 code.write_text('302')
                 self.assertIn('error', run('connect', origin=origin.replace('my-', 'other-'), token=token))
@@ -96,7 +98,8 @@ print(Path('code').read_text(), end='')
                 response.write_text('not JSON')
                 self.assertEqual(run('connect', origin=origin.replace('my-', 'other-'), token=token),
                                  {'error': 'invalid_response'})
-                self.assertEqual(json.loads(conf.read_text()), creds)
+                self.assertEqual(json.loads(conf.read_text()),
+                                 dict(provider='cloudflare', interval=30, **creds))
                 self.assertEqual(run('disconnect'), {'ok': True})
                 self.assertFalse(conf.exists())
                 self.assertIn('error', run('history', days=7))
@@ -157,9 +160,9 @@ print(Path('code').read_text(), end='')
                 counts['domains']['example.org'] = 10
                 state.write_text(json.dumps(counts))
                 code.write_text('503')
+                self.assertTrue(store('seal')['ok'])
                 self.assertFalse(store('sync')['ok'])
                 self.assertTrue(store('cloudStatus')['lastError'])
-                self.assertTrue(store('seal')['ok'])
                 counts.update(since=now, domains={'next.example':1})
                 state.write_text(json.dumps(counts))
                 code.write_text('200')
@@ -193,3 +196,310 @@ print(Path('code').read_text(), end='')
                 self.assertFalse((ram/'pending.json').exists())
                 self.assertNotIn('example.org', (local/'storage.json').read_text())
                 self.assertIn('error',store('history',{'days':7}))
+
+    def test_turso(self):
+        import time
+        for binary in BUILDS:
+            with self.subTest(binary=binary), tempfile.TemporaryDirectory() as tmp:
+                base = Path(tmp)
+                conf = base / 'conf/config.json'
+                curl = base / 'curl'
+                calls = base / 'calls'
+                response = base / 'response'
+                code = base / 'code'
+                token = 'aaa.bbb.ccc'
+                host = 'my-db.turso.io'
+                origin = 'https://my-worker.my-account.workers.dev'
+                module = (ROOT / 'overlay/usr/share/ucode/cortex/cloud.uc').read_text()
+                (base / 'cloud.uc').write_text(module.replace('/usr/bin/curl', str(curl))
+                    .replace('/etc/easywrt-cloud', str(conf.parent))
+                    .replace('/tmp/easywrt-cloud-', str(base / 'ram-'))
+                    .replace('/proc/sys/kernel/random/uuid', str(base / 'id'))
+                    .replace('st.uid == 0', f'st.uid == {os.getuid()}')
+                    .replace('st.uid != 0', f'st.uid != {os.getuid()}'))
+
+                def run(action, **args):
+                    (base / 'id').write_text(str(uuid.uuid4()))
+                    (base / 'args').write_text(json.dumps(args))
+                    expr = ('import {cloud} from "cloud"; import * as fs from "fs"; '
+                            f'print(cloud("{action}", json(fs.readfile("args"))));')
+                    out = subprocess.check_output([binary, '-L', str(binary.parent / '*.so'),
+                        '-L', str(base / '*.uc'), '-e', expr], cwd=base, timeout=5)
+                    self.assertFalse(list(base.glob('ram-*')))
+                    self.assertNotIn(token, out.decode())
+                    return json.loads(out)
+
+                (base / 'expected').write_text(token)
+                curl.write_text('''#!/usr/bin/env python3
+import sys
+from pathlib import Path
+a = sys.argv[1:]
+t = Path('expected').read_text()
+assert t not in ' '.join(a) and a[0] == '-q' and '-k' not in a and '-L' not in a
+assert a[a.index('--proto')+1] == '=https'
+f = Path(a[a.index('--config')+1])
+assert f.stat().st_mode & 0o777 == 0o600 and f.parent.stat().st_mode & 0o777 == 0o700
+assert 'Authorization: Bearer ' + t in f.read_text()
+with open('calls', 'a') as log: log.write(a[-1] + '\\n')
+if '--data-binary' in a:
+    Path('last_body').write_bytes(Path(a[a.index('--data-binary')+1][1:]).read_bytes())
+Path(a[a.index('-o')+1]).write_bytes(Path('response').read_bytes())
+print(Path('code').read_text(), end='')
+''')
+                curl.chmod(0o700)
+                code.write_text('200')
+                response.write_text('{"results": []}')
+
+                creds = dict(provider='turso', url='libsql://' + host, token=token)
+                bad_urls = ['http://' + host, 'https://' + host + '/x', 'https://' + host + '.evil',
+                            'https://bad-.turso.io', 'https://' + 'a' * 64 + '.turso.io',
+                            'https://x.turso.io.evil', 'https://x@y.turso.io']
+                for bad in bad_urls:
+                    self.assertIn('error', run('connect', **dict(creds, url=bad)))
+                for bad_token in ['abc', 'a.b', 'a.b.c.d', token + '!', 'a' * 2046 + '.b.c', token + '\n']:
+                    self.assertIn('error', run('connect', **dict(creds, token=bad_token)))
+                self.assertIn('error', run('connect', **dict(creds, provider='other')))
+                self.assertIn('error', run('connect', **dict(creds, interval=2)))
+                self.assertFalse(calls.exists())
+                self.assertFalse(conf.exists())
+
+                conf.parent.mkdir(mode=0o700)
+                conf.write_text(json.dumps(dict(origin=origin, token='a' * 64)))
+                conf.chmod(0o600)
+                self.assertEqual(run('status'), {'configured': True, 'provider': 'cloudflare',
+                    'interval': 30, 'origin': origin, 'url': '', 'curl': True})
+                conf.unlink()
+
+                connect_reply = {'results': [
+                    {'type': 'ok', 'response': {'type': 'execute', 'result': {'cols': [], 'rows': []}}},
+                    {'type': 'ok', 'response': {'type': 'execute', 'result': {'cols': [], 'rows': []}}},
+                    {'type': 'ok', 'response': {'type': 'execute', 'result': {'cols': [], 'rows': []}}},
+                    {'type': 'ok', 'response': {'type': 'execute', 'result': {
+                        'cols': [{'name': 'windows'}], 'rows': [[{'type': 'integer', 'value': '0'}]]}}},
+                    {'type': 'ok', 'response': {'type': 'close'}},
+                ]}
+                response.write_text(json.dumps(connect_reply))
+                self.assertEqual(run('connect', **dict(creds, interval=60)), {'ok': True})
+                self.assertEqual(json.loads(conf.read_text()), dict(provider='turso',
+                    url='https://' + host, token=token, interval=60))
+                self.assertEqual(calls.read_text(), 'https://' + host + '/v2/pipeline\n')
+                body = json.loads((base / 'last_body').read_text())
+                reqs = body['requests']
+                self.assertEqual(len(reqs), 5)
+                self.assertTrue(reqs[0]['stmt']['sql'].startswith('CREATE TABLE'))
+                self.assertTrue(reqs[1]['stmt']['sql'].startswith('CREATE INDEX'))
+                self.assertTrue(reqs[2]['stmt']['sql'].startswith('CREATE INDEX'))
+                self.assertTrue(reqs[3]['stmt']['sql'].startswith('SELECT count(*)'))
+                self.assertEqual(reqs[4], {'type': 'close'})
+                self.assertEqual(run('status'), {'configured': True, 'provider': 'turso',
+                    'interval': 60, 'origin': '', 'url': 'https://' + host, 'curl': True})
+                self.assertIn('error', run('interval', interval=7))
+                self.assertEqual(run('interval', interval=5), {'ok': True})
+                self.assertEqual(run('status')['interval'], 5)
+                self.assertIn('error', run('interval', interval=0))
+
+                now = int(time.time())
+                upload_reply = {'results': [
+                    {'type': 'ok', 'response': {'type': 'execute', 'result': {'cols': [], 'rows': []}}},
+                    {'type': 'ok', 'response': {'type': 'execute', 'result': {'cols': [], 'rows': []}}},
+                    {'type': 'ok', 'response': {'type': 'close'}},
+                ]}
+                response.write_text(json.dumps(upload_reply))
+                snap = dict(id=str(uuid.uuid4()), since=now - 60, at=now, dropped=0,
+                            domains={'example.org': 3})
+                before = int(time.time())
+                self.assertEqual(run('upload', snapshot=snap), {'ok': True})
+                after = int(time.time())
+                body = json.loads((base / 'last_body').read_text())
+                reqs = body['requests']
+                self.assertEqual(len(reqs), 3)
+                self.assertIn('INSERT INTO snapshots', reqs[0]['stmt']['sql'])
+                args = reqs[0]['stmt']['args']
+                self.assertEqual([a['type'] for a in args],
+                                 ['text', 'integer', 'integer', 'text', 'integer', 'integer'])
+                self.assertEqual(args[0]['value'], snap['id'])
+                self.assertEqual(args[1]['value'], str(now - 60))
+                self.assertEqual(args[2]['value'], str(now))
+                self.assertEqual(json.loads(args[3]['value']), snap['domains'])
+                self.assertEqual(args[4]['value'], '3')
+                self.assertEqual(args[5]['value'], '0')
+                self.assertIn('DELETE FROM snapshots WHERE at < ?', reqs[1]['stmt']['sql'])
+                cutoff = int(reqs[1]['stmt']['args'][0]['value'])
+                self.assertTrue(before - 365 * 86400 - 2 <= cutoff <= after - 365 * 86400 + 2)
+                self.assertEqual(reqs[2], {'type': 'close'})
+
+                totals = dict(snap, id=str(uuid.uuid4()), scope='totals', total=5, domains={})
+                self.assertEqual(run('upload', snapshot=totals), {'ok': True})
+                body = json.loads((base / 'last_body').read_text())
+                self.assertEqual(body['requests'][0]['stmt']['args'][3]['value'], '{"scope":"totals"}')
+                self.assertEqual(body['requests'][0]['stmt']['args'][4]['value'], '5')
+                call_count = len(calls.read_text().splitlines())
+                self.assertIn('error', run('upload', snapshot=dict(snap, id='bad')))
+                self.assertIn('error', run('upload', snapshot=dict(snap, domains={'bad_host': 1})))
+                self.assertIn('error', run('upload', snapshot=dict(snap, since=now + 1)))
+                self.assertEqual(len(calls.read_text().splitlines()), call_count)
+
+                history_reply = {'results': [
+                    {'type': 'ok', 'response': {'type': 'execute', 'result': {
+                        'cols': [{'name': 'windows'}, {'name': 'total'}, {'name': 'dropped'}],
+                        'rows': [[{'type': 'integer', 'value': '7'},
+                                  {'type': 'integer', 'value': '42'},
+                                  {'type': 'integer', 'value': '2'}]]}}},
+                    {'type': 'ok', 'response': {'type': 'execute', 'result': {
+                        'cols': [{'name': 'name'}, {'name': 'queries'}],
+                        'rows': [[{'type': 'text', 'value': 'example.org'}, {'type': 'integer', 'value': '40'}],
+                                 [{'type': 'text', 'value': 'a.test'}, {'type': 'integer', 'value': '2'}]]}}},
+                    {'type': 'ok', 'response': {'type': 'close'}},
+                ]}
+                response.write_text(json.dumps(history_reply))
+                expected = dict(days=90, windows=7, total=42, dropped=2,
+                                domains=[dict(name='example.org', queries=40), dict(name='a.test', queries=2)])
+                self.assertEqual(run('history', days=90), expected)
+                body = json.loads((base / 'last_body').read_text())
+                reqs = body['requests']
+                self.assertEqual(len(reqs), 3)
+                self.assertIn('FROM snapshots WHERE at >= ?', reqs[0]['stmt']['sql'])
+                self.assertIn('json_each(s.domains)', reqs[1]['stmt']['sql'])
+                self.assertEqual(reqs[0]['stmt']['args'][0]['type'], 'integer')
+                cutoff = int(reqs[0]['stmt']['args'][0]['value'])
+                self.assertTrue(now - 90 * 86400 - 2 <= cutoff <= now - 90 * 86400 + 2)
+                self.assertEqual(reqs[2], {'type': 'close'})
+                self.assertIn('error', run('history', days=2))
+                self.assertIn('error', run('history', days=31))
+                self.assertIn('error', run('history', days=366))
+                bad_reply = json.loads(json.dumps(history_reply))
+                bad_reply['results'][0]['response']['result']['rows'][0][1] = {'type': 'text', 'value': '42'}
+                response.write_text(json.dumps(bad_reply))
+                self.assertEqual(run('history', days=365), {'error': 'invalid_response'})
+
+                self.assertEqual(run('disconnect'), {'ok': True})
+                response.write_text(json.dumps({'results': [{'type': 'error'}]}))
+                self.assertIn('error', run('connect', **creds))
+                self.assertFalse(conf.exists())
+
+    def test_sync_interval_and_queue(self):
+        import time
+        for binary in BUILDS:
+            with self.subTest(binary=binary), tempfile.TemporaryDirectory() as tmp:
+                base = Path(tmp)
+                conf = base / 'conf/config.json'
+                ram = base / 'ram'
+                ram.mkdir(mode=0o700)
+                curl = base / 'curl'
+                calls = base / 'calls'
+                uploads = base / 'uploads'
+                response = base / 'response'
+                code = base / 'code'
+                token = secrets.token_hex(32)
+                origin = 'https://my-worker.my-account.workers.dev'
+                cloud_src = (ROOT / 'overlay/usr/share/ucode/cortex/cloud.uc').read_text()
+                sync_src = (ROOT / 'overlay/usr/share/ucode/cortex/sync.uc').read_text()
+                modules = base / 'cortex'
+                modules.mkdir()
+                (modules / 'cloud.uc').write_text(cloud_src.replace('/usr/bin/curl', str(curl))
+                    .replace('/etc/easywrt-cloud', str(conf.parent))
+                    .replace('/tmp/easywrt-cloud-', str(base / 'ram-cloud-'))
+                    .replace('/proc/sys/kernel/random/uuid', str(base / 'id'))
+                    .replace('st.uid == 0', f'st.uid == {os.getuid()}')
+                    .replace('st.uid != 0', f'st.uid != {os.getuid()}'))
+                (modules / 'sync.uc').write_text(sync_src.replace('/tmp/easywrt-activity', str(ram))
+                    .replace('/proc/sys/kernel/random/uuid', str(base / 'id'))
+                    .replace("fs.stat('/etc').uid", str(os.getuid())))
+                conf.parent.mkdir(mode=0o700)
+                conf.write_text(json.dumps(dict(provider='cloudflare', origin=origin,
+                    token=token, interval=60)))
+                conf.chmod(0o600)
+                curl.write_text('''#!/usr/bin/env python3
+import sys
+from pathlib import Path
+a = sys.argv[1:]
+with open('calls', 'a') as f: f.write(a[-1] + '\\n')
+if '--data-binary' in a:
+    with open('uploads', 'a') as f:
+        f.write(Path(a[a.index('--data-binary')+1][1:]).read_text() + '\\n')
+Path(a[a.index('-o')+1]).write_bytes(Path('response').read_bytes())
+print(Path('code').read_text(), end='')
+''')
+                curl.chmod(0o700)
+                response.write_text('{"ok": true}')
+                code.write_text('200')
+
+                def run(action, counts):
+                    (base / 'id').write_text(str(uuid.uuid4()))
+                    (base / 'counts.json').write_text(json.dumps(counts))
+                    script = ('import {sync} from "cortex.sync"; import * as fs from "fs"; '
+                              f'print(sync("{action}", json(fs.readfile("counts.json", 2000000)), "testkey", "domains"));')
+                    out = subprocess.check_output([binary, '-L', str(binary.parent / '*.so'),
+                        '-L', str(base / '*.uc'), '-e', script], cwd=base, timeout=20)
+                    self.assertNotIn(token, out.decode())
+                    return json.loads(out)
+
+                def uploaded():
+                    if not uploads.exists():
+                        return []
+                    return [json.loads(line) for line in uploads.read_text().splitlines()]
+
+                now = int(time.time())
+                counts = dict(since=now - 100, ts=now, domains={'example.org': 3},
+                              dropped=0, total=3)
+                first = run('sync', counts)
+                self.assertTrue(first['ok'])
+                self.assertFalse(first.get('idle'))
+                self.assertEqual(len(uploaded()), 1)
+                self.assertEqual(uploaded()[-1]['domains'], counts['domains'])
+                self.assertTrue(run('sync', counts)['idle'])
+                self.assertEqual(len(uploaded()), 1)
+
+                counts.update(total=2003, domains={'example.org': 2003})
+                early = run('sync', counts)
+                self.assertTrue(early['ok'])
+                self.assertFalse(early.get('idle'))
+                self.assertEqual(len(uploaded()), 2)
+                self.assertEqual(uploaded()[-1]['domains'], counts['domains'])
+                counts.update(total=2004, domains={'example.org': 2004})
+                self.assertTrue(run('sync', counts)['idle'])
+                self.assertEqual(len(uploaded()), 2)
+
+                status = json.loads((ram / 'sync.json').read_text())
+                status['lastUpload'] = now - 61 * 60
+                (ram / 'sync.json').write_text(json.dumps(status))
+                self.assertTrue(run('sync', counts)['ok'])
+                self.assertEqual(len(uploaded()), 3)
+
+                counts.update(since=now, domains={'next.example': 1}, total=1)
+                self.assertTrue(run('sync', counts)['ok'])
+                self.assertEqual(len(uploaded()), 4)
+                self.assertEqual(uploaded()[-1]['domains'], {'next.example': 1})
+
+                # Nine ~490 KB sealed windows exceed the 4 MB RAM queue cap.
+                host = '.'.join(['a' * 60, 'b' * 60, 'c' * 60, 'd' * 40])
+                big = {f'{host}.{i}.example.org': 1 for i in range(2000)}
+                counts = dict(since=now - 1000, ts=now, domains=big, dropped=0, total=2000)
+                sealed = []
+                for i in range(9):
+                    counts['since'] = now - 1000 + i
+                    self.assertTrue(run('seal', counts)['ok'])
+                    window = json.loads((ram / 'window.json').read_text())
+                    sealed.append(window['id'])
+                pending = json.loads((ram / 'pending.json').read_text())
+                self.assertLess(len(pending), len(sealed))
+                self.assertGreater(len(pending), 0)
+                self.assertLessEqual((ram / 'pending.json').stat().st_size, 4194304)
+                self.assertNotIn(sealed[0], [s['id'] for s in pending])
+                self.assertEqual([s['id'] for s in pending], sealed[-len(pending):])
+
+                calls_before = len(calls.read_text().splitlines())
+                code.write_text('503')
+                failed = run('sync', counts)
+                self.assertFalse(failed['ok'])
+                self.assertTrue(failed['pending'])
+                self.assertEqual(len(calls.read_text().splitlines()), calls_before + 1)
+                self.assertEqual([s['id'] for s in json.loads((ram / 'pending.json').read_text())],
+                                 [s['id'] for s in pending])
+
+                code.write_text('200')
+                uploads.unlink()
+                self.assertTrue(run('sync', counts)['ok'])
+                sent = uploaded()
+                self.assertEqual([s['id'] for s in sent], [s['id'] for s in pending])
+                self.assertFalse((ram / 'pending.json').exists())

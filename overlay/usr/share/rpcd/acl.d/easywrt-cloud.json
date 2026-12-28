@@ -1,7 +1,7 @@
 {
 	"easywrt-cloud": {
-		"description": "Manage optional Cloudflare DNS history uploads",
+		"description": "Manage optional cloud DNS history uploads",
 		"read": { "ubus": { "easywrt.cloud": [ "status" ] } },
-		"write": { "ubus": { "easywrt.cloud": [ "connect", "disconnect", "scope", "history" ] } }
+		"write": { "ubus": { "easywrt.cloud": [ "connect", "disconnect", "scope", "interval", "history" ] } }
 	}
 }
