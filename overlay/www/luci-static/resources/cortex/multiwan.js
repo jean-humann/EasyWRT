@@ -147,7 +147,7 @@ return baseclass.extend({
 			], rows, null, _('No WAN is assigned to failover yet.'));
 
 			const extra = st.candidates.filter((n) => !wans.some((w) => w.name == n));
-			const add = extra.length ? E('select', { 'class': 'cbi-input-select', 'aria-label': _('Add a WAN'), 'change': (ev) => {
+			const add = extra.length ? E('select', { 'class': 'cbi-input-select', 'style': 'max-width:240px;margin-top:8px', 'aria-label': _('Add a WAN'), 'change': (ev) => {
 				if (!ev.target.value) return;
 				wans.push({ name: ev.target.value, enabled: true, exists: true, up: false, healthy: null, rtt: null, share: 0 });
 				draw();
@@ -241,8 +241,13 @@ return baseclass.extend({
 		dom.content(root, [
 			E('div', { 'class': `u-sinfo${warn ? ' warn' : ''}` }, [ data.icon(state[0]), E('span', {}, [ state[1] ]) ]),
 			E('div', { 'class': 'u-form' }, [
-				row(_('Mode'), modeSel, _('Uses one WAN at a time in priority order and switches when health probes fail. IPv4 only; IPv6 continues to follow interface route metrics.')),
-				row(_('WAN Priority'), rows_box),
+				row(_('Mode'), modeSel, _('Uses one WAN at a time in priority order and switches when health probes fail. IPv4 only; IPv6 continues to follow interface route metrics.'))
+			]),
+			E('div', { 'style': 'margin:8px 0 12px' }, [
+				E('div', { 'class': 'u-flabel', 'style': 'padding:0 0 6px' }, [ _('WAN Priority') ]),
+				rows_box
+			]),
+			E('div', { 'class': 'u-form' }, [
 				row(_('Health Check Targets'), targets, _('Pinged through each enabled WAN. A WAN fails after %d missed rounds and recovers after %d good rounds.').format(st.down, st.up)),
 				row(_('Check Every'), interval),
 				off_warn,
