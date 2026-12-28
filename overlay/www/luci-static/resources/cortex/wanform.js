@@ -84,7 +84,9 @@ function ddnsNamesOf(n) {
 
 function ddnsBelongsTo(d, n) {
 	const names = ddnsNamesOf(n);
-	return names.some((i) => d.interface == i || d.ip_network == i);
+	const src = d.ip_source || 'network';
+	const target = src == 'network' ? (d.ip_network || d.interface) : (d.interface || d.ip_network);
+	return !!target && names.indexOf(target) >= 0;
 }
 
 /* optional Smart Queue helper: absent package files leave the WAN editor core-only */
@@ -149,11 +151,12 @@ return baseclass.extend({
 				const discovered = Array.from(new Set(jsonNames(defList).concat(jsonNames(custList)))).sort();
 				const finish = (list) => {
 					this.providers = list;
+					if (!this.providers.length)
+						return false;
 					this.ifs = Array.isArray(ifs) ? ifs : [];
 					this.ddnsStatus = status && typeof status == 'object' ? status : null;
-					const hasSections = typeof uci.sections == 'function' && (uci.sections('ddns') || []).length > 0;
-					this.have.ddns = loaded === true || this.providers.length > 0 || hasSections;
-					return this.have.ddns;
+					this.have.ddns = true;
+					return true;
 				};
 
 				if (discovered.length)
@@ -205,7 +208,7 @@ return baseclass.extend({
 			const cf = d.service_name == CF;
 			const domStr = String(d.domain || '');
 			const at = domStr.indexOf('@');
-			const zone = cf && at >= 0 ? domStr.slice(at + 1) : '';
+			const zone = cf ? (at >= 0 ? domStr.slice(at + 1) : domStr) : '';
 			const host = cf ? (d.lookup_host || (at > 0 ? `${domStr.slice(0, at)}.${zone}` : zone)) : (d.domain || d.lookup_host || '');
 			const lookup = !cf && d.lookup_host && d.lookup_host != host ? d.lookup_host : '';
 			const it = {
@@ -220,6 +223,7 @@ return baseclass.extend({
 				pass: cf ? '' : (d.password || ''),
 				enabled: d.enabled == '1',
 				url: d.update_url || '',
+				script: d.update_script || '',
 				ipv: d.use_ipv6 == '1' ? '6' : '4',
 				ipSource: d.ip_source || 'network'
 			};
@@ -230,7 +234,7 @@ return baseclass.extend({
 		const wrap = E('div', { 'class': 'u-wddns' });
 		const done = () => { uiMod?.hideModal(); draw(); f.changed(); };
 		const label = (s) => s == CF ? 'Cloudflare' : s;
-		const cgnatMsg = () => _('WAN IP %s is private or CGNAT; interface-based DDNS will publish a non-routable IP. Use external IP detection or a public WAN.').format(privIp);
+		const cgnatMsg = () => _('WAN IP %s is a private or CGNAT address; ddns-scripts skips private IPv4 addresses by default, so interface-based DDNS will not update until this connection has a public IPv4 address.').format(privIp);
 		const statusCell = (i) => {
 			if (!i.enabled) return E('span', { 'class': 'u-muted' }, [ _('Off') ]);
 			if (!i.sid) return E('span', { 'class': 'u-muted' }, [ _('Unsaved') ]);
@@ -251,7 +255,7 @@ return baseclass.extend({
 			const hasStatus = !!(this.ddnsStatus && typeof this.ddnsStatus == 'object' && shown.some((i) => i.sid && this.ddnsStatus[i.sid]));
 			const showCgnat = !!privIp && shown.some((i) => i.ipv != '6' && i.ipSource == 'network');
 			const cols = [
-				[ _('Service'), (i) => i.service ? label(i.service) : (i.url ? _('Custom') : '-') ],
+				[ _('Service'), (i) => i.service ? label(i.service) : (i.sid || i.url || i.script ? _('Custom') : '-') ],
 				[ _('Hostname'), (i) => E('span', { 'class': 'u-wddns-host' }, [ i.host || '-' ]) ],
 				[ _('Address'), (i) => `${i.ipv == '6' ? 'IPv6' : 'IPv4'}${!hasStatus && !i.enabled ? ` · ${_('Off')}` : ''}` ]
 			];
@@ -272,20 +276,24 @@ return baseclass.extend({
 			if (it?.service && provs.indexOf(it.service) < 0)
 				provs.push(it.service);
 			const provSet = new Set(provs);
+			const isCustom = !!(it && !(it.was ? it.was.service : it.service));
+			const sameProv = (all) => !!(it?.was && all.service === it.was.service);
+			const kept = (key, v, all) => sameProv(all) && v === it.was[key];
 			const choices = provs.map((p) => [ p, label(p) ]);
 			if (!it && !choices.length) choices.push([ '', _('No providers installed') ]);
-			else if (it && !it.service && it.url) choices.unshift([ '', _('Custom') ]);
+			else if (isCustom) choices.unshift([ '', _('Custom') ]);
 			const cf = (v) => v.service == CF;
 			const ipvs = [ [ '4', 'IPv4' ], [ '6', 'IPv6' ], ...(!it ? [ [ 'both', _('IPv4 + IPv6') ] ] : []) ];
 
 			m.select('service', _('Service'), it ? it.service : (provs[0] || ''), choices, {
-				validate: (v) => (v && provSet.has(v)) || (!v && !!it?.url) ? null : _('Select a valid provider.')
+				validate: (v) => (v && provSet.has(v)) || (!v && isCustom) ? null : _('Select a valid provider.')
 			});
 			m.input('host', _('Hostname'), it?.host || '', {
 				placeholder: 'home.example.com',
 				validate: (v, all) => {
+					if (kept('host', v, all) && (cf(all) || !it.was.lookup || !!all.lookup)) return null;
 					if (!v) return _('Enter a host name, such as home.example.com.');
-					if (cf(all)) return DDNS_FQDN.test(v) ? null : _('Enter a host name, such as home.example.com.');
+					if (cf(all)) return DNS_HOST.test(v) ? null : _('Enter a host name, such as home.example.com.');
 					if (all.lookup && DDNS_SHORT.test(v)) return null;
 					return DDNS_FQDN.test(v) ? null : _('Enter a host name, such as home.example.com.');
 				}
@@ -293,19 +301,19 @@ return baseclass.extend({
 			m.input('zone', _('Zone Name'), it?.zone || '', {
 				show: cf,
 				placeholder: 'example.com',
-				validate: (v, all) => !cf(all) || (DNS_HOST.test(v) && (all.host.toLowerCase() == v.toLowerCase() || all.host.toLowerCase().endsWith(`.${v.toLowerCase()}`))) ? null : _('Enter the zone the hostname belongs to, such as example.com.')
+				validate: (v, all) => !cf(all) || (kept('zone', v, all) && kept('host', all.host, all)) || (DNS_HOST.test(v) && (all.host.toLowerCase() == v.toLowerCase() || all.host.toLowerCase().endsWith(`.${v.toLowerCase()}`))) ? null : _('Enter the zone the hostname belongs to, such as example.com.')
 			});
 			m.input('lookup', _('Lookup Hostname'), it?.lookup || '', {
 				show: (v) => !cf(v),
 				placeholder: _('Same as Hostname'),
-				validate: (v, all) => cf(all) || !v || DNS_HOST.test(v) ? null : _('Enter a valid lookup hostname, such as home.example.com.')
+				validate: (v, all) => cf(all) || !v || kept('lookup', v, all) || DNS_HOST.test(v) ? null : _('Enter a valid lookup hostname, such as home.example.com.')
 			});
 			m.input('token', _('API Token'), it?.token || '', {
 				show: cf,
 				password: true,
 				trim: true,
 				help: _('Cloudflare Zone › DNS › Edit token. Stored in /etc/config/ddns (standard OpenWrt UCI config).'),
-				validate: (v, all) => !cf(all) || v ? null : _('Enter the API token.')
+				validate: (v, all) => !cf(all) || v || kept('token', v, all) ? null : _('Enter the API token.')
 			});
 			m.input('user', _('Username'), it?.user || '', { show: (v) => !cf(v) });
 			m.input('pass', _('Password / Token'), it?.pass || '', {
@@ -313,7 +321,7 @@ return baseclass.extend({
 				password: true,
 				trim: false,
 				help: _('Stored in /etc/config/ddns (standard OpenWrt UCI config).'),
-				validate: (v, all) => cf(all) || v ? null : _('Enter the password or token.')
+				validate: (v, all) => cf(all) || v || kept('pass', v, all) ? null : _('Enter the password or token.')
 			});
 			m.radios('ipv', _('Address'), it?.ipv || '4', ipvs, {
 				help: _('Which record it keeps up to date: A (IPv4) or AAAA (IPv6).')
@@ -365,7 +373,9 @@ return baseclass.extend({
 
 		const used = new Set((uci.sections('ddns', 'service') || []).map((x) => x['.name']));
 		const clean = String(name || 'wan').replace(/[^A-Za-z0-9_]/g, '_') || 'wan';
-		const six = uci.get('network', `${name}6`) ? `${name}6` : `${name}_6`;
+		const iface = uci.get('network', name);
+		const inline6 = iface?.proto == 'static' && (Array.isArray(iface.ip6addr) ? iface.ip6addr.length > 0 : !!iface.ip6addr);
+		const six = uci.get('network', `${name}6`) ? `${name}6` : (inline6 ? name : `${name}_6`);
 
 		list.forEach((d) => {
 			let sid = d.sid;
@@ -407,10 +417,10 @@ return baseclass.extend({
 					set.put('ddns', sid, 'domain', `${pre}@${d.zone}`);
 					set.put('ddns', sid, 'lookup_host', d.host);
 				}
-				if (fresh || was.service !== CF)
+				if (fresh || d.token !== was.token || was.service !== CF) {
 					set.put('ddns', sid, 'username', 'Bearer');
-				if (fresh || d.token !== was.token || was.service !== CF)
 					set.put('ddns', sid, 'password', d.token);
+				}
 			}
 			else {
 				if (fresh || d.host !== was.host || was.service === CF)

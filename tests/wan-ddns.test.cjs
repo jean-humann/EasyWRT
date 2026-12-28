@@ -554,6 +554,8 @@ test('CGNAT and RFC 1918 WAN IP warning shows only when applicable and hides on 
     assert.ok(warn, `warning should render for private/CGNAT WAN IP ${privIp}`);
     assert.match(warn.textContent, new RegExp(privIp.replace(/\./g, '\\.')));
     assert.match(warn.textContent, /private or CGNAT/i);
+    assert.match(warn.textContent, /skips private IPv4/i);
+    assert.doesNotMatch(warn.textContent, /non-routable IP|external IP detection/i);
 
     // Modal also shows warning for IPv4 and hides it when switched to IPv6
     clickButton(form.node.querySelector('.u-wddns'), 'Create New');
@@ -593,7 +595,7 @@ test('CGNAT and RFC 1918 WAN IP warning shows only when applicable and hides on 
   assert.equal(hV6.wanform.build(hV6.wanSection, hV6.ctxFor()).form.node.querySelector('.u-wddns-cgnat'), null);
 });
 
-test('Validation rejects invalid hostnames, mismatched Cloudflare zones, missing credentials, and missing provider', async () => {
+test('Validation rejects invalid hostnames, Cloudflare wildcards, mismatched zones, and missing credentials', async () => {
   const h = makeHarness();
   await h.wanform.load();
   const { form, before } = h.wanform.build(h.wanSection, h.ctxFor());
@@ -631,17 +633,17 @@ test('Validation rejects invalid hostnames, mismatched Cloudflare zones, missing
   assert.ok(h.getModal(), 'modal must reject invalid lookup_host');
   clickButton(m1, 'Cancel');
 
-  // 3. No installed providers: Create rejected
-  const hEmpty = makeHarness({ defaultProviders: [], customProviders: [], providerListFile: '' });
-  await hEmpty.wanform.load();
-  const fEmpty = hEmpty.wanform.build(hEmpty.wanSection, hEmpty.ctxFor()).form;
-  clickButton(fEmpty.node.querySelector('.u-wddns'), 'Create New');
-  const mEmpty = hEmpty.getModal();
-  setFieldValue(mEmpty, 'Hostname', 'home.example.com');
-  setFieldValue(mEmpty, 'Password / Token', 'secret');
-  clickButton(mEmpty, 'Create');
-  assert.ok(hEmpty.getModal(), 'modal must reject when no valid provider is selected');
-  clickButton(mEmpty, 'Cancel');
+  // 3. Cloudflare wildcard hostname is rejected
+  clickButton(wrap, 'Create New');
+  const mWild = h.getModal();
+  setFieldValue(mWild, 'Service', 'cloudflare.com-v4');
+  setFieldValue(mWild, 'Hostname', '*.example.com');
+  setFieldValue(mWild, 'Zone Name', 'example.com');
+  setFieldValue(mWild, 'API Token', 'tok');
+  clickButton(mWild, 'Create');
+  assert.ok(h.getModal(), 'modal must reject wildcard hostname for Cloudflare');
+  assert.ok(mWild.querySelectorAll('.u-frow.u-invalid').length >= 1);
+  clickButton(mWild, 'Cancel');
 
   // Nothing staged on invalid attempts
   h.wanform.save('wan', form.values(), ['eth0'], before);
@@ -662,4 +664,265 @@ test('removeExtras disables active DDNS services bound to removed WAN', async ()
   assert.equal(h.configs.ddns.w1.enabled, '0');
   assert.equal(h.configs.ddns.w1_6.enabled, '0');
   assert.equal(h.configs.ddns.w2.enabled, '1');
+});
+
+test('Disabling a custom update_script service keeps Custom provider and does not write service_name', async () => {
+  const h = makeHarness({
+    ddnsSections: [
+      {
+        '.name': 'custom_script',
+        enabled: '1',
+        update_script: '/usr/local/bin/my-ddns.sh',
+        domain: 'script.example.com',
+        lookup_host: 'script.example.com',
+        interface: 'wan',
+        ip_network: 'wan',
+        ip_source: 'network'
+      }
+    ]
+  });
+  await h.wanform.load();
+  const { form, before } = h.wanform.build(h.wanSection, h.ctxFor());
+  const wrap = form.node.querySelector('.u-wddns');
+  assert.match(wrap.querySelector('tbody tr td:first-child').textContent, /Custom/);
+
+  wrap.querySelector('tbody tr').click();
+  const modal = h.getModal();
+  const select = modal.querySelector('select');
+  assert.equal(select.value, '');
+  assert.equal(select.options[0].value, '');
+  assert.equal(select.options[0].textContent, 'Custom');
+
+  setFieldValue(modal, 'Status', false);
+  clickButton(modal, 'Done');
+  assert.equal(h.getModal(), null);
+
+  h.wanform.save('wan', form.values(), ['eth0'], before);
+  assert.deepEqual(h.calls.uciSet.filter(([c]) => c === 'ddns'), [['ddns', 'custom_script', 'enabled', '0']]);
+  assert.equal(h.configs.ddns.custom_script.service_name, undefined);
+  assert.equal(h.configs.ddns.custom_script.update_script, '/usr/local/bin/my-ddns.sh');
+});
+
+test('Cloudflare global-key row preserves email when token unchanged and switches username to Bearer when token changes', async () => {
+  const globalKeySection = {
+    '.name': 'cf_global',
+    enabled: '1',
+    service_name: 'cloudflare.com-v4',
+    domain: 'home@example.com',
+    lookup_host: 'home.example.com',
+    username: 'admin@example.com',
+    password: 'legacy-global-api-key',
+    interface: 'wan',
+    ip_network: 'wan',
+    ip_source: 'network'
+  };
+
+  // Unchanged token (disable only): preserve email username
+  const hKeep = makeHarness({ ddnsSections: [globalKeySection] });
+  await hKeep.wanform.load();
+  const bKeep = hKeep.wanform.build(hKeep.wanSection, hKeep.ctxFor());
+  bKeep.form.node.querySelector('.u-wddns tbody tr').click();
+  setFieldValue(hKeep.getModal(), 'Status', false);
+  clickButton(hKeep.getModal(), 'Done');
+  hKeep.wanform.save('wan', bKeep.form.values(), ['eth0'], bKeep.before);
+  assert.equal(hKeep.configs.ddns.cf_global.username, 'admin@example.com');
+  assert.equal(hKeep.configs.ddns.cf_global.password, 'legacy-global-api-key');
+  assert.equal(hKeep.configs.ddns.cf_global.enabled, '0');
+
+  // Updated token: switch username to Bearer and write new token
+  const hTok = makeHarness({ ddnsSections: [globalKeySection] });
+  await hTok.wanform.load();
+  const bTok = hTok.wanform.build(hTok.wanSection, hTok.ctxFor());
+  bTok.form.node.querySelector('.u-wddns tbody tr').click();
+  setFieldValue(hTok.getModal(), 'API Token', 'scoped-cf-api-token');
+  clickButton(hTok.getModal(), 'Done');
+  hTok.wanform.save('wan', bTok.form.values(), ['eth0'], bTok.before);
+  assert.equal(hTok.configs.ddns.cf_global.username, 'Bearer');
+  assert.equal(hTok.configs.ddns.cf_global.password, 'scoped-cf-api-token');
+});
+
+test('Existing valid services (custom URL without password, Cloudflare apex without @, GoDaddy @ forms) can be disabled and edited', async () => {
+  const ddnsSections = [
+    {
+      '.name': 'url_key',
+      enabled: '1',
+      update_url: 'https://ddns.example/update?key=embedded&ip=[IP]',
+      domain: 'home.example.com',
+      lookup_host: 'home.example.com',
+      interface: 'wan',
+      ip_network: 'wan',
+      ip_source: 'network'
+    },
+    {
+      '.name': 'cf_apex',
+      enabled: '1',
+      service_name: 'cloudflare.com-v4',
+      domain: 'example.com',
+      username: 'Bearer',
+      password: 'cf-tok',
+      interface: 'wan',
+      ip_network: 'wan',
+      ip_source: 'network'
+    },
+    {
+      '.name': 'gd_apex',
+      enabled: '1',
+      service_name: 'godaddy.com-v1',
+      domain: '@example.com',
+      lookup_host: 'example.com',
+      username: 'gdkey',
+      password: 'gdsecret',
+      interface: 'wan',
+      ip_network: 'wan',
+      ip_source: 'network'
+    },
+    {
+      '.name': 'gd_sub',
+      enabled: '1',
+      service_name: 'godaddy.com-v1',
+      domain: 'a.b@example.com',
+      lookup_host: 'a.b.example.com',
+      username: 'gdkey',
+      password: 'gdsecret',
+      interface: 'wan',
+      ip_network: 'wan',
+      ip_source: 'network'
+    }
+  ];
+
+  const h = makeHarness({ ddnsSections });
+  await h.wanform.load();
+  const { form, before } = h.wanform.build(h.wanSection, h.ctxFor());
+  const wrap = form.node.querySelector('.u-wddns');
+
+  // Verify Cloudflare apex without @ parsed host & zone as example.com
+  const rows = () => Array.from(wrap.querySelectorAll('tbody tr'));
+  assert.equal(rows().length, 4);
+
+  // 1. Disable custom URL with empty password
+  rows()[0].click();
+  setFieldValue(h.getModal(), 'Status', false);
+  clickButton(h.getModal(), 'Done');
+  assert.equal(h.getModal(), null);
+
+  // 2. Check Cloudflare apex without @ has Zone Name = example.com and Hostname = example.com, and can be disabled
+  rows()[1].click();
+  const mCf = h.getModal();
+  const cfRows = Array.from(mCf.querySelectorAll('.u-frow'));
+  const cfHostVal = cfRows.find((r) => r.querySelector('.u-flabel')?.textContent.trim() === 'Hostname').querySelector('input').value;
+  const cfZoneVal = cfRows.find((r) => r.querySelector('.u-flabel')?.textContent.trim() === 'Zone Name').querySelector('input').value;
+  assert.equal(cfHostVal, 'example.com');
+  assert.equal(cfZoneVal, 'example.com');
+  // Editing Cloudflare host to wildcard is still rejected
+  setFieldValue(mCf, 'Hostname', '*.example.com');
+  clickButton(mCf, 'Done');
+  assert.ok(h.getModal(), 'Cloudflare wildcard edit must be rejected');
+  // Restoring example.com and disabling succeeds
+  setFieldValue(mCf, 'Hostname', 'example.com');
+  setFieldValue(mCf, 'Status', false);
+  clickButton(mCf, 'Done');
+  assert.equal(h.getModal(), null);
+
+  // 3. Disable GoDaddy @example.com
+  rows()[2].click();
+  setFieldValue(h.getModal(), 'Status', false);
+  clickButton(h.getModal(), 'Done');
+  assert.equal(h.getModal(), null);
+
+  // 4. Edit password on GoDaddy a.b@example.com without touching domain
+  rows()[3].click();
+  setFieldValue(h.getModal(), 'Password / Token', 'gdsecret2');
+  clickButton(h.getModal(), 'Done');
+  assert.equal(h.getModal(), null);
+
+  h.wanform.save('wan', form.values(), ['eth0'], before);
+  assert.equal(h.configs.ddns.url_key.enabled, '0');
+  assert.equal(h.configs.ddns.url_key.service_name, undefined);
+  assert.equal(h.configs.ddns.cf_apex.enabled, '0');
+  assert.equal(h.configs.ddns.cf_apex.domain, 'example.com');
+  assert.equal(h.configs.ddns.gd_apex.enabled, '0');
+  assert.equal(h.configs.ddns.gd_sub.password, 'gdsecret2');
+  assert.equal(h.configs.ddns.gd_sub.domain, 'a.b@example.com');
+});
+
+test('Leftover /etc/config/ddns with no installed providers hides DDNS UI and writes nothing', async () => {
+  const h = makeHarness({
+    ddnsInstalled: true,
+    defaultProviders: [],
+    customProviders: [],
+    providerListFile: '',
+    ddnsSections: [
+      { '.name': 'leftover', enabled: '1', service_name: 'duckdns.org', domain: 'old.duckdns.org', password: 'tok', interface: 'wan', ip_network: 'wan', ip_source: 'network' }
+    ]
+  });
+  await h.wanform.load();
+
+  assert.equal(h.wanform.have.ddns, false);
+  assert.deepEqual(h.wanform.providers, []);
+
+  const { form, before } = h.wanform.build(h.wanSection, h.ctxFor());
+  assert.equal(form.rows.some((r) => r.key === 'ddns'), false);
+  assert.equal(form.node.querySelector('.u-wddns'), null);
+
+  h.wanform.save('wan', form.values(), ['eth0'], before);
+  h.wanform.removeExtras('wan');
+  assert.equal(h.calls.uciSet.some(([c]) => c === 'ddns'), false);
+  assert.equal(h.calls.uciAdd.some(([c]) => c === 'ddns'), false);
+  assert.equal(h.calls.uciRemove.some(([c]) => c === 'ddns'), false);
+  assert.equal(h.configs.ddns.leftover.enabled, '1');
+});
+
+test('IPv6 DDNS binds to static WAN directly when ip6addr is configured inline without wan6', async () => {
+  const h = makeHarness({
+    networkSections: [
+      { '.name': 'wan', '.type': 'interface', proto: 'static', device: 'eth0', ipaddr: '203.0.113.10', netmask: '255.255.255.0', ip6addr: '2001:db8::2/64' }
+    ]
+  });
+  await h.wanform.load();
+  const { form, before } = h.wanform.build(h.wanSection, h.ctxFor());
+  clickButton(form.node.querySelector('.u-wddns'), 'Create New');
+  const modal = h.getModal();
+  setFieldValue(modal, 'Service', 'duckdns.org');
+  setFieldValue(modal, 'Hostname', 'v6inline.duckdns.org');
+  setFieldValue(modal, 'Password / Token', 'tok');
+  setFieldValue(modal, 'Address', '6');
+  clickButton(modal, 'Create');
+
+  h.wanform.save('wan', form.values(), ['eth0'], before);
+  assert.equal(h.configs.ddns.wan_ddns6.use_ipv6, '1');
+  assert.equal(h.configs.ddns.wan_ddns6.interface, 'wan');
+  assert.equal(h.configs.ddns.wan_ddns6.ip_network, 'wan');
+});
+
+test('WAN removal prioritizes ip_network when ip_source is network so removing wan preserves wan2 rows', async () => {
+  const h = makeHarness({
+    ddnsSections: [
+      { '.name': 'w1', enabled: '1', ip_source: 'network', interface: 'wan', ip_network: 'wan' },
+      { '.name': 'w2_via_ipnet', enabled: '1', ip_source: 'network', interface: 'wan', ip_network: 'wan2' },
+      { '.name': 'w1_web', enabled: '1', ip_source: 'web', interface: 'wan', ip_network: 'wan2' }
+    ]
+  });
+  await h.wanform.load();
+
+  // wan editor should list w1 and w1_web, not w2_via_ipnet
+  const { form } = h.wanform.build(h.wanSection, h.ctxFor());
+  assert.equal(form.node.querySelectorAll('.u-wddns tbody tr').length, 2);
+
+  h.wanform.removeExtras('wan');
+  assert.equal(h.configs.ddns.w1.enabled, '0');
+  assert.equal(h.configs.ddns.w1_web.enabled, '0');
+  assert.equal(h.configs.ddns.w2_via_ipnet.enabled, '1');
+
+  h.wanform.removeExtras('wan2');
+  assert.equal(h.configs.ddns.w2_via_ipnet.enabled, '0');
+});
+
+test('Ships OpenWrt 24.10 ucitrack descriptor for ddns apply restarts', () => {
+  const ucitrackPath = path.join(__dirname, '../overlay/usr/share/ucitrack/easywrt-ddns.json');
+  assert.ok(fs.existsSync(ucitrackPath), 'overlay/usr/share/ucitrack/easywrt-ddns.json must exist');
+  const parsed = JSON.parse(fs.readFileSync(ucitrackPath, 'utf8'));
+  assert.deepEqual(parsed, {
+    config: 'ddns',
+    exec: '/etc/init.d/ddns restart'
+  });
 });
