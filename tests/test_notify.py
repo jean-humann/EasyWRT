@@ -150,8 +150,8 @@ exec "{CURL}" "$@"''')
         (self.root / 'tmp/easywrt-update/job.json').write_text(json.dumps(
             {'id': job_id, 'done': True, 'ok': ok, 'from': '1.1.0-r28', 'to': '1.1.0-r29', 'steps': [], **extra}))
 
-    def cmd(self, *args):
-        exe = BUILDS[-1]
+    def cmd(self, *args, exe=None):
+        exe = exe or BUILDS[-1]
         return [str(exe), '-L', str(exe.parent / '*.so'), '-L', str(self.modules / '*.uc'), *args]
 
     def env(self):
@@ -321,6 +321,7 @@ exec "{CURL}" "$@"''')
         self.assertEqual(self.hook.requests, [])
         self.set_ap(False, NOW + 630)
         self.tick(NOW + 630)
+        self.assertEqual(self.hook.requests, [], 'stale poll must reset consecutive miss count')
         self.set_ap(False, NOW + 660)
         self.tick(NOW + 660)
         self.assertEqual(self.hook.events, ['ap_offline'])
@@ -580,6 +581,23 @@ done
         run('service_stopped', '1', 'https://example.com')
         self.assertFalse((self.run_dir / 'req-daemon').exists())
         self.assertTrue(self.state.exists(), 'a restart keeps the cursor')
+
+
+    def test_all_ucode_builds_compile_and_load_notify(self):
+        for exe in BUILDS:
+            with self.subTest(ucode=str(exe)):
+                syntax = subprocess.run(self.cmd('-c', '-o', os.devnull, str(self.daemon), exe=exe),
+                                        cwd=self.root, env=self.env(),
+                                        capture_output=True, text=True, timeout=20)
+                self.assertEqual((syntax.returncode, syntax.stderr), (0, ''), syntax.stdout)
+                r = subprocess.run(
+                    self.cmd('-e', f'let p = loadfile("{self.rpc_plugin}")(); '
+                             'print(p["easywrt.notify"].status.call({ args: {} }));', exe=exe),
+                    env=self.env(), capture_output=True, text=True, timeout=20)
+                self.assertEqual((r.returncode, r.stderr), (0, ''), r.stdout)
+                st = json.loads(r.stdout)
+                self.assertEqual(st['enabled'], False)
+                self.assertEqual(st['url'], '')
 
 
 class NotifyBoundaryTest(unittest.TestCase):

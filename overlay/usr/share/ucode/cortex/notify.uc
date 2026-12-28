@@ -315,6 +315,7 @@ function collect(st, cfg, now, mono) {
 	for (let id, ap in aps) {
 		let a = st.aps[id] ??= { online: false, misses: 0 };
 		if (ap.online) st.aps[id] = { online: true, misses: 0 };
+		else if (ap.online == null) a.misses = 0;
 		else if (ap.online === false && a.online && ap.ts != a.ts) {
 			a.ts = ap.ts;
 			if (++a.misses < AP_MISSES) continue;
@@ -388,8 +389,9 @@ export function save(args) {
 	for (let name in EVENTS) c.set(CONF, 'main', name, args[name] === true ? '1' : '0');
 	if (token !== '' ? !write_private(SECRET, token) : args.clear_secret === true && fs.lstat(SECRET) && !fs.unlink(SECRET))
 		return { ok: false, error: 'storage' };
-	if (!c.commit(CONF)) return { ok: false, error: 'storage' };
 	// Webhook paths often contain a key of their own.
+	fs.chmod(CONFIG, 0o600);
+	if (!c.commit(CONF)) return { ok: false, error: 'storage' };
 	fs.chmod(CONFIG, 0o600);
 
 	// Turning notifications on starts from now, not from an old cursor.

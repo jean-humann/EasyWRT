@@ -1470,6 +1470,21 @@ fi
             for entry in feed(r29, r28).values():
                 self.assertEqual(set(entry), set(ALL_MODULES))
 
+            # Aging out a pre-r28 release via the 8-release trim preserves notify in kept sets.
+            window = [f'1.1.0-r{n}' for n in range(28, 36)]
+            changelog.write_text(''.join(f'## {v}\n\n' for v in [r27, *window]))
+            for v in window:
+                for pkg in [CORE, *(pkg for pkg, _ in ALL_MODULES.values())]:
+                    for kind in ('apk', 'ipk'):
+                        write_pkg(base / pkg_name(pkg, v, kind), pkg, v)
+            trimmed = release['build_metadata'](
+                window[-1], base / pkg_name(CORE, window[-1], 'apk'), base / pkg_name(CORE, window[-1], 'ipk'),
+                changelog, rollbacks=[r27, *window[:-1]], packages_dir=base,
+                sets=[(v, base) for v in [r27, *window]])['sets']
+            self.assertEqual(set(trimmed), set(window))
+            for entry in trimmed.values():
+                self.assertEqual(set(entry), set(ALL_MODULES))
+
             (base / pkg_name('easywrt-addon-notify', r28, 'ipk')).unlink()
             with self.assertRaisesRegex(ValueError, 'Missing split package'):
                 release['split_set'](r28, base)
