@@ -1088,6 +1088,21 @@ install_easywrt
         self.assertNotIn('CHECK_INTERNET', result.stdout)
         self.assertIn('EXTRAS', result.stdout)
 
+    def test_low_tmp_space_stops_before_download(self):
+        script = """preflight() { pm=apk; }
+check_internet() { :; }
+installed_at() { return 1; }
+installed() { return 1; }
+df() { printf 'Filesystem 1K-blocks Used Available Use%% Mounted on\\ntmpfs 250000 247000 3000 99%% /tmp\\n'; }
+mktemp() { echo MKTEMP; }
+download() { echo DOWNLOAD; }
+install_easywrt
+"""
+        result = run_sh(SOURCE + script)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('Not enough free space in /tmp (3000 KB free, 16 MB needed)', result.stderr)
+        self.assertNotIn('DOWNLOAD', result.stdout)
+
     def test_already_at_version_repairs_missing_catalog_only(self):
         with tempfile.TemporaryDirectory() as tmp:
             work = Path(tmp) / 'work'

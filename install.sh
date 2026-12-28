@@ -883,6 +883,10 @@ fetch_release() {
         rollback_digest=63f0a3d992ffffd144ff2de934b25cd4a3a31eca719328bcd6537f33c0e36a9d
     fi
     check_internet
+    # The archive, its unpacked files and the stage need about 16 MB in /tmp.
+    free=$(df -k /tmp 2>/dev/null | awk 'NR == 2 { print $4 }')
+    [ -z "$free" ] || [ "$free" -ge 16384 ] ||
+        fail "Not enough free space in /tmp (${free} KB free, 16 MB needed). Free some space or restart the router, then try again."
     dir=$(mktemp -d /tmp/easywrt.XXXXXX) || fail 'Cannot create temporary directory.'
     trap 'rm -rf "$dir" "$lock"' EXIT
     download "$file" "$version" "$digest"
