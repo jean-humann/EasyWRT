@@ -54,7 +54,7 @@ function setup(sections = []) {
 		L: { url: (s) => `/${s}`, env: {}, toArray: (v) => v == null ? [] : Array.isArray(v) ? v : [ v ] },
 		cui: { icon: () => '', group: () => '', check: () => '',
 			drawer: (title, build) => drawer.replaceChildren(build(() => drawer.replaceChildren())) },
-		fw: { PROTO: [], ACTION: {}, on: () => true, pager: (rows) => [ rows, '' ] }
+		fw: { hitsHead: () => 'Hits', PROTO: [], ACTION: {}, on: () => true, pager: (rows) => [ rows, '' ] }
 	};
 	const load = (name) => window.Function(...Object.keys(env), fs.readFileSync(path.join(resources, `${name}.js`), 'utf8'))(...Object.values(env));
 
