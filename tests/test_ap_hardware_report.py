@@ -147,16 +147,25 @@ class HardwareReportTest(unittest.TestCase):
         self.assertEqual(out['uplink'], mesh)
         self.assertEqual(out['mesh_macs'], ['02:00:00:00:00:BB'])
 
+        # Missing-iw fallback: batctl-only evidence on an active mesh hardif still resolves the uplink.
+        out = self.parse(base + 'MH phy2-mesh0 02:00:00:00:00:dd\nBM bat0 phy2-mesh0 batctl\n')
+        self.assertEqual(out['uplink'], mesh)
+
         out = self.parse(base + 'MH eth0 02:00:00:00:00:dd\nBM bat0 eth0\n')
         self.assertEqual(out['uplink'], {'device': 'eth0', 'kind': 'ethernet', 'peer': '02:00:00:00:00:DD',
                                          'confirmed': True})
 
-        # No route, no next hop, unknown/down hardif, contradictory BM, another bridge port or two learned ports: no uplink.
+        # No route, no next hop, conflicting iw peer, unverified wireless without batctl fallback,
+        # unknown/down hardif, contradictory BM, another bridge port or two learned ports: no uplink.
         for report in (
             base,
             base + 'BM bat0 phy2-mesh0\n',
+            base + 'MH phy2-mesh0 02:00:00:00:00:dd\nBM bat0 phy2-mesh0\n',
+            base + 'M phy2-mesh0 02:00:00:00:00:aa\nMH phy2-mesh0 02:00:00:00:00:dd\nBM bat0 phy2-mesh0\n',
+            base + 'M phy2-mesh0 02:00:00:00:00:aa\nMH phy2-mesh0 02:00:00:00:00:dd\nBM bat0 phy2-mesh0 batctl\n',
             base + 'MH eth1 02:00:00:00:00:dd\nBM bat0 eth1\n',
             base + 'MH bogus0 02:00:00:00:00:dd\nBM bat0 bogus0\n',
+            base + 'MH bogus0 02:00:00:00:00:dd\nBM bat0 bogus0 batctl\n',
             base + wireless + 'MH eth0 02:00:00:00:00:dd\nBM bat0 phy2-mesh0\nBM bat0 eth0\n',
             base + wireless + 'BM bat1 phy2-mesh0\n',
             base + wireless + 'F eth0\nBM bat0 phy2-mesh0\n',
@@ -519,7 +528,7 @@ class EnrollReportParsingTest(unittest.TestCase):
                     f'   {via}    0.540s (        1.0)  {via} [phy2-mesh0]\n'
                     f' * {via}    0.540s ({metric:>11})  {hop} [{device:>10}]\n')
 
-        def report(port, tables, batctl=True, fail_cmd=None):
+        def report(port, tables, batctl=True, fail_cmd=None, iw_script='exit 1'):
             with tempfile.TemporaryDirectory() as folder:
                 tmp = Path(folder)
                 net = tmp / 'net'
@@ -536,8 +545,9 @@ class EnrollReportParsingTest(unittest.TestCase):
                 scripts = {
                     'ip': 'echo default via 192.168.1.1 dev br-lan',
                     'bridge': f'echo {gateway} dev {port} master br-lan',
-                    'iw': 'exit 1',
                 }
+                if iw_script is not None:
+                    scripts['iw'] = iw_script
                 if batctl:
                     for name, text in tables.items():
                         (tmp / name).write_text(text)
@@ -574,22 +584,56 @@ class EnrollReportParsingTest(unittest.TestCase):
             return {'if': 'phy2-mesh0: active\neth0: active\nphy1-mesh0: inactive\n', 'tg': tg,
                     'o': originators(algo, metric, device)}
 
-        # Untagged bat0 ignores VLAN 11 and picks the -1 entry.
+        # Untagged bat0 ignores VLAN 11, picks -1, and marks batctl-only evidence when iw is unavailable.
         lines = report('bat0', tables('BATMAN_V', '519.2', 'phy2-mesh0'))
         self.assertEqual([x for x in lines if x.split()[0] in ('F', 'ML', 'M', 'MH', 'BM')], [
             'ML phy2-mesh0 02:00:00:00:00:bb', 'ML eth0 02:00:00:00:00:cc', 'F bat0',
-            f'M phy2-mesh0 {hop}', f'MH phy2-mesh0 {hop}', 'BM bat0 phy2-mesh0'])
+            f'MH phy2-mesh0 {hop}', 'BM bat0 phy2-mesh0 batctl'])
+
+        # When iw reports peer A and batctl selects B, do not synthesize M or batctl fallback;
+        # parsing the collected report must leave the conflicting uplink unconfirmed.
+        peer_a = '02:00:00:00:00:aa'
+        iw_peer_a = (
+            'if [ "$1 $2 $3 $4" = "dev phy2-mesh0 station dump" ]; then\n'
+            f'  printf "Station {peer_a} (on phy2-mesh0)\\n\\tsignal:\\t-58 dBm\\n\\tmesh plink:\\tESTAB\\n"\n'
+            '  exit 0\n'
+            'fi\n'
+            'exit 0'
+        )
+        conflict_lines = report('bat0', tables('BATMAN_V', '519.2', 'phy2-mesh0'), iw_script=iw_peer_a)
+        self.assertEqual([x for x in conflict_lines if x.split()[0] in ('F', 'M', 'MH', 'BM')], [
+            f'M phy2-mesh0 {peer_a}', 'F bat0', f'MH phy2-mesh0 {hop}', 'BM bat0 phy2-mesh0'])
+        if BINS:
+            raw_conflict = 'EMPTY\nNET\n' + '\n'.join(conflict_lines) + '\n'
+            with tempfile.TemporaryDirectory() as folder:
+                p = Path(folder) / 'raw'
+                p.write_text(raw_conflict)
+                parsed = json.loads(subprocess.check_output([
+                    str(BINS[-1]), '-L', str(BINS[-1].parent / '*.so'),
+                    str(LIB / 'easywrt-ap-report.uc'), str(p)]))
+            self.assertNotIn('uplink', parsed)
+
+        # When iw reports the same peer as batctl, parsing confirms the mesh uplink.
+        iw_match = iw_peer_a.replace(peer_a, hop)
+        match_lines = report('bat0', tables('BATMAN_V', '519.2', 'phy2-mesh0'), iw_script=iw_match)
+        self.assertEqual([x for x in match_lines if x.split()[0] in ('F', 'M', 'MH', 'BM')], [
+            f'M phy2-mesh0 {hop}', 'F bat0', f'MH phy2-mesh0 {hop}', 'BM bat0 phy2-mesh0'])
+
+        # When iw succeeds with no established mesh peers, a phy80211 dir alone must not confirm.
+        no_estab_lines = report('bat0', tables('BATMAN_V', '519.2', 'phy2-mesh0'), iw_script='exit 0')
+        self.assertEqual([x for x in no_estab_lines if x.split()[0] in ('F', 'M', 'MH', 'BM')], [
+            'F bat0', f'MH phy2-mesh0 {hop}', 'BM bat0 phy2-mesh0'])
 
         # VLAN subinterface matches its own VID (12) instead of picking VLAN 11, and rejects missing VID.
         lines = report('bat0.12', tables('BATMAN_V', '519.2', 'phy2-mesh0', tg=tg_vlans))
         self.assertEqual([x for x in lines if x.split()[0] in ('F', 'M', 'MH', 'BM')], [
-            'F bat0.12', f'M phy2-mesh0 {hop}', f'MH phy2-mesh0 {hop}', 'BM bat0.12 phy2-mesh0'])
+            'F bat0.12', f'MH phy2-mesh0 {hop}', 'BM bat0.12 phy2-mesh0 batctl'])
         lines = report('bat0.13', tables('BATMAN_V', '519.2', 'phy2-mesh0', tg=tg_vlans))
         self.assertEqual([x for x in lines if x.split()[0] in ('F', 'M', 'MH', 'BM')], ['F bat0.13'])
 
-        # BATMAN_IV and wired hardif (no M line for wired hardif).
+        # BATMAN_IV and wired hardif (no M line and no batctl wireless fallback for wired hardif).
         lines = report('bat0', tables('BATMAN_IV', '231', 'phy2-mesh0'))
-        self.assertIn('BM bat0 phy2-mesh0', lines)
+        self.assertIn('BM bat0 phy2-mesh0 batctl', lines)
         lines = report('bat0', tables('BATMAN_V', '1000.0', 'eth0'))
         self.assertIn(f'MH eth0 {hop}', lines)
         self.assertIn('BM bat0 eth0', lines)

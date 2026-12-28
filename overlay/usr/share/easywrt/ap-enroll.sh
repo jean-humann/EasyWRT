@@ -97,8 +97,12 @@ elif [ $# = 1 ] && command -v batctl >/dev/null; then
   via=$(printf '%s\n' "$tg" | awk -v m=$g -v bv="$bv" -v v="$v" '{gsub(/[][()]/," ")} $1=="*" && tolower($2)==tolower(m){if(bv!=""){if($3!=bv)next}else if(v!=""){if($3!=v && $3!="-1")next}else{if($3!="-1")next} if(bv=="" && v!="" && $3==v){if(ev!="" && tolower(ev)!=tolower($6)){ebad=1} ev=$6} else {if(rv!="" && tolower(rv)!=tolower($6)){rbad=1} rv=$6}} END{if(ev!=""){if(!ebad)print ev} else if(!rbad && rv!="")print rv}');
   set -- "$1" $(printf '%s\n' "$orig" | awk -v d=$via '{gsub(/[][()]/," ")} d!="" && $1=="*" && tolower($2)==tolower(d){if(nh!="" && (tolower(nh)!=tolower($5) || dev!=$6)){bad=1} dev=$6; nh=$5} END{if(!bad && dev!="" && nh!="")print dev,nh}');
   if [ $# = 3 ]; then
-   [ ! -d "/sys/class/net/$2/phy80211" ] || echo M $2 $3;
-   echo MH $2 $3; echo BM $1 $2;
+   echo MH $2 $3;
+   if [ -d "/sys/class/net/$2/phy80211" ] && ! iw dev "$2" station dump >/dev/null 2>&1; then
+    echo BM $1 $2 batctl;
+   else
+    echo BM $1 $2;
+   fi;
   fi;
  fi;
 fi;
