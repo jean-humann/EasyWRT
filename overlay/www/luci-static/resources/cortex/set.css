@@ -563,11 +563,15 @@ button.u-link.u-wiz-skip-sm { display: none; color: var(--u-t3) !important; font
 .u-pt { display: grid; grid-template-columns: 248px minmax(0, 1fr); gap: 16px; align-items: start; }
 .u-pt-side { display: flex; flex-direction: column; gap: 8px; padding-right: 12px; border-right: 1px solid var(--u-div); }
 .u-pt-side .u-pt-new { --b-bd: var(--u-blue); --b-fg: var(--u-blue); width: 100%; }
+.u-pt-filters { display: flex; flex-direction: column; gap: 8px; }
 .u-pt-defs, .u-pt-types { padding-bottom: 8px; border-bottom: 1px solid var(--u-div); }
 .u-pt-cap { padding: 4px 0 0; color: var(--u-t3); font-size: 11px; line-height: 16px; }
 .u-pt-clear { align-self: flex-start; }
 .u-pt-main { min-width: 0; }
 .u-pt-main > .u-slinks, .u-pt-main > .u-sinfo { margin-top: 12px; }
+.u-pt-main > .u-sinfo:first-child { margin-top: 0; margin-bottom: 12px; }
+.u-pt-upnp-detail > .u-sinfo { margin-bottom: 12px; }
+.u-pt-upnp-detail > .u-slinks { margin-top: 12px; }
 .u-pt-kinds { display: grid; gap: 8px; margin-bottom: 16px; }
 .u-pt-kinds .btn { justify-content: flex-start; }
 @media (max-width: 768px) {
