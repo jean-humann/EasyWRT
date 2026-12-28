@@ -173,7 +173,7 @@ class PolicyHitCountersRpcTest(unittest.TestCase):
             with self.subTest(exe=exe):
                 argv_file = self.tmp / 'argv.txt'
                 out = self.run_plugin(exe, out_text=json.dumps(fixture), argv_file=argv_file)
-                self.assertEqual(argv_file.read_text().splitlines(), ['-j', 'list', 'table', 'inet', 'fw4'])
+                self.assertEqual(argv_file.read_text().splitlines(), ['-j', '--terse', 'list', 'table', 'inet', 'fw4'])
                 self.assertTrue(out['available'])
                 self.assertEqual(out['counters'], {
                     'Allow-Ping': {'packets': 42, 'bytes': 3528, 'rules': 2},

@@ -2,20 +2,17 @@
 // Licensed under GPL-2.0-only.
 'use strict';
 
-import { popen, error } from 'fs';
+import { popen } from 'fs';
 
 const MAX_BYTES = 2 * 1024 * 1024;
 const CHUNK_SIZE = 16384;
 const FW4_PREFIX = '!fw4: ';
-const NFT_ARGV = [ 'nft', '-j', 'list', 'table', 'inet', 'fw4' ];
+const NFT_CMD = 'nft -j --terse list table inet fw4 2>/dev/null';
 
 function read_nft_json() {
 	let p = null;
 	try {
-		p = popen(NFT_ARGV, 'r');
-		// Fallback for older OpenWrt ucode builds where fs.popen only accepts a string.
-		if (!p && error() == 'Invalid argument')
-			p = popen('nft -j list table inet fw4 2>/dev/null', 'r');
+		p = popen(NFT_CMD, 'r');
 		if (!p) return null;
 
 		const chunks = [];

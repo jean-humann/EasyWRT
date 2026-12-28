@@ -31,7 +31,8 @@
 const GW = '@gw';	/* the router itself */
 const ANY = '*';
 const callCounters = rpc.declare({ object: 'cortex.fw', method: 'counters', expect: { '': {} } });
-const fw4Name = (s, type, idx) => s?.name || `@${type}[${idx}]`;
+const fw4Name = (s, type, idx) =>
+	(s?.name || (s?.['.anonymous'] === false && s['.name'] ? s['.name'] : `@${type}[${idx}]`)).replace(/"/g, "'");
 
 const VERDICTS = [ [ 'ACCEPT', _('Allow') ], [ 'REJECT', _('Reject') ], [ 'DROP', _('Block') ] ];
 const ACTION = { ACCEPT: _('Allow'), REJECT: _('Reject'), DROP: _('Block'), DNAT: _('Forward'), SNAT: _('Translate'), MARK: _('Mark'), NOTRACK: _('No tracking'), HELPER: _('Helper'), DSCP: 'DSCP', NONE: _('Count only') };
@@ -139,14 +140,14 @@ const Model = baseclass.extend({
 			: { available: false, map: {} };
 	},
 
-	/* enabled fw4 sections sharing each !fw4: comment name, to avoid
+	/* enabled, counted fw4 sections sharing each !fw4: comment name, to avoid
 	   misleading double-attribution when two UCI policies share a name */
 	counterNameCounts() {
 		const counts = new Map();
 
 		for (const kind of [ 'rule', 'redirect', 'nat' ]) {
 			uci.sections('firewall', kind).forEach((s, i) => {
-				if (!on(s)) return;
+				if (!on(s) || s.counter == '0') return;
 				const k = fw4Name(s, kind, i);
 				counts.set(k, (counts.get(k) || 0) + 1);
 			});
@@ -162,7 +163,7 @@ const Model = baseclass.extend({
 		if (!this.counters?.available)
 			return { state: 'unavailable' };
 
-		if (enabled === false)
+		if (enabled === false || counterOn === false)
 			return { state: 'off' };
 
 		const map = this.counters.map || {};
@@ -173,13 +174,13 @@ const Model = baseclass.extend({
 			if (entry)
 				return { state: 'shared', packets: +entry.packets || 0, bytes: +entry.bytes || 0, rules: +entry.rules || 0, count };
 
-			return { state: counterOn ? 'pending' : 'off' };
+			return { state: 'pending' };
 		}
 
 		if (entry)
 			return { state: 'ok', packets: +entry.packets || 0, bytes: +entry.bytes || 0, rules: +entry.rules || 0 };
 
-		return { state: counterOn ? 'pending' : 'off' };
+		return { state: 'pending' };
 	},
 
 	zones() {
@@ -324,7 +325,7 @@ const Model = baseclass.extend({
 			out.push({ kind: 'rule', s: r, sid: r['.name'], id: i + 1, name: r.name || r['.name'], action: (r.target || 'NONE').toUpperCase(),
 				fam: r.family || 'any', proto: protoKey(r), protoText: this.protoText(r), src, dest,
 				srcAddr: list(r.src_ip).concat(list(r.src_mac), obj('src')), srcPort: list(r.src_port), destAddr: list(r.dest_ip).concat(obj('dest')), destPort: list(r.dest_port),
-				sched: this.schedText(r), enabled: on(r), counterKey: fw4Name(r, 'rule', i), counterOn: r.counter == '1' });
+				sched: this.schedText(r), enabled: on(r), counterKey: fw4Name(r, 'rule', i), counterOn: r.counter != '0' });
 		});
 
 		uci.sections('firewall', 'redirect').forEach((r, i) => {
@@ -336,7 +337,7 @@ const Model = baseclass.extend({
 			out.push({ kind: 'redirect', s: r, sid: r['.name'], name: r.name || _('Port forward'), action: 'DNAT', fam: r.family || 'any',
 				proto: protoKey(r), protoText: this.protoText(r), src, dest, srcAddr: list(r.src_ip), srcPort: list(r.src_port),
 				destAddr: list(r.dest_ip), destPort: list(r.src_dport).map((p) => r.dest_port && r.dest_port != p ? `${p} → ${r.dest_port}` : p),
-				sched: this.schedText(r), enabled: on(r), counterKey: fw4Name(r, 'redirect', i), counterOn: r.counter == '1' });
+				sched: this.schedText(r), enabled: on(r), counterKey: fw4Name(r, 'redirect', i), counterOn: r.counter != '0' });
 		});
 
 		const bi = (src, dest, verdict, name, why) => out.push({ kind: 'builtin', name, action: verdict, fam: 'any', proto: 'all', protoText: _('All'),
@@ -393,6 +394,7 @@ return baseclass.extend({
 	protoKey: protoKey,
 	protoVal: protoVal,
 	on: on,
+	fw4Name: fw4Name,
 
 	load() {
 		return Promise.all([
@@ -405,12 +407,12 @@ return baseclass.extend({
 
 	hitsHead() {
 		return E('span', {
-			'data-tip': _('Packets and bytes matched since the last firewall reload, for policies with hit counting enabled.')
+			'data-tip': _('Packets and bytes matched since the last firewall reload (primarily new connections for allow rules and port forwards, since established/related packets match earlier).')
 		}, [ _('Hits') ]);
 	},
 
 	hitsCell(m, r, counts) {
-		if (!m?.hitCounter || !r?.counterKey)
+		if (!r?.counterKey)
 			return '—';
 
 		const h = m.hitCounter(r.counterKey, r.enabled, r.counterOn, counts);
@@ -441,7 +443,7 @@ return baseclass.extend({
 		const tip = h.state == 'unavailable' ? _('Hit counters are unavailable.')
 			: h.state == 'pending' ? _('Hit counting is enabled; apply changes to start counting.')
 			: r.enabled === false ? _('Policy is disabled.')
-			: _('Hit counting is off for this policy. Enable it in the policy editor.');
+			: _('Hit counting is off for this policy.');
 
 		return E('span', { 'class': 'u-muted', 'data-tip': tip }, [ '—' ]);
 	},
@@ -546,7 +548,7 @@ return baseclass.extend({
 		const mv = (p, dir, icon, label) => E('button', { 'type': 'button', 'class': 'u-icon-btn', 'aria-label': label,
 			'disabled': ruleRows[ruleRows.indexOf(p) + dir] ? null : '', 'click': (ev) => { ev.stopPropagation(); move(p, dir); } }, [ data.icon(icon) ]);
 
-		const counts = m.counterNameCounts ? m.counterNameCounts() : null;
+		const counts = m.counterNameCounts();
 		const cols = [
 			o.order ? [ '', (p) => p.kind == 'rule' ? E('span', { 'class': 'u-mv', 'data-rule-order': p.sid }, [
 				mv(p, -1, 'chevron-up', _('Move up')), mv(p, 1, 'chevron-down', _('Move down'))
@@ -884,7 +886,7 @@ return baseclass.extend({
 		ipsec.row.querySelector('input').disabled = true;
 		ipsec.row.querySelector('label').classList.add('u-fdis');
 		f.check('log', _('Syslog Logging'), r?.log == '1', _('Log matching packets'));
-		f.check('counter', _('Hit Counter'), r?.counter == '1', _('Count matching packets'),
+		f.check('counter', _('Hit Counter'), r?.counter != '0', _('Count matching packets'),
 			{ help: _('Counts packets and bytes matched since the last firewall reload.') });
 
 		f.radios('sched', _('Schedule'), sched, [ [ 'always', _('Always') ], [ 'daily', _('Daily') ], [ 'weekly', _('Weekly') ] ].concat(sched == 'custom' ? [ [ 'custom', _('Custom (kept as is)') ] ] : []));
@@ -945,7 +947,7 @@ return baseclass.extend({
 					}
 
 					put('log', v.log ? '1' : null);
-					put('counter', v.counter ? '1' : (r?.counter == '0' ? '0' : null));
+					put('counter', v.counter ? (r?.counter == '1' ? '1' : null) : '0');
 				});
 			},
 			remove: r ? () => uci.remove('firewall', r['.name']) : null,

@@ -78,7 +78,7 @@ return view.extend({
 				action: fw.ACTION[t == 'MASQUERADE' ? 'SNAT' : t] || t, proto: s.proto ? m.protoText(s) : _('All'), srcZone: s.src ? m.label(s.src) : '',
 				src: list(s.src_ip), dstZone: s.dest ? m.label(s.dest) : '', dst: list(s.dest_ip), dport: list(s.dest_port),
 				iface: s.device || (s.src ? nets(s.src) : ''),
-				counterKey: s.name || `@${kind}[${idx}]`, counterOn: s.counter == '1',
+				counterKey: fw.fw4Name(s, kind, idx), counterOn: s.counter != '0',
 				open: go(s['.type'] == 'nat' ? 'admin/network/firewall/snats' : 'admin/network/firewall/forwards') });
 		});
 
@@ -171,7 +171,7 @@ return view.extend({
 		};
 		const [ shown, foot ] = fw.pager(rows, this.pg, () => this.list(), 25);
 		const many = (a) => a.length ? a.join(', ') : _('Any');
-		const counts = this.m?.counterNameCounts ? this.m.counterNameCounts() : null;
+		const counts = this.m.counterNameCounts();
 
 		dom.content(this.root, [
 			E('div', { 'class': 'u-pt-side' }, [
@@ -204,7 +204,7 @@ return view.extend({
 					[ _('Destination'), (r) => many(r.dst) ],
 					[ _('Dst. Port'), (r) => r.type == 'dns' ? '-' : many(r.dport) ],
 					[ _('Interface'), (r) => r.iface || '-' ],
-					[ fw.hitsHead ? fw.hitsHead() : _('Hits'), (r) => fw.hitsCell ? fw.hitsCell(this.m, r, counts) : '—', 'u-fw-hits-col' ]
+					[ fw.hitsHead(), (r) => fw.hitsCell(this.m, r, counts), 'u-fw-hits-col' ]
 				], shown, (r) => r.open(), _('No matching policies.')),
 				foot,
 				routing ? set.links([ [ _('Routing table'), L.url('admin/settings/policy/routing') ], [ _('Internet connections'), L.url('admin/settings/internet') ] ]) :
