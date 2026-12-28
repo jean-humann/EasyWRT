@@ -217,7 +217,7 @@ function staleAps(now) {
 		if (fs.lstat(dir)?.type != 'directory' || !fs.access(dir + '/enabled')) continue;
 		let r = null;
 		try { let raw = fs.readfile(cache + '/' + id + '.json', 262144); r = raw ? json(raw) : null; } catch (e) {}
-		if (!r || type(r.ts) != 'int' || now - r.ts > 25) return true;
+		if (r && type(r.ts) == 'int' && now - r.ts > 25) return true;
 	}
 	return false;
 }
