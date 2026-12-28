@@ -1,0 +1,464 @@
+"""Tests for on-router configuration snapshots (cortex/backup.uc + easywrt-backup.uc + ACL)."""
+import base64
+import json
+import os
+from pathlib import Path
+import re
+import stat
+import subprocess
+import tempfile
+import unittest
+
+ROOT = Path(__file__).resolve().parents[1]
+OVERLAY = ROOT / 'overlay'
+UCODE_DIR = OVERLAY / 'usr/share/ucode'
+BACKUP_UC = UCODE_DIR / 'cortex/backup.uc'
+RPCD_UC = OVERLAY / 'usr/share/rpcd/ucode/easywrt-backup.uc'
+ACL_JSON = OVERLAY / 'usr/share/rpcd/acl.d/luci-app-cortex.json'
+
+
+def discover_builds():
+    found = [p for p in sorted((ROOT / '.work').glob('ctest*/ucode'))
+             if p.is_file() and (p.parent / 'fs.so').exists()]
+    if found:
+        return found
+    extra = os.environ.get('EASYWRT_UCODE_BINS', '')
+    out = []
+    for item in extra.split(':'):
+        if not item:
+            continue
+        p = Path(item)
+        if p.is_file() and (p.parent / 'fs.so').exists():
+            out.append(p)
+    return out
+
+
+BUILDS = discover_builds()
+
+
+class BackupAclAndSyntaxTest(unittest.TestCase):
+    def test_acl_separates_read_and_write(self):
+        acl = json.loads(ACL_JSON.read_text())['luci-app-cortex']
+        self.assertEqual(acl['read']['ubus'].get('easywrt.backup'), ['list'])
+        self.assertEqual(
+            acl['write']['ubus'].get('easywrt.backup'),
+            ['create', 'download', 'delete'],
+        )
+        read_backup = acl['read']['ubus'].get('easywrt.backup', [])
+        for method in ('create', 'download', 'delete'):
+            self.assertNotIn(method, read_backup)
+        self.assertNotIn('/etc/easywrt-backups', json.dumps(acl['read']))
+
+    def test_openwrt_2410_export_function_semicolons(self):
+        src = BACKUP_UC.read_text()
+        lines = src.splitlines()
+        in_export_fn = False
+        for i, line in enumerate(lines, 1):
+            if line.startswith('export function '):
+                in_export_fn = True
+            elif in_export_fn and line.startswith('}'):
+                self.assertEqual(
+                    line.strip(),
+                    '};',
+                    f'cortex/backup.uc line {i} must end export function with "}};" for OpenWrt 24.10.5 ucode',
+                )
+                in_export_fn = False
+        self.assertFalse(in_export_fn)
+
+
+@unittest.skipUnless(BUILDS, 'requires local ucode build with fs.so')
+class BackupUcodeTest(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.base = Path(tmp.name).resolve()
+        self.backup_dir = self.base / 'easywrt-backups'
+        self.sysupgrade_conf = self.base / 'sysupgrade.conf'
+        self.keep_dir = self.base / 'keep.d'
+        self.keep_dir.mkdir()
+        self.sysupgrade_conf.write_text('# default config\n/etc/dropbear/\n')
+        self.argv_log = self.base / 'sysupgrade.argv'
+        self.fake_sysupgrade = self.base / 'fake-sysupgrade'
+        self.make_sysupgrade(self.fake_sysupgrade, payload_hex='1f8b08000000000002ff68656c6c6f00776f726c64')
+
+    def make_sysupgrade(self, path, payload_hex='', exit_code=0, mode='0644'):
+        body = (
+            '#!/bin/sh\n'
+            f'printf \'%s\\n\' "$@" >> "{self.argv_log}"\n'
+            'if [ "$1" = "-b" ] && [ -n "$2" ]; then\n'
+            f'    if [ "{exit_code}" -ne 0 ]; then\n'
+            '        printf "partial" > "$2"\n'
+            f'        exit {exit_code}\n'
+            '    fi\n'
+            f'    if [ -n "{payload_hex}" ]; then\n'
+            f'        python3 -c \'import sys; open(sys.argv[1], "wb").write(bytes.fromhex(sys.argv[2]))\' "$2" "{payload_hex}"\n'
+            f'        chmod {mode} "$2"\n'
+            '    else\n'
+            '        : > "$2"\n'
+            '    fi\n'
+            'fi\n'
+            f'exit {exit_code}\n'
+        )
+        path.write_text(body)
+        path.chmod(0o755)
+        return path
+
+    def base_opts(self, **overrides):
+        opts = {
+            'dir': str(self.backup_dir),
+            'uid': os.getuid(),
+            'sysupgrade': str(self.fake_sysupgrade),
+            'sysupgrade_conf': str(self.sysupgrade_conf),
+            'keep_dir': str(self.keep_dir),
+            'free_kb': 4096,
+            'now': 1798480000,
+        }
+        opts.update(overrides)
+        return opts
+
+    def run_uc(self, exe, expr, data=None):
+        script = f"""
+import * as backup from 'cortex.backup';
+const DATA = {json.dumps(data if data is not None else {})};
+const OUT = (() => {{
+{expr}
+}})();
+printf('%J\\n', OUT);
+"""
+        proc = subprocess.run(
+            [str(exe.resolve()), '-L', str(exe.resolve().parent / '*.so'), '-L', str(UCODE_DIR / '*.uc'), '-e', script],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(
+            proc.returncode,
+            0,
+            f'ucode ({exe}) failed (rc={proc.returncode}):\nSTDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}',
+        )
+        return json.loads(proc.stdout)
+
+    def test_rpcd_plugin_methods_and_args(self):
+        for exe in BUILDS:
+            with self.subTest(ucode=exe.parent.name):
+                res = self.run_uc(
+                    exe,
+                    f"""
+let plugin = loadfile('{RPCD_UC}')();
+let obj = plugin['easywrt.backup'];
+return {{
+    methods: sort(keys(obj)),
+    create_args: sort(keys(obj.create.args ?? {{}})),
+    download_args: sort(keys(obj.download.args ?? {{}})),
+    delete_args: sort(keys(obj.delete.args ?? {{}})),
+    has_list_args: exists(obj.list, 'args')
+}};
+""",
+                )
+                self.assertEqual(res['methods'], ['create', 'delete', 'download', 'list'])
+                self.assertEqual(res['create_args'], ['note'])
+                self.assertEqual(res['download_args'], ['id'])
+                self.assertEqual(res['delete_args'], ['id'])
+                self.assertFalse(res['has_list_args'])
+
+    def test_create_list_download_delete_and_permissions(self):
+        expected_bytes = bytes.fromhex('1f8b08000000000002ff68656c6c6f00776f726c64')
+        for idx, exe in enumerate(BUILDS):
+            with self.subTest(ucode=exe.parent.name):
+                bdir = self.base / f'life-{idx}'
+                opts = self.base_opts(dir=str(bdir), now=1798480000)
+
+                # Initial list before directory exists does not create directory
+                empty = self.run_uc(exe, 'return backup.list(DATA.opts);', {'opts': opts})
+                self.assertEqual(empty, {
+                    'ok': True, 'snapshots': [], 'max_snapshots': 5, 'free_kb': 4096
+                })
+                self.assertFalse(bdir.exists())
+
+                # Create snapshot with control characters and shell metacharacters in note
+                note_in = '  Before\tVLAN\nchange $(touch /tmp/pwned)  '
+                created = self.run_uc(
+                    exe,
+                    'return backup.create(DATA.args, DATA.opts);',
+                    {'args': {'note': note_in}, 'opts': opts},
+                )
+                self.assertTrue(created['ok'], created)
+                snap = created['snapshot']
+                self.assertRegex(snap['id'], r'^[0-9]{8}-[0-9]{6}(-[0-9a-f]{4})?$')
+                self.assertEqual(snap['created'], 1798480000)
+                self.assertEqual(snap['size'], len(expected_bytes))
+                self.assertEqual(snap['note'], 'Before VLAN change $(touch /tmp/pwned)')
+
+                # Verify 0700 dir and 0600 files even when fake sysupgrade chmod'd 0644
+                self.assertEqual(stat.S_IMODE(bdir.stat().st_mode), 0o700)
+                tar_path = bdir / f"{snap['id']}.tar.gz"
+                meta_path = bdir / f"{snap['id']}.meta"
+                self.assertEqual(stat.S_IMODE(tar_path.stat().st_mode), 0o600)
+                self.assertEqual(stat.S_IMODE(meta_path.stat().st_mode), 0o600)
+
+                # Verify argv passed directly without shell interpolation
+                argv_lines = self.argv_log.read_text().splitlines()
+                self.assertEqual(argv_lines[-2], '-b')
+                self.assertTrue(argv_lines[-1].startswith(str(bdir) + '/.tmp-'))
+
+                # List returns ONLY non-secret metadata
+                listed = self.run_uc(exe, 'return backup.list(DATA.opts);', {'opts': opts})
+                self.assertTrue(listed['ok'])
+                self.assertEqual(listed['max_snapshots'], 5)
+                self.assertEqual(listed['free_kb'], 4096)
+                self.assertEqual(len(listed['snapshots']), 1)
+                self.assertEqual(set(listed['snapshots'][0].keys()), {'id', 'created', 'size', 'note'})
+                self.assertEqual(listed['snapshots'][0]['id'], snap['id'])
+
+                # Download returns base64 of exact binary archive
+                dl = self.run_uc(
+                    exe,
+                    'return backup.download(DATA.args, DATA.opts);',
+                    {'args': {'id': snap['id']}, 'opts': opts},
+                )
+                self.assertTrue(dl['ok'], dl)
+                self.assertEqual(dl['filename'], f"backup-{snap['id']}.tar.gz")
+                self.assertEqual(base64.b64decode(dl['data_b64']), expected_bytes)
+
+                # Delete removes both archive and meta
+                deleted = self.run_uc(
+                    exe,
+                    'return backup.remove(DATA.args, DATA.opts);',
+                    {'args': {'id': snap['id']}, 'opts': opts},
+                )
+                self.assertEqual(deleted, {'ok': True})
+                self.assertFalse(tar_path.exists())
+                self.assertFalse(meta_path.exists())
+
+                after = self.run_uc(exe, 'return backup.list(DATA.opts);', {'opts': opts})
+                self.assertEqual(after['snapshots'], [])
+
+                # Subsequent delete/download report not_found
+                self.assertEqual(
+                    self.run_uc(exe, 'return backup.download(DATA.args, DATA.opts);',
+                                {'args': {'id': snap['id']}, 'opts': opts}),
+                    {'ok': False, 'error': 'not_found'},
+                )
+                self.assertEqual(
+                    self.run_uc(exe, 'return backup.remove(DATA.args, DATA.opts);',
+                                {'args': {'id': snap['id']}, 'opts': opts}),
+                    {'ok': False, 'error': 'not_found'},
+                )
+
+    def test_rotation_and_failed_sysupgrade_preserves_existing(self):
+        fail_sysupgrade = self.make_sysupgrade(self.base / 'fail-sysupgrade', exit_code=1)
+        empty_sysupgrade = self.make_sysupgrade(self.base / 'empty-sysupgrade', payload_hex='', exit_code=0)
+
+        for idx, exe in enumerate(BUILDS):
+            with self.subTest(ucode=exe.parent.name):
+                bdir = self.base / f'rot-{idx}'
+                created_ids = []
+                # Create 6 snapshots: 2 in the same second, then 4 later seconds
+                timestamps = [1798480000, 1798480000, 1798480005, 1798480010, 1798480015, 1798480020]
+                for i, ts in enumerate(timestamps):
+                    res = self.run_uc(
+                        exe,
+                        'return backup.create(DATA.args, DATA.opts);',
+                        {'args': {'note': f'snap-{i + 1}'}, 'opts': self.base_opts(dir=str(bdir), now=ts)},
+                    )
+                    self.assertTrue(res['ok'], res)
+                    created_ids.append(res['snapshot']['id'])
+
+                # Second snapshot at identical timestamp gets hex suffix
+                self.assertTrue(re.match(r'^[0-9]{8}-[0-9]{6}-0001$', created_ids[1]), created_ids)
+
+                # Only newest 5 kept; oldest archive + meta pruned
+                listed = self.run_uc(exe, 'return backup.list(DATA.opts);', {'opts': self.base_opts(dir=str(bdir))})
+                self.assertEqual([s['id'] for s in listed['snapshots']], list(reversed(created_ids[1:])))
+                self.assertFalse((bdir / f'{created_ids[0]}.tar.gz').exists())
+                self.assertFalse((bdir / f'{created_ids[0]}.meta').exists())
+
+                # Failed sysupgrade MUST NOT prune any existing snapshot or leave tmp files
+                failed = self.run_uc(
+                    exe,
+                    'return backup.create(DATA.args, DATA.opts);',
+                    {'args': {'note': 'should-fail'},
+                     'opts': self.base_opts(dir=str(bdir), now=1798480030, sysupgrade=str(fail_sysupgrade))},
+                )
+                self.assertFalse(failed['ok'])
+                self.assertEqual(failed['error'], 'sysupgrade_failed')
+
+                empty = self.run_uc(
+                    exe,
+                    'return backup.create(DATA.args, DATA.opts);',
+                    {'args': {'note': 'should-fail-empty'},
+                     'opts': self.base_opts(dir=str(bdir), now=1798480035, sysupgrade=str(empty_sysupgrade))},
+                )
+                self.assertFalse(empty['ok'])
+                self.assertEqual(empty['error'], 'empty_archive')
+
+                after = self.run_uc(exe, 'return backup.list(DATA.opts);', {'opts': self.base_opts(dir=str(bdir))})
+                self.assertEqual([s['id'] for s in after['snapshots']], list(reversed(created_ids[1:])))
+                self.assertEqual([p.name for p in bdir.glob('.tmp-*')], [])
+
+    def test_low_space_refusal_and_real_free_space_probe(self):
+        for idx, exe in enumerate(BUILDS):
+            with self.subTest(ucode=exe.parent.name):
+                bdir = self.base / f'space-{idx}'
+                low = self.run_uc(
+                    exe,
+                    'return backup.create(DATA.args, DATA.opts);',
+                    {'args': {'note': 'low'}, 'opts': self.base_opts(dir=str(bdir), free_kb=511)},
+                )
+                self.assertEqual(low, {'ok': False, 'error': 'low_space', 'free_kb': 511, 'min_free_kb': 512})
+
+                ok = self.run_uc(
+                    exe,
+                    'return backup.create(DATA.args, DATA.opts);',
+                    {'args': {'note': 'enough'}, 'opts': self.base_opts(dir=str(bdir), free_kb=512)},
+                )
+                self.assertTrue(ok['ok'], ok)
+
+                # Real statvfs / df probe on temp dir returns positive int
+                real_free = self.run_uc(
+                    exe,
+                    'return backup.free_space_kb(DATA.dir, {});',
+                    {'dir': str(bdir)},
+                )
+                self.assertIsInstance(real_free, int)
+                self.assertGreater(real_free, 0)
+
+    def test_anti_recursion_guard(self):
+        for idx, exe in enumerate(BUILDS):
+            with self.subTest(ucode=exe.parent.name):
+                bdir = self.base / f'rec-{idx}'
+                conf = self.base / f'sysupgrade-{idx}.conf'
+                kdir = self.base / f'keep-{idx}.d'
+                kdir.mkdir()
+
+                bad_entries = [
+                    str(bdir),
+                    str(bdir) + '/',
+                    str(self.base),
+                    '/',
+                    str(self.base) + f'/rec-{idx}/*.tar.gz',
+                    str(self.base) + '/rec-*',
+                ]
+                for entry in bad_entries:
+                    conf.write_text(f'# comment\n{entry}\n')
+                    res = self.run_uc(
+                        exe,
+                        'return backup.create(DATA.args, DATA.opts);',
+                        {'args': {}, 'opts': self.base_opts(dir=str(bdir), sysupgrade_conf=str(conf), keep_dir=str(kdir))},
+                    )
+                    self.assertEqual(res, {'ok': False, 'error': 'recursive_config'}, entry)
+
+                # Safe sysupgrade.conf + recursive keep.d file must also be refused
+                conf.write_text(f'# {bdir}\n{bdir}-other\n/etc/dropbear/\n')
+                keep_file = kdir / 'custom-backup'
+                keep_file.write_text(f'{bdir}\n')
+                res = self.run_uc(
+                    exe,
+                    'return backup.create(DATA.args, DATA.opts);',
+                    {'args': {}, 'opts': self.base_opts(dir=str(bdir), sysupgrade_conf=str(conf), keep_dir=str(kdir))},
+                )
+                self.assertEqual(res, {'ok': False, 'error': 'recursive_config'})
+
+                # Remove recursive keep.d entry -> now succeeds
+                keep_file.unlink()
+                ok = self.run_uc(
+                    exe,
+                    'return backup.create(DATA.args, DATA.opts);',
+                    {'args': {'note': 'clean'}, 'opts': self.base_opts(dir=str(bdir), sysupgrade_conf=str(conf), keep_dir=str(kdir))},
+                )
+                self.assertTrue(ok['ok'], ok)
+
+    def test_path_traversal_symlink_loose_perms_and_size_cap(self):
+        secret = self.base / 'secret.txt'
+        secret.write_text('root:$1$secret:0:0')
+        for idx, exe in enumerate(BUILDS):
+            with self.subTest(ucode=exe.parent.name):
+                bdir = self.base / f'sec-{idx}'
+                bdir.mkdir(mode=0o700)
+                bdir.chmod(0o700)
+                opts = self.base_opts(dir=str(bdir))
+
+                # Path traversal & malformed IDs rejected
+                for bad_id in ('../secret', '20261228-120000/../../etc/shadow', '..', '20261228-120000-ABCD',
+                               '20261228-120000\n', '', 'foo/bar'):
+                    self.assertEqual(
+                        self.run_uc(exe, 'return backup.download(DATA.args, DATA.opts);',
+                                    {'args': {'id': bad_id}, 'opts': opts}),
+                        {'ok': False, 'error': 'invalid_id'},
+                        bad_id,
+                    )
+                    self.assertEqual(
+                        self.run_uc(exe, 'return backup.remove(DATA.args, DATA.opts);',
+                                    {'args': {'id': bad_id}, 'opts': opts}),
+                        {'ok': False, 'error': 'invalid_id'},
+                        bad_id,
+                    )
+
+                # Symlink inside backup dir is ignored by list and refused by download/delete
+                sym_id = '20261228-120000'
+                (bdir / f'{sym_id}.tar.gz').symlink_to(secret)
+                listed = self.run_uc(exe, 'return backup.list(DATA.opts);', {'opts': opts})
+                self.assertEqual(listed['snapshots'], [])
+                self.assertEqual(
+                    self.run_uc(exe, 'return backup.download(DATA.args, DATA.opts);',
+                                {'args': {'id': sym_id}, 'opts': opts}),
+                    {'ok': False, 'error': 'invalid_file'},
+                )
+                self.assertEqual(
+                    self.run_uc(exe, 'return backup.remove(DATA.args, DATA.opts);',
+                                {'args': {'id': sym_id}, 'opts': opts}),
+                    {'ok': False, 'error': 'invalid_file'},
+                )
+                self.assertTrue(secret.exists())
+
+                # Loose file permissions (0644) refused on download
+                loose_id = '20261228-120001'
+                loose_path = bdir / f'{loose_id}.tar.gz'
+                loose_path.write_bytes(b'abc')
+                loose_path.chmod(0o644)
+                self.assertEqual(
+                    self.run_uc(exe, 'return backup.download(DATA.args, DATA.opts);',
+                                {'args': {'id': loose_id}, 'opts': opts}),
+                    {'ok': False, 'error': 'invalid_file'},
+                )
+
+                # Oversized snapshot refused on download
+                big_id = '20261228-120002'
+                big_path = bdir / f'{big_id}.tar.gz'
+                big_path.write_bytes(b'x' * 64)
+                big_path.chmod(0o600)
+                self.assertEqual(
+                    self.run_uc(exe, 'return backup.download(DATA.args, DATA.opts);',
+                                {'args': {'id': big_id}, 'opts': {**opts, 'max_download_bytes': 32}}),
+                    {'ok': False, 'error': 'too_large', 'max_bytes': 32},
+                )
+
+                # Symlinked backup directory itself is refused
+                sym_dir = self.base / f'symdir-{idx}'
+                sym_dir.symlink_to(bdir)
+                sym_opts = self.base_opts(dir=str(sym_dir))
+                for fn in ('list(DATA.opts)', 'create({}, DATA.opts)',
+                           'download({id: "20261228-120002"}, DATA.opts)',
+                           'remove({id: "20261228-120002"}, DATA.opts)'):
+                    self.assertEqual(
+                        self.run_uc(exe, f'return backup.{fn};', {'opts': sym_opts}),
+                        {'ok': False, 'error': 'directory'},
+                        fn,
+                    )
+
+    def test_note_length_cap(self):
+        for idx, exe in enumerate(BUILDS):
+            with self.subTest(ucode=exe.parent.name):
+                bdir = self.base / f'note-{idx}'
+                long_note = 'A' * 120
+                res = self.run_uc(
+                    exe,
+                    'return backup.create(DATA.args, DATA.opts);',
+                    {'args': {'note': long_note}, 'opts': self.base_opts(dir=str(bdir))},
+                )
+                self.assertTrue(res['ok'])
+                self.assertEqual(len(res['snapshot']['note']), 80)
+
+
+if __name__ == '__main__':
+    unittest.main()

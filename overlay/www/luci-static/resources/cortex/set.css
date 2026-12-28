@@ -689,6 +689,21 @@ button.u-link.u-wiz-skip-sm { display: none; color: var(--u-t3) !important; font
 .u-mgmt-actions { display: flex; gap: 8px; }
 .u-mgmt-side .btn { min-height: 36px; height: auto; padding: 6px 10px; border-radius: 6px; }
 .u-mgmt-actions .btn { flex: 1; white-space: normal; line-height: 18px; text-align: center; }
+.u-snap { margin-top: 14px; padding-top: 14px; border-top: 1px solid var(--u-div); display: grid; gap: 10px; }
+.u-snap[hidden] { display: none; }
+.u-snap p { margin: 0; }
+.u-snap-head strong { color: var(--u-t1); font-size: 13px; font-weight: 600; }
+.u-snap-form { display: flex; gap: 8px; }
+.u-snap-form input { flex: 1 1 0; min-width: 0; height: 36px; border-radius: 6px; }
+.u-snap-form .btn { flex: none; }
+.u-snap-list { list-style: none; margin: 0; padding: 0; }
+.u-snap-row { padding: 8px 0; border-top: 1px solid var(--u-div); display: grid; gap: 2px; }
+.u-snap-row:first-child { border-top: 0; padding-top: 2px; }
+.u-snap-row strong { color: var(--u-t1); font-size: 13px; font-weight: 500; font-variant-numeric: tabular-nums; }
+.u-snap-size { font-variant-numeric: tabular-nums; }
+.u-snap-note { color: var(--u-t2); font-size: 12px; line-height: 17px; overflow-wrap: anywhere; }
+.u-snap-actions { margin-top: 4px; font-size: 12px; }
+.u-snap-actions > * + * { margin-left: 12px; padding-left: 12px; }
 .u-mgmt-restart { border-top: 1px solid var(--u-div); padding-top: 14px; }
 .u-mgmt-restart .btn { border-color: rgba(var(--u-red-rgb), .5); }
 .u-mgmt-meter { font-variant-numeric: tabular-nums; }

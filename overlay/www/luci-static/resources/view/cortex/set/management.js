@@ -23,6 +23,10 @@ const callModeApply = rpc.declare({ object: 'easywrt.addons', method: 'mode_appl
 const callFeatureReview = rpc.declare({ object: 'easywrt.addons', method: 'feature_review', params: [ 'feature' ] });
 const callFeatureApply = rpc.declare({ object: 'easywrt.addons', method: 'feature_apply', params: [ 'feature', 'confirm' ] });
 const callJobStatus = rpc.declare({ object: 'easywrt.addons', method: 'job_status', params: [ 'id' ] });
+const callBackupList = rpc.declare({ object: 'easywrt.backup', method: 'list' });
+const callBackupCreate = rpc.declare({ object: 'easywrt.backup', method: 'create', params: [ 'note' ] });
+const callBackupDownload = rpc.declare({ object: 'easywrt.backup', method: 'download', params: [ 'id' ] });
+const callBackupDelete = rpc.declare({ object: 'easywrt.backup', method: 'delete', params: [ 'id' ] });
 
 const FEATURE_NAMES = {
 	live: _('Live traffic stream'), clients: _('Client identification'), activity: _('Traffic accounting'),
@@ -637,15 +641,244 @@ return view.extend({
 			form.remove();
 		};
 
+		this.snap = { loaded: false, available: false, list: [], max: 5, free_kb: null, busy: false, note: '', error: null, status: null };
+		this.snapBody = E('div', { class: 'u-snap', hidden: '' });
+
 		const box = set.box(_('Backups'), null, [
 			E('p', {}, [ _('Backups are manual. Download a copy to this device. Restoring a backup restarts the router.') ]),
 			E('div', { class: 'u-mgmt-actions' }, [
 				E('button', { type: 'button', class: 'btn', click: download }, [ _('Download backup') ]),
 				E('a', { class: 'btn', href: L.url('admin/system/flash') }, [ _('Restore from backup') ])
-			])
+			]),
+			this.snapBody
 		]);
 		box.dataset.sec = 'backups';
+		this.loadSnapshots();
 		return box;
+	},
+
+	snapError(code) {
+		const text = {
+			recursive_config: _('Cannot save a snapshot because sysupgrade includes the backup folder.'),
+			low_space: _('Not enough free space on router flash to save a snapshot.'),
+			sysupgrade_missing: _('Backup tool is not available on this router.'),
+			sysupgrade_failed: _('Could not create the configuration snapshot.'),
+			empty_archive: _('The snapshot archive was empty.'),
+			too_large: _('This snapshot is too large to download here.'),
+			not_found: _('That snapshot is no longer on the router.'),
+			busy: _('Another snapshot operation is already in progress.')
+		};
+		return text[code] || _('Could not complete the snapshot request.');
+	},
+
+	snapDate(ts, fallback) {
+		if (typeof ts !== 'number' || !Number.isFinite(ts) || ts <= 0) return fallback || '';
+		const d = new Date(ts * 1000);
+		const pad = (n) => String(n).padStart(2, '0');
+		return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+	},
+
+	async loadSnapshots(isRefresh) {
+		if (typeof callBackupList !== 'function') return false;
+		let res = null;
+		try { res = await callBackupList(); } catch (e) { res = null; }
+		if (!res || typeof res !== 'object' || res.ok !== true || !Array.isArray(res.snapshots)) {
+			if (!isRefresh) {
+				this.snap.loaded = true;
+				this.snap.available = false;
+				this.drawSnapshots();
+			}
+			return false;
+		}
+		this.snap.loaded = true;
+		this.snap.available = true;
+		this.snap.list = res.snapshots;
+		this.snap.max = typeof res.max_snapshots === 'number' && res.max_snapshots > 0 ? res.max_snapshots : 5;
+		this.snap.free_kb = typeof res.free_kb === 'number' ? res.free_kb : null;
+		this.drawSnapshots();
+		return true;
+	},
+
+	drawSnapshots() {
+		if (!this.snapBody) return;
+		if (!this.snap || !this.snap.available) {
+			this.snapBody.hidden = true;
+			this.snapBody.replaceChildren();
+			return;
+		}
+		this.snapBody.hidden = false;
+		const list = Array.isArray(this.snap.list) ? this.snap.list : [];
+		const max = this.snap.max || 5;
+		const writable = this.managementWritable !== false;
+		const busy = !!this.snap.busy;
+		const nodes = [
+			E('div', { class: 'u-mgmt-line u-snap-head' }, [
+				E('strong', {}, [ _('Saved snapshots') ]),
+				E('span', { class: 'u-muted' }, [ _('%d of %d').format(list.length, max) ])
+			]),
+			E('p', {}, [ _('Up to %d configuration snapshots can be saved on router flash. Snapshots include passwords and keys. Restoring a backup restarts the router.').format(max) ])
+		];
+
+		if (writable) {
+			const noteInput = E('input', {
+				type: 'text', class: 'cbi-input-text', maxlength: '80',
+				placeholder: _('Before VLAN change'), 'aria-label': _('Snapshot note'),
+				value: this.snap.note || '', disabled: busy ? '' : null,
+				input: (ev) => { this.snap.note = ev.currentTarget.value; },
+				keydown: (ev) => {
+					if (ev.key === 'Enter') {
+						ev.preventDefault();
+						this.createSnapshot();
+					}
+				}
+			});
+			nodes.push(E('div', { class: 'u-snap-form' }, [
+				noteInput,
+				E('button', { type: 'button', class: 'btn', 'data-snap-action': 'create',
+					disabled: busy ? '' : null, click: () => this.createSnapshot() },
+					[ busy ? _('Saving…') : _('Save snapshot') ])
+			]));
+		}
+
+		if (this.snap.error)
+			nodes.push(E('p', { class: 'u-warn', role: 'alert' }, [ this.snap.error ]));
+		else if (this.snap.status)
+			nodes.push(E('p', { class: 'u-ok', role: 'status' }, [ this.snap.status ]));
+
+		if (!list.length) {
+			nodes.push(E('p', { class: 'u-muted' }, [ _('No snapshots saved yet.') ]));
+		} else {
+			nodes.push(E('ul', { class: 'u-snap-list' }, list.map((s) => {
+				const note = cleanText(s.note);
+				const rowNodes = [
+					E('div', { class: 'u-mgmt-line' }, [
+						E('strong', {}, [ this.snapDate(s.created, s.id) ]),
+						E('span', { class: 'u-muted u-snap-size' }, [ data.fmtBytes(s.size || 0) ])
+					])
+				];
+				if (note) rowNodes.push(E('div', { class: 'u-snap-note' }, [ note ]));
+				if (writable) {
+					rowNodes.push(E('div', { class: 'u-slinks u-snap-actions' }, [
+						E('button', { type: 'button', class: 'u-link', 'data-snap-action': 'download',
+							'data-snapshot-id': s.id, disabled: busy ? '' : null,
+							click: () => this.downloadSnapshot(s.id) }, [ _('Download') ]),
+						E('button', { type: 'button', class: 'u-link u-bad', 'data-snap-action': 'delete',
+							'data-snapshot-id': s.id, disabled: busy ? '' : null,
+							click: (ev) => this.confirmDeleteSnapshot(s, ev.currentTarget) }, [ _('Delete') ])
+					]));
+				}
+				return E('li', { class: 'u-snap-row', 'data-snapshot-id': s.id }, rowNodes);
+			})));
+		}
+
+		this.snapBody.replaceChildren(...nodes);
+	},
+
+	async createSnapshot() {
+		if (this.managementWritable === false || !this.snap?.available || this.snap.busy) return;
+		if (typeof callBackupCreate !== 'function') return;
+		this.snap.busy = true;
+		this.snap.error = null;
+		this.snap.status = null;
+		this.drawSnapshots();
+		try {
+			const res = await callBackupCreate(this.snap.note || '');
+			if (!res || res.ok !== true) {
+				this.snap.error = this.snapError(res?.error);
+			} else {
+				this.snap.note = '';
+				this.snap.status = _('Snapshot saved.');
+				if (!(await this.loadSnapshots(true)) && res.snapshot && typeof res.snapshot === 'object') {
+					this.snap.list = [ res.snapshot, ...this.snap.list.filter((x) => x.id !== res.snapshot.id) ].slice(0, this.snap.max || 5);
+				}
+			}
+		} catch (e) {
+			this.snap.error = _('Could not save the snapshot. Check the router connection and try again.');
+		} finally {
+			this.snap.busy = false;
+			this.drawSnapshots();
+		}
+	},
+
+	async downloadSnapshot(id) {
+		if (this.managementWritable === false || !this.snap?.available || this.snap.busy) return;
+		if (typeof callBackupDownload !== 'function') return;
+		this.snap.busy = true;
+		this.snap.error = null;
+		this.snap.status = null;
+		this.drawSnapshots();
+		try {
+			const res = await callBackupDownload(id);
+			if (!res || res.ok !== true || typeof res.data_b64 !== 'string') {
+				this.snap.error = this.snapError(res?.error);
+			} else {
+				const decode = typeof window !== 'undefined' && typeof window.atob === 'function' ? window.atob.bind(window) : atob;
+				const BlobCtor = typeof window !== 'undefined' && window.Blob ? window.Blob : Blob;
+				const UrlApi = typeof window !== 'undefined' && window.URL ? window.URL : URL;
+				const bin = decode(res.data_b64);
+				const bytes = new Uint8Array(bin.length);
+				for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+				const blob = new BlobCtor([ bytes ], { type: 'application/gzip' });
+				const url = UrlApi.createObjectURL(blob);
+				const a = E('a', { href: url, download: cleanText(res.filename) || `backup-${id}.tar.gz`, style: 'display:none' });
+				document.body.appendChild(a);
+				a.click();
+				a.remove();
+				if (typeof UrlApi.revokeObjectURL === 'function')
+					setTimeout(() => UrlApi.revokeObjectURL(url), 1000);
+			}
+		} catch (e) {
+			this.snap.error = _('Could not download the snapshot.');
+		} finally {
+			this.snap.busy = false;
+			this.drawSnapshots();
+		}
+	},
+
+	confirmDeleteSnapshot(s, opener) {
+		if (this.managementWritable === false || !this.snap?.available || this.snap.busy) return;
+		const dateLabel = this.snapDate(s.created, s.id);
+		const note = cleanText(s.note);
+		const close = () => { ui.hideModal(); opener?.focus?.(); };
+		const cancel = E('button', { type: 'button', class: 'btn', click: close }, [ _('Cancel') ]);
+		ui.showModal(_('Delete snapshot?'), [
+			E('p', {}, [ note
+				? _('Delete the snapshot "%s" from %s? This cannot be undone.').format(note, dateLabel)
+				: _('Delete the snapshot from %s? This cannot be undone.').format(dateLabel) ]),
+			E('div', { class: 'button-row' }, [
+				cancel,
+				E('button', { type: 'button', class: 'btn cbi-button-negative important', click: async (ev) => {
+					ev.currentTarget.disabled = cancel.disabled = true;
+					ui.hideModal();
+					await this.deleteSnapshot(s.id);
+				} }, [ _('Delete') ])
+			])
+		]);
+	},
+
+	async deleteSnapshot(id) {
+		if (this.managementWritable === false || !this.snap?.available || this.snap.busy) return;
+		if (typeof callBackupDelete !== 'function') return;
+		this.snap.busy = true;
+		this.snap.error = null;
+		this.snap.status = null;
+		this.drawSnapshots();
+		try {
+			const res = await callBackupDelete(id);
+			if (!res || res.ok !== true) {
+				this.snap.error = this.snapError(res?.error);
+			} else {
+				this.snap.status = _('Snapshot deleted.');
+				if (!(await this.loadSnapshots(true))) {
+					this.snap.list = this.snap.list.filter((x) => x.id !== id);
+				}
+			}
+		} catch (e) {
+			this.snap.error = _('Could not delete the snapshot. Check the router connection and try again.');
+		} finally {
+			this.snap.busy = false;
+			this.drawSnapshots();
+		}
 	},
 
 	passwordWarning() {
