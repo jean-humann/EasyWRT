@@ -270,7 +270,7 @@ class ProtectionRpcTest(unittest.TestCase):
             "print(sprintf('%J', defaults));\n")
         defaults = json.loads(output)
         self.assertEqual(set(defaults), {
-            'engine', 'toggle', 'pair', 'unpair', 'snapshot', 'configure',
+            'engine', 'toggle', 'pair', 'unpair', 'snapshot', 'services', 'configure',
             'detect', 'review', 'apply', 'lifecycle_detect', 'lifecycle_review', 'lifecycle_apply'})
         for method, args in defaults.items():
             with self.subTest(method=method):

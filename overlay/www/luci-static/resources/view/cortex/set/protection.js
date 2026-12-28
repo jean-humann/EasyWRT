@@ -14,6 +14,7 @@ const pair = rpc.declare({ object: 'easywrt.protection', method: 'pair', params:
 const unpair = rpc.declare({ object: 'easywrt.protection', method: 'unpair', nobatch: true });
 
 const snapshot = rpc.declare({ object: 'easywrt.protection', method: 'snapshot', params: ['user', 'password'], nobatch: true });
+const services = rpc.declare({ object: 'easywrt.protection', method: 'services', params: ['user', 'password'], nobatch: true });
 const configure = rpc.declare({ object: 'easywrt.protection', method: 'configure', params: ['user', 'password', 'action', 'value'], nobatch: true });
 const adguardState = rpc.declare({ object: 'easywrt.addons', method: 'adguard_service_state' });
 const adguardReview = rpc.declare({ object: 'easywrt.addons', method: 'adguard_service_review', params: ['action', 'choice', 'options'] });
@@ -119,6 +120,11 @@ const providers = {
 	OpenDNS: 'doh.opendns.com', Wikimedia: 'wikimedia-dns.org', AliDNS: 'dns.alidns.com',
 	'Tencent DNSPod': 'doh.pub'
 };
+const serviceGroups = {
+	ai: _('AI'), cdn: _('Content delivery'), dating: _('Dating'), gambling: _('Gambling'), gaming: _('Gaming'),
+	hosting: _('Hosting'), messenger: _('Messaging'), privacy: _('Privacy'), shopping: _('Shopping'),
+	social_network: _('Social networks'), software: _('Software'), streaming: _('Streaming')
+};
 const lightweight = ['adblock-fast', 'dnsproxy', 'https-dns-proxy'];
 const reasons = {
 	FilteredBlackList: _('Block rule'), FilteredSafeBrowsing: _('Safe browsing'),
@@ -141,6 +147,8 @@ const errors = {
 	unsupported: _('This option is not available here. Use AdGuard Home directly.'),
 	domain: _('Enter a domain or an HTTP(S) URL, not an IP address or a filter expression.'),
 	duplicate: _('That entry already exists.'), missing: _('Entry no longer exists. Refresh this page.'),
+	paused: _('Filtering is paused for this device. Resume it before changing blocked services.'),
+	service: _('AdGuard Home no longer offers one of these services. Refresh this page, then try again.'),
 	upstream: _('Enter up to eight HTTPS resolver URLs with a hostname and path, one per line, without credentials or query strings.')
 };
 function publicURL(value) {
@@ -391,6 +399,64 @@ return view.extend({
 			finally { busy = header.inert = body.inert = false; }
 		}
 		for (const node of [header, message, body]) root.appendChild(node);
+		async function editServices(client, protection) {
+			if (busy || readOnly) return;
+			busy = header.inert = body.inert = true;
+			message.textContent = _('Loading services…');
+			const result = await services(...(temporary || ['', ''])).catch(() => null);
+			busy = header.inert = body.inert = false;
+			if (!Array.isArray(result?.services)) return report(result?.error);
+			message.textContent = '';
+			const chosen = new Set(result.services.map(s => s.id).filter(id => client.services?.includes(id)));
+			const groups = new Map();
+			for (const service of result.services) {
+				const box = E('input', { type: 'checkbox', style: 'width:auto', checked: chosen.has(service.id) ? '' : null,
+					change: ev => ev.target.checked ? chosen.add(service.id) : chosen.delete(service.id) });
+				const title = serviceGroups[service.group] || _('Other');
+				if (!groups.has(title)) groups.set(title, []);
+				groups.get(title).push({ name: service.name, node: E('label', { style: 'display:block;padding:4px 0' }, [box, ' ', service.name]) });
+			}
+			const sections = [...groups].map(([title, items]) => ({ items,
+				node: E('fieldset', { style: 'border:0;margin:0 0 12px;padding:0' }, [groups.size > 1 ? E('legend', {}, [title]) : '', ...items.map(i => i.node)]) }));
+			const none = E('p', { style: 'display:none' }, [_('No matching services.')]);
+			const show = (node, visible) => { node.style.display = visible ? 'block' : 'none'; };
+			const search = E('input', { type: 'search', placeholder: _('Search services'), 'aria-label': _('Search services'), input: () => {
+				const query = search.value.trim().toLowerCase();
+				let found = false;
+				for (const section of sections) {
+					let any = false;
+					for (const item of section.items) {
+						const match = item.name.toLowerCase().includes(query);
+						show(item.node, match);
+						any ||= match;
+					}
+					show(section.node, any);
+					found ||= any;
+				}
+				show(none, !found);
+			} });
+			const custom = E('div', {}, [note(_('This replaces the global list for this device. Leave everything clear to block no services.')), search,
+				E('div', { style: 'max-height:40vh;overflow:auto;margin:12px 0' }, [none, ...sections.map(s => s.node)])]);
+			const mode = E('select', { 'aria-label': _('Service list'), change: () => show(custom, mode.value === 'custom') }, [
+				E('option', { value: 'global' }, [_('Use the global list')]), E('option', { value: 'custom' }, [_('Choose for this device')])
+			]);
+			mode.value = client.globalServices ? 'global' : 'custom';
+			show(custom, !client.globalServices);
+			ui.showModal(_('Blocked services for %s').format(client.name), [
+				note(_('DNS-based service blocking (AdGuard Home). Apps that use a VPN, encrypted DNS or fixed IP addresses can bypass it.')),
+				protection ? '' : note(_('AdGuard Home protection is off, so nothing is blocked until you turn it on.')),
+				mode, custom,
+				E('div', { class: 'button-row' }, [
+					button(_('Cancel'), () => ui.hideModal(), 'btn', true),
+					button(_('Save'), () => {
+						const global = mode.value === 'global';
+						ui.hideModal();
+						return refresh('client_services', JSON.stringify(global ? { name: client.name, global } :
+							{ name: client.name, global, services: [...chosen] }));
+					}, 'btn primary')
+				])
+			], 'ew-guard-modal');
+		}
 		async function reviewService(action, choice, options) {
 			try { return await adguardReview(action, choice, options || {}); }
 			catch (_) { return null; }
@@ -997,11 +1063,14 @@ return view.extend({
 			if (!Array.isArray(state.clients)) devices.push(note(errors.unsupported));
 			else {
 				if (!state.clients.length) devices.push(note(_('Add a persistent client in AdGuard Home to control filtering for a device.')));
-				else devices.push(note(_('Pausing stops filtering, Safe Search and service blocks until you resume. DNS and logging keep running.')));
+				else devices.push(note(_('Pausing stops filtering, Safe Search and service blocks until you resume. DNS and logging keep running.')), note(_('Only devices saved as clients in AdGuard Home are listed.')));
 				for (const client of state.clients) {
 					const action = client.paused ? _('Resume') : _('Pause');
-					const hint = client.paused ? _('Paused until you resume filtering.') :
-						client.global ? _('Uses global settings.') : _('Uses custom settings.');
+					const range = client.ids?.some(id => id.includes('/'));
+					const editable = !client.paused && !range && typeof client.globalServices === 'boolean';
+					const hint = client.paused ? _('Paused until you resume filtering. Blocked services can’t be changed while paused.') :
+						[client.global ? _('Uses global settings.') : _('Uses custom settings.'),
+							client.globalServices === false ? _('Blocked services: %d.').format(client.services.length) : ''].filter(Boolean).join(' ');
 					devices.push(line(E('div', { class: 'ew-grow' }, [
 						E('strong', {}, [client.name]), note(hint),
 						E('details', { class: 'ew-client-zoom' }, [
@@ -1009,7 +1078,7 @@ return view.extend({
 							note((client.ids || []).join(', ')),
 							...clientBlocks(client, state.blocks)
 						])
-					]), !client.paused && client.ids?.some(id => id.includes('/')) ? note(_('Network range · manage in AdGuard Home')) : button(action, () => refresh(client.paused ? 'resume' : 'pause', client.name,
+					]), editable ? button(_('Blocked services'), () => editServices(client, state.protection)) : '', !client.paused && range ? note(_('Network range · manage in AdGuard Home')) : button(action, () => refresh(client.paused ? 'resume' : 'pause', client.name,
 						client.paused ? _('Resume filtering for %s?').format(client.name) :
 							_('Pause filtering, Safe Search, parental controls, safe browsing and service blocks for %s until you manually resume protection?').format(client.name)))));
 				}

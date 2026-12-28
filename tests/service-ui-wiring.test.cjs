@@ -82,7 +82,7 @@ test('protection ACL drops direct helper exec grants and keeps only fixed RPC pe
 	assert.equal(acl.read.file, undefined);
 	assert.equal(acl.write.file, undefined);
 	assert.deepEqual(acl.read.ubus['easywrt.protection'], ['engine']);
-	assert.deepEqual(acl.write.ubus['easywrt.protection'], ['snapshot', 'configure', 'toggle', 'pair', 'unpair']);
+	assert.deepEqual(acl.write.ubus['easywrt.protection'], ['snapshot', 'services', 'configure', 'toggle', 'pair', 'unpair']);
 });
 
 test('new installation defaults to managed while existing service choices stay explicit', () => {

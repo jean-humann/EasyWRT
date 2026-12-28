@@ -115,7 +115,7 @@ async function domPanel(options = {}) {
 	const { document } = window;
 	window.String.prototype.format = function (...args) { return this.replace(/%[ds]/g, () => args.shift()); };
 	window.HTMLElement.prototype.scrollIntoView = () => {};
-	const calls = { engine: 0, snapshot: 0 };
+	const calls = { engine: 0, snapshot: 0, services: 0 }, writes = [], dialog = document.createElement('div');
 	function E(tag, attrs = {}, children = []) {
 		const el = document.createElement(tag);
 		for (const [key, val] of Object.entries(attrs || {})) {
@@ -136,6 +136,8 @@ async function domPanel(options = {}) {
 			if (options.snapshot) return options.snapshot();
 			return { protection: true, filtering: true, domains: [], allowed: [], stats: { queries: 0, blocked: 0 }, blocks: [], lists: [], clients: [] };
 		},
+		services: async () => { calls.services++; return options.services; },
+		configure: async (...args) => { writes.push(args.slice(2)); return { ok: true }; },
 		adguard_service_state: async () => ({ ok: true, ownership: { mode: 'managed', origin: 'new' }, installed: true, ready: true, setup: false, snapshots: [] }),
 		dependencies: async () => options.dependencies || { missing: {} },
 		adguard_job_status: async (id) => ({ id, done: true, ok: true, steps: [] }),
@@ -145,7 +147,9 @@ async function domPanel(options = {}) {
 	};
 	const env = {
 		window, URL, E,
-		ui: { menu: { load: async () => tree }, showModal() {}, hideModal() {} },
+		ui: { menu: { load: async () => tree },
+			showModal(title, children) { dialog.replaceChildren(E('h4', {}, [title]), ...children.filter(Boolean)); },
+			hideModal() { dialog.replaceChildren(); } },
 		recognition: { app: () => '', device: () => '' }, cui: { icon: () => '', client: () => '' },
 		network: { load: async () => ({ clients: [] }), fmtBytes: n => n + ' B' },
 		dnsActivity: { guardTotals: () => ({}), message: () => '', share: () => null, snapshot: async () => null },
@@ -159,9 +163,9 @@ async function domPanel(options = {}) {
 	};
 	const view = vm.runInNewContext(`String.prototype.format = function(...args) { return this.replace(/%[ds]/g, () => args.shift()); }; (function(){${source}})()`, env);
 	const root = view.render();
-	document.body.append(root);
+	document.body.append(root, dialog);
 	await tick(); await tick();
-	return { window, document, root, calls };
+	return { window, document, root, calls, writes, dialog };
 }
 
 test('lightweight protection uses logged totals and confirms before toggling', async () => {
@@ -1061,4 +1065,105 @@ test('transient feature review failures stay retryable', async () => {
 	await tick(); await tick();
 	assert.equal(attempts, 2);
 	assert.match(String(p.dialog.children[0]), /Install required packages/);
+});
+
+const catalog = { services: [
+	{ id: 'tiktok', name: 'TikTok', group: 'social_network' },
+	{ id: 'youtube', name: 'YouTube', group: 'streaming' },
+	{ id: 'netflix', name: 'Netflix', group: 'streaming' }
+] };
+async function servicesPanel(client, options = {}) {
+	const p = await domPanel({ services: catalog, snapshot: () => ({ protection: options.protection !== false, filtering: true,
+		domains: [], allowed: [], stats: {}, blocks: [], lists: [],
+		clients: [{ name: 'Phone', ids: ['192.0.2.1'], paused: false, global: true, globalServices: false, services: ['youtube'], ...client }] }), ...options });
+	const find = (text, node = p.document) => [...node.querySelectorAll('button')].find(b => b.textContent === text);
+	return { ...p, find,
+		open: async () => { find('Blocked services').click(); await tick(); await tick(); },
+		box: name => [...p.dialog.querySelectorAll('label')].find(l => l.textContent.trim() === name),
+		mode: value => {
+			const select = p.dialog.querySelector('select');
+			if (value) { select.value = value; select.dispatchEvent(new p.window.Event('change')); }
+			return select.value;
+		},
+		save: async () => { find('Save', p.dialog).click(); await tick(); await tick(); } };
+}
+
+test('blocked services can be searched, changed and saved for one device', async () => {
+	const p = await servicesPanel();
+	assert.match(p.root.textContent, /Blocked services: 1\./);
+	assert.equal(p.calls.services, 0, 'the catalog loads only when needed');
+	await p.open();
+	assert.equal(p.mode(), 'custom');
+	assert.deepEqual([...p.dialog.querySelectorAll('legend')].map(n => n.textContent), ['Social networks', 'Streaming']);
+	assert.deepEqual(['TikTok', 'YouTube', 'Netflix'].map(n => p.box(n).querySelector('input').checked), [false, true, false]);
+	const search = p.dialog.querySelector('input[type=search]');
+	const query = text => { search.value = text; search.dispatchEvent(new p.window.Event('input')); };
+	query(' TIK ');
+	assert.notEqual(p.box('TikTok').style.display, 'none');
+	assert.equal(p.box('YouTube').style.display, 'none');
+	assert.equal(p.box('YouTube').closest('fieldset').style.display, 'none');
+	p.box('TikTok').querySelector('input').click();
+	query('nothing');
+	const empty = [...p.dialog.querySelectorAll('p')].find(n => n.textContent === 'No matching services.');
+	assert.notEqual(empty.style.display, 'none');
+	query('');
+	assert.equal(empty.style.display, 'none');
+	assert.deepEqual(p.writes, []);
+	await p.save();
+	assert.equal(p.writes.length, 1);
+	assert.equal(p.writes[0][0], 'client_services');
+	const saved = JSON.parse(p.writes[0][1]);
+	assert.deepEqual({ ...saved, services: saved.services.sort() }, { name: 'Phone', global: false, services: ['tiktok', 'youtube'] });
+	assert.equal(p.calls.snapshot, 2, 'saving reloads the device state');
+});
+
+test('a device can return to the global service list', async () => {
+	const p = await servicesPanel();
+	await p.open();
+	const list = p.dialog.querySelector('input[type=search]').parentElement;
+	assert.notEqual(list.style.display, 'none');
+	p.mode('global');
+	assert.equal(list.style.display, 'none');
+	await p.save();
+	assert.deepEqual(JSON.parse(p.writes[0][1]), { name: 'Phone', global: true });
+
+	const inherited = await servicesPanel({ globalServices: true, services: [] });
+	assert.doesNotMatch(inherited.root.textContent, /Blocked services: /);
+	await inherited.open();
+	assert.equal(inherited.mode(), 'global');
+	inherited.find('Cancel', inherited.dialog).click();
+	assert.deepEqual(inherited.writes, []);
+});
+
+test('blocked services copy states the DNS limits and whether protection is off', async () => {
+	const p = await servicesPanel();
+	await p.open();
+	assert.match(p.dialog.textContent, /DNS-based service blocking \(AdGuard Home\)/);
+	assert.match(p.dialog.textContent, /VPN, encrypted DNS or fixed IP addresses can bypass it/);
+	assert.doesNotMatch(p.dialog.textContent, /DPI|deep packet|guarantee|protection is off/i);
+	const off = await servicesPanel({}, { protection: false });
+	await off.open();
+	assert.match(off.dialog.textContent, /protection is off/);
+});
+
+test('blocked services are not offered for paused, network, unsupported or missing clients', async () => {
+	const paused = await servicesPanel({ paused: true });
+	assert.equal(paused.find('Blocked services'), undefined);
+	assert.ok(paused.find('Resume'));
+	assert.match(paused.root.textContent, /can’t be changed while paused/);
+	for (const client of [{ ids: ['192.0.2.0/24'] }, { globalServices: null }])
+		assert.equal((await servicesPanel(client)).find('Blocked services'), undefined);
+	const readOnly = await servicesPanel({}, { readOnly: true });
+	assert.equal(readOnly.find('Blocked services'), undefined);
+	const absent = await servicesPanel({}, { engine: { profile: 'none', installed: false } });
+	assert.equal(absent.find('Blocked services'), undefined);
+	assert.equal(absent.calls.services, 0);
+});
+
+test('a failed service list reports the error without opening the editor', async () => {
+	const p = await servicesPanel({}, { services: { error: 'unsupported' } });
+	await p.open();
+	assert.match(p.root.querySelector('[role=status]').textContent, /not available here/);
+	assert.equal(p.dialog.childNodes.length, 0);
+	assert.ok(!p.root.querySelector('[inert]'));
 });
