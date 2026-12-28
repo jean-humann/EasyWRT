@@ -60,6 +60,8 @@ const TMP_PATH = '/tmp';
 const WRITABLE_PATH = '/etc/config';
 
 const FEED_APK = '/etc/apk/repositories';
+// OpenWrt 25.x keeps APK feeds here instead.
+const FEED_APK_DIR = '/etc/apk/repositories.d';
 const FEED_OPKG = '/etc/opkg/distfeeds.conf';
 const RPCD_INIT = '/etc/init.d/rpcd';
 const HISTORY_HOOK = '/etc/hotplug.d/iface/95-easywrt-history';
@@ -2152,14 +2154,28 @@ function feature_def(feature) {
 	return null;
 }
 
-function feature_feed_ready(mgr) {
-	if (!mgr) return false;
-	let path = mgr.kind == 'apk' ? FEED_APK : FEED_OPKG;
+function feed_file_ready(path) {
 	let st = lstat(path);
 	if (!st || st.type != 'file' || st.size <= 0 || !access(path, 'r')) return false;
 	let text = null;
 	try { text = readfile(path, 65536); } catch (e) { text = null; }
-	return text != null && length(trim(text)) > 0;
+	if (text == null) return false;
+	for (let line in split(text, '\n')) {
+		line = trim(line);
+		if (length(line) && substr(line, 0, 1) != '#') return true;
+	}
+	return false;
+}
+
+function feature_feed_ready(mgr) {
+	if (!mgr) return false;
+	if (mgr.kind != 'apk') return feed_file_ready(FEED_OPKG);
+	if (feed_file_ready(FEED_APK)) return true;
+	let names = null;
+	try { names = lsdir(FEED_APK_DIR); } catch (e) { names = null; }
+	for (let name in (names ?? []))
+		if (match(name, /\.list$/) && feed_file_ready(FEED_APK_DIR + '/' + name)) return true;
+	return false;
 }
 
 function feature_steps(missing) {

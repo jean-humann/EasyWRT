@@ -197,6 +197,7 @@ esac
             ("'/bin/opkg'", "'" + str(self.root / 'missing-opkg') + "'"),
             ("'/bin/df'", "'" + str(self.df) + "'"),
             ("'/etc/apk/repositories'", "'" + str(self.feed) + "'"),
+            ("'/etc/apk/repositories.d'", "'" + str(self.root / 'etc/apk/repositories.d') + "'"),
             ("'/etc/opkg/distfeeds.conf'", "'" + str(self.root / 'etc/opkg/distfeeds.conf') + "'"),
             ("'/etc/easywrt/offline'", "'" + str(self.offline) + "'"),
             ("'/var/lock/easywrt-adguard.lock'", "'" + str(self.lock) + "'"),
@@ -369,6 +370,17 @@ class AdguardLifecycleTest(unittest.TestCase):
         self.assertFalse(det['setup'])
         self.assertEqual(det['listener']['host'], '127.0.0.1')
         self.assertNotIn('private', json.dumps(applied))
+
+    def test_feeds_in_apk_repositories_d_count(self):
+        # OpenWrt 25.x keeps APK feeds in /etc/apk/repositories.d/*.list.
+        self.fx.feed.unlink()
+        blocked = self.fx.review('install', None, {})
+        self.assertIn('No trusted package feeds are configured.', blocked['blockers'])
+        feeds = self.fx.root / 'etc/apk/repositories.d'
+        feeds.mkdir()
+        (feeds / 'distfeeds.list').write_text('https://downloads.openwrt.org/releases/25.12.7/packages/x86_64/base/packages.adb\n')
+        r = self.fx.review('install', None, {})
+        self.assertNotIn('No trusted package feeds are configured.', r['blockers'])
 
     def test_existing_service_requires_explicit_import_or_connect(self):
         self.fx.install_existing()

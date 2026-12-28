@@ -31,6 +31,7 @@ class FeatureFixture(Fixture):
         self.feed_apk = self.etc / 'apk/repositories'
         self.feed_apk.parent.mkdir(parents=True, exist_ok=True)
         self.feed_apk.write_text('https://downloads.openwrt.org/releases/25.12.6/packages/x86_64/base\n')
+        self.feed_apk_dir = self.etc / 'apk/repositories.d'
         self.feed_opkg = self.etc / 'opkg/distfeeds.conf'
         self.feed_opkg.parent.mkdir(parents=True, exist_ok=True)
         self.feed_opkg.write_text('src/gz base https://downloads.openwrt.org/releases/24.10.5/packages/x86_64/base\n')
@@ -137,6 +138,7 @@ sys.exit(0)
         q = lambda p: "'" + str(p) + "'"
         for old, new in [
             ("'/etc/apk/repositories'", q(self.feed_apk)),
+            ("'/etc/apk/repositories.d'", q(self.feed_apk_dir)),
             ("'/etc/opkg/distfeeds.conf'", q(self.feed_opkg)),
             ("'/etc/init.d/rpcd'", q(self.rpcd_init)),
         ]:
@@ -290,6 +292,17 @@ class FeatureRepairTest(unittest.TestCase):
         review = self.review('activity')
         self.assertFalse(review['ok'])
         self.assertTrue(any('feed' in b.lower() for b in review['blockers']), review)
+        self.assert_no_mutation()
+        # OpenWrt 25.x: feeds live in repositories.d; comment-only lists do not count.
+        self.fx.feed_apk.unlink()
+        self.fx.feed_apk_dir.mkdir()
+        (self.fx.feed_apk_dir / 'customfeeds.list').write_text('# Add your custom feeds here\n')
+        review = self.review('activity')
+        self.assertTrue(any('feed' in b.lower() for b in review['blockers']), review)
+        (self.fx.feed_apk_dir / 'distfeeds.list').write_text(
+            '# auto-generated\nhttps://downloads.openwrt.org/releases/25.12.7/packages/x86_64/base/packages.adb\n')
+        review = self.review('activity')
+        self.assertFalse(any('feed' in b.lower() for b in review['blockers']), review)
         self.assert_no_mutation()
         self.fx.apk.unlink()
         self.fx.feed_opkg.unlink()
