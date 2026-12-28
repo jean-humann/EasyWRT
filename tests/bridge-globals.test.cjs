@@ -80,6 +80,7 @@ function makeUci(initial = {}, opts = {}) {
       if (idx >= 0) arr.splice(idx, 1);
     },
     async save() {
+      if (opts.onSave) await opts.onSave();
       if (opts.failSave) throw new Error(opts.failSave);
       saves += 1;
     },
@@ -108,7 +109,10 @@ async function makeHarness({
   bridge = { '.type': 'device', '.name': 'br_lan_dev', name: 'br-lan', type: 'bridge', ports: ['lan1', 'lan2'], igmp_snooping: '1', macaddr: '02:00:00:00:00:01' },
   readOnly = false,
   hasViewPermission = null,
+  menuLoad = null,
+  omitMenu = false,
   failSave = null,
+  onSave = null,
   failChangesInit = false,
 } = {}) {
   const { window, document, E, dom } = makeDom();
@@ -127,7 +131,7 @@ async function makeHarness({
       { '.type': 'zone', '.name': 'z_wan', name: 'wan', network: ['wan'], input: 'REJECT', output: 'ACCEPT', forward: 'REJECT' },
     ],
     system: [{ '.type': 'system', '.name': '@system[0]', hostname: 'Router' }],
-  }, { failSave });
+  }, { failSave, onSave });
 
   const IP4 = /^(25[0-5]|2[0-4][0-9]|1?[0-9]?[0-9])(\.(25[0-5]|2[0-4][0-9]|1?[0-9]?[0-9])){3}$/;
   const ip2n = (ip) => (IP4.test(ip) ? String(ip).split('.').reduce((n, o) => n * 256 + +o, 0) : null);
@@ -177,21 +181,23 @@ async function makeHarness({
 
   const calls = { changesInit: 0 };
   const ui = {
-    menu: {
-      load: async () => ({
-        children: {
-          admin: {
-            children: {
-              settings: {
-                children: {
-                  networks: { satisfied: true, readonly: readOnly },
+    ...(omitMenu ? {} : {
+      menu: {
+        load: menuLoad || (async () => ({
+          children: {
+            admin: {
+              children: {
+                settings: {
+                  children: {
+                    networks: { satisfied: true, readonly: readOnly },
+                  },
                 },
               },
             },
           },
-        },
-      }),
-    },
+        })),
+      },
+    }),
     changes: {
       init: async () => {
         if (failChangesInit) throw new Error('rpc timeout');
@@ -223,20 +229,21 @@ async function makeHarness({
   const root = netView.render(loaded);
   document.body.appendChild(root);
 
-  const glob = root.querySelector('.u-nw-glob');
-  const rowByLabel = (txt) => Array.from(glob.querySelectorAll('.u-frow'))
+  const curGlob = () => root.querySelector('.u-nw-glob');
+  const rowByLabel = (txt) => Array.from(curGlob().querySelectorAll('.u-frow'))
     .find((r) => r.querySelector('.u-flabel')?.textContent.trim() === txt);
-  const stpRadio = (val) => glob.querySelector(`input[type="radio"][name="nw-stp"][value="${val}"]`);
+  const stpRadio = (val) => curGlob().querySelector(`input[type="radio"][name="nw-stp"][value="${val}"]`);
   const jumboRow = () => rowByLabel('Jumbo Frames');
   const jumboCheck = () => jumboRow().querySelector('input[type="checkbox"]');
   const mtuInput = () => jumboRow().querySelector('input.u-nw-mtu');
   const mtuWrap = () => jumboRow().querySelector('.u-nw-mtu-wrap');
   const jumboErr = () => jumboRow().querySelector('.u-ferr');
-  const saveBtn = () => Array.from(glob.querySelectorAll('button')).find((b) => b.textContent.trim() === 'Save');
-  const statusMsg = () => glob.querySelector('.u-ebar-msg');
+  const saveBtn = () => Array.from(curGlob().querySelectorAll('button')).find((b) => b.textContent.trim() === 'Save');
+  const statusMsg = () => curGlob().querySelector('.u-ebar-msg');
 
   return {
-    window, document, uci, calls, netView, root, glob,
+    window, document, uci, calls, netView, root,
+    get glob() { return curGlob(); },
     rowByLabel, stpRadio, jumboRow, jumboCheck, mtuInput, mtuWrap, jumboErr, saveBtn, statusMsg,
   };
 }
@@ -367,17 +374,18 @@ test('enabling Jumbo Frames stages default 9000 and custom 4088, disabling clear
   assert.equal(h.saveBtn().disabled, true);
 });
 
-test('validation rejects < 1501, > 9000, non-integers, empty, and NaN/badInput', async () => {
+test('validation rejects < 1501, > 9000, leading zeros, scientific notation, decimals, empty, and badInput', async () => {
   const h = await makeHarness();
   toggleCheck(h.jumboCheck(), true, h.window);
 
-  for (const bad of ['1500', '1280', '0', '-9000', '9001', '10000', '4088.5', '1501.1', 'NaN', 'abc', '']) {
+  for (const bad of ['1500', '1280', '0', '-9000', '9001', '10000', '09000', '001501', '9000.5', '4088.5', '1501.1', '1e4', '2e3', 'NaN', 'abc', '']) {
     typeValue(h.mtuInput(), bad, h.window);
     assert.equal(h.saveBtn().disabled, false, `Save enabled for invalid value "${bad}" so user gets feedback`);
     h.saveBtn().click();
     await tick();
 
     assert.equal(h.jumboRow().classList.contains('u-invalid'), true, `row marked invalid for "${bad}"`);
+    assert.equal(h.mtuInput().getAttribute('aria-invalid'), 'true', `aria-invalid set for "${bad}"`);
     assert.match(h.jumboErr().textContent, /1501.*9000/, `error message shown for "${bad}"`);
     assert.equal(h.uci.ops.length, 0, `no UCI ops staged for "${bad}"`);
     assert.equal(h.uci.saves, 0, `no uci.save for "${bad}"`);
@@ -390,16 +398,38 @@ test('validation rejects < 1501, > 9000, non-integers, empty, and NaN/badInput',
   assert.equal(h.jumboRow().classList.contains('u-invalid'), true);
   assert.equal(h.uci.ops.length, 0);
 
-  // Fixing to a valid boundary value clears error and saves cleanly
+  // Fixing to a valid boundary value clears error and aria-invalid, and saves cleanly
   Object.defineProperty(h.mtuInput(), 'validity', { value: { badInput: false }, configurable: true });
   typeValue(h.mtuInput(), '1501', h.window);
   assert.equal(h.jumboRow().classList.contains('u-invalid'), false);
+  assert.equal(h.mtuInput().hasAttribute('aria-invalid'), false);
   assert.equal(h.jumboErr().textContent, '');
 
   h.saveBtn().click();
   await tick();
   assert.equal(h.uci.get('network', 'br_lan_dev', 'mtu'), '1501');
   assert.equal(h.uci.saves, 1);
+
+  // Leading-zero input matching current numeric value is still dirty and rejected
+  const h9 = await makeHarness({
+    bridge: { '.type': 'device', '.name': 'br_lan_dev', name: 'br-lan', type: 'bridge', ports: ['lan1'], mtu: '9000' },
+  });
+  typeValue(h9.mtuInput(), '09000', h9.window);
+  assert.equal(h9.saveBtn().disabled, false);
+  h9.saveBtn().click();
+  await tick();
+  assert.equal(h9.jumboRow().classList.contains('u-invalid'), true);
+  assert.equal(h9.uci.saves, 0);
+
+  // Whitespace-padded valid MTU trims cleanly and stages canonical integer string
+  const hWs = await makeHarness();
+  toggleCheck(hWs.jumboCheck(), true, hWs.window);
+  Object.defineProperty(hWs.mtuInput(), 'value', { value: ' 9000 ', writable: true, configurable: true });
+  hWs.mtuInput().dispatchEvent(new hWs.window.Event('input', { bubbles: true }));
+  hWs.saveBtn().click();
+  await tick();
+  assert.equal(hWs.uci.get('network', 'br_lan_dev', 'mtu'), '9000');
+  assert.equal(hWs.uci.saves, 1);
 });
 
 test('preserves pre-existing sub-1500 MTU (1400) when only toggling STP', async () => {
@@ -529,4 +559,196 @@ test('surfaces save errors cleanly and keeps state dirty for retry', async () =>
   assert.equal(h2.uci.saves, 1);
   assert.match(h2.statusMsg().textContent, /Reload this page/);
   assert.equal(h2.saveBtn().disabled, true);
+});
+
+test('preserves explicit stp=0 and explicit mtu=1500 when only the other option changes', async () => {
+  const h = await makeHarness({
+    bridge: { '.type': 'device', '.name': 'br_lan_dev', name: 'br-lan', type: 'bridge', ports: ['lan1'], stp: '0', mtu: '1500' },
+  });
+
+  assert.equal(h.stpRadio('off').checked, true);
+  assert.equal(h.jumboCheck().checked, false);
+  assert.match(h.jumboRow().textContent, /MTU 1500/);
+
+  // Enable Jumbo only -> explicit stp='0' must not be needlessly unset
+  toggleCheck(h.jumboCheck(), true, h.window);
+  h.saveBtn().click();
+  await tick();
+  assert.equal(h.uci.get('network', 'br_lan_dev', 'stp'), '0');
+  assert.equal(h.uci.get('network', 'br_lan_dev', 'mtu'), '9000');
+  assert.deepEqual(h.uci.ops, [['set', 'network', 'br_lan_dev', 'mtu', '9000']]);
+
+  // Separate harness: enable STP only -> explicit mtu='1500' must stay untouched
+  const h2 = await makeHarness({
+    bridge: { '.type': 'device', '.name': 'br_lan_dev', name: 'br-lan', type: 'bridge', ports: ['lan1'], stp: '0', mtu: '1500' },
+  });
+  selectRadio(h2.stpRadio('stp'), h2.window);
+  h2.saveBtn().click();
+  await tick();
+  assert.equal(h2.uci.get('network', 'br_lan_dev', 'stp'), '1');
+  assert.equal(h2.uci.get('network', 'br_lan_dev', 'mtu'), '1500');
+  assert.deepEqual(h2.uci.ops, [['set', 'network', 'br_lan_dev', 'stp', '1']]);
+});
+
+test('preserves pre-existing out-of-range jumbo MTU (9216) when only toggling STP', async () => {
+  const h = await makeHarness({
+    bridge: { '.type': 'device', '.name': 'br_lan_dev', name: 'br-lan', type: 'bridge', ports: ['lan1'], mtu: '9216' },
+  });
+
+  assert.equal(h.jumboCheck().checked, true);
+  assert.equal(h.mtuInput().value, '9216');
+  assert.equal(h.saveBtn().disabled, true);
+
+  // Toggling STP alone must succeed and preserve 9216
+  selectRadio(h.stpRadio('stp'), h.window);
+  h.saveBtn().click();
+  await tick();
+  assert.equal(h.uci.get('network', 'br_lan_dev', 'stp'), '1');
+  assert.equal(h.uci.get('network', 'br_lan_dev', 'mtu'), '9216');
+  assert.deepEqual(h.uci.ops, [['set', 'network', 'br_lan_dev', 'stp', '1']]);
+
+  // Editing MTU to a different out-of-range value is rejected
+  h.uci.ops.length = 0;
+  typeValue(h.mtuInput(), '9500', h.window);
+  h.saveBtn().click();
+  await tick();
+  assert.equal(h.jumboRow().classList.contains('u-invalid'), true);
+  assert.equal(h.uci.ops.length, 0);
+
+  // Restoring it back to 9216 clears invalid state and returns clean
+  typeValue(h.mtuInput(), '9216', h.window);
+  assert.equal(h.jumboRow().classList.contains('u-invalid'), false);
+  assert.equal(h.saveBtn().disabled, true);
+});
+
+test('failed uci.save rolls back in-memory UCI mutations and retries cleanly', async () => {
+  let shouldFail = true;
+  const h = await makeHarness({
+    bridge: { '.type': 'device', '.name': 'br_lan_dev', name: 'br-lan', type: 'bridge', ports: ['lan1'], stp: '0', mtu: '1400' },
+    onSave: async () => {
+      if (shouldFail) throw new Error('rpc write failed');
+    },
+  });
+
+  selectRadio(h.stpRadio('stp'), h.window);
+  toggleCheck(h.jumboCheck(), true, h.window);
+  h.saveBtn().click();
+  await tick();
+
+  assert.match(h.statusMsg().textContent, /rpc write failed/);
+  assert.equal(h.statusMsg().classList.contains('u-bad'), true);
+  // In-memory UCI must be rolled back to prior values so failed edits never leak
+  assert.equal(h.uci.get('network', 'br_lan_dev', 'stp'), '0');
+  assert.equal(h.uci.get('network', 'br_lan_dev', 'mtu'), '1400');
+  assert.equal(h.uci.saves, 0);
+  // Controls are re-enabled and state remains dirty for retry
+  assert.equal(h.stpRadio('stp').disabled, false);
+  assert.equal(h.stpRadio('rstp').disabled, true);
+  assert.equal(h.jumboCheck().disabled, false);
+  assert.equal(h.mtuInput().disabled, false);
+  assert.equal(h.saveBtn().disabled, false);
+
+  // Retry succeeds once error clears
+  shouldFail = false;
+  h.uci.ops.length = 0;
+  h.saveBtn().click();
+  await tick();
+
+  assert.equal(h.uci.get('network', 'br_lan_dev', 'stp'), '1');
+  assert.equal(h.uci.get('network', 'br_lan_dev', 'mtu'), '9000');
+  assert.equal(h.uci.saves, 1);
+  assert.equal(h.saveBtn().disabled, true);
+  assert.equal(h.statusMsg().classList.contains('u-ok'), true);
+});
+
+test('disables editable controls while save is in flight and keeps RSTP disabled afterward', async () => {
+  let releaseSave;
+  const h = await makeHarness({
+    onSave: () => new Promise((resolve) => { releaseSave = resolve; }),
+  });
+
+  selectRadio(h.stpRadio('stp'), h.window);
+  toggleCheck(h.jumboCheck(), true, h.window);
+  h.saveBtn().click();
+
+  assert.equal(h.saveBtn().disabled, true);
+  assert.equal(h.stpRadio('stp').disabled, true);
+  assert.equal(h.stpRadio('off').disabled, true);
+  assert.equal(h.stpRadio('rstp').disabled, true);
+  assert.equal(h.jumboCheck().disabled, true);
+  assert.equal(h.mtuInput().disabled, true);
+
+  releaseSave();
+  await tick();
+
+  assert.equal(h.stpRadio('stp').disabled, false);
+  assert.equal(h.stpRadio('off').disabled, false);
+  assert.equal(h.stpRadio('rstp').disabled, true);
+  assert.equal(h.jumboCheck().disabled, false);
+  assert.equal(h.mtuInput().disabled, false);
+  assert.equal(h.saveBtn().disabled, true);
+  assert.equal(h.uci.get('network', 'br_lan_dev', 'stp'), '1');
+  assert.equal(h.uci.get('network', 'br_lan_dev', 'mtu'), '9000');
+});
+
+test('list() re-render reflects staged UCI values and reverted state', async () => {
+  const h = await makeHarness();
+
+  selectRadio(h.stpRadio('stp'), h.window);
+  toggleCheck(h.jumboCheck(), true, h.window);
+  typeValue(h.mtuInput(), '4088', h.window);
+  h.saveBtn().click();
+  await tick();
+
+  assert.equal(h.calls.changesInit, 1);
+
+  // Re-render via list() -> freshly built globals() reflects staged values
+  h.netView.list();
+  assert.equal(h.stpRadio('stp').checked, true);
+  assert.equal(h.jumboCheck().checked, true);
+  assert.equal(h.mtuInput().value, '4088');
+  assert.equal(h.saveBtn().disabled, true);
+
+  // Simulate LuCI Revert clearing pending changes in UCI, followed by re-render
+  h.uci.unset('network', 'br_lan_dev', 'stp');
+  h.uci.unset('network', 'br_lan_dev', 'mtu');
+  h.netView.list();
+  assert.equal(h.stpRadio('off').checked, true);
+  assert.equal(h.jumboCheck().checked, false);
+  assert.match(h.jumboRow().textContent, /MTU 1500/);
+  assert.equal(h.saveBtn().disabled, true);
+});
+
+test('routeWritable fails closed on menu errors, missing node, or satisfied=false, and works without ui.menu', async () => {
+  // menu.load rejects -> fail closed
+  const hErr = await makeHarness({
+    menuLoad: async () => { throw new Error('acl fetch failed'); },
+  });
+  assert.equal(hErr.stpRadio('stp').disabled, true);
+  assert.equal(hErr.saveBtn(), undefined);
+
+  // missing admin.settings.networks node -> fail closed
+  const hMissing = await makeHarness({
+    menuLoad: async () => ({ children: { admin: { children: {} } } }),
+  });
+  assert.equal(hMissing.stpRadio('stp').disabled, true);
+  assert.equal(hMissing.saveBtn(), undefined);
+
+  // satisfied: false -> fail closed
+  const hUnsat = await makeHarness({
+    menuLoad: async () => ({
+      children: { admin: { children: { settings: { children: { networks: { satisfied: false, readonly: false } } } } } },
+    }),
+  });
+  assert.equal(hUnsat.stpRadio('stp').disabled, true);
+  assert.equal(hUnsat.saveBtn(), undefined);
+
+  // ui.menu absent -> writable unless L.hasViewPermission() === false
+  const hNoMenu = await makeHarness({ omitMenu: true });
+  assert.equal(hNoMenu.stpRadio('stp').disabled, false);
+  assert.ok(hNoMenu.saveBtn());
+
+  const hNoMenuRo = await makeHarness({ omitMenu: true, hasViewPermission: () => false });
+  assert.equal(hNoMenuRo.stpRadio('stp').disabled, true);
+  assert.equal(hNoMenuRo.saveBtn(), undefined);
 });

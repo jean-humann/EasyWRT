@@ -33,7 +33,7 @@ const vJumboMtu = (v) => {
 	const s = String(v ?? '').trim();
 	const n = Number(s);
 
-	return /^[0-9]+$/.test(s) && Number.isSafeInteger(n) && n >= JUMBO_MTU_MIN && n <= JUMBO_MTU_MAX ? null :
+	return /^[1-9][0-9]*$/.test(s) && Number.isSafeInteger(n) && n >= JUMBO_MTU_MIN && n <= JUMBO_MTU_MAX ? null :
 		_('Enter an integer from %d to %d.').format(JUMBO_MTU_MIN, JUMBO_MTU_MAX);
 };
 
@@ -220,7 +220,7 @@ return view.extend({
 			const raw = v != null && String(v).trim() !== '' ? String(v).trim() : null;
 			const num = raw != null && /^[0-9]+$/.test(raw) ? Number(raw) : null;
 
-			return { raw, num, jumbo: num != null && num > 1500 };
+			return { raw, num, jumbo: num != null && Number.isSafeInteger(num) && num > 1500 };
 		};
 		let initStp = br?.stp == '1' ? 'stp' : 'off';
 		let initMtu = parseMtu(br?.mtu);
@@ -248,16 +248,16 @@ return view.extend({
 			const stpInputs = [ [ 'stp', _('STP'), false, null ], [ 'rstp', _('RSTP'), true, rstpTip ], [ 'off', _('Disabled'), false, null ] ].map(([ v, t, d, tip ]) => {
 				const inp = E('input', { 'type': 'radio', 'name': 'nw-stp', 'value': v, 'disabled': d ? '' : null, 'checked': v == initStp ? '' : null });
 
-				return { v, inp, node: E('label', Object.assign({ 'class': `u-fcheck${d ? ' u-fdis' : ''}` }, tip ? { 'data-tip': tip } : {}), [ inp, E('span', {}, [ t ]) ]) };
+				return { v, inp, fixed: d, node: E('label', Object.assign({ 'class': `u-fcheck${d ? ' u-fdis' : ''}` }, tip ? { 'data-tip': tip } : {}), [ inp, E('span', {}, [ t ]) ]) };
 			});
-			const curStp = () => stpInputs.filter((x) => !x.inp.disabled && x.inp.checked)[0]?.v || initStp;
+			const curStp = () => stpInputs.filter((x) => !x.fixed && x.inp.checked)[0]?.v || initStp;
 
 			const jumboCheck = E('input', { 'type': 'checkbox', 'checked': initMtu.jumbo ? '' : null, 'aria-label': _('Jumbo Frames') });
 			const mtuText = E('span', { 'class': 'u-muted' }, [ offMtuText() ]);
 			const mtuInput = E('input', {
-				'type': 'number', 'class': 'cbi-input-text u-nw-mtu',
+				'type': 'number', 'inputmode': 'numeric', 'class': 'cbi-input-text u-nw-mtu',
 				'min': String(JUMBO_MTU_MIN), 'max': String(JUMBO_MTU_MAX), 'step': '1',
-				'value': initMtu.jumbo ? initMtu.raw : '', 'placeholder': JUMBO_MTU_DEFAULT,
+				'value': initMtu.jumbo ? String(initMtu.num) : '', 'placeholder': JUMBO_MTU_DEFAULT,
 				'aria-label': _('Bridge MTU')
 			});
 			const mtuWrap = E('span', { 'class': 'u-nw-mtu-wrap' }, [ E('span', { 'class': 'u-muted' }, [ 'MTU' ]), mtuInput ]);
@@ -266,10 +266,16 @@ return view.extend({
 			const saveBtn = E('button', { 'type': 'button', 'class': 'btn cbi-button-positive important', 'disabled': '' }, [ _('Save') ]);
 
 			const readMtu = () => mtuInput.validity?.badInput ? '?' : mtuInput.value.trim();
-			const clearErr = () => {
-				dom.content(jumboErr, '');
-				jumboRow.classList.remove('u-invalid');
+			const isSameMtu = (raw) => initMtu.jumbo && /^[1-9][0-9]*$/.test(raw) && Number(raw) === initMtu.num;
+			const setMtuErr = (err) => {
+				dom.content(jumboErr, err || '');
+				jumboRow.classList.toggle('u-invalid', !!err);
+				if (err)
+					mtuInput.setAttribute('aria-invalid', 'true');
+				else
+					mtuInput.removeAttribute('aria-invalid');
 			};
+			const clearErr = () => setMtuErr(null);
 			const isDirty = () => {
 				if (curStp() !== initStp)
 					return true;
@@ -277,9 +283,8 @@ return view.extend({
 					return true;
 				if (!jumboCheck.checked)
 					return false;
-				const raw = readMtu();
 
-				return !/^[0-9]+$/.test(raw) || Number(raw) !== initMtu.num;
+				return !isSameMtu(readMtu());
 			};
 			const sync = (clearMsg) => {
 				const on = jumboCheck.checked;
@@ -293,24 +298,29 @@ return view.extend({
 					dom.content(msg, '');
 					msg.className = 'u-ebar-msg';
 				}
+				stpInputs.forEach(({ inp, fixed }) => {
+					if (!fixed)
+						inp.disabled = saving;
+				});
+				jumboCheck.disabled = saving;
+				mtuInput.disabled = saving;
 				saveBtn.disabled = saving || !isDirty();
 			};
 
-			stpInputs.forEach(({ inp }) => {
-				if (!inp.disabled)
+			stpInputs.forEach(({ inp, fixed }) => {
+				if (!fixed)
 					inp.addEventListener('change', () => sync(true));
 			});
 			jumboCheck.addEventListener('change', () => {
 				if (jumboCheck.checked && !mtuInput.value.trim() && !mtuInput.validity?.badInput)
-					mtuInput.value = initMtu.jumbo ? initMtu.raw : JUMBO_MTU_DEFAULT;
+					mtuInput.value = initMtu.jumbo ? String(initMtu.num) : JUMBO_MTU_DEFAULT;
 				sync(true);
 			});
 			mtuInput.addEventListener('input', () => {
 				if (jumboRow.classList.contains('u-invalid')) {
-					const err = vJumboMtu(readMtu());
+					const raw = readMtu();
 
-					dom.content(jumboErr, err || '');
-					jumboRow.classList.toggle('u-invalid', !!err);
+					setMtuErr(isSameMtu(raw) ? null : vJumboMtu(raw));
 				}
 				sync(true);
 			});
@@ -322,23 +332,26 @@ return view.extend({
 				const nextStp = curStp();
 				const nextJumbo = jumboCheck.checked;
 				let nextMtuStr = null;
+				let mtuChanged = nextJumbo !== initMtu.jumbo;
 
 				if (nextJumbo) {
 					const raw = readMtu();
-					const err = vJumboMtu(raw);
 
-					if (err) {
-						dom.content(jumboErr, err);
-						jumboRow.classList.add('u-invalid');
-						mtuInput.focus?.();
-						return;
+					if (!isSameMtu(raw)) {
+						const err = vJumboMtu(raw);
+
+						if (err) {
+							setMtuErr(err);
+							mtuInput.focus?.();
+							return;
+						}
+						nextMtuStr = String(Number(raw));
+						mtuChanged = true;
 					}
-					nextMtuStr = String(Number(raw));
 				}
 
 				clearErr();
 				const stpChanged = nextStp !== initStp;
-				const mtuChanged = nextJumbo !== initMtu.jumbo || (nextJumbo && Number(nextMtuStr) !== initMtu.num);
 
 				if (!stpChanged && !mtuChanged) {
 					sync(false);
@@ -347,6 +360,8 @@ return view.extend({
 
 				saving = true;
 				sync(true);
+				const prevStp = uci.get('network', br['.name'], 'stp');
+				const prevMtu = uci.get('network', br['.name'], 'mtu');
 				try {
 					if (stpChanged)
 						set.put('network', br['.name'], 'stp', nextStp == 'stp' ? '1' : null);
@@ -356,7 +371,7 @@ return view.extend({
 					initStp = nextStp;
 					if (mtuChanged) {
 						initMtu = parseMtu(nextJumbo ? nextMtuStr : null);
-						mtuInput.value = initMtu.jumbo ? initMtu.raw : '';
+						mtuInput.value = initMtu.jumbo ? String(initMtu.num) : '';
 					}
 					try {
 						if (typeof ui != 'undefined' && ui.changes?.init)
@@ -370,6 +385,10 @@ return view.extend({
 					}
 				}
 				catch (e) {
+					if (stpChanged)
+						set.put('network', br['.name'], 'stp', prevStp);
+					if (mtuChanged)
+						set.put('network', br['.name'], 'mtu', prevMtu);
 					dom.content(msg, e?.message || String(e));
 					msg.className = 'u-ebar-msg u-bad';
 				}
