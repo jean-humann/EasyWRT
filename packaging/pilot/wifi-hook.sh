@@ -3,7 +3,7 @@
 # Embedded into package scripts with EASYWRT_PILOT_ACTION set.
 # Actions: install, upgrade, pre-upgrade, remove, post-remove.
 # EASYWRT_ROOT is only for host tests; on a router it is empty.
-# This package only owns UI, menu and ACL files: never touch wireless config.
+# Never modify router wireless settings.
 
 # EASYWRT_PILOT_EMBED_LIB
 if [ -z "${EASYWRT_PILOT_HOOK_LIB:-}" ]; then
@@ -18,13 +18,75 @@ action=${EASYWRT_PILOT_ACTION:-${1:-}}
 
 say() { echo "EasyWRT: $*" >&2; }
 
+init="$ROOT/etc/init.d/easywrt-wifi-schedule"
+sched="$ROOT/usr/sbin/easywrt-wifi-schedule"
+crontab_file="$ROOT/etc/crontabs/root"
+
+remove_cron_tag() {
+    if [ -z "$ROOT" ]; then
+        if [ ! -f /etc/crontabs/root ] || ! grep -q '# easywrt-wifi-schedule[[:space:]]*$' /etc/crontabs/root; then
+            return 0
+        fi
+        if ! command -v ucode >/dev/null 2>&1; then
+            say 'could not update the Wi-Fi schedule: ucode is missing'
+            return 1
+        fi
+        if ! ucode -e 'import { crontab_update } from "cortex.common"; const r = crontab_update(null, "# easywrt-wifi-schedule"); exit(r.ok ? 0 : 1);'; then
+            say 'could not update the root crontab for Wi-Fi schedules'
+            return 1
+        fi
+        return 0
+    fi
+    if [ ! -f "$crontab_file" ] || ! grep -q '# easywrt-wifi-schedule[[:space:]]*$' "$crontab_file"; then
+        return 0
+    fi
+    tmp="$crontab_file.easywrt.$$"
+    if ! awk '!/# easywrt-wifi-schedule[[:space:]]*$/' "$crontab_file" > "$tmp"; then
+        rm -f "$tmp"
+        say 'could not update the Wi-Fi schedule'
+        return 1
+    fi
+    if cmp -s "$crontab_file" "$tmp"; then
+        rm -f "$tmp"
+        return 0
+    fi
+    if ! mv "$tmp" "$crontab_file"; then
+        rm -f "$tmp"
+        say 'could not update the root crontab for Wi-Fi schedules'
+        return 1
+    fi
+    return 0
+}
+
+activate() {
+    mode=$1
+    if [ -x "$init" ]; then
+        "$init" enable >/dev/null 2>&1 || say 'Wi-Fi schedule service could not be enabled'
+        if [ -x "$sched" ]; then
+            "$sched" sync >/dev/null 2>&1 || say 'Wi-Fi schedule crontab could not be updated'
+            "$init" start >/dev/null 2>&1 || say 'Wi-Fi schedule service could not be started'
+        fi
+    fi
+    [ "$mode" = upgrade ] && say 'Wi-Fi add-on updated'
+    reload_luci
+}
+
+remove_addon() {
+    status=0
+    if [ -x "$init" ]; then
+        "$init" stop >/dev/null 2>&1 || :
+        "$init" disable >/dev/null 2>&1 || :
+    fi
+    remove_cron_tag || status=1
+    reload_luci
+    return "$status"
+}
+
 case "$action" in
-    install) reload_luci ;;
-    upgrade)
-        say 'Wi-Fi add-on updated'
-        reload_luci
-        ;;
+    install) activate install ;;
+    upgrade) activate upgrade ;;
     pre-upgrade) : ;;
-    remove|post-remove) reload_luci ;;
+    remove) remove_addon ;;
+    post-remove) remove_cron_tag || :; reload_luci ;;
     *) say "unknown action: $action"; exit 2 ;;
 esac

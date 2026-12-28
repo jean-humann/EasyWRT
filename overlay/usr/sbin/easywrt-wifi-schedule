@@ -1,0 +1,128 @@
+#!/usr/bin/ucode -S
+// SPDX-License-Identifier: GPL-2.0-only
+// easywrt-wifi-schedule: sync root crontab entries and apply local AP pause state.
+//
+//   easywrt-wifi-schedule sync   update root's crontab from uci easywrt-wifi
+//   easywrt-wifi-schedule apply  update local AP wifi-iface disabled state
+//                                and reload wireless only when changed
+'use strict';
+
+import { cursor } from 'uci';
+import * as ws from 'cortex.wifischedule';
+
+const CONF = ws.CONF;
+const CRON_INIT = '/etc/init.d/cron';
+const WIFI_BIN = '/sbin/wifi';
+
+function parse_opts(args) {
+	const o = { _: [] };
+
+	for (let i = 0; i < length(args); i++) {
+		if (substr(args[i], 0, 2) == '--' && i + 1 < length(args))
+			o[substr(args[i], 2)] = args[++i];
+		else
+			push(o._, args[i]);
+	}
+
+	return o;
+}
+
+function read_schedules(c) {
+	const out = [];
+	const seen = {};
+
+	c.foreach(CONF, 'schedule', (s) => {
+		const v = ws.check_schedule(s);
+
+		if (v.error || seen[v.ssid])
+			return;
+
+		seen[v.ssid] = true;
+		push(out, v);
+	});
+
+	return out;
+}
+
+function cmd_sync(o) {
+	const c = cursor();
+	const schedules = read_schedules(c);
+	const lines = ws.cron_lines(schedules);
+	const w = ws.crontab_update(lines, o.crontab, o.install, o.lockdir);
+
+	if (!w.ok) {
+		system(`logger -t easywrt-wifi-schedule 'could not ${length(lines) ? 'update' : 'remove'} crontab entries for Wi-Fi schedules' 2>/dev/null`);
+	}
+	else if (length(lines) > 0 && !o['no-cron-init']) {
+		system(`${CRON_INIT} enabled || ${CRON_INIT} enable; ${CRON_INIT} running || ${CRON_INIT} start`);
+	}
+
+	print(sprintf('%J\n', {
+		ok: w.ok,
+		changed: w.changed,
+		count: length(lines),
+		lines: lines
+	}));
+
+	return w.ok ? 0 : 1;
+}
+
+function cmd_apply(o) {
+	const c = cursor();
+	const schedules = read_schedules(c);
+	const ifaces = [];
+
+	c.foreach('wireless', 'wifi-iface', (s) => {
+		push(ifaces, {
+			name: s['.name'],
+			mode: s.mode,
+			ssid: s.ssid,
+			disabled: s.disabled
+		});
+	});
+
+	const now_tm = o.time != null && match('' + o.time, /^[0-9]+$/) ? localtime(+o.time) : localtime();
+	const changes = ws.plan_changes(ifaces, schedules, now_tm);
+
+	if (!length(changes)) {
+		print(sprintf('%J\n', { ok: true, changed: 0, reloaded: false, changes: [] }));
+		return 0;
+	}
+
+	for (let ch in changes) {
+		if (ch.disabled)
+			c.set('wireless', ch.name, 'disabled', '1');
+		else
+			c.delete('wireless', ch.name, 'disabled');
+	}
+
+	if (!c.commit('wireless')) {
+		system("logger -t easywrt-wifi-schedule 'could not commit wireless configuration' 2>/dev/null");
+		print(sprintf('%J\n', { ok: false, error: 'could not commit wireless configuration', changed: 0, reloaded: false }));
+		return 1;
+	}
+
+	const rc = system(`${WIFI_BIN} reload >/dev/null 2>&1`);
+
+	if (rc != 0) {
+		system("logger -t easywrt-wifi-schedule 'wireless reload failed after schedule change' 2>/dev/null");
+		print(sprintf('%J\n', { ok: false, error: 'wireless reload failed', changed: length(changes), reloaded: false, changes: changes }));
+		return 1;
+	}
+
+	print(sprintf('%J\n', { ok: true, changed: length(changes), reloaded: true, changes: changes }));
+
+	return 0;
+}
+
+const o = parse_opts(slice(ARGV, 0));
+const cmd = o._[0];
+
+if (cmd == 'sync')
+	exit(cmd_sync(o));
+else if (cmd == 'apply')
+	exit(cmd_apply(o));
+else {
+	warn('usage: easywrt-wifi-schedule sync|apply\n');
+	exit(2);
+}

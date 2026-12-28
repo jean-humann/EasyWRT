@@ -414,8 +414,13 @@ class Fixture:
             self.www / 'view/cortex/set/profiles.js',
         ]
         self.wifi_files = [
+            self.config / 'easywrt-wifi',
+            self.etc / 'init.d/easywrt-wifi-schedule',
+            self.sbin / 'easywrt-wifi-schedule',
             self.usr_share / 'luci/menu.d/easywrt-wifi.json',
             self.rpcd / 'acl.d/easywrt-wifi.json',
+            self.rpcd / 'ucode/easywrt-wifi.uc',
+            self.usr_share / 'ucode/cortex/wifischedule.uc',
             self.www / 'cortex/radio.js',
             self.www / 'cortex/repeater.js',
             self.www / 'cortex/repeaterui.js',

@@ -3,6 +3,7 @@
 'require dom';
 'require uci';
 'require ui';
+'require rpc';
 'require cortex.data as data';
 'require cortex.set as set';
 'require cortex.ui as cui';
@@ -38,6 +39,25 @@ const PMF = { psk2: '0', 'sae-mixed': '1', sae: '2', owe: '2' };
 const DTIM_DEF = '2';
 /* shorter DHCP lease for transient guest devices */
 const GUEST_LEASE = '1h';
+const TIME_RE = /^([01][0-9]|2[0-3]):([0-5][0-9])$/;
+const WEEKDAYS = [
+	[ '1', _('Mon') ], [ '2', _('Tue') ], [ '3', _('Wed') ],
+	[ '4', _('Thu') ], [ '5', _('Fri') ], [ '6', _('Sat') ], [ '0', _('Sun') ]
+];
+const ALL_DAYS = WEEKDAYS.map(([ d ]) => d);
+const callSchedules = typeof rpc == 'object' && typeof rpc.declare == 'function'
+	? rpc.declare({ object: 'easywrt.wifi', method: 'schedules', reject: true }) : null;
+const callSetSchedule = typeof rpc == 'object' && typeof rpc.declare == 'function'
+	? rpc.declare({ object: 'easywrt.wifi', method: 'set_schedule', reject: true,
+		params: [ 'ssid', 'enabled', 'days', 'pause_start', 'pause_end' ] }) : null;
+const callDeleteSchedule = typeof rpc == 'object' && typeof rpc.declare == 'function'
+	? rpc.declare({ object: 'easywrt.wifi', method: 'delete_schedule', reject: true,
+		params: [ 'ssid' ] }) : null;
+
+function formatScheduleSummary(s) {
+	const days = WEEKDAYS.filter(([ d ]) => (s.days || []).map(String).includes(d)).map(([ , l ]) => l);
+	return `${s.pause_start}–${s.pause_end} · ${days.length == 7 ? _('Every day') : days.join(', ')}`;
+}
 
 function guestDhcpPool(ip, net, bits) {
 	const size = (2 ** (32 - bits)) - 2;
@@ -119,9 +139,23 @@ const basicPlan = {
 return view.extend({
 	async load() {
 		chanai = await L.require('cortex.chanai').catch(() => null) || basicPlan;
+		const [ sched, menuTree ] = await Promise.all([
+			callSchedules ? callSchedules().catch(() => null) : null,
+			typeof ui == 'object' && typeof ui?.menu?.load == 'function' ? ui.menu.load().catch(() => null) : null
+		]);
+		this.schedAvailable = !!(sched && Array.isArray(sched.schedules));
+		this.schedules = this.schedAvailable ? sched.schedules : [];
+		this.cronOk = sched?.cron_ok !== false;
+		const wifiNode = menuTree?.children?.admin?.children?.settings?.children?.wifi;
+		this.readOnly = (typeof L.hasViewPermission == 'function' && L.hasViewPermission() === false) ||
+			!!(wifiNode && (wifiNode.readonly === true || wifiNode.satisfied === false));
 		return Promise.all([ set.useStyles(), Promise.all([ 'wireless', 'network', 'firewall', 'dhcp' ].map((c) => uci.load(c).catch(() => null))), set.radios(), data.load(),
 			chanai.status?.() ?? null, chanai.available?.() ?? false ]).then((r) =>
 			Promise.all(uci.sections('wireless', 'wifi-device').map((d) => set.freqs(d['.name']))).then((f) => r.concat([ f ])));
+	},
+
+	scheduleOf(ssid) {
+		return (this.schedules || []).find((s) => s.ssid == ssid) || null;
 	},
 
 	render([ , , radios, snap, aiStatus, aiPage, freqs ]) {
@@ -215,7 +249,15 @@ return view.extend({
 		   way back), so the list starts at the top like the other settings */
 		dom.content(this.root, [
 			set.box(null, null, set.table([
-				[ _('Name'), (g) => E('strong', {}, [ g.ssid ]), 'u-wfc-n' ],
+				[ _('Name'), (g) => {
+					const s = g.mode == 'ap' ? this.scheduleOf(g.ssid) : null;
+					if (!s || !s.enabled)
+						return E('strong', {}, [ g.ssid ]);
+					return E('span', { 'class': 'u-wf-name' }, [
+						E('strong', {}, [ g.ssid ]), ' ',
+						set.chip(s.paused ? _('Paused by schedule') : _('Scheduled'), s.paused ? 'off' : '')
+					]);
+				}, 'u-wfc-n' ],
 				[ _('Network'), (g) => L.toArray(g.ifaces[0].network).map((n) => this.netName(n)).join(', '), 'u-wfc-net' ],
 				[ _('Broadcasting APs'), (g) => this.snap?.wifaces && g.mode == 'ap' ?
 					(this.snap.wifaces.some((w) => w.up && g.ifaces.some((s) => s['.name'] == w.section)) ? 1 : 0) : null, 'u-wfc-ap' ],
@@ -664,6 +706,47 @@ return view.extend({
 		});
 
 		f.select('encryption', _('Security'), currentSecurity, securityChoices);
+		const curSched = g ? this.scheduleOf(g.ssid) : null;
+		if (this.schedAvailable) {
+			if (this.readOnly) {
+				if (curSched?.enabled) {
+					f.head(_('Wi-Fi Schedule'));
+					f.text(_('Pause Schedule'), formatScheduleSummary(curSched));
+				}
+			}
+			else {
+				const curDays = curSched?.days?.length ? curSched.days.map(String) : ALL_DAYS;
+				f.head(_('Wi-Fi Schedule'));
+				f.check('sched_enabled', _('Pause Schedule'), !!curSched?.enabled, _('Enable pause schedule'), { toggle: true });
+				f.multi('sched_days', _('Days'), curDays, WEEKDAYS, {
+					show: (v) => v.sched_enabled,
+					validate: (v, all) => all.sched_enabled && !v.length ? _('Select at least one day.') : null
+				});
+				f.input('sched_start', _('Pause at'), curSched?.pause_start || '23:00', {
+					type: 'time', placeholder: '23:00',
+					show: (v) => v.sched_enabled,
+					validate: (v, all) => !all.sched_enabled ? null : TIME_RE.test(v) ? null : _('Enter time as HH:MM (24-hour).')
+				});
+				f.input('sched_end', _('Resume at'), curSched?.pause_end || '07:00', {
+					type: 'time', placeholder: '07:00',
+					show: (v) => v.sched_enabled,
+					validate: (v, all) => {
+						if (!all.sched_enabled) return null;
+						if (!TIME_RE.test(v)) return _('Enter time as HH:MM (24-hour).');
+						if (v == all.sched_start) return _('Pause and resume times must differ.');
+						return null;
+					}
+				});
+				f.text('', set.info(_('Turns off this local router Wi-Fi during the chosen hours. Reloads the radio briefly at each change; remote access points are not affected.')), {
+					show: (v) => v.sched_enabled
+				});
+				if (this.cronOk === false) {
+					f.text('', set.info(_('The router schedule service (cron) is not running. Schedules will not take effect until cron is enabled.')), {
+						show: (v) => v.sched_enabled
+					});
+				}
+			}
+		}
 		f.fold();
 		if (guest) {
 			f.input('cidr', _('Gateway IP/Subnet'), gp.cidr, {
@@ -753,13 +836,64 @@ return view.extend({
 			back: () => { close(); this.list(); },
 			saved: () => { close(); this.list(); },
 			save: (v) => this.save(g, guest ? Object.assign({}, v, { network: gp.net }) : v, initial, guest ? gp : null),
-			remove: g ? () => g.ifaces.forEach((s) => uci.remove('wireless', s['.name'])) : null,
+			remove: g ? async () => {
+				g.ifaces.forEach((s) => uci.remove('wireless', s['.name']));
+				if (this.schedAvailable && !this.readOnly && curSched && callDeleteSchedule) {
+					const res = await callDeleteSchedule(g.ssid).catch(() => null);
+					if (res?.ok && Array.isArray(res.schedules)) {
+						this.schedules = res.schedules;
+						this.cronOk = res.cron_ok !== false;
+					}
+				}
+			} : null,
 			removeLabel: _('Remove WiFi'),
 			removeText: _('Remove the WiFi network %s from every radio?').format(g?.ssid)
 		}));
 	},
 
-	save(g, v, initial, guest) {
+	async saveSchedule(g, v, initial) {
+		if (!this.schedAvailable || this.readOnly)
+			return;
+
+		const curSched = g ? this.scheduleOf(g.ssid) : null;
+		const wasEnabled = !!initial.sched_enabled;
+		const nowEnabled = !!v.sched_enabled;
+		const renamed = !!(g && v.ssid != g.ssid);
+		const daysChanged = JSON.stringify((v.sched_days || []).slice().sort()) != JSON.stringify((initial.sched_days || []).slice().sort());
+		const timeChanged = v.sched_start != initial.sched_start || v.sched_end != initial.sched_end;
+
+		if (nowEnabled) {
+			if (!wasEnabled || daysChanged || timeChanged || renamed || !curSched) {
+				const res = await callSetSchedule(v.ssid, true, (v.sched_days || []).map(Number), v.sched_start, v.sched_end);
+				if (!res?.ok)
+					throw new Error(res?.error || _('Could not save Wi-Fi schedule.'));
+				if (Array.isArray(res.schedules)) {
+					this.schedules = res.schedules;
+					this.cronOk = res.cron_ok !== false;
+				}
+				if (renamed && curSched && callDeleteSchedule) {
+					const del = await callDeleteSchedule(g.ssid).catch(() => null);
+					if (del?.ok && Array.isArray(del.schedules)) {
+						this.schedules = del.schedules;
+						this.cronOk = del.cron_ok !== false;
+					}
+				}
+			}
+		}
+		else if (curSched && callDeleteSchedule) {
+			const res = await callDeleteSchedule(g.ssid);
+			if (!res?.ok)
+				throw new Error(res?.error || _('Could not remove Wi-Fi schedule.'));
+			if (Array.isArray(res.schedules)) {
+				this.schedules = res.schedules;
+				this.cronOk = res.cron_ok !== false;
+			}
+		}
+	},
+
+	async save(g, v, initial, guest) {
+		if (this.schedAvailable && !this.readOnly)
+			await this.saveSchedule(g, v, initial);
 		if (guest)
 			this.stageGuestNetwork(guest.net, v.cidr);
 
