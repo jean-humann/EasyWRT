@@ -169,7 +169,8 @@ class WifiScheduleStaticTest(unittest.TestCase):
             self.assertTrue(rel.is_file(), str(rel))
         for exe in (CLI, INIT, HOOK):
             self.assertTrue(os.access(exe, os.X_OK), f'{exe} must be executable')
-        subprocess.run(['sh', '-n', str(INIT), str(HOOK)], check=True)
+        for script in (INIT, HOOK):
+            subprocess.run(['sh', '-n', str(script)], check=True)
 
         # OpenWrt 24.10.5 ucode requires `export function foo(...) { ... };`
         src = HELPER.read_text()
@@ -266,7 +267,7 @@ class WifiScheduleUcodeTest(unittest.TestCase):
         self.write_script(
             wrapper,
             f'exec {shlex.quote(str(exe))} -L {shlex.quote(str(exe.parent / "*.so"))} '
-            f'-L {shlex.quote(str(self.modules / "*.uc"))} {shlex.quote(str(rewritten))} '
+            f'-L {shlex.quote(str(self.modules / "*.uc"))} -- {shlex.quote(str(rewritten))} '
             f'"$@" --crontab {shlex.quote(str(self.crontab))} '
             f'--install {shlex.quote(self.install_cmd)} '
             f'--lockdir {shlex.quote(str(self.lockdir))}'
@@ -493,7 +494,7 @@ print(sprintf('%J', {{ lines, all7, u1, after1, u2, u3, after3 }}));
                 def run_apply(epoch):
                     cmd = [
                         str(exe), '-L', str(exe.parent / '*.so'), '-L', str(self.modules / '*.uc'),
-                        str(cli_uc), 'apply', '--time', str(epoch),
+                        '--', str(cli_uc), 'apply', '--time', str(epoch),
                     ]
                     r = subprocess.run(cmd, env=self.ucode_env(), capture_output=True, text=True, timeout=15)
                     self.assertEqual((r.returncode, r.stderr), (0, ''), r.stdout)
@@ -710,7 +711,7 @@ print(sprintf('%J', {
                 def run_apply(epoch):
                     cmd = [
                         str(exe), '-L', str(exe.parent / '*.so'), '-L', str(self.modules / '*.uc'),
-                        str(cli_uc), 'apply', '--time', str(epoch),
+                        '--', str(cli_uc), 'apply', '--time', str(epoch),
                     ]
                     r = subprocess.run(cmd, env=self.ucode_env(), capture_output=True, text=True, timeout=15)
                     self.assertEqual((r.returncode, r.stderr), (0, ''), r.stdout)
@@ -769,7 +770,7 @@ print(sprintf('%J', {
                 mon_2330 = 1704151800
                 r_pause = subprocess.run([
                     str(exe), '-L', str(exe.parent / '*.so'), '-L', str(self.modules / '*.uc'),
-                    str(cli_uc), 'apply', '--time', str(mon_2330),
+                    '--', str(cli_uc), 'apply', '--time', str(mon_2330),
                 ], env=self.ucode_env(), capture_output=True, text=True, timeout=15)
                 self.assertEqual(r_pause.returncode, 0, r_pause.stdout + r_pause.stderr)
 
@@ -796,7 +797,7 @@ print(sprintf('%J', {
                 })
                 subprocess.run([
                     str(exe), '-L', str(exe.parent / '*.so'), '-L', str(self.modules / '*.uc'),
-                    str(cli_uc), 'apply', '--time', str(mon_2330),
+                    '--', str(cli_uc), 'apply', '--time', str(mon_2330),
                 ], env=self.ucode_env(), check=True, capture_output=True, text=True, timeout=15)
                 self.assertIn("option disabled '1'", self.wireless_cfg.read_text())
 
@@ -833,7 +834,7 @@ print(sprintf('%J', {
                 # 1. --no-cron-init at end of argv works and skips cron init
                 r_no_cron = subprocess.run([
                     str(exe), '-L', str(exe.parent / '*.so'), '-L', str(self.modules / '*.uc'),
-                    str(cli_uc), 'sync', '--crontab', str(self.crontab),
+                    '--', str(cli_uc), 'sync', '--crontab', str(self.crontab),
                     '--install', self.install_cmd, '--lockdir', str(self.lockdir),
                     '--no-cron-init',
                 ], env=self.ucode_env(), capture_output=True, text=True, timeout=15)
@@ -845,7 +846,7 @@ print(sprintf('%J', {
                 self.write_script(self.fake_cron, 'echo "noisy cron banner"; echo "warn" >&2; exit 0')
                 r_noisy = subprocess.run([
                     str(exe), '-L', str(exe.parent / '*.so'), '-L', str(self.modules / '*.uc'),
-                    str(cli_uc), 'sync', '--crontab', str(self.crontab),
+                    '--', str(cli_uc), 'sync', '--crontab', str(self.crontab),
                     '--install', self.install_cmd, '--lockdir', str(self.lockdir),
                 ], env=self.ucode_env(), capture_output=True, text=True, timeout=15)
                 self.assertEqual(r_noisy.returncode, 0, r_noisy.stderr)
@@ -856,7 +857,7 @@ print(sprintf('%J', {
                 self.crontab.unlink(missing_ok=True)
                 r_bad_cron = subprocess.run([
                     str(exe), '-L', str(exe.parent / '*.so'), '-L', str(self.modules / '*.uc'),
-                    str(cli_uc), 'sync', '--crontab', str(self.crontab),
+                    '--', str(cli_uc), 'sync', '--crontab', str(self.crontab),
                     '--install', 'exit 1', '--lockdir', str(self.lockdir),
                 ], env=self.ucode_env(), capture_output=True, text=True, timeout=15)
                 self.assertEqual(r_bad_cron.returncode, 1)
@@ -868,7 +869,7 @@ print(sprintf('%J', {
                 env_fail_commit = {**self.ucode_env(), 'WIFI_UCI_FAIL_COMMIT': 'wireless'}
                 r_bad_commit = subprocess.run([
                     str(exe), '-L', str(exe.parent / '*.so'), '-L', str(self.modules / '*.uc'),
-                    str(cli_uc), 'apply', '--time', '1704151800',
+                    '--', str(cli_uc), 'apply', '--time', '1704151800',
                 ], env=env_fail_commit, capture_output=True, text=True, timeout=15)
                 self.assertEqual(r_bad_commit.returncode, 1)
                 self.assertFalse(json.loads(r_bad_commit.stdout)['ok'])
@@ -878,7 +879,7 @@ print(sprintf('%J', {
                 self.write_script(self.fake_wifi, 'exit 1')
                 r_bad_reload = subprocess.run([
                     str(exe), '-L', str(exe.parent / '*.so'), '-L', str(self.modules / '*.uc'),
-                    str(cli_uc), 'apply', '--time', '1704151800',
+                    '--', str(cli_uc), 'apply', '--time', '1704151800',
                 ], env=self.ucode_env(), capture_output=True, text=True, timeout=15)
                 self.assertEqual(r_bad_reload.returncode, 1)
                 bad_reload_doc = json.loads(r_bad_reload.stdout)
@@ -1004,7 +1005,7 @@ print(sprintf('%J', {
                 cli_uc, _ = self.make_cli(exe)
                 r = subprocess.run([
                     str(exe), '-L', str(exe.parent / '*.so'), '-L', str(self.modules / '*.uc'),
-                    str(cli_uc), 'apply', '--time', '1704621600',
+                    '--', str(cli_uc), 'apply', '--time', '1704621600',
                 ], env=self.ucode_env(), capture_output=True, text=True, timeout=15)
                 self.assertEqual((r.returncode, r.stderr), (0, ''), r.stdout)
                 doc = json.loads(r.stdout)
@@ -1038,7 +1039,7 @@ print(sprintf('%J', {
                 # Pause on Friday 2024-01-05 23:30 UTC (1704497400)
                 r_pause = subprocess.run([
                     str(exe), '-L', str(exe.parent / '*.so'), '-L', str(self.modules / '*.uc'),
-                    str(cli_uc), 'apply', '--time', '1704497400',
+                    '--', str(cli_uc), 'apply', '--time', '1704497400',
                 ], env=self.ucode_env(), capture_output=True, text=True, timeout=15)
                 self.assertEqual(r_pause.returncode, 0, r_pause.stdout + r_pause.stderr)
                 self.assertIn("option disabled '1'", self.wireless_cfg.read_text())
@@ -1048,7 +1049,7 @@ print(sprintf('%J', {
                 # 1. CLI apply with unset 1970 clock (epoch 300) must NOT make false changes
                 r_1970 = subprocess.run([
                     str(exe), '-L', str(exe.parent / '*.so'), '-L', str(self.modules / '*.uc'),
-                    str(cli_uc), 'apply', '--time', '300',
+                    '--', str(cli_uc), 'apply', '--time', '300',
                 ], env=self.ucode_env(), capture_output=True, text=True, timeout=15)
                 self.assertEqual((r_1970.returncode, r_1970.stderr), (0, ''), r_1970.stdout)
                 self.assertEqual(json.loads(r_1970.stdout), {
@@ -1061,18 +1062,19 @@ print(sprintf('%J', {
                 # Build a wrapper for init.d that passes --time <BOOT_TEST_TIME> on apply and crontab opts on sync
                 boot_sched = self.base / f'boot-sched-{exe.parent.name}.sh'
                 sched_log = self.base / f'boot-sched-{exe.parent.name}.log'
+                sched_log.unlink(missing_ok=True)
                 self.write_script(
                     boot_sched,
                     f'echo "$1" >> "{sched_log}"\n'
                     f'if [ "$1" = "sync" ]; then\n'
                     f'  exec {shlex.quote(str(exe))} -L {shlex.quote(str(exe.parent / "*.so"))} '
-                    f'-L {shlex.quote(str(self.modules / "*.uc"))} {shlex.quote(str(cli_uc))} '
+                    f'-L {shlex.quote(str(self.modules / "*.uc"))} -- {shlex.quote(str(cli_uc))} '
                     f'sync --crontab {shlex.quote(str(self.crontab))} '
                     f'--install {shlex.quote(self.install_cmd)} '
                     f'--lockdir {shlex.quote(str(self.lockdir))}\n'
                     f'fi\n'
                     f'exec {shlex.quote(str(exe))} -L {shlex.quote(str(exe.parent / "*.so"))} '
-                    f'-L {shlex.quote(str(self.modules / "*.uc"))} {shlex.quote(str(cli_uc))} '
+                    f'-L {shlex.quote(str(self.modules / "*.uc"))} -- {shlex.quote(str(cli_uc))} '
                     f'apply --time "$BOOT_TEST_TIME"\n'
                 )
 
@@ -1141,7 +1143,7 @@ print(sprintf('%J', {
                     self.assertTrue(r['ok'], r)
                     subprocess.run([
                         str(exe), '-L', str(exe.parent / '*.so'), '-L', str(self.modules / '*.uc'),
-                        str(cli_uc), 'apply', '--time', str(mon_2330),
+                        '--', str(cli_uc), 'apply', '--time', str(mon_2330),
                     ], env=self.ucode_env(), check=True, capture_output=True, text=True, timeout=15)
                     self.assertIn("option disabled '1'", self.wireless_cfg.read_text())
                     self.assertIn("option paused_ifaces 'kids_2g'", self.wifi_cfg.read_text())
