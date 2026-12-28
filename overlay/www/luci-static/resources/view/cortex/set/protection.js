@@ -384,7 +384,7 @@ function banipBox(banip) {
 	return set.box(title, null, [
 		line(E('div', { class: 'ew-grow' }, [E('strong', {}, [_('Status')])]), banipStatusLabel(banip.status)),
 		line(E('div', { class: 'ew-grow' }, [
-			E('strong', {}, [_('Blocklist entries')]),
+			E('strong', {}, [_('Loaded entries')]),
 			note(_('Loaded entries in banIP sets, not blocked connections.'))
 		]), entries),
 		line(E('div', { class: 'ew-grow' }, [

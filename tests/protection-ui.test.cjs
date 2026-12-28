@@ -1209,7 +1209,7 @@ test('banIP summary is hidden when not installed and renders read-only runtime d
 	const activeNodes = active.nodes();
 	const activeText = activeNodes.filter(n => typeof n === 'string').join(' ');
 	assert.match(activeText, /\bbanIP\b/);
-	assert.match(activeText, /Blocklist entries/);
+	assert.match(activeText, /Loaded entries/);
 	assert.match(activeText, /Loaded entries in banIP sets, not blocked connections\./);
 	assert.doesNotMatch(activeText, /blocked attacks|attacks blocked/i);
 	assert.ok(activeNodes.includes((1622).toLocaleString()));
@@ -1248,7 +1248,7 @@ test('banIP unavailable state reports Unavailable without showing zero blocklist
 	assert.match(text, /\bbanIP\b/);
 	assert.ok(nodes.includes('Unavailable'));
 	assert.match(text, /runtime status is unavailable/i);
-	assert.doesNotMatch(text, /Blocklist entries/);
+	assert.doesNotMatch(text, /Loaded entries/);
 	assert.equal(nodes.includes('0'), false);
 	assert.ok(nodes.some(n => n.tag === 'a' && n.attrs?.href === '/cgi-bin/luci/admin/services/banip'));
 });
@@ -1296,7 +1296,7 @@ test('banIP handles stopped status, local-only lists, adblock-fast and read-only
 	});
 	const roText = ro.document.body.textContent;
 	assert.match(roText, /banIP/);
-	assert.match(roText, /Blocklist entries/);
+	assert.match(roText, /Loaded entries/);
 	assert.match(roText, /spamhaus/);
 	const link = ro.document.querySelector('a[href="/cgi-bin/luci/admin/services/banip"]');
 	assert.ok(link);

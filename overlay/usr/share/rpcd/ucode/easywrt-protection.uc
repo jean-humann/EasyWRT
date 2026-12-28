@@ -646,6 +646,7 @@ function banip_feeds(raw) {
 		if (!length(s) || s == '-' || length(s) > 64 || match(s, /[[:cntrl:]]/)) continue;
 		let base = replace(s, /\.v[46](MAC)?$/, '');
 		if (!length(base)) continue;
+		if (base == 'allowlist.local') base = 'allowlist';
 		if (base == 'allowlist' || base == 'blocklist') {
 			if (!seen_local[base]) {
 				seen_local[base] = true;

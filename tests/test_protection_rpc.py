@@ -452,6 +452,7 @@ class ProtectionRpcTest(unittest.TestCase):
             'element_count': '1 622 (chains: 7, sets: 13, rules: 42)',
             'active_feeds': [
                 'allowlist.v4MAC', 'allowlist.v6MAC', 'allowlist.v4', 'allowlist.v6',
+                'allowlist.local.v4', 'allowlist.local.v6',
                 'spamhaus.v6', 'feodo.v4', 'spamhaus.v4', 'dshield.v4', 'threat.v4',
                 'blocklist.v4MAC', 'blocklist.v6MAC', 'blocklist.v4', 'blocklist.v6',
             ],
@@ -573,6 +574,14 @@ class ProtectionRpcTest(unittest.TestCase):
         self.assertEqual(json.loads(out), {
             'spaced': 1622, 'comma': 12345, 'zero': 0,
             'plain': 9876, 'num': 42, 'bad': None, 'dash': None,
+        })
+
+        # allowlist.local.v4/v6 (ban_allowlistonly + ban_monitorallowed) classify as local allowlist.
+        feeds_out = fx.run_source(
+            "print(sprintf('%J', banip_feeds(['allowlist.local.v4', 'allowlist.local.v6', 'spamhaus.v4'])));\n")
+        self.assertEqual(json.loads(feeds_out), {
+            'feeds': ['spamhaus'],
+            'local_lists': ['allowlist'],
         })
 
 
