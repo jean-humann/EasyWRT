@@ -2,7 +2,7 @@
 'require baseclass';
 'require rpc';
 
-const call = (object, method, params = []) => rpc.declare({ object, method, params, reject: true });
+const call = (object, method, params = [], extra = {}) => rpc.declare({ object, method, params, reject: true, ...extra });
 const inventory = call('easywrt.aps', 'list');
 const hints = call('luci-rpc', 'getHostHints');
 const valid = m => /^[\da-f][02468ace](:[\da-f]{2}){5}$/i.test(m);
@@ -121,6 +121,7 @@ return baseclass.extend({
 	backup: call('easywrt.aps', 'backup', ['mac']),
 	backups: call('easywrt.aps', 'backups', ['mac']),
 	rollback: call('easywrt.aps', 'rollback', ['mac', 'ts', 'confirm']),
+	kickClient: call('easywrt.aps', 'kick_client', ['mac', 'client']),
 	wifiList: call('easywrt.aps', 'wifi_list'),
 	wifiSave: call('easywrt.aps', 'wifi_save', ['id', 'name', 'ssid', 'encryption', 'key', 'network', 'bands']),
 	wifiRemove: call('easywrt.aps', 'wifi_remove', ['id']),
@@ -129,6 +130,7 @@ return baseclass.extend({
 	groupRemove: call('easywrt.aps', 'group_remove', ['id']),
 	deployPreview: call('easywrt.aps', 'deploy_preview', ['defs', 'groups', 'aps']),
 	deployApply: call('easywrt.aps', 'deploy_apply', ['defs', 'groups', 'aps', 'confirm']),
+	deployConfirm: call('easywrt.aps', 'deploy_confirm', ['mac', 'deployment'], { nobatch: true }),
 	async snapshot() {
 		const optional = fn => L.resolveDefault(fn(), null);
 		const [saved, hosts] = await Promise.all([inventory, hints].map(optional));

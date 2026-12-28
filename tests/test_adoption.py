@@ -21,8 +21,8 @@ class AdoptionTest(unittest.TestCase):
                          {'list', 'roams', 'ping', 'backups', 'wifi_list', 'groups_list', 'deploy_preview'})
         self.assertEqual(set(acl['read']['ubus']['usteer']), {'local_info', 'remote_info', 'get_clients', 'get_config'})
         self.assertEqual(set(acl['write']['ubus']['easywrt.aps']),
-                         {'prepare', 'confirm', 'upgrade', 'revoke', 'remove', 'log', 'reboot', 'backup', 'rollback',
-                          'wifi_save', 'wifi_remove', 'group_save', 'group_remove', 'deploy_apply'})
+                         {'prepare', 'confirm', 'upgrade', 'revoke', 'remove', 'log', 'reboot', 'backup', 'rollback', 'kick_client',
+                          'wifi_save', 'wifi_remove', 'group_save', 'group_remove', 'deploy_apply', 'deploy_confirm'})
 
     def test_ap_upgrade_command(self):
         # Exercise the actual Dropbear command with a fake release and owut, without ucode or SSH.
