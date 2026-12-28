@@ -285,6 +285,8 @@ function parse(raw, report) {
 			let client = { mac, name: mac, ssid: status.ssid, channel: status.channel, signal };
 			if (rx !== null) client.rx_rate = rx;
 			if (tx !== null) client.tx_rate = tx;
+			if (type(status.freq) == 'int' && status.freq > 0)
+				client.band = status.freq < 3000 ? '2g' : status.freq < 5930 ? '5g' : '6g';
 			push(clients, client);
 		}
 	}

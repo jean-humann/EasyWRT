@@ -75,6 +75,13 @@ class HardwareReportTest(unittest.TestCase):
             'memoryTotal': 1000 * 1024
         })
 
+    def test_client_band_comes_from_the_live_frequency(self):
+        # Channel 5 exists on both 2.4 GHz and 6 GHz.
+        for freq, band in [(2432, '2g'), (5180, '5g'), (5975, '6g'), (0, None)]:
+            out = self.parse('{"ssid":"Office","freq":%d,"channel":5}\n'
+                             '{"clients":{"02:00:00:00:00:01":{"assoc":true}}}\n' % freq)
+            self.assertEqual(out['clients'][0].get('band'), band)
+
     def test_old_reports_and_missing_fields_stay_compatible(self):
         out = self.parse('EMPTY\nNET\nV 25.12.6 ready mediatek/filogic vendor,ap\n')
         self.assertTrue(out['online'])
