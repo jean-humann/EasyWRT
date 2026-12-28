@@ -2,6 +2,7 @@
 'require view';
 'require dom';
 'require uci';
+'require ui';
 'require cortex.set as set';
 'require cortex.data as data';
 'require cortex.vlan as vlan';
@@ -27,11 +28,36 @@ const label = (n) => data.netLabel(n);
 /* the network device tailscaled creates (cortex-tailscale: tailscale0) */
 const TAILSCALE_DEV = 'tailscale';
 
+const JUMBO_MTU_MIN = 1501, JUMBO_MTU_MAX = 9000, JUMBO_MTU_DEFAULT = '9000';
+const vJumboMtu = (v) => {
+	const s = String(v ?? '').trim();
+	const n = Number(s);
+
+	return /^[0-9]+$/.test(s) && Number.isSafeInteger(n) && n >= JUMBO_MTU_MIN && n <= JUMBO_MTU_MAX ? null :
+		_('Enter an integer from %d to %d.').format(JUMBO_MTU_MIN, JUMBO_MTU_MAX);
+};
+
+async function routeWritable(path) {
+	if (typeof L != 'undefined' && typeof L.hasViewPermission == 'function' && L.hasViewPermission() === false)
+		return false;
+	if (typeof ui == 'undefined' || !ui.menu || typeof ui.menu.load != 'function')
+		return true;
+	try {
+		const tree = await ui.menu.load();
+		const node = path.reduce((n, k) => n?.children?.[k], tree);
+
+		return !!node && node.satisfied !== false && node.readonly !== true;
+	}
+	catch (e) {
+		return false;
+	}
+}
+
 return view.extend({
 	load() {
 		return Promise.all([ set.useStyles(), uci.load([ 'network', 'dhcp', 'firewall', 'system' ]), set.ifaces(), set.leases(),
 			/* addresses of every device: netifd does not know the ones tailscaled sets */
-			data.netDevices() ]);
+			data.netDevices(), routeWritable([ 'admin', 'settings', 'networks' ]) ]);
 	},
 
 	/* uplinks with a delegated prefix: [ { name, label, prefix, len } ] (netifd's
@@ -44,7 +70,8 @@ return view.extend({
 		});
 	},
 
-	render([ , , ifaces, leases, devs ]) {
+	render([ , , ifaces, leases, devs, writable ]) {
+		this.writable = writable !== false;
 		this.devs = devs || {};
 		this.live = {};
 		ifaces.forEach((i) => this.live[i.interface] = i);
@@ -183,8 +210,20 @@ return view.extend({
 	globals() {
 		const lanz = uci.sections('firewall', 'zone').filter((z) => z.name == 'lan')[0];
 		const posture = lanz ? (lanz.forward == 'ACCEPT' && lanz.input == 'ACCEPT' ? 'allow' : 'block') : 'allow';
-		const br = vlan.lanBridge(vui.io) || {};
-		const stp = br.stp == '1' ? 'stp' : 'off';
+		const br = vlan.lanBridge(vui.io);
+		const hasBridge = !!(br && br['.name']);
+		const canWrite = this.writable !== false && !(typeof L != 'undefined' && typeof L.hasViewPermission == 'function' && L.hasViewPermission() === false);
+		const editable = hasBridge && canWrite;
+		const lockedTip = !hasBridge ? _('No LAN bridge device is configured.') : _('Read-only session.');
+		const rstpTip = _('OpenWrt\'s Linux bridge implements STP; RSTP is not available here.');
+		const parseMtu = (v) => {
+			const raw = v != null && String(v).trim() !== '' ? String(v).trim() : null;
+			const num = raw != null && /^[0-9]+$/.test(raw) ? Number(raw) : null;
+
+			return { raw, num, jumbo: num != null && num > 1500 };
+		};
+		let initStp = br?.stp == '1' ? 'stp' : 'off';
+		let initMtu = parseMtu(br?.mtu);
 		const dis = (t) => ({ 'disabled': '', 'data-tip': t });
 		const radio = (name, items, cur, tip) => E('div', { 'class': 'u-fradios' }, items.map(([ v, t ]) =>
 			E('label', Object.assign({ 'class': 'u-fcheck u-fdis' }, tip ? { 'data-tip': tip } : {}), [
@@ -194,17 +233,178 @@ return view.extend({
 		const row = (label, ctl) => E('div', { 'class': 'u-frow' }, [ E('div', { 'class': 'u-flabel' }, [ label ]), E('div', { 'class': 'u-fctl' }, [ ctl ]) ]);
 		const link = (t, href, tip) => href ? E('a', { 'href': href }, [ t ]) : E('button', Object.assign({ 'type': 'button', 'class': 'u-link' }, dis(tip)), [ t ]);
 
+		let stpCtl, jumboRow, actionRow = '';
+
+		if (!editable) {
+			stpCtl = E('div', { 'class': 'u-fradios', 'role': 'radiogroup', 'aria-label': _('Spanning Tree Protocol') },
+				[ [ 'stp', _('STP'), lockedTip ], [ 'rstp', _('RSTP'), rstpTip ], [ 'off', _('Disabled'), lockedTip ] ].map(([ v, t, tip ]) =>
+					E('label', { 'class': 'u-fcheck u-fdis', 'data-tip': tip }, [
+						E('input', { 'type': 'radio', 'name': 'nw-stp', 'value': v, 'disabled': '', 'checked': v == initStp ? '' : null }), E('span', {}, [ t ]) ])));
+			jumboRow = row(_('Jumbo Frames'), check(initMtu.jumbo, lockedTip, initMtu.raw ? `MTU ${initMtu.raw}` : 'MTU 1500'));
+		}
+		else {
+			let saving = false;
+			const offMtuText = () => !initMtu.jumbo && initMtu.raw ? `MTU ${initMtu.raw}` : 'MTU 1500';
+			const stpInputs = [ [ 'stp', _('STP'), false, null ], [ 'rstp', _('RSTP'), true, rstpTip ], [ 'off', _('Disabled'), false, null ] ].map(([ v, t, d, tip ]) => {
+				const inp = E('input', { 'type': 'radio', 'name': 'nw-stp', 'value': v, 'disabled': d ? '' : null, 'checked': v == initStp ? '' : null });
+
+				return { v, inp, node: E('label', Object.assign({ 'class': `u-fcheck${d ? ' u-fdis' : ''}` }, tip ? { 'data-tip': tip } : {}), [ inp, E('span', {}, [ t ]) ]) };
+			});
+			const curStp = () => stpInputs.filter((x) => !x.inp.disabled && x.inp.checked)[0]?.v || initStp;
+
+			const jumboCheck = E('input', { 'type': 'checkbox', 'checked': initMtu.jumbo ? '' : null, 'aria-label': _('Jumbo Frames') });
+			const mtuText = E('span', { 'class': 'u-muted' }, [ offMtuText() ]);
+			const mtuInput = E('input', {
+				'type': 'number', 'class': 'cbi-input-text u-nw-mtu',
+				'min': String(JUMBO_MTU_MIN), 'max': String(JUMBO_MTU_MAX), 'step': '1',
+				'value': initMtu.jumbo ? initMtu.raw : '', 'placeholder': JUMBO_MTU_DEFAULT,
+				'aria-label': _('Bridge MTU')
+			});
+			const mtuWrap = E('span', { 'class': 'u-nw-mtu-wrap' }, [ E('span', { 'class': 'u-muted' }, [ 'MTU' ]), mtuInput ]);
+			const jumboErr = E('div', { 'class': 'u-ferr' });
+			const msg = E('span', { 'class': 'u-ebar-msg', 'role': 'status' });
+			const saveBtn = E('button', { 'type': 'button', 'class': 'btn cbi-button-positive important', 'disabled': '' }, [ _('Save') ]);
+
+			const readMtu = () => mtuInput.validity?.badInput ? '?' : mtuInput.value.trim();
+			const clearErr = () => {
+				dom.content(jumboErr, '');
+				jumboRow.classList.remove('u-invalid');
+			};
+			const isDirty = () => {
+				if (curStp() !== initStp)
+					return true;
+				if (jumboCheck.checked !== initMtu.jumbo)
+					return true;
+				if (!jumboCheck.checked)
+					return false;
+				const raw = readMtu();
+
+				return !/^[0-9]+$/.test(raw) || Number(raw) !== initMtu.num;
+			};
+			const sync = (clearMsg) => {
+				const on = jumboCheck.checked;
+
+				mtuWrap.hidden = !on;
+				mtuText.hidden = on;
+				mtuText.textContent = offMtuText();
+				if (!on)
+					clearErr();
+				if (clearMsg) {
+					dom.content(msg, '');
+					msg.className = 'u-ebar-msg';
+				}
+				saveBtn.disabled = saving || !isDirty();
+			};
+
+			stpInputs.forEach(({ inp }) => {
+				if (!inp.disabled)
+					inp.addEventListener('change', () => sync(true));
+			});
+			jumboCheck.addEventListener('change', () => {
+				if (jumboCheck.checked && !mtuInput.value.trim() && !mtuInput.validity?.badInput)
+					mtuInput.value = initMtu.jumbo ? initMtu.raw : JUMBO_MTU_DEFAULT;
+				sync(true);
+			});
+			mtuInput.addEventListener('input', () => {
+				if (jumboRow.classList.contains('u-invalid')) {
+					const err = vJumboMtu(readMtu());
+
+					dom.content(jumboErr, err || '');
+					jumboRow.classList.toggle('u-invalid', !!err);
+				}
+				sync(true);
+			});
+
+			saveBtn.addEventListener('click', async () => {
+				if (saving || !isDirty())
+					return;
+
+				const nextStp = curStp();
+				const nextJumbo = jumboCheck.checked;
+				let nextMtuStr = null;
+
+				if (nextJumbo) {
+					const raw = readMtu();
+					const err = vJumboMtu(raw);
+
+					if (err) {
+						dom.content(jumboErr, err);
+						jumboRow.classList.add('u-invalid');
+						mtuInput.focus?.();
+						return;
+					}
+					nextMtuStr = String(Number(raw));
+				}
+
+				clearErr();
+				const stpChanged = nextStp !== initStp;
+				const mtuChanged = nextJumbo !== initMtu.jumbo || (nextJumbo && Number(nextMtuStr) !== initMtu.num);
+
+				if (!stpChanged && !mtuChanged) {
+					sync(false);
+					return;
+				}
+
+				saving = true;
+				sync(true);
+				try {
+					if (stpChanged)
+						set.put('network', br['.name'], 'stp', nextStp == 'stp' ? '1' : null);
+					if (mtuChanged)
+						set.put('network', br['.name'], 'mtu', nextJumbo ? nextMtuStr : null);
+					await uci.save();
+					initStp = nextStp;
+					if (mtuChanged) {
+						initMtu = parseMtu(nextJumbo ? nextMtuStr : null);
+						mtuInput.value = initMtu.jumbo ? initMtu.raw : '';
+					}
+					try {
+						if (typeof ui != 'undefined' && ui.changes?.init)
+							await ui.changes.init();
+						dom.content(msg, _('Saved. Apply it with Save & Apply under Unsaved Changes.'));
+						msg.className = 'u-ebar-msg u-ok';
+					}
+					catch {
+						dom.content(msg, _('Changes were staged. Reload this page to refresh Unsaved Changes before applying.'));
+						msg.className = 'u-ebar-msg u-bad';
+					}
+				}
+				catch (e) {
+					dom.content(msg, e?.message || String(e));
+					msg.className = 'u-ebar-msg u-bad';
+				}
+				finally {
+					saving = false;
+					sync(false);
+				}
+			});
+
+			stpCtl = E('div', { 'class': 'u-fradios', 'role': 'radiogroup', 'aria-label': _('Spanning Tree Protocol') }, stpInputs.map((x) => x.node));
+			jumboRow = row(_('Jumbo Frames'), E('div', {}, [
+				E('div', { 'class': 'u-nw-jumbo' }, [
+					E('label', { 'class': 'u-fcheck' }, [ jumboCheck, mtuText ]),
+					mtuWrap
+				]),
+				jumboErr
+			]));
+			actionRow = row('', E('div', {}, [
+				E('div', { 'class': 'u-fhelp' }, [ _('Changing STP or MTU briefly interrupts LAN connections. All switches and devices on the LAN must support the configured MTU.') ]),
+				E('div', { 'class': 'u-sacts' }, [ saveBtn, msg ])
+			]));
+			sync(false);
+		}
+
 		return E('div', { 'class': 'u-form u-nw-glob' }, [
 			row(_('Default Security Posture'), E('div', {}, [ radio('nw-posture', [ [ 'allow', _('Allow All') ], [ 'block', _('Block All') ] ], posture,
 				_('Set by the LAN zone policies; change it in Zones.')), E('a', { 'class': 'u-nw-sub', 'href': L.url('admin/settings/policy/zones') }, [ _('Zones') ]) ])),
-			row(_('IGMP Snooping'), check(br.igmp_snooping == '1', _('Change it in the LAN network editor, under Advanced.'),
-				br.igmp_snooping == '1' ? _('On for the LAN bridge') : _('Off for the LAN bridge'))),
+			row(_('IGMP Snooping'), check(br?.igmp_snooping == '1', _('Change it in the LAN network editor, under Advanced.'),
+				br?.igmp_snooping == '1' ? _('On for the LAN bridge') : _('Off for the LAN bridge'))),
 			E('div', { 'class': 'u-fhead' }, [ _('Global Switch Settings') ]),
-			row(_('Spanning Tree Protocol'), radio('nw-stp', [ [ 'stp', _('STP') ], [ 'rstp', _('RSTP') ], [ 'off', _('Disabled') ] ], stp,
-				_('Spanning tree is a property of the LAN bridge device; change it in Advanced (LuCI) › Interfaces › Devices.'))),
-			row(_('Jumbo Frames'), check(+(br.mtu || 1500) > 1500, _('Set the LAN bridge MTU on Devices › Settings.'), br.mtu ? `MTU ${br.mtu}` : 'MTU 1500')),
+			row(_('Spanning Tree Protocol'), stpCtl),
+			jumboRow,
+			actionRow,
 			row(_('Port Profiles'), link(_('Create New'), L.url('admin/ports') + '#tab=settings'))
-		]);
+		].filter(Boolean));
 	},
 
 	edit(s) {
