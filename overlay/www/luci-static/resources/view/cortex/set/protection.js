@@ -437,23 +437,30 @@ return view.extend({
 			} });
 			const custom = E('div', {}, [note(_('This replaces the global list for this device. Leave everything clear to block no services.')), search,
 				E('div', { style: 'max-height:40vh;overflow:auto;margin:12px 0' }, [none, ...sections.map(s => s.node)])]);
-			const mode = E('select', { 'aria-label': _('Service list'), change: () => show(custom, mode.value === 'custom') }, [
+			const incomplete = !sections.length || client.services?.some(id => !chosen.has(id));
+			if (sections.length && incomplete) custom.appendChild(note(_('Some blocked services are missing. Reload the list before saving.')));
+			const save = button(_('Save'), () => {
+				const global = mode.value === 'global';
+				ui.hideModal();
+				return refresh('client_services', JSON.stringify(global ? { name: client.name, global } :
+					{ name: client.name, global, services: [...chosen] }));
+			}, 'btn primary');
+			const updateMode = () => {
+				show(custom, mode.value === 'custom');
+				save.disabled = mode.value === 'custom' && incomplete;
+			};
+			const mode = E('select', { 'aria-label': _('Service list'), change: updateMode }, [
 				E('option', { value: 'global' }, [_('Use the global list')]), E('option', { value: 'custom' }, [_('Choose for this device')])
 			]);
 			mode.value = client.globalServices ? 'global' : 'custom';
-			show(custom, !client.globalServices);
+			updateMode();
 			ui.showModal(_('Blocked services for %s').format(client.name), [
 				note(_('DNS-based service blocking (AdGuard Home). Apps that use a VPN, encrypted DNS or fixed IP addresses can bypass it.')),
 				protection ? '' : note(_('AdGuard Home protection is off, so nothing is blocked until you turn it on.')),
 				mode, custom,
 				E('div', { class: 'button-row' }, [
 					button(_('Cancel'), () => ui.hideModal(), 'btn', true),
-					button(_('Save'), () => {
-						const global = mode.value === 'global';
-						ui.hideModal();
-						return refresh('client_services', JSON.stringify(global ? { name: client.name, global } :
-							{ name: client.name, global, services: [...chosen] }));
-					}, 'btn primary')
+					save
 				])
 			], 'ew-guard-modal');
 		}

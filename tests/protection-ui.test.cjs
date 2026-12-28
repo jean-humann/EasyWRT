@@ -1170,10 +1170,22 @@ test('a failed service list reports the error without opening the editor', async
 	assert.ok(!p.root.querySelector('[inert]'));
 });
 
+test('an incomplete catalog cannot drop existing custom blocks', async () => {
+	const p = await servicesPanel({ services: ['youtube', 'missing'] });
+	await p.open();
+	assert.equal(p.find('Save', p.dialog).disabled, true);
+	p.mode('global');
+	assert.equal(p.find('Save', p.dialog).disabled, false);
+});
+
 test('an empty service catalog shows an explicit empty state without crashing', async () => {
 	const p = await servicesPanel({}, { services: { services: [] } });
 	await p.open();
 	const msg = [...p.dialog.querySelectorAll('p')].find(n => n.textContent === 'No services available.');
 	assert.ok(msg, 'expected empty catalog message');
+	assert.equal(p.find('Save', p.dialog).disabled, true);
+	p.mode('global');
+	assert.equal(p.find('Save', p.dialog).disabled, false);
+	p.mode('custom');
 	assert.equal(msg.style.display, 'block');
 });
