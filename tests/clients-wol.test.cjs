@@ -83,7 +83,7 @@ async function setupView(opts = {}) {
 					clients: { satisfied: true, readonly: !!opts.readonly },
 					ports: { satisfied: true },
 					network: { children: { dhcp: { satisfied: true, readonly: !!opts.readonly } } },
-					settings: { children: { wifi: { satisfied: true }, accesspoints: { satisfied: false } } }
+					settings: { children: { wifi: { satisfied: true }, accesspoints: { satisfied: !!opts.aps } } }
 				}
 			}
 		}
@@ -184,7 +184,7 @@ async function setupView(opts = {}) {
 		'view', 'data', 'accesspoints', 'rpc', 'cui', 'dom', 'E', '_', 'window', 'nlbw', 'uci', 'ui',
 		source
 	)(
-		{ extend: (x) => x }, data, { snapshot: async () => ({ aps: [] }) }, rpc, cui, dom, E, (s) => s,
+		{ extend: (x) => x }, data, { snapshot: async () => ({ aps: opts.aps || [] }) }, rpc, cui, dom, E, (s) => s,
 		{ addEventListener() {}, setTimeout() {} }, undefined, uci, ui
 	);
 
@@ -338,13 +338,21 @@ test('Wake disables controls and ignores double-clicks while RPC is in flight', 
 	} finally { ctx.cleanup(); }
 });
 
-test('Wake resolves VLAN for offline client via static DHCP reservation IP and never sends remote AP ifaces', async () => {
+test('Wake resolves VLAN for offline local client via static DHCP reservation IP and hides Wake for AP-only clients with no local match', async () => {
 	const ctx = await setupView({
 		wolStatusResponse: { available: true },
-		dhcpHosts: [ { '.name': 'h1', mac: '02:AA:BB:CC:DD:10', ip: '192.168.20.44' } ]
+		dhcpHosts: [ { '.name': 'h1', mac: '02:AA:BB:CC:DD:10', ip: '192.168.20.44' } ],
+		aps: [
+			{
+				online: true,
+				name: 'Office AP',
+				mac: '02:00:00:00:00:99',
+				clients: [ { mac: '02:AA:BB:CC:DD:29', ssid: 'Guest', signal: -62 } ]
+			}
+		]
 	});
 	try {
-		// Offline client with no c.network or live IP, only a DHCP static reservation on VLAN 20
+		// Offline local client with no c.network or live IP, only a DHCP static reservation on VLAN 20
 		ctx.view.actions({ mac: '02:AA:BB:CC:DD:10', display: 'Offline IoT', online: false });
 		ctx.quickTiles.find((t) => t.label === 'Wake').fn();
 		await ctx.modals[0].body.at(-1).children.at(-1).attrs.click();
@@ -352,7 +360,7 @@ test('Wake resolves VLAN for offline client via static DHCP reservation IP and n
 			[ 'wake', '02:AA:BB:CC:DD:10', 'br-lan.20' ]
 		]);
 
-		// Adopted AP client must use main router's local bridge, NEVER remote AP iface name
+		// AP-only client with no known local network, IP, or DHCP reservation must NOT offer Wake
 		ctx.quickTiles.length = 0;
 		ctx.modals.length = 0;
 		ctx.view.actions({
@@ -361,19 +369,125 @@ test('Wake resolves VLAN for offline client via static DHCP reservation IP and n
 			ap: 'Office AP',
 			wireless: { iface: { ifname: 'ap0-lan', ssid: 'Corp' } }
 		});
-		ctx.quickTiles.find((t) => t.label === 'Wake').fn();
-		await ctx.modals[0].body.at(-1).children.at(-1).attrs.click();
-		assert.deepEqual(ctx.rpcCalls.filter((c) => c[0] === 'wake').at(-1), [
-			'wake', '02:AA:BB:CC:DD:20', 'br-lan'
-		]);
+		assert.equal(ctx.quickTiles.some((t) => t.label === 'Wake'), false);
+		assert.equal(ctx.modals.length, 0);
+		assert.equal(ctx.rpcCalls.filter((c) => c[0] === 'wake').length, 1);
+
+		// AP-only row created directly by snapshot() with just AP + MAC also must NOT offer Wake
+		const apOnlyRow = ctx.view.snap.clients.find((c) => c.mac === '02:AA:BB:CC:DD:29');
+		assert.ok(apOnlyRow);
+		assert.equal(apOnlyRow.ap, 'Office AP');
+		ctx.quickTiles.length = 0;
+		ctx.view.actions(apOnlyRow);
+		assert.equal(ctx.quickTiles.some((t) => t.label === 'Wake'), false);
+		assert.equal(ctx.rpcCalls.filter((c) => c[0] === 'wake').length, 1);
 	} finally { ctx.cleanup(); }
 });
 
-test('Wake omits iface (undefined) when no local router LAN device is known and ignores bridged WAN / @alias', async () => {
+test('Wake is offered for AP clients when IP, network, or DHCP reservation matches a local LAN/VLAN subnet, and omitted when IP does not match any local subnet', async () => {
+	const ctx = await setupView({
+		wolStatusResponse: { available: true },
+		dhcpHosts: [
+			{ '.name': 'h-ap-vlan', mac: '02:AA:BB:CC:DD:22', ip: '192.168.20.45' },
+			{ '.name': 'h-ap-unmatched', mac: '02:AA:BB:CC:DD:24', ip: '10.99.99.99' }
+		]
+	});
+	try {
+		// AP client with IP matching local VLAN 20 subnet resolves br-lan.20 (never ap0-lan or br-lan)
+		ctx.view.actions({
+			mac: '02:AA:BB:CC:DD:21',
+			display: 'AP IoT Sensor',
+			ap: 'Office AP',
+			ipaddrs: [ '192.168.20.42' ],
+			wireless: { iface: { ifname: 'ap0-lan', ssid: 'IoT' } }
+		});
+		const vlanTile = ctx.quickTiles.find((t) => t.label === 'Wake');
+		assert.ok(vlanTile);
+		vlanTile.fn();
+		assert.match(textOf({ children: ctx.modals[0].body }), /br-lan\.20/);
+		await ctx.modals[0].body.at(-1).children.at(-1).attrs.click();
+		assert.deepEqual(ctx.rpcCalls.filter((c) => c[0] === 'wake').at(-1), [
+			'wake', '02:AA:BB:CC:DD:21', 'br-lan.20'
+		]);
+
+		// AP client with IP matching local LAN subnet resolves br-lan explicitly
+		ctx.quickTiles.length = 0;
+		ctx.modals.length = 0;
+		ctx.view.actions({
+			mac: '02:AA:BB:CC:DD:23',
+			display: 'AP LAN Laptop',
+			ap: 'Office AP',
+			ip: '192.168.1.50',
+			wireless: { iface: { ifname: 'ap0-lan', ssid: 'Corp' } }
+		});
+		const lanTile = ctx.quickTiles.find((t) => t.label === 'Wake');
+		assert.ok(lanTile);
+		lanTile.fn();
+		assert.match(textOf({ children: ctx.modals[0].body }), /br-lan/);
+		await ctx.modals[0].body.at(-1).children.at(-1).attrs.click();
+		assert.deepEqual(ctx.rpcCalls.filter((c) => c[0] === 'wake').at(-1), [
+			'wake', '02:AA:BB:CC:DD:23', 'br-lan'
+		]);
+
+		// AP client with no live IP/network, only a DHCP reservation matching local VLAN 20 subnet
+		ctx.quickTiles.length = 0;
+		ctx.modals.length = 0;
+		ctx.view.actions({
+			mac: '02:AA:BB:CC:DD:22',
+			display: 'AP Reserved Device',
+			ap: 'Office AP',
+			wireless: { iface: { ifname: 'ap0-lan', ssid: 'IoT' } }
+		});
+		const resTile = ctx.quickTiles.find((t) => t.label === 'Wake');
+		assert.ok(resTile);
+		resTile.fn();
+		assert.match(textOf({ children: ctx.modals[0].body }), /br-lan\.20/);
+		await ctx.modals[0].body.at(-1).children.at(-1).attrs.click();
+		assert.deepEqual(ctx.rpcCalls.filter((c) => c[0] === 'wake').at(-1), [
+			'wake', '02:AA:BB:CC:DD:22', 'br-lan.20'
+		]);
+
+		// AP client with explicit local network match resolves that local VLAN interface
+		ctx.quickTiles.length = 0;
+		ctx.modals.length = 0;
+		ctx.view.actions({
+			mac: '02:AA:BB:CC:DD:27',
+			display: 'AP Local Network Device',
+			ap: 'Office AP',
+			network: 'IoT',
+			wireless: { iface: { ifname: 'ap0-lan', ssid: 'IoT' } }
+		});
+		const netTile = ctx.quickTiles.find((t) => t.label === 'Wake');
+		assert.ok(netTile);
+		netTile.fn();
+		assert.match(textOf({ children: ctx.modals[0].body }), /br-lan\.20/);
+		await ctx.modals[0].body.at(-1).children.at(-1).attrs.click();
+		assert.deepEqual(ctx.rpcCalls.filter((c) => c[0] === 'wake').at(-1), [
+			'wake', '02:AA:BB:CC:DD:27', 'br-lan.20'
+		]);
+
+		// AP client with IP not matching any local LAN subnet (foreign VLAN or WAN) must NOT offer Wake
+		for (const client of [
+			{ mac: '02:AA:BB:CC:DD:25', display: 'Foreign VLAN AP Client', ap: 'Office AP', ipaddrs: [ '10.99.0.50' ] },
+			{ mac: '02:AA:BB:CC:DD:26', display: 'WAN Subnet AP Client', ap: 'Office AP', ipaddrs: [ '203.0.113.55' ] },
+			{ mac: '02:AA:BB:CC:DD:24', display: 'Unmatched Reservation AP Client', ap: 'Office AP' }
+		]) {
+			ctx.quickTiles.length = 0;
+			ctx.view.actions(client);
+			assert.equal(ctx.quickTiles.some((t) => t.label === 'Wake'), false, `Unexpected Wake for ${client.display}`);
+		}
+		assert.equal(ctx.rpcCalls.filter((c) => c[0] === 'wake').length, 4);
+	} finally { ctx.cleanup(); }
+});
+
+test('Wake omits iface (undefined) for local clients when no local LAN device is known, ignores bridged WAN / @alias, and hides Wake for unmatched AP clients', async () => {
 	const ctx = await setupView({
 		wolStatusResponse: { available: true },
 		snap: {
-			clients: [ { mac: '02:AA:BB:CC:DD:30', display: 'Remote AP Host', ap: 'Hall AP', network: 'WAN_BRIDGE' } ],
+			clients: [
+				{ mac: '02:AA:BB:CC:DD:30', display: 'Remote AP Host', ap: 'Hall AP', network: 'WAN_BRIDGE' },
+				{ mac: '02:AA:BB:CC:DD:31', display: 'Local Host', network: 'WAN_BRIDGE' }
+			],
 			llonly: [],
 			lan: { interface: 'lan', proto: 'static', device: '@invalid' },
 			bridge: { iface: 'wan_bridge', device: 'br-wan' },
@@ -386,13 +500,20 @@ test('Wake omits iface (undefined) when no local router LAN device is known and 
 		}
 	});
 	try {
+		// AP client with only non-LAN network must NOT offer Wake
 		ctx.view.actions({ mac: '02:AA:BB:CC:DD:30', display: 'Remote AP Host', ap: 'Hall AP', network: 'WAN_BRIDGE' });
+		assert.equal(ctx.quickTiles.some((t) => t.label === 'Wake'), false);
+		assert.equal(ctx.rpcCalls.filter((c) => c[0] === 'wake').length, 0);
+
+		// Local non-AP client still ignores bridged WAN / @alias and lets backend default to LAN
+		ctx.quickTiles.length = 0;
+		ctx.view.actions({ mac: '02:AA:BB:CC:DD:31', display: 'Local Host', network: 'WAN_BRIDGE' });
 		ctx.quickTiles.find((t) => t.label === 'Wake').fn();
 		const bodyText = textOf({ children: ctx.modals[0].body });
-		assert.equal(bodyText, 'Send a Wake-on-LAN magic packet to 02:AA:BB:CC:DD:30. Cancel   Wake');
+		assert.equal(bodyText, 'Send a Wake-on-LAN magic packet to 02:AA:BB:CC:DD:31. Cancel   Wake');
 		await ctx.modals[0].body.at(-1).children.at(-1).attrs.click();
 		assert.deepEqual(ctx.rpcCalls.filter((c) => c[0] === 'wake'), [
-			[ 'wake', '02:AA:BB:CC:DD:30', undefined ]
+			[ 'wake', '02:AA:BB:CC:DD:31', undefined ]
 		]);
 	} finally { ctx.cleanup(); }
 });

@@ -243,8 +243,13 @@ const WOL_NON_LAN_PROTOS = new Set([
 	'ipip', 'sit', '6in4', '6to4', '6rd', 'dslite', 'xfrm', 'vxlan', 'none', 'relay'
 ]);
 
+function isApClient(c) {
+	return Boolean(c?.ap || c?.apMac);
+}
+
 function wolIface(c, snap, fallbackIp) {
-	const ifaces = Array.isArray(snap?.ifaces) ? snap.ifaces : [];
+	const baseIfaces = Array.isArray(snap?.ifaces) ? snap.ifaces : [];
+	const ifaces = snap?.lan && !baseIfaces.includes(snap.lan) ? [ ...baseIfaces, snap.lan ] : baseIfaces;
 	const wans = new Set((snap?.wans || []).map((w) => w?.interface).filter(Boolean));
 	if (snap?.bridge?.iface)
 		wans.add(snap.bridge.iface);
@@ -277,7 +282,7 @@ function wolIface(c, snap, fallbackIp) {
 	};
 	if (c?.network) {
 		const want = String(c.network).toLowerCase();
-		const match = ifaces.find((i) => isLocalLanIface(i) && (
+		const match = ifaces.find((i) => pick(i) && (
 			String(i.interface || '').toLowerCase() === want ||
 			String(labelOf(i.interface) || '').toLowerCase() === want
 		));
@@ -285,9 +290,9 @@ function wolIface(c, snap, fallbackIp) {
 		if (dev)
 			return dev;
 	}
-	const ips = [ ...(Array.isArray(c?.ipaddrs) ? c.ipaddrs : []), c?.ip, fallbackIp ]
-		.filter((a) => typeof a === 'string' && a.length > 0);
-	if (ips.length && typeof data.inCidr === 'function') {
+	const matchSubnet = (ips) => {
+		if (!ips.length || typeof data.inCidr !== 'function')
+			return null;
 		let best = null, bestMask = -1;
 		for (const i of ifaces) {
 			const dev = pick(i);
@@ -302,9 +307,20 @@ function wolIface(c, snap, fallbackIp) {
 				}
 			}
 		}
-		if (best)
-			return best;
-	}
+		return best;
+	};
+	const clientIps = [ ...(Array.isArray(c?.ipaddrs) ? c.ipaddrs : []), c?.ip, c?.lease?.ipaddr ]
+		.filter((a) => typeof a === 'string' && a.length > 0);
+	const byClientIp = matchSubnet(clientIps);
+	if (byClientIp)
+		return byClientIp;
+	const fallbackIps = (Array.isArray(fallbackIp) ? fallbackIp : [ fallbackIp ])
+		.filter((a) => typeof a === 'string' && a.length > 0);
+	const byFallbackIp = matchSubnet(fallbackIps);
+	if (byFallbackIp)
+		return byFallbackIp;
+	if (isApClient(c))
+		return null;
 	return pick(snap?.lan) || pick(ifaces.find((i) => i?.interface === 'lan')) || null;
 }
 
@@ -1069,8 +1085,11 @@ return view.extend({
 	},
 
 	actions(c) {
-		const hasMac = (sec, key) => L.toArray(sec[key]).join(' ').toUpperCase().split(/\s+/).indexOf(c.mac) >= 0;
-		const host = uci.sections('dhcp', 'host').filter((h) => hasMac(h, 'mac'))[0];
+		const macUpper = String(c.mac || '').toUpperCase();
+		const hasMac = (sec, key) => !!macUpper && L.toArray(sec[key]).join(' ').toUpperCase().split(/\s+/).indexOf(macUpper) >= 0;
+		const hosts = uci.sections('dhcp', 'host').filter((h) => hasMac(h, 'mac'));
+		const host = hosts[0];
+		const hostIps = hosts.map((h) => h.ip).filter(Boolean);
 		const rule = uci.sections('firewall', 'rule').filter((r) => hasMac(r, 'src_mac') && /^(REJECT|DROP)$/.test(r.target) && r.enabled != '0')[0];
 		const synthetic = c.mac == '00:00:00:00:00:00';
 		const ipIn = E('input', { 'type': 'text', 'class': 'cbi-input-text', 'value': host?.ip || c.ip || '', 'placeholder': '192.168.1.100', 'aria-label': _('Fixed IP Address') });
@@ -1211,12 +1230,14 @@ return view.extend({
 			return Promise.all(tasks).then(() => host ? stage(_('Reservation removal staged.')) : this.panel.draw(), (e) => bad(e.message));
 		};
 
-		const canWake = this.wolAvailable === true && clientWritable && !c.gateway && validUnicastMac(c.mac);
-		const targetIface = canWake ? wolIface(c, this.snap, host?.ip) : null;
+		const apClient = isApClient(c);
+		const wolEligible = this.wolAvailable === true && clientWritable && !c.gateway && validUnicastMac(c.mac);
+		const targetIface = wolEligible ? wolIface(c, this.snap, hostIps) : null;
+		const canWake = wolEligible && (!apClient || targetIface !== null);
 		let waking = false;
 		let wakeTile = null;
 		const wake = (ev) => {
-			if (waking)
+			if (waking || !canWake || (apClient && !targetIface))
 				return;
 			const trigger = ev?.currentTarget || wakeTile;
 			const restoreFocus = () => {
@@ -1231,7 +1252,7 @@ return view.extend({
 			};
 			const cancelBtn = E('button', { 'type': 'button', 'class': 'btn', 'click': close }, [ _('Cancel') ]);
 			const confirmBtn = E('button', { 'type': 'button', 'class': 'btn cbi-button-positive important', 'click': () => {
-				if (waking)
+				if (waking || !canWake || (apClient && !targetIface))
 					return;
 				waking = true;
 				confirmBtn.disabled = true;
