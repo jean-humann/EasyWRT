@@ -563,6 +563,7 @@ button.u-link.u-wiz-skip-sm { display: none; color: var(--u-t3) !important; font
 .u-wlist-add > .btn { flex: none; height: 32px; }
 .u-wddns .u-stbl { width: 100%; }
 .u-wddns-host { overflow-wrap: anywhere; }
+.u-wddns .u-sinfo { margin: 8px 0 0; }
 .u-wddns .u-slinks { margin-top: 6px; }
 .u-wmodal .u-form { min-width: min(420px, 80vw); }
 
