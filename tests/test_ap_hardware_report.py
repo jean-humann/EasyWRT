@@ -587,7 +587,7 @@ class EnrollReportParsingTest(unittest.TestCase):
         # Untagged bat0 ignores VLAN 11, picks -1, and marks batctl-only evidence when iw is unavailable.
         lines = report('bat0', tables('BATMAN_V', '519.2', 'phy2-mesh0'))
         self.assertEqual([x for x in lines if x.split()[0] in ('F', 'ML', 'M', 'MH', 'BM')], [
-            'ML phy2-mesh0 02:00:00:00:00:bb', 'ML eth0 02:00:00:00:00:cc', 'F bat0',
+            'ML phy2-mesh0 02:00:00:00:00:bb', 'F bat0',
             f'MH phy2-mesh0 {hop}', 'BM bat0 phy2-mesh0 batctl'])
 
         # When iw reports peer A and batctl selects B, do not synthesize M or batctl fallback;

@@ -58,7 +58,7 @@ for d do n=${d##*/}; case $n in *[!a-zA-Z0-9_.-]*) continue;; esac;
   crc=; if [ -r "$d/statistics/rx_crc_errors" ]; then read -r crc < "$d/statistics/rx_crc_errors" || :; fi;
   case $crc in ''|*[!0-9]*) ;; *) echo "HCRC $n $crc";; esac;
  elif [ ! -d $d/bridge ] && [ x$(cat $d/type) = x1 ] && command -v batctl >/dev/null; then
-  bi=$(batctl meshif $n if) && printf '%s\n' "$bi" | sed -n 's/: active$//p' | while read -r h; do case $h in ''|*[!a-zA-Z0-9_.-]*) continue;; esac; read -r hm < /sys/class/net/$h/address && echo ML $h $hm; done;
+  bi=$(batctl meshif $n if) && printf '%s\n' "$bi" | sed -n 's/: active$//p' | while read -r h; do case $h in ''|*[!a-zA-Z0-9_.-]*) continue;; esac; [ -d "/sys/class/net/$h/phy80211" ] || continue; read -r hm < /sys/class/net/$h/address && echo ML $h $hm; done;
  fi;
 done | awk '$1!="HR" {print; next} {
  k=$2; if(!(k in row)) order[++count]=k;
