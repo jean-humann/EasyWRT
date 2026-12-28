@@ -224,7 +224,8 @@ function staleAps(now) {
 function list() {
 	let now = time();
 	touchActive();
-	if (staleAps(now)) system(['/usr/libexec/easywrt-ap-poll', 'cycle']);
+	// In the background: a hung AP must not hold rpcd for its 8 s timeout.
+	if (staleAps(now)) system('/usr/libexec/easywrt-ap-poll cycle >/dev/null 2>&1 &');
 	let aps = [];
 	for (let id in (fs.lsdir(base) || [])) {
 		let dir = base + '/' + id;
