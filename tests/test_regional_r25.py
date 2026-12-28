@@ -603,7 +603,10 @@ let f = flows({ geoip: true, providers: true });
 let q1 = flows({ q: '1.1.1.1', geoip: true, providers: true });
 let q2 = flows({ q: 'google', geoip: true, providers: true });
 let q3 = flows({ q: 'no-such-flow', geoip: true, providers: true });
-print(sprintf('%J', { exits: exits, f: f, q1: q1, q2: q2, q3: q3 }));
+let q4 = flows({ q: 'laptop', filters: { clients: { '192.168.1.10': 'laptop' } } });
+let q5 = flows({ q: 'united states', geoip: true, filters: { countries: { US: 'united states' } } });
+let q6 = flows({ q: 'private network', filters: { scopes: { private: 'private network' } } });
+print(sprintf('%J', { exits: exits, f: f, q1: q1, q2: q2, q3: q3, q4: q4, q5: q5, q6: q6 }));
 """)
         joins = {}
         for x in r['exits']:
@@ -643,6 +646,9 @@ print(sprintf('%J', { exits: exits, f: f, q1: q1, q2: q2, q3: q3 }));
         self.assertEqual(r['q3']['matched'], 0)
         self.assertEqual(r['q3']['rows'], [])
         self.assertEqual(r['q3']['total'], 4)
+        self.assertEqual(r['q4']['matched'], 2)
+        self.assertEqual(r['q5']['matched'], 2)
+        self.assertEqual(r['q6']['matched'], 1)
 
     def test_flows_caps_top_rows_but_keeps_exact_counts_and_server_search(self):
         self.ubus.write_text(json.dumps({'interface': [
@@ -664,10 +670,10 @@ print(sprintf('%J', { f: f, q: q, all: all, direct: direct }));
         self.assertTrue(f['capped'])
         self.assertEqual(f['total'], 2100)
         self.assertEqual(f['matched'], 2100)
-        self.assertEqual(len(f['rows']), 2000)
+        self.assertEqual(len(f['rows']), 1000)
         self.assertEqual(f['rows'][0]['bytes'], 2100)
-        self.assertEqual(f['rows'][-1]['bytes'], 101)
-        self.assertNotIn(100, [x['bytes'] for x in f['rows']])
+        self.assertEqual(f['rows'][-1]['bytes'], 1101)
+        self.assertNotIn(1100, [x['bytes'] for x in f['rows']])
         self.assertEqual(f['routeCounts'], {'all': 2100, 'direct': 256, 'vpn': 0, 'unknown': 1844})
         self.assertEqual(f['protocolsByRoute']['all'], {'TCP': 2100})
         self.assertEqual(f['protocolsByRoute']['direct'], {'TCP': 256})

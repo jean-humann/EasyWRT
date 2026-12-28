@@ -1045,10 +1045,16 @@ test('Live connections above the cap show top rows, exact counts and the cap lin
 	input.dispatchEvent(new ctx.window.Event('input', { bubbles: true }));
 	await wait(350);
 	await tick();
-	assert.deepEqual(rpcCalls(ctx, 'flows').at(-1).args, [ '1.1.1.1', true, false ]);
+	assert.deepEqual(rpcCalls(ctx, 'flows').at(-1).args, [ '1.1.1.1', true, false, {
+		clients: { '192.168.1.5': 'laptop' }, countries: {},
+		scopes: { private: 'private network', multicast: 'multicast' }
+	} ]);
 	assert.equal(ctx.view.live.length, 5);
 	await ctx.view.fetchFlows();
-	assert.deepEqual(rpcCalls(ctx, 'flows').at(-1).args, [ '1.1.1.1', true, false ]);
+	assert.deepEqual(rpcCalls(ctx, 'flows').at(-1).args, [ '1.1.1.1', true, false, {
+		clients: { '192.168.1.5': 'laptop' }, countries: {},
+		scopes: { private: 'private network', multicast: 'multicast' }
+	} ]);
 	assert.equal(ctx.view.live.length, 5);
 });
 

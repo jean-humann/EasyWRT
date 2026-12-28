@@ -58,7 +58,7 @@ function flowKey(c) {
 	return [ ipKey(c.src), c.sport, ipKey(c.dst), c.dport, String(c.layer4 || c.protocol || '').toLowerCase() ].join('|');
 }
 const lookup = rpc.declare({ object: 'easywrt.analytics', method: 'lookup', params: [ 'ips' ], reject: true });
-const flows = rpc.declare({ object: 'easywrt.analytics', method: 'flows', params: [ 'q', 'geoip', 'providers' ], reject: true });
+const flows = rpc.declare({ object: 'easywrt.analytics', method: 'flows', params: [ 'q', 'geoip', 'providers', 'filters' ], reject: true });
 const connections = rpc.declare({ object: 'luci', method: 'getConntrackList', reject: true });
 
 function destinationScope(ip) {
@@ -322,9 +322,31 @@ return view.extend({
 
 		if (this.analytics && this.flowsAvailable !== false) {
 			const q = this.flowsCapped ? (this.flowTable.getSearch?.() || '') : '';
+			let filters = null;
+			if (q) {
+				const terms = String(q).toLowerCase().split(/\s+/).filter(Boolean);
+				if (terms.length) {
+					const clientMap = {};
+					for (const [ip, c] of makeClients())
+						if (c?.display) clientMap[ip] = String(c.display).toLowerCase();
+					const countries = {};
+					const regionName = (code) => this.regionModule?.regionName?.(code) || code;
+					for (let a = 65; a <= 90; a++) for (let b = 65; b <= 90; b++) {
+						const code = String.fromCharCode(a, b);
+						const name = String(regionName(code) || code).toLowerCase();
+						if (terms.some((t) => name.indexOf(t) >= 0)) countries[code] = name;
+					}
+					filters = {
+						clients: clientMap, countries,
+						scopes: { private: _('Private network').toLowerCase(), multicast: _('Multicast').toLowerCase() }
+					};
+				}
+			}
 			let reply;
 			try {
-				reply = await flows(q, !!this.analytics.geoip, !!this.analytics.providers);
+				reply = filters
+					? await flows(q, !!this.analytics.geoip, !!this.analytics.providers, filters)
+					: await flows(q, !!this.analytics.geoip, !!this.analytics.providers);
 			} catch (e) {
 				if (request !== this.flowReq) return;
 				if (/-32601|method not found|object not found/i.test(String(e?.message || e)))

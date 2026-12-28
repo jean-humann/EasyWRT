@@ -247,14 +247,17 @@ function flows(req) {
 	let q = args.q ?? '';
 	let geo = args.geoip ?? false;
 	let prov = args.providers ?? false;
+	let filters = type(args.filters) == 'object' && args.filters ? args.filters : {};
 	if (type(q) != 'string' || length(q) > 256) return { error: 'invalid' };
 	if (type(geo) != 'bool' || type(prov) != 'bool') return { error: 'invalid' };
 	try {
-		return regional.flows({
+		let call = {
 			q: q,
 			geoip: geo && geoipAvailable(),
 			providers: prov && providersAvailable()
-		});
+		};
+		if (length(keys(filters))) call.filters = filters;
+		return regional.flows(call);
 	} catch (e) { return { error: 'unavailable' }; }
 }
 
@@ -279,7 +282,7 @@ return { 'easywrt.analytics': {
 	configure: { args: { events: false, regions: false, usb: false }, call: configure },
 	summary: { args: { days: 0 }, call: summary },
 	lookup: { args: { ips: [] }, call: lookup },
-	flows: { args: { q: '', geoip: false, providers: false }, call: flows },
+	flows: { args: { q: '', geoip: false, providers: false, filters: {} }, call: flows },
 	geoip_status: { call: geoipStatus },
 	geoip_download: { call: geoipDownload }
 } };

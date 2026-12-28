@@ -184,6 +184,9 @@ test('analytics flows validates args and forwards geoip/provider gating', (t) =>
     assert.deepEqual(fx.call('flows', { q: '8.8.8.8', geoip: true, providers: true }).args,
       { q: '8.8.8.8', geoip: true, providers: false });
     assert.deepEqual(fx.call('flows', {}).args, { q: '', geoip: false, providers: false });
+    const filters = { clients: { '192.168.1.5': 'laptop' }, countries: { US: 'united states' }, scopes: { private: 'private network' } };
+    assert.deepEqual(fx.call('flows', { q: '8.8.8.8', filters }).args,
+      { q: '8.8.8.8', geoip: false, providers: false, filters });
     assert.deepEqual(fx.call('flows', { q: 'x'.repeat(257) }), { error: 'invalid' });
     assert.deepEqual(fx.call('flows', { q: 5 }), { error: 'invalid' });
     assert.deepEqual(fx.call('flows', { geoip: 'yes' }), { error: 'invalid' });
