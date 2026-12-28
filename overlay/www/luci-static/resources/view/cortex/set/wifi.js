@@ -490,7 +490,7 @@ return view.extend({
 		for (let i = 2; ssids.has(ssid); i++)
 			ssid = `Guest ${i}`;
 
-		const taken = (n) => !!uci.get('network', n) || set.dhcpsOf(n).length > 0 || set.zonesOf(n).length > 0 ||
+		const taken = (n) => !!uci.get('network', n) || !!uci.get('dhcp', n) || set.dhcpsOf(n).length > 0 || set.zonesOf(n).length > 0 ||
 			uci.sections('wireless', 'wifi-iface').some((w) => data.splitList(w.network).includes(n));
 		const net = !taken('guest') ? 'guest' : set.nextIfName('guest', { has: taken }, 2);
 
@@ -561,6 +561,8 @@ return view.extend({
 		const guest = !g && preset == 'guest';
 		if (guest && !set.wanZone())
 			return this.list();
+		if (guest && (uci.sections('firewall', 'defaults')[0]?.forward || '').toUpperCase() === 'ACCEPT')
+			return ui.addNotification(null, E('p', {}, [ _('Guest devices could reach other networks. Set default forwarding to Reject or Drop before creating a guest network.') ]), 'warning');
 		const gp = guest ? this.guestDefaults() : null;
 		const usedSubnets = guest ? set.usedSubnets(this.snap?.ifaces) : [];
 		const source = g?.ifaces[0];
@@ -762,6 +764,7 @@ return view.extend({
 			this.stageGuestNetwork(guest.net, v.cidr);
 
 		const source = g?.ifaces[0];
+		const guestNetwork = guest || (/^guest\d*$/.test(v.network) && set.zoneOf(v.network)?.name?.startsWith('net_guest'));
 		const securityChanged = v.encryption != initial.encryption;
 		const open = set.isOpen(v.encryption);
 
@@ -795,7 +798,7 @@ return view.extend({
 				put('key', open ? null : v.key);
 			putChanged('hidden', 'hidden', v.hidden ? '1' : null);
 			putChanged('isolate', 'isolate', v.isolate ? '1' : null);
-			if (guest && v.isolate)
+			if (guestNetwork && v.isolate && (!ex || v.isolate != initial.isolate))
 				put('bridge_isolate', '1');
 			else if (!v.isolate && (!ex || v.isolate != initial.isolate))
 				put('bridge_isolate', null);

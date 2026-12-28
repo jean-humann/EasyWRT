@@ -446,11 +446,35 @@ test('Guest preset stages network, bridge, DHCP, isolated fw4 zone and Guest Wi-
     assert.equal(w.bridge_isolate, undefined);
   }
 
+  h.wifi.edit(h.wifi.groups().find((g) => g.ssid === 'Guest'));
+  [...h.drawer.box.querySelectorAll('.u-frow')].find((r) => r.textContent.includes('Client Device Isolation'))
+    .querySelector('input[type="checkbox"]').click();
+  findButton(h.drawer.box, 'Save for Later').click();
+  await tick();
+  for (const w of h.uci.sections('wireless', 'wifi-iface').filter((x) => x.ssid === 'Guest')) {
+    assert.equal(w.isolate, '1');
+    assert.equal(w.bridge_isolate, '1');
+  }
+
   // Verify vlan.unisolate cleans up the Guest firewall zone cleanly (as networks.js remove() does)
   h.vlan.unisolate(h.vui.io, 'guest');
   assert.equal(h.uci.sections('firewall', 'zone').some((z) => z.name === 'net_guest'), false);
   assert.equal(h.uci.sections('firewall', 'forwarding').some((f) => f.src === 'net_guest'), false);
   assert.equal(h.uci.sections('firewall', 'rule').some((r) => r.src === 'net_guest'), false);
+});
+
+test('Guest preset refuses default Allow and reserves DHCP section names', async () => {
+  const h = makeHarness();
+  await h.mount();
+  h.uci.add('dhcp', 'dhcp', 'guest');
+  h.uci.set('dhcp', 'guest', 'interface', 'iot');
+  assert.equal(h.wifi.guestDefaults().net, 'guest2');
+  assert.equal(h.uci.get('dhcp', 'guest', 'interface'), 'iot');
+  h.uci.set('firewall', 'def0', 'forward', 'ACCEPT');
+  h.wifi.edit(null, 'guest');
+  assert.equal(h.drawer, null);
+  assert.match(h.calls.notifications.at(-1).text, /default forwarding/);
+  assert.equal(h.uci.saves, 0);
 });
 
 test('Creating a second Guest network picks unique SSID, interface, bridge, zone and subnet', async () => {
