@@ -230,6 +230,8 @@ exit 0
             f'    {shlex.quote(k)}) printf \'%s\\n\' {shlex.quote(k + "-" + v)}; exit 0 ;;'
             for k, v in version.items())
         body = f'''printf '%s\\n' "$*" >> {calls}
+# `list -I pkg` (read-only) is answered like `info -v pkg`
+if [ "$#" -eq 3 ] && [ "$1" = "list" ] && [ "$2" = "-I" ]; then set -- info -v "$3"; fi
 if [ "$#" -lt 3 ] || [ "$1" != "info" ] || {{ [ "$2" != "-e" ] && [ "$2" != "-v" ]; }}; then
   printf '%s' "$*" > {mutated}
   exit 2
@@ -523,7 +525,7 @@ class AddonsRpcTest(unittest.TestCase):
             self.assertEqual(p['state'], 'installed')
         calls = self.fx.calls.read_text().splitlines()
         self.assertTrue(calls)
-        self.assertTrue(all(c.startswith('info -e ') or c.startswith('info -v ') for c in calls if not c.startswith('-Pk ')), calls)
+        self.assertTrue(all(c.startswith(('info -e ', 'info -v ', 'list -I ')) for c in calls if not c.startswith('-Pk ')), calls)
         self.assertFalse(self.fx.mutated.exists())
 
         # Service/config present switches setup to open.

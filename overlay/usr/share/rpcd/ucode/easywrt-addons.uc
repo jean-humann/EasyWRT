@@ -941,32 +941,22 @@ function manager() {
 function apk_package(path, pkg) {
 	let r = sh(path + ' info -e ' + pkg + ' 2>/dev/null');
 	if (r.rc != 0) return { installed: false, version: null };
-	let version = null;
 	let prefix = pkg + '-';
-	let v = sh(path + ' info -v ' + pkg + ' 2>/dev/null');
-	if (v.rc == 0) {
-		for (let raw in split(v.out, '\n')) {
+	let read = (cmd) => {
+		let o = sh(path + cmd + pkg + ' 2>/dev/null');
+		if (o.rc != 0) return null;
+		for (let raw in split(o.out, '\n')) {
 			let line = trim(replace(raw, /\r$/, ''));
 			if (!line || substr(line, 0, length(prefix)) != prefix) continue;
-			let token = split(trim(substr(line, length(prefix))), /\s+/)[0];
-			version = parse_version(token);
-			if (version) break;
+			let v = parse_version(split(trim(substr(line, length(prefix))), /\s+/)[0]);
+			if (v) return v;
 		}
-	}
-	if (!version) {
-		// apk-tools 3 `info -v` is verbose; `list -I` prints pkg-version.
-		let l = sh(path + ' list -I ' + pkg + ' 2>/dev/null');
-		if (l.rc == 0) {
-			for (let raw in split(l.out, '\n')) {
-				let line = trim(replace(raw, /\r$/, ''));
-				if (!line || substr(line, 0, length(prefix)) != prefix) continue;
-				let token = split(trim(substr(line, length(prefix))), /\s+/)[0];
-				version = parse_version(token);
-				if (version) break;
-			}
-		}
-	}
-	return { installed: true, version: version };
+		return null;
+	};
+	/* `list -I` reads the local database only; `info -v` (apk-tools 2 style) also
+	   refreshes the feed indexes, which takes a second per call with an
+	   unreachable or untrusted feed and made the inventory take ~20 s */
+	return { installed: true, version: read(' list -I ') ?? read(' info -v ') };
 }
 
 function opkg_package(path, pkg) {
@@ -1279,10 +1269,11 @@ function build_inventory(cat) {
 			reason = reason ?? install_reason_text;
 		}
 		/* an add-on whose required add-on was removed (e.g. outside EasyWRT) cannot work */
-		if (installed && state == 'installed' && mgr)
+		/* (Multi AP without Wi-Fi is handled as a mode inconsistency) */
+		if (installed && state == 'installed' && mgr && def.id != 'multiap')
 			for (let dep_id in def.dependencies) {
 				let dep_def = addon_def(dep_id);
-				if (dep_def && !package_state(mgr, dep_def.pkg).installed) {
+				if (dep_def && !consistency(dep_def, mgr).installed) {
 					action = 'unavailable';
 					route = null;
 					reason = 'Needs ' + dep_def.name + '. Install it again in Settings > Add-ons.';
