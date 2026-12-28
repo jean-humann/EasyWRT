@@ -51,6 +51,20 @@ function range(cidr) {
 	return [ data.netOf(n, b), 2 ** (32 - b) ];
 }
 
+function maskRange(addr, mask) {
+	const m = /^([0-9.]+)(?:\/([0-9]{1,2}))?$/.exec(String(addr || '').trim());
+
+	if (!m || !data.IP4.test(m[1]))
+		return null;
+
+	const bits = m[2] != null ? +m[2] : (mask != null ? set.mask2bits(String(mask)) : 32);
+
+	if (bits == null || bits < 8 || bits > 32)
+		return null;
+
+	return [ data.netOf(m[1], bits), 2 ** (32 - bits) ];
+}
+
 const overlap = (a, b) => a && b && a[0] < b[0] + b[1] && b[0] < a[0] + a[1];
 
 return baseclass.extend({
@@ -97,23 +111,81 @@ return baseclass.extend({
 		return r ? `${data.n2ip(r[0])}/${32 - Math.log2(r[1])}` : null;
 	},
 
-	/* error text when cidr overlaps a local network or another VPN */
-	clash(cidr, skip) {
+	/* error text when cidr overlaps a local network, VPN, static route or live interface/route */
+	clash(cidr, skip, ifaces) {
 		const r = range(cidr);
-		const lan = set.lans().filter((s) => s.proto == 'static' && overlap(r, range(set.subnet(s))))[0];
-		const vpn = uci.sections('network', 'interface').filter((s) => s.proto == PROTO && s['.name'] != skip &&
-			L.toArray(s.addresses).some((a) => overlap(r, range(a))))[0];
+
+		if (!r)
+			return null;
+
+		const ifaceRanges = (s) => [
+			...L.toArray(s.ipaddr).map((ip) => maskRange(ip, s.netmask || '255.255.255.0')),
+			...L.toArray(s.addresses).map((ip) => maskRange(ip, 32))
+		].filter(Boolean);
+		const lan = set.lans().filter((s) => s.proto == 'static' && s['.name'] != skip &&
+			ifaceRanges(s).some((x) => overlap(r, x)))[0];
 
 		if (lan) return _('This subnet overlaps the network %s.').format(data.netLabel(lan['.name']));
+
+		const vpn = uci.sections('network', 'interface').filter((s) => s.proto == PROTO && s['.name'] != skip &&
+			ifaceRanges(s).some((x) => overlap(r, x)))[0];
+
 		if (vpn) return _('This subnet overlaps the VPN %s.').format(vpn['.name']);
+
+		const other = uci.sections('network', 'interface').filter((s) => s['.name'] != 'loopback' && s['.name'] != skip &&
+			s.proto != PROTO && ifaceRanges(s).some((x) => overlap(r, x)))[0];
+
+		if (other) return _('This subnet overlaps the network %s.').format(data.netLabel(other['.name']));
+
+		const route = uci.sections('network', 'route').filter((rt) => rt.target && rt.target != '0.0.0.0' &&
+			overlap(r, maskRange(rt.target, rt.netmask || '255.255.255.255')))[0];
+
+		if (route) return _('This subnet overlaps a configured route (%s).').format(route.target);
+
+		const live = (ifaces || []).filter((i) => i?.interface != 'loopback' && i?.interface != skip && (
+			(i?.['ipv4-address'] || []).some((a) => overlap(r, maskRange(a?.address, a?.mask))) ||
+			(i?.route || []).some((rt) => rt?.target && rt.target != '0.0.0.0' && overlap(r, maskRange(rt.target, rt.mask)))
+		))[0];
+
+		if (live) return _('This subnet overlaps the network %s.').format(data.netLabel(live.interface));
 
 		return null;
 	},
 
-	freeSubnet() {
+	/* validate a server gateway CIDR: valid prefix, host address (not network/broadcast) and no overlap */
+	vAddr(v, skip, ifaces) {
+		const bad = set.vCidr(v);
+
+		if (bad)
+			return bad;
+
+		const r = range(v);
+		const ip = data.ip2n(String(v).split('/')[0]);
+
+		if (!r || ip == null || ip <= r[0] || ip >= r[0] + r[1] - 1)
+			return _('Enter a host address inside the subnet, not the network or broadcast address.');
+
+		return this.clash(v, skip, ifaces);
+	},
+
+	freeSubnet(ifaces) {
 		for (let i = SUBNET_FIRST; i < 255; i++)
-			if (!this.clash(subnetAt(i)))
+			if (!this.clash(subnetAt(i), null, ifaces))
 				return subnetAt(i);
+
+		for (let i = 2; i < SUBNET_FIRST; i++)
+			if (!this.clash(subnetAt(i), null, ifaces))
+				return subnetAt(i);
+
+		for (let a = 16; a <= 31; a++)
+			for (let b = 0; b < 255; b++)
+				if (!this.clash(`172.${a}.${b}.1/24`, null, ifaces))
+					return `172.${a}.${b}.1/24`;
+
+		for (let a = 0; a < 255; a++)
+			for (let b = 0; b < 255; b++)
+				if (!this.clash(`10.${a}.${b}.1/24`, null, ifaces))
+					return `10.${a}.${b}.1/24`;
 
 		return '';
 	},
@@ -201,7 +273,8 @@ return baseclass.extend({
 	removeServer(name) {
 		this.peers(name).forEach((p) => uci.remove('network', p['.name']));
 		uci.remove('network', name);
-		if (this.rule(name)) uci.remove('firewall', this.rule(name)['.name']);
+		uci.sections('firewall', 'rule').filter((r) => r.name == RULE(name))
+			.forEach((r) => uci.remove('firewall', r['.name']));
 		this.setZone(name, null);
 	},
 
@@ -235,11 +308,19 @@ return baseclass.extend({
 	/* the first address of the server's subnet nobody has, or null */
 	nextIp(srv) {
 		const r = range(this.v4(srv));
-		const used = [ this.v4(srv) ].concat(...this.peers(srv['.name']).map((p) => L.toArray(p.allowed_ips)))
-			.map((a) => data.ip2n(a.split('/')[0]));
 
-		for (let n = r ? r[0] + 1 : 0; r && n < r[0] + r[1] - 1; n++)
-			if (used.indexOf(n) < 0)
+		if (!r)
+			return null;
+
+		const self = data.ip2n(this.v4(srv).split('/')[0]);
+		const used = (self != null ? [ [ self, 1 ] ] : []).concat(
+			...this.peers(srv['.name']).map((p) => L.toArray(p.allowed_ips)
+				.map((a) => range(a))
+				.filter((pr) => pr && pr[1] < 2 ** 32))
+		);
+
+		for (let n = r[0] + 1; n < r[0] + r[1] - 1; n++)
+			if (!used.some((u) => overlap([ n, 1 ], u)))
 				return data.n2ip(n);
 
 		return null;

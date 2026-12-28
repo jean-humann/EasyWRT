@@ -1461,6 +1461,21 @@ fi
                                                  sets=[(previous, base), (later, base)])
                 for version in (previous, later):
                     self.assertEqual('vpn' in feed['sets'][version], listed, (previous, version))
+            # Once pre-r28 entries age past the 8-release window, vpn is kept.
+            existing = base / 'existing.json'
+            old_releases = {f'1.1.0-r{n}': {} for n in range(27, 35)}
+            old_sets = {f'1.1.0-r{n}': {'vpn': {'package': 'easywrt-addon-vpn'}} for n in range(27, 35)}
+            existing.write_text(json.dumps({'schema': 1, 'releases': old_releases, 'sets': old_sets}))
+            r35 = '1.1.0-r35'
+            changelog.write_text(f'## {r35}\n')
+            for pkg in [CORE, *(pkg for pkg, _ in ALL_MODULES.values())]:
+                for kind in ('apk', 'ipk'):
+                    write_pkg(base / pkg_name(pkg, r35, kind), pkg, r35)
+            pruned = release['build_metadata'](
+                r35, base / pkg_name(CORE, r35, 'apk'), base / pkg_name(CORE, r35, 'ipk'),
+                changelog, existing=existing, sets=[(r35, base)])
+            self.assertNotIn('1.1.0-r27', pruned['sets'])
+            self.assertIn('vpn', pruned['sets'][r35])
 
     def test_release_tool_adds_and_preserves_split_sets(self):
         with tempfile.TemporaryDirectory() as tmp:

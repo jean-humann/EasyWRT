@@ -29,6 +29,7 @@ return view.extend({
 
 		this.missing = missing;
 		this.live = live || {};
+		this.ifaces = ifaces || [];
 		/* a private WAN address cannot be an endpoint */
 		this.privateIp = data.isPrivate4(ip) ? ip : '';
 		this.wanIp = this.privateIp ? '' : ip;
@@ -107,9 +108,9 @@ return view.extend({
 		if (used)
 			f.text(_('Gateway IP/Subnet'), wg.v4(s) || '-');
 		else
-			f.input('addr', _('Gateway IP/Subnet'), s ? wg.v4(s) : wg.freeSubnet(), { placeholder: wg.subnetAt(wg.SUBNET_FIRST),
+			f.input('addr', _('Gateway IP/Subnet'), s ? wg.v4(s) : wg.freeSubnet(this.ifaces), { placeholder: wg.subnetAt(wg.SUBNET_FIRST),
 				help: _('The router\'s address inside the VPN. Clients get addresses from this subnet.'),
-				validate: (v) => set.vCidr(v) || wg.clash(v, name) });
+				validate: (v) => wg.vAddr(v, name, this.ifaces) });
 		f.input('endpoint', _('Public Address'), s?.cortex_endpoint || '', { placeholder: this.wanIp || 'vpn.example.com',
 			help: this.wanIp ? _('The address or host name clients connect to. Leave empty to use the current WAN address. If that address changes, use a Dynamic DNS name.') :
 				_('The address or host name clients connect to.'),

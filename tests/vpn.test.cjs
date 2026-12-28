@@ -311,3 +311,31 @@ test('ports, subnets and addresses avoid the ones in use', () => {
 	assert.equal(wg.nextIp(srv), null, 'the broadcast address is not given out');
 	assert.match(wg.conf({ host: '2001:db8::1', port: '51820' }), /Endpoint = \[2001:db8::1\]:51820/);
 });
+
+test('nextIp skips full CIDR ranges in peer allowed_ips without blocking on 0.0.0.0/0', () => {
+	const c = withServer({ addresses: [ '192.168.8.1/24' ] });
+	c.network.push(
+		{ '.name': 'p_site', '.type': 'wireguard_wg0', allowed_ips: [ '192.168.8.0/29', 'fd00::/64' ] },
+		{ '.name': 'p_def', '.type': 'wireguard_wg0', allowed_ips: [ '0.0.0.0/0' ] }
+	);
+	const { wg, confs } = world(c);
+	const srv = confs.network[2];
+	assert.equal(wg.nextIp(srv), '192.168.8.8', 'skips .0-.7 covered by peer CIDR');
+});
+
+test('subnet collision checks cover live WAN, static/live routes, and network/broadcast host IPs', async () => {
+	const c = base();
+	c.network.push({ '.name': 'r_corp', '.type': 'route', target: '192.168.9.0', netmask: '255.255.255.0' });
+	const live = [
+		{ interface: 'wan', up: true, 'ipv4-address': [ { address: '192.168.8.20', mask: 24 } ],
+		  route: [ { target: '0.0.0.0', mask: 0 }, { target: '192.168.10.0', mask: 24 } ] }
+	];
+	const { wg } = world(c);
+	assert.match(wg.clash('192.168.8.1/24', null, live), /overlaps the network WAN/);
+	assert.match(wg.clash('192.168.9.1/24', null, live), /overlaps a configured route/);
+	assert.match(wg.clash('192.168.10.1/24', null, live), /overlaps the network WAN/);
+	assert.equal(wg.freeSubnet(live), '192.168.11.1/24');
+	assert.match(wg.vAddr('192.168.11.0/24', null, live), /not the network or broadcast/);
+	assert.match(wg.vAddr('192.168.11.255/24', null, live), /not the network or broadcast/);
+	assert.equal(wg.vAddr('192.168.11.1/24', null, live), null);
+});
