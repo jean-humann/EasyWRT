@@ -463,18 +463,133 @@ test('Guest preset stages network, bridge, DHCP, isolated fw4 zone and Guest Wi-
   assert.equal(h.uci.sections('firewall', 'rule').some((r) => r.src === 'net_guest'), false);
 });
 
-test('Guest preset refuses default Allow and reserves DHCP section names', async () => {
-  const h = makeHarness();
-  await h.mount();
-  h.uci.add('dhcp', 'dhcp', 'guest');
-  h.uci.set('dhcp', 'guest', 'interface', 'iot');
-  assert.equal(h.wifi.guestDefaults().net, 'guest2');
-  assert.equal(h.uci.get('dhcp', 'guest', 'interface'), 'iot');
-  h.uci.set('firewall', 'def0', 'forward', 'ACCEPT');
+test('Guest preset refuses default Allow, isolates from multiple zones, and preserves DHCP section names', async () => {
+  const h = makeHarness({
+    uciData: {
+      network: [
+        { '.type': 'interface', '.name': 'loopback', device: 'lo', proto: 'static', ipaddr: '127.0.0.1', netmask: '255.0.0.0' },
+        { '.type': 'device', '.name': 'br_lan_dev', name: 'br-lan', type: 'bridge', ports: ['lan1', 'lan2', 'lan3', 'lan4'] },
+        { '.type': 'interface', '.name': 'lan', device: 'br-lan', proto: 'static', ipaddr: '192.168.1.1', netmask: '255.255.255.0' },
+        { '.type': 'interface', '.name': 'iot', device: 'br-iot', proto: 'static', ipaddr: '192.168.20.1', netmask: '255.255.255.0' },
+        { '.type': 'interface', '.name': 'wg0', proto: 'wireguard', addresses: ['192.168.30.1/24'] },
+        { '.type': 'interface', '.name': 'wan', device: 'eth0', proto: 'dhcp' },
+      ],
+      dhcp: [
+        { '.type': 'dhcp', '.name': 'lan', interface: 'lan', start: '100', limit: '150', leasetime: '12h' },
+        { '.type': 'dhcp', '.name': 'guest', interface: 'iot', start: '100', limit: '150', leasetime: '12h' },
+      ],
+      firewall: [
+        { '.type': 'defaults', '.name': 'def0', input: 'REJECT', output: 'ACCEPT', forward: 'ACCEPT' },
+        { '.type': 'zone', '.name': 'z_lan', name: 'lan', network: ['lan'], input: 'ACCEPT', output: 'ACCEPT', forward: 'ACCEPT' },
+        { '.type': 'zone', '.name': 'z_iot', name: 'iot', network: ['iot'], input: 'REJECT', output: 'ACCEPT', forward: 'REJECT' },
+        { '.type': 'zone', '.name': 'z_vpn', name: 'vpn', network: ['wg0'], input: 'ACCEPT', output: 'ACCEPT', forward: 'ACCEPT' },
+        { '.type': 'zone', '.name': 'z_wan', name: 'wan', network: ['wan'], input: 'REJECT', output: 'ACCEPT', forward: 'REJECT', masq: '1' },
+      ],
+      wireless: [
+        { '.type': 'wifi-device', '.name': 'radio0', type: 'mac80211', band: '2g', htmode: 'HT20', channel: '6' },
+      ],
+    },
+  });
+  const root = await h.mount();
+
+  // Global defaults.forward=ACCEPT refuses to stage the guest preset
   h.wifi.edit(null, 'guest');
   assert.equal(h.drawer, null);
   assert.match(h.calls.notifications.at(-1).text, /default forwarding/);
   assert.equal(h.uci.saves, 0);
+
+  // With defaults.forward=REJECT, staging creates guest2 (preserving dhcp.guest for iot) and blocks lan/iot/vpn while allowing wan
+  h.uci.set('firewall', 'def0', 'forward', 'REJECT');
+  assert.equal(h.wifi.guestDefaults().net, 'guest2');
+  findButton(root, 'Create Guest Network').click();
+  setInput(h.drawer.box.querySelector('input[aria-label="Password"]'), 'multizone123');
+  findButton(h.drawer.box, 'Create').click();
+  await tick();
+  await tick();
+
+  assert.equal(h.uci.saves, 1);
+  assert.equal(h.uci.get('dhcp', 'guest', 'interface'), 'iot', 'existing dhcp.guest section preserved');
+  assert.equal(h.uci.get('dhcp', 'guest2', 'interface'), 'guest2', 'new guest DHCP uses free section name');
+
+  const fwModel = new h.fw.Model([]);
+  assert.equal(fwModel.base('net_guest2', 'wan'), 'ACCEPT');
+  assert.equal(fwModel.base('net_guest2', 'lan'), 'REJECT');
+  assert.equal(fwModel.base('net_guest2', 'iot'), 'REJECT');
+  assert.equal(fwModel.base('net_guest2', 'vpn'), 'REJECT');
+});
+
+test('Adding another radio to an isolated guest SSID and moving SSIDs onto/off guest keeps bridge_isolate in sync', async () => {
+  const h = makeHarness({
+    uciData: {
+      network: [
+        { '.type': 'interface', '.name': 'loopback', device: 'lo', proto: 'static', ipaddr: '127.0.0.1', netmask: '255.0.0.0' },
+        { '.type': 'device', '.name': 'br_lan_dev', name: 'br-lan', type: 'bridge', ports: ['lan1', 'lan2'] },
+        { '.type': 'interface', '.name': 'lan', device: 'br-lan', proto: 'static', ipaddr: '192.168.1.1', netmask: '255.255.255.0' },
+        { '.type': 'interface', '.name': 'wan', device: 'eth0', proto: 'dhcp' },
+      ],
+      dhcp: [],
+      firewall: [
+        { '.type': 'defaults', '.name': 'def0', input: 'REJECT', output: 'ACCEPT', forward: 'REJECT' },
+        { '.type': 'zone', '.name': 'z_lan', name: 'lan', network: ['lan'], input: 'ACCEPT', output: 'ACCEPT', forward: 'ACCEPT' },
+        { '.type': 'zone', '.name': 'z_wan', name: 'wan', network: ['wan'], input: 'REJECT', output: 'ACCEPT', forward: 'REJECT' },
+      ],
+      wireless: [
+        { '.type': 'wifi-device', '.name': 'radio0', type: 'mac80211', band: '2g', htmode: 'HT20', channel: '6' },
+        { '.type': 'wifi-device', '.name': 'radio1', type: 'mac80211', band: '5g', htmode: 'VHT80', channel: '36', disabled: '1' },
+        { '.type': 'wifi-iface', '.name': 'wif_iso', device: 'radio0', mode: 'ap', network: 'lan', ssid: 'Extra', encryption: 'sae-mixed', key: 'extrapass123', isolate: '1' },
+      ],
+    },
+  });
+  const root = await h.mount();
+
+  // Create Guest network initially on radio0 only (radio1 is disabled, so unchecked by default)
+  findButton(root, 'Create Guest Network').click();
+  setInput(h.drawer.box.querySelector('input[aria-label="Password"]'), 'guestpass123');
+  findButton(h.drawer.box, 'Save for Later').click();
+  await tick();
+  await tick();
+
+  const initialWifs = h.uci.sections('wireless', 'wifi-iface').filter((w) => w.ssid === 'Guest');
+  assert.deepEqual(initialWifs.map((w) => w.device), ['radio0']);
+  assert.equal(initialWifs[0].bridge_isolate, '1');
+
+  // Add radio1 to the already-isolated Guest SSID -> radio1 must also get bridge_isolate='1'
+  h.wifi.edit(h.wifi.groups().find((g) => g.ssid === 'Guest'));
+  const radioBoxes = [...h.drawer.box.querySelectorAll('.u-frow')]
+    .find((r) => r.textContent.includes('Radio Band'))
+    .querySelectorAll('input[type="checkbox"]');
+  radioBoxes[1].click();
+  findButton(h.drawer.box, 'Save for Later').click();
+  await tick();
+  await tick();
+
+  const addedWifs = h.uci.sections('wireless', 'wifi-iface').filter((w) => w.ssid === 'Guest');
+  assert.deepEqual(addedWifs.map((w) => w.device).sort(), ['radio0', 'radio1']);
+  for (const w of addedWifs) {
+    assert.equal(w.isolate, '1');
+    assert.equal(w.bridge_isolate, '1', `${w.device} gets bridge_isolate when added to isolated guest SSID`);
+  }
+
+  // Moving an already-isolated LAN SSID onto the guest network sets bridge_isolate='1'
+  h.wifi.edit(h.wifi.groups().find((g) => g.ssid === 'Extra'));
+  const netSel = h.drawer.box.querySelector('select[aria-label="Local Network"]');
+  netSel.value = 'guest';
+  netSel.dispatchEvent(new h.window.Event('change', { bubbles: true }));
+  findButton(h.drawer.box, 'Save for Later').click();
+  await tick();
+  await tick();
+  assert.equal(h.uci.get('wireless', 'wif_iso', 'bridge_isolate'), '1');
+
+  // Moving it back off the guest network to lan clears bridge_isolate while keeping isolate='1'
+  h.wifi.edit(h.wifi.groups().find((g) => g.ssid === 'Extra'));
+  const netSelBack = h.drawer.box.querySelector('select[aria-label="Local Network"]');
+  netSelBack.value = 'lan';
+  netSelBack.dispatchEvent(new h.window.Event('change', { bubbles: true }));
+  findButton(h.drawer.box, 'Save for Later').click();
+  await tick();
+  await tick();
+  assert.equal(h.uci.get('wireless', 'wif_iso', 'isolate'), '1');
+  assert.equal(h.uci.get('wireless', 'wif_iso', 'bridge_isolate'), null);
 });
 
 test('Creating a second Guest network picks unique SSID, interface, bridge, zone and subnet', async () => {

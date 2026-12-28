@@ -798,9 +798,9 @@ return view.extend({
 				put('key', open ? null : v.key);
 			putChanged('hidden', 'hidden', v.hidden ? '1' : null);
 			putChanged('isolate', 'isolate', v.isolate ? '1' : null);
-			if (guestNetwork && v.isolate && (!ex || v.isolate != initial.isolate))
+			if (guestNetwork && v.isolate && (!ex || v.isolate != initial.isolate || v.network != initial.network))
 				put('bridge_isolate', '1');
-			else if (!v.isolate && (!ex || v.isolate != initial.isolate))
+			else if ((!v.isolate || !guestNetwork) && (!ex || v.isolate != initial.isolate || v.network != initial.network))
 				put('bridge_isolate', null);
 			if (!ex || securityChanged || v.pmf != initial.pmf)
 				put('ieee80211w', v.encryption == 'none' || (ex?.ieee80211w == null && v.pmf == PMF[v.encryption]) ? null : v.pmf);
