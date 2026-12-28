@@ -133,7 +133,8 @@ function confirmRisk(text) {
 }
 
 const Model = baseclass.extend({
-	__init__(ifaces, counters) {
+	__init__(ifaces, counters, pending) {
+		this.pendingFirewall = pending;
 		this.ifaces = ifaces || [];
 		this.counters = counters && counters.available === true && counters.counters && typeof counters.counters == 'object'
 			? { available: true, map: counters.counters }
@@ -165,6 +166,9 @@ const Model = baseclass.extend({
 
 		if (enabled === false || counterOn === false)
 			return { state: 'off' };
+
+		if (this.pendingFirewall && /^@(rule|redirect|nat)\[\d+\]$/.test(key))
+			return { state: 'pending' };
 
 		const map = this.counters.map || {};
 		const entry = Object.prototype.hasOwnProperty.call(map, key) ? map[key] : null;
@@ -401,8 +405,9 @@ return baseclass.extend({
 			set.useStyles(),
 			uci.load([ 'firewall', 'network' ]),
 			set.ifaces(),
-			L.resolveDefault(callCounters(), null)
-		]).then(([ , , ifaces, counters ]) => new Model(ifaces, counters));
+			L.resolveDefault(callCounters(), null),
+			set.pending([ 'firewall' ])
+		]).then(([ , , ifaces, counters, pending ]) => new Model(ifaces, counters, pending));
 	},
 
 	hitsHead() {

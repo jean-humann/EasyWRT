@@ -232,7 +232,7 @@ test('Policy Table and Zones fw.table render real hit counters with fw4 default-
   });
 
   const m = await h.fw.load();
-  assert.deepEqual(h.rpcCalls, [['cortex.fw', 'counters']]);
+  assert.deepEqual(h.rpcCalls, [['cortex.fw', 'counters'], ['uci', 'changes']]);
 
   // Zones table (fw.table)
   const zonesTable = h.fw.table(m, { f: { builtin: false }, redraw: () => {}, edit: () => {} });
@@ -286,6 +286,15 @@ test('Policy Table and Zones fw.table render real hit counters with fw4 default-
   assert.equal(ptHitsByName['SNAT-DefaultOn'].text, '77 (6.2 KB)');
   assert.equal(ptHitsByName['SNAT-Off'].text, '—');
   assert.equal(ptHitsByName['SNAT-Off'].tip, 'Hit counting is off for this policy.');
+});
+
+test('staged firewall changes hide positional counters until reload', async () => {
+  const h = createHarness({ countersResult: { available: true, counters: { '@rule[0]': { packets: 10 } } } });
+  h.set.pending = async () => 1;
+  const m = await h.fw.load();
+  assert.equal(m.hitCounter('@rule[0]', true, true).state, 'pending');
+  h.set.pending = async () => 0;
+  assert.equal((await h.fw.load()).hitCounter('@rule[0]', true, true).packets, 10);
 });
 
 test('fw4Name matches named sections without option name, anonymous sections, and names with double quotes', async () => {
