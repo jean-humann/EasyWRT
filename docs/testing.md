@@ -51,6 +51,7 @@ Files are under `tests/` unless noted. Run a single file by replacing the Node g
 | Service ownership and uSteer | `test_service_ownership.py`, `test_usteer_lifecycle.py` | Durable root-only ownership/transaction/snapshot state, no-secret records, explicit import/connect, DAWN conflict, eligible network and coordination consent, 802.11r preservation, retain/purge |
 | Add-on jobs and staging | `test_addons_jobs.py`, `test_pilot_stage_set.py`, `test_timeout_safety.py` | Detached job progress/terminal results/replay/stale recovery, single-command staged set apply/rollback and guards, fixture timeout cleanup |
 | Split updater | `test_update_split.py` | Signed matching sets, journal recovery, whole-set rollback, core-only update blocking, release metadata preservation |
+| Firewall policies | `fw-selectors.test.cjs` | Device and Network choices, stored MAC and subnet values, reopening, IP version checks |
 | Routing | `routing.test.cjs` | WAN metric staging, rule order and actions, VPN versus main-table routes |
 | Storage | `storage.test.cjs`, `test_storage.py`, `test_prepare.py` | Destination selection, USB identity and consent, checkpoint and recovery fixtures |
 | Cloudflare | `test_cloud.py`, `cloudflare/worker.test.mjs` | Mock transport, privacy scope, retries, history and archiving with in-memory SQLite and simulated object storage |

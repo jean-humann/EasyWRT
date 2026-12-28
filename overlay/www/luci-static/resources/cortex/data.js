@@ -4,7 +4,7 @@
 'require rpc';
 'require poll';
 'require uci';
-// Modified by EasyWRT on 2026-12-25; based on luci-cortex by dtechterminal.
+// Modified by EasyWRT on 2026-12-28; based on luci-cortex by dtechterminal.
 
 /*
  * Shared data layer for the Cortex views. Everything comes from rpc calls
@@ -1069,6 +1069,16 @@ return baseclass.extend({
 					nlbw: nlbwInfo?.map || null, nlbwState: nlbwInfo, ident,
 					clientidAvailable: clientidOk }));
 		});
+	},
+
+	/* The known clients, named and filtered as on the Clients page, without
+	 * the radio, bridge and traffic requests of load(). */
+	async knownClients() {
+		const ident = await hasClientid() ? quiet(shared('ident', callIdent), null) : null;
+		const [ ifaces, devices, hints, leases, netcfg, id ] = await Promise.all([ this.ifaces(), this.netDevices(),
+			quiet(shared('hints', callHints), {}), this.leases(), quiet(callUci('network'), {}), ident ]);
+
+		return this.build({ ifaces, devices, hints, leases, netcfg, ident: id, wifaces: [], fdb: {} }).clients;
 	},
 
 	build(d) {
