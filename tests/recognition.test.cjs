@@ -161,7 +161,10 @@ test('Google is four inline paths for both apps and clients; marks stay local', 
   }
   assert.deepEqual(r.app('Unknown Service').children, ['UN']);
   for (const mark of [...Object.values(marks.apps), ...Object.values(marks.brands)])
-    if (mark.img) assert.match(mark.img, /^data:image\//);
+    if (mark.img) {
+      assert.match(mark.img, /^\/luci-static\/easywrt\/marks\/[0-9a-f]{12}\.png$/);
+      assert.ok(fs.existsSync(`${__dirname}/../overlay/www${mark.img}`), mark.img);
+    }
 });
 
 test('client glyphs use inline symbols only for actual SVG symbols', () => {

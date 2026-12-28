@@ -21,7 +21,11 @@ test('all bundled marks and new logos resolve locally and round-trip', () => {
     const logo = brands.mark(name, 19);
     assert.notEqual(logo, brands.mark(name));
     assert.equal(logo.attrs.width, 19);
-    if (logo.tag === 'img') assert.match(logo.attrs.src, /^data:image\//);
+    if (logo.tag === 'img') {
+      const src = logo.attrs.src;
+      assert.match(src, /^\/luci-static\/easywrt\/marks\/[0-9a-f]{12}\.png$/);
+      assert.ok(fs.existsSync(path.join(root, 'overlay/www', src)), src);
+    }
     else {
       assert.equal(logo.tag, 'svg');
       assert.equal(logo.children.length, key === 'google' ? 4 : 1);
