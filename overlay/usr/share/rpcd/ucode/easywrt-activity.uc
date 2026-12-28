@@ -91,6 +91,8 @@ function snapshot() {
    easywrt.cloud runs in this rpcd, so it is called deferred. */
 let uploaded_cache, bus;
 function uploaded(req) {
+	let source = fs.lstat(marker)?.type == 'file' ? trim(fs.readfile(marker, 32) || '') : '';
+	if (source != 'adguard' && source != 'dnsmasq') return { available: false };
 	if (uploaded_cache && time() - uploaded_cache.at < 300 && time() >= uploaded_cache.at) return uploaded_cache.value;
 	const done = (h) => {
 		let out = { available: false };

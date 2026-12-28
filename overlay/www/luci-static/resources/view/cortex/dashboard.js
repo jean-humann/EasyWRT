@@ -185,7 +185,19 @@ function uplinkDev(s) {
 	return name ? { name, label: _('Local LAN bridge'), facing: true } : null;
 }
 
+/* a database kept in stock RAM paths starts again at every restart */
+function usageLabel(s, periodStart, nlbwDir, snapAt, monthly) {
+	const since = periodStart ? new Date(periodStart).toLocaleDateString(undefined, { month: 'short', day: 'numeric' }) : null;
+	const up = s.info?.uptime;
+	const bootAt = Number.isFinite(up) && up >= 0 ? snapAt - up * 1000 : null;
+	const ram = !nlbwDir || /^\/(var|tmp)\/lib\/nlbwmon\/?$/.test(nlbwDir);
+	const lostAt = ram && periodStart && bootAt != null && bootAt > new Date(periodStart).getTime() ? bootAt : null;
+	return lostAt ? _('Data Usage since restart %s').format(new Date(lostAt).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }))
+		: monthly ? _('Monthly Data Usage') : since ? _('Data Usage since %s').format(since) : _('Data Usage');
+}
+
 return view.extend({
+	usageLabel,
 	async load() {
 		this.wifiRoute = await routeAllowed([ 'admin', 'settings', 'wifi' ]);
 		this.apRoute = await routeAllowed([ 'admin', 'settings', 'accesspoints' ]);
@@ -1365,10 +1377,6 @@ return view.extend({
 		const ui = s.uplink?.iface;
 		const ip4 = (ui?.['ipv4-address'] || [])[0]?.address;
 		const ip6 = this.uplinkIp6(s, ui);
-		const since = this.periodStart ? new Date(this.periodStart).toLocaleDateString(undefined, { month: 'short', day: 'numeric' }) : null;
-		/* a database kept in RAM starts again at every restart */
-		const bootAt = this.snapAt - (s.info?.uptime || 0) * 1000;
-		const lostAt = this.periodStart && /^\/(var|tmp)\//.test(this.nlbwDir || '') && bootAt > new Date(this.periodStart).getTime() ? bootAt : null;
 		const rel = b.release || {};
 		const owRev = (/^r\d+(?:\+\d+)?/.exec(rel.revision || '') || [])[0];
 		const isp = this.isp?.enabled && this.isp.name ? this.isp : null;
@@ -1415,8 +1423,7 @@ return view.extend({
 						ui ? this.ispEl : E('span', { 'class': 'u-bad' }, [ _('Offline') ]) ],
 					[ _('IPv4 Address'), this.addr(ip4, 4) ],
 					[ _('IPv6 Address'), this.addr(ip6, 6, true) ],
-					...(this.trafficAvailable ? [ [ lostAt ? _('Data Usage since restart %s').format(new Date(lostAt).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }))
-						: this.monthly ? _('Monthly Data Usage') : since ? _('Data Usage since %s').format(since) : _('Data Usage'), this.usageEl = this.usageNode() ] ] : []),
+					...(this.trafficAvailable ? [ [ usageLabel(s, this.periodStart, this.nlbwDir, this.snapAt, this.monthly), this.usageEl = this.usageNode() ] ] : []),
 					this.testing && this.speed ? [ _('Speed Test'), this.speed.values ] :
 						[ _('Throughput'), E('span', { 'data-tip': this.dev ? _('Current traffic on %s (%s), not your connection speed.').format(this.dev.name, this.dev.label) : null }, [ this.liveEl ]) ]
 				])),

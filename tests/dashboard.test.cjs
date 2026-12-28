@@ -344,3 +344,19 @@ test('dashboard derives protection read/write permission from its route', async 
   assert.equal(admin.protectionRoute, true);
   assert.equal(admin.protectionWritable, true);
 });
+
+test('usage label only says since restart for a RAM database and a valid uptime', () => {
+  String.prototype.format ||= function (...args) { return this.replace(/%[sd]/g, () => args.shift()); };
+  const d = dashboard(false);
+  const periodStart = Date.UTC(2026, 11, 1);
+  const snapAt = Date.UTC(2026, 11, 20, 12);
+  const ram = { info: { uptime: 5 * 86400 } };
+  assert.match(d.usageLabel(ram, periodStart, '/var/lib/nlbwmon', snapAt, false), /since restart/);
+  assert.match(d.usageLabel(ram, periodStart, '/tmp/lib/nlbwmon/', snapAt, false), /since restart/);
+  assert.match(d.usageLabel(ram, periodStart, undefined, snapAt, false), /since restart/);
+  assert.equal(d.usageLabel(ram, periodStart, '/tmp/easywrt-log-drive/volume', snapAt, false), 'Data Usage since Dec 1');
+  assert.equal(d.usageLabel({ info: {} }, periodStart, '/var/lib/nlbwmon', snapAt, false), 'Data Usage since Dec 1');
+  assert.equal(d.usageLabel({ info: { uptime: -1 } }, periodStart, '/var/lib/nlbwmon', snapAt, false), 'Data Usage since Dec 1');
+  assert.equal(d.usageLabel({ info: { uptime: '60' } }, periodStart, '/var/lib/nlbwmon', snapAt, false), 'Data Usage since Dec 1');
+  assert.equal(d.usageLabel(ram, periodStart, '/tmp/easywrt-log-drive/volume', snapAt, true), 'Monthly Data Usage');
+});

@@ -19,7 +19,7 @@ function load(local, uploaded) {
 }
 
 const local = { available: true, total: 100, source: 'adguard', guard: { queries: 5 }, apps: [ { name: 'A', queries: 100 } ], sites: [], domains: [] };
-const up = { available: true, uploaded: true, total: 900, matched: 800, apps: [ { name: 'B', queries: 800 } ], sites: [ { name: 'b.com', queries: 800 } ], domains: [] };
+const up = { available: true, uploaded: true, total: 900, matched: 800, apps: [ { name: 'B', queries: 800 } ], sites: [ { name: 'b.com', queries: 800 } ], domains: [ { name: 'b.com', queries: 800 } ] };
 
 test('uploaded history replaces the rankings after a restart and keeps local fields', async () => {
   const s = await load(local, up).withUploaded();
@@ -36,4 +36,12 @@ test('the local log is kept when it has more, or uploaded history is missing or 
   assert.equal((await load(local, new Error('denied')).withUploaded()).apps[0].name, 'A');
   const stale = { ...local, stale: true };
   assert.equal(await load(stale, up).withUploaded(), stale);
+});
+
+test('totals-only uploaded history keeps the local rankings', async () => {
+  const totalsOnly = { available: true, uploaded: true, total: 900, matched: 0, apps: [], sites: [], domains: [] };
+  const s = await load(local, totalsOnly).withUploaded();
+  assert.equal(s.total, 100);
+  assert.equal(s.apps[0].name, 'A');
+  assert.equal(s.uploaded, undefined);
 });

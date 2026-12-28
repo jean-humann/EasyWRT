@@ -31,7 +31,8 @@ return baseclass.extend({
 	   history, the dashboard ranks the last uploaded day while it has more */
 	async withUploaded() {
 		const [ local, up ] = await Promise.all([ this.snapshot(), Promise.resolve().then(readUploaded).catch(() => null) ]);
-		if (!local?.available || local.stale || local.unavailable || !up?.available || !(up.total > (local.total || 0)))
+		if (!local?.available || local.stale || local.unavailable || !up?.available || !(up.total > (local.total || 0)) ||
+		    !Array.isArray(up.domains) || !up.domains.length || !Array.isArray(up.apps) || !Array.isArray(up.sites))
 			return local;
 		return { ...local, apps: up.apps, sites: up.sites, domains: up.domains, total: up.total, matched: up.matched, uploaded: true };
 	},

@@ -17,8 +17,8 @@ if binary := shutil.which('ucode'):
 class ActivityTest(unittest.TestCase):
     def test_acl_and_catalog(self):
         acl = json.loads((USR / 'share/rpcd/acl.d/easywrt-activity.json').read_text())['easywrt-activity']
-        self.assertEqual(acl['read'], {'ubus': {'easywrt.activity': ['snapshot', 'uploaded']}})
-        self.assertEqual(acl['write'], {'ubus': {'easywrt.activity': ['configure']}})
+        self.assertEqual(acl['read'], {'ubus': {'easywrt.activity': ['snapshot']}})
+        self.assertEqual(acl['write'], {'ubus': {'easywrt.activity': ['configure', 'uploaded']}})
         subprocess.run(['python3', 'packaging/activity_catalog.py', '--check'], cwd=ROOT, check=True)
 
     @unittest.skipUnless(BINS, 'ucode required')
@@ -31,9 +31,14 @@ class ActivityTest(unittest.TestCase):
         for exe in BINS:
             with self.subTest(exe=exe), tempfile.TemporaryDirectory() as folder:
                 root = Path(folder)
+                marker = root/'marker'
                 script = root/'run.uc'
-                script.write_text(src)
-                def run(reply):
+                script.write_text(src.replace('/etc/easywrt-activity/enabled', str(marker)))
+                def run(reply, enabled=True):
+                    if enabled:
+                        marker.write_text('adguard')
+                    elif marker.exists():
+                        marker.unlink()
                     # a stand-in for the ubus module: easywrt.cloud history answers rc and data
                     (root/'ubus.uc').write_text(
                         "return { connect: () => ({ defer: (o, m, a, cb) => { "
@@ -52,6 +57,9 @@ class ActivityTest(unittest.TestCase):
                 self.assertEqual(up['apps'][0]['name'], 'YouTube')
                 self.assertEqual(run("[ 0, { error: 'not_configured' } ]"), ('REPLY', {'available': False}))
                 self.assertEqual(run("[ 4, null ]"), ('REPLY', {'available': False}))
+                # collection off: no cloud call at all
+                self.assertEqual(run("[ 0, { days: 1, windows: 1, total: 9, domains: [ { name: 'x.com', queries: 9 } ] } ]", enabled=False),
+                                 ('DIRECT', {'available': False}))
 
     def test_local_activity(self):
         for exe in BINS:
