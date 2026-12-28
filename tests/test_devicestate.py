@@ -2,6 +2,7 @@
 import json
 import os
 import shlex
+import shutil
 import subprocess
 import tempfile
 import unittest
@@ -240,6 +241,69 @@ print([methods.state.call({{ args: {{ time: {t0} }} }}).time,
         self.assertEqual(s2['aps'][0]['online'], False)
         off = [i for i in self.fx.changes(t1, t2)['items'] if i['kind'] == 'offline'][0]
         self.assertEqual(off['session'], 600)
+
+    def test_ap_availability_changes(self):
+        self.fx.marker()
+        t0 = 1767261600
+        ap, ap2 = 'aabbccddeeff', '112233445566'
+        self.fx.write_clients({MAC2: {'name': 'Phone', 'ipaddr': '192.168.1.10', 'last_seen': t0}})
+        # An AP that was already offline when recording started has not gone offline.
+        self.fx.write_ap(ap2, 'Office', t0, False)
+        self.assertTrue(self.fx.capture(t0))
+
+        # Paired but not polled yet, then the first report, then a new name.
+        (self.fx.aps_base / ap).mkdir()
+        self.assertTrue(self.fx.capture(t0 + 10))
+        self.fx.write_ap(ap, 'Hall', t0 + 20, True)
+        self.assertTrue(self.fx.capture(t0 + 20))
+        self.fx.write_ap(ap, 'Garage', t0 + 30, True)
+        self.assertTrue(self.fx.capture(t0 + 30))
+        self.assertEqual(self.fx.state(t0 + 30)['aps'][1], {'id': ap, 'name': 'Garage', 'online': True})
+        self.assertEqual(self.fx.changes(t0, t0 + 30)['items'], [])
+
+        # A restart clears the reports in RAM; the last known state stays.
+        (self.fx.aps_cache / (ap + '.json')).unlink()
+        self.assertTrue(self.fx.capture(t0 + 40))
+        self.assertEqual(self.fx.changes(t0, t0 + 40)['items'], [])
+
+        # A failed poll and a report that is too old both count as not reporting.
+        self.fx.write_ap(ap, 'Garage', t0 + 50, False)
+        self.assertTrue(self.fx.capture(t0 + 50))
+        self.fx.write_ap(ap, 'Garage', t0 + 60, True)
+        self.assertTrue(self.fx.capture(t0 + 60))
+        self.assertTrue(self.fx.capture(t0 + 160))
+        items = self.fx.changes(t0, t0 + 160)['items']
+        self.assertEqual([(i['time'] - t0, i['kind'], i['mac'], i['name'], i['from'], i['to']) for i in items], [
+            (160, 'ap_offline', MAC, 'Garage', True, False),
+            (60, 'ap_online', MAC, 'Garage', False, True),
+            (50, 'ap_offline', MAC, 'Garage', True, False)])
+
+        self.assertEqual(self.fx.changes(t0, t0 + 160, mac=MAC.upper())['items'], items)
+        self.assertEqual(self.fx.changes(t0, t0 + 160, mac=MAC2)['items'], [])
+        self.assertEqual([i['kind'] for i in self.fx.changes(t0 + 55, t0 + 70)['items']], ['ap_online'])
+        ticks = self.fx.run_expr(
+            "import * as d from 'cortex.devicestate'; "
+            f"print(sprintf('%J', d.changes({{ to: {t0 + 160}, ticks: 1 }}).items));")
+        self.assertEqual([tick['time'] - t0 for tick in ticks], [50, 60, 160])
+
+        # Removing an offline AP drops it from state; re-pairing the same MAC is not a recovery.
+        shutil.rmtree(self.fx.aps_base / ap)
+        (self.fx.aps_cache / (ap + '.json')).unlink()
+        self.assertTrue(self.fx.capture(t0 + 200))
+        self.assertEqual([a['id'] for a in self.fx.state(t0 + 200)['aps']], [ap2])
+        self.fx.write_ap(ap, 'Hall', t0 + 240, True)
+        self.assertTrue(self.fx.capture(t0 + 240))
+        self.assertEqual(self.fx.changes(t0 + 161, t0 + 240)['items'], [])
+        self.assertEqual(self.fx.state(t0 + 240)['aps'][1], {'id': ap, 'name': 'Hall', 'online': True})
+
+        # Pruning a removal delta into the keyframe preserves the deletion.
+        pruned = self.fx.run_expr(
+            "import * as d from 'cortex.devicestate'; "
+            "let doc = { v: 1, first: 100, last: 200, "
+            f"key: {{ clients: {{}}, aps: {{ '{ap}': {{ name: 'Garage', online: false }} }} }}, "
+            f"d: [ {{ t: 150, c: {{}}, a: {{ '{ap}': null }} }}, {{ t: 200, c: {{}}, a: {{ '{ap}': {{ name: 'Hall', online: true }} }} }} ] }}; "
+            "print(sprintf('%J', d.prune(doc, 180)));")
+        self.assertEqual(pruned['key']['aps'], {})
 
     def test_sparse_ticks_after_clock_rollback(self):
         self.fx.marker()

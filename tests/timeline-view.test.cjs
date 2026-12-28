@@ -585,6 +585,41 @@ test('recorded changes become readable rows and replace duplicate log lines', as
 	assert.equal(filters[2], 'Wi-Fi & mesh3');
 });
 
+test('AP availability changes read as reports, filter by AP and keep its own log lines', async () => {
+	const AP = '02:00:00:00:03:01';
+	const t = at(0, 0);
+	const snap = sampleSnap();
+	snap.clients.push({ mac: AP, display: 'openwrt', online: true, kind: 'router' });
+	const ctx = await setup({ snap,
+		events: { events: [ { time: t + 500, category: 'wifi', device: AP, action: 'Disconnected', detail: 'Home', source: 'hostapd' } ] },
+		changes: { first: t, last: t + 400, items: [
+			{ time: t + 400, mac: AP.toLowerCase(), name: 'Garage', kind: 'ap_online', from: false, to: true, uplink: null, band: null, signal: null, ip: null },
+			{ time: t + 100, mac: AP.toLowerCase(), name: 'Garage', kind: 'ap_offline', from: true, to: false, uplink: null, band: null, signal: null, ip: null },
+			{ time: t + 90, mac: 'aa:bb:cc:dd:ee:02', name: 'Phone', kind: 'offline', from: true, to: false }
+		] } });
+	const cells = (row) => [ '.ew-tl-dev', '.ew-tl-act', '.ew-tl-detail' ].map((s) => row.querySelector(s).textContent);
+	const ap = () => rows(ctx.root).filter((r) => r.textContent.includes('Garage'));
+	assert.deepEqual(ap().map(cells), [ [ 'Garage', 'Reporting again', 'Access Point' ], [ 'Garage', 'Stopped reporting', 'Access Point' ] ]);
+	assert.deepEqual(ap().map((r) => r.querySelector('.ew-tl-act').className), [ 'ew-tl-act ok', 'ew-tl-act warn' ]);
+	assert.deepEqual(ap().map((r) => r.getAttribute('data-category')), [ 'device', 'device' ]);
+	assert.equal(rows(ctx.root).length, 4, 'the Wi-Fi log line of the AP is a separate event');
+
+	// AP name stays searchable and shown even when a newer Wi-Fi log uses a different label.
+	assert.equal(texts(ctx.root.querySelectorAll('.ew-tl-device')).includes('Garage'), true);
+	ctx.view.query = 'garage';
+	ctx.view.drawDevices();
+	assert.deepEqual(texts(ctx.root.querySelectorAll('.ew-tl-device')), [ 'All devices', 'Garage' ]);
+	ctx.view.query = 'openwrt';
+	ctx.view.drawDevices();
+	assert.deepEqual(texts(ctx.root.querySelectorAll('.ew-tl-device')), [ 'All devices', 'Garage' ]);
+	ctx.view.query = '';
+	ctx.view.drawDevices();
+
+	ctx.view.setDevice('mac:' + AP, AP);
+	assert.equal(rows(ctx.root).length, 3);
+	assert.equal(ap().length, 2);
+});
+
 test('the ruler marker scrolls the list, and the device list at a time opens from a button', async () => {
 	const fx = historyFixture();
 	const ctx = await setup({ changes: fx.changes, state: fx.state });

@@ -25,7 +25,9 @@ const CHANGE = {
 	offline: [ _('Offline'), 'warn', 'power', 'device' ],
 	roamed: [ _('Roamed'), 'info', 'wifi', 'wifi' ],
 	band: [ _('Band changed'), 'info', 'wifi', 'wifi' ],
-	ip: [ _('IP changed'), 'muted', 'network', 'device' ]
+	ip: [ _('IP changed'), 'muted', 'network', 'device' ],
+	ap_offline: [ _('Stopped reporting'), 'warn', 'router', 'device' ],
+	ap_online: [ _('Reporting again'), 'ok', 'router', 'device' ]
 };
 const TONE_RANK = { warn: 0, info: 1, ok: 2, muted: 3 };
 
@@ -126,7 +128,8 @@ function changeEvents(reply) {
 		if (!spec || !Number.isFinite(time) || time <= 0 || !mac) continue;
 		const where = [ cleanText(raw.ssid), bandOf(raw.band) ].filter(Boolean).join(' ');
 		const uplink = nameOf(raw.uplink);
-		let detail = where || uplink;
+		const ap = raw.kind.startsWith('ap_');
+		let detail = ap ? _('Access Point') : where || uplink;
 		if (raw.kind === 'roamed' && nameOf(raw.from) && nameOf(raw.to)) detail = `${nameOf(raw.from)} → ${nameOf(raw.to)}`;
 		if (raw.kind === 'ip') detail = nameOf(raw.from) && nameOf(raw.to) ? `${nameOf(raw.from)} → ${nameOf(raw.to)}` : cleanText(raw.ip);
 		const session = Number(raw.session);
@@ -137,7 +140,7 @@ function changeEvents(reply) {
 		].filter(Boolean).join(' · ');
 		events.push({
 			time, kind: raw.kind, category: spec[3], device: mac, name: cleanText(raw.name), action: spec[0], tone: spec[1], chip: spec[2],
-			detail, meta, signal: raw.signal == null ? '' : cleanText(raw.signal), source: '', change: true
+			detail, meta, signal: raw.signal == null ? '' : cleanText(raw.signal), source: '', change: true, ap
 		});
 	}
 
@@ -533,7 +536,8 @@ return view.extend({
 
 	infoForEvent(event) {
 		const info = this.infoForRaw(event.device, event.category);
-		if (event.name && !info.client && !info.port) info.label = event.name;
+		if (event.name && (event.ap || !info.client && !info.port)) info.label = event.name;
+		if (event.ap) info.kind = 'ap';
 		return info;
 	},
 
@@ -548,7 +552,7 @@ return view.extend({
 			const tone = toneOf(e);
 			if (!key.startsWith('mac:') || /failed|refused/i.test(e.action)) return true;
 			const handshake = /^(Authenticated|Associated|Connected|Address requested|Address offered|Address assigned)$/.test(e.action);
-			return !changes.some(c => 'mac:' + c.device === key && Math.abs(c.time - e.time) <= 60 &&
+			return !changes.some(c => !c.ap && 'mac:' + c.device === key && Math.abs(c.time - e.time) <= 60 &&
 				(c.kind === 'roamed' ? handshake || e.action === 'Roamed' : c.tone === tone));
 		});
 		return changes.concat(kept).sort((a, b) => b.time - a.time);
@@ -875,17 +879,26 @@ return view.extend({
 			if (this.category && event.category !== this.category) continue;
 			const info = this.infoForEvent(event);
 			if (!info.key) continue;
-			if (!map.has(info.key)) map.set(info.key, Object.assign({ raw: event.device }, info));
+			const prev = map.get(info.key);
+			if (!prev) {
+				map.set(info.key, Object.assign({ raw: event.device, labels: info.label ? [ info.label ] : [] }, info));
+			} else {
+				if (info.label && !prev.labels.includes(info.label)) prev.labels.push(info.label);
+				if (event.ap && prev.kind !== 'ap') {
+					if (info.label) prev.label = info.label;
+					prev.kind = 'ap';
+				}
+			}
 		}
 		if (this.deviceKey && !map.has(this.deviceKey)) {
 			const raw = this.deviceKey.replace(/^[^:]+:/, '');
 			const info = this.infoForRaw(raw, this.category);
-			map.set(this.deviceKey, Object.assign({ raw, key: this.deviceKey, label: info.label || raw }, info));
+			map.set(this.deviceKey, Object.assign({ raw, key: this.deviceKey, label: info.label || raw, labels: [] }, info));
 		}
 		const all = Array.from(map.values()).sort((a, b) => String(a.label).localeCompare(String(b.label), undefined, { numeric: true }));
 		const q = this.query;
 		const visible = all.filter((item) => !q || item.key === this.deviceKey ||
-			[ item.label, item.raw, item.key ].some((v) => String(v || '').toLowerCase().indexOf(q) >= 0));
+			[ item.label, ...(item.labels || []), item.raw, item.key ].some((v) => String(v || '').toLowerCase().indexOf(q) >= 0));
 		this.deviceItems = all;
 
 		const button = (key, label, picture, raw) => E('button', {
@@ -1095,7 +1108,7 @@ return view.extend({
 	   ports and services. */
 	eventPicture(event, info) {
 		if (info.client) return cui.client(info.client, 28, PIC);
-		if (info.key.startsWith('mac:')) return cui.client({ mac: info.key.slice(4), name: event.name }, 28, PIC);
+		if (info.key.startsWith('mac:')) return cui.client({ mac: info.key.slice(4), name: event.name, kind: info.kind }, 28, PIC);
 		return data.icon(info.icon);
 	},
 
