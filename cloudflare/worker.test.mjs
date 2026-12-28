@@ -26,7 +26,11 @@ function setup() {
       },
       batch: statements => statements.map(s => s.all()),
     },
-    ARCHIVE: { list: () => ({}), put: (key, data) => objects.set(key, data) },
+    ARCHIVE: {
+      list: ({ prefix = '' } = {}) => ({ objects: [...objects.keys()].filter(key => key.startsWith(prefix)).map(key => ({ key })) }),
+      put: (key, data) => objects.set(key, data),
+      delete: key => objects.delete(key),
+    },
   };
   const call = (path, options = {}) => worker.fetch(new Request('https://local/v1/' + path, {
     headers: { Authorization: 'Bearer ' + env.EASYWRT_TOKEN }, ...options,
@@ -58,7 +62,8 @@ test('bounds payload, counts, timestamps and history range', async () => {
     assert.equal((await put(invalid)).status, 400);
   }
   assert.equal((await put({ extra: 'a'.repeat(600000) })).status, 413);
-  assert.equal((await call('history?days=2')).status, 400);
+  for (const days of ['2', '31', '366']) assert.equal((await call(`history?days=${days}`)).status, 400);
+  for (const days of ['90', '365']) assert.equal((await call(`history?days=${days}`)).status, 200);
 });
 
 test('latest cumulative snapshot replaces hosts; retry and stale arrival do not add counts', async () => {
@@ -77,6 +82,24 @@ test('latest cumulative snapshot replaces hosts; retry and stale arrival do not 
   assert.equal(result.domains.length, 50);
   assert.equal(result.domains[0].queries, 60);
   assert.equal(result.total, 1836);
+});
+
+test('equal timestamp replaces only when total increases', async () => {
+  const { put, call } = setup();
+  const id = crypto.randomUUID();
+  const snap = { id, since: at - day, at, domains: { 'a.example': 3 } };
+  await put(snap);
+  await put({ ...snap, domains: { 'a.example': 5 } });
+  assert.equal((await (await call('history')).json()).total, 5);
+  await put({ ...snap, domains: { 'a.example': 1 } });
+  await put({ ...snap, domains: { 'a.example': 5 } });
+  assert.deepEqual(await (await call('history')).json(), {
+    days: 7, windows: 1, total: 5, dropped: 1, domains: [{ name: 'a.example', queries: 5 }],
+  });
+  // a scope change in the same second with the same total still replaces the names
+  await put({ ...snap, scope: 'totals', total: 5, domains: {} });
+  assert.deepEqual((await (await call('history')).json()).domains, []);
+  assert.equal((await (await call('history')).json()).total, 5);
 });
 
 test('scope changes replace names and totals only on newer timestamps', async () => {
@@ -121,15 +144,15 @@ test('archive failure preserves expired data; successful retry gzips before prun
   await put();
   await cron();
   assert.equal(objects.size, 0);
-  sql.exec('UPDATE snapshots SET since=1, at=2');
+  sql.exec(`UPDATE snapshots SET since=${at - 2 * day}, at=${at - day - 10}`);
   const save = env.ARCHIVE.put;
   env.ARCHIVE.put = () => { throw Error('offline'); };
   await assert.rejects(cron);
   assert.equal(sql.prepare('SELECT archived FROM snapshots').get().archived, 0);
   env.ARCHIVE.put = save;
   await cron();
-  assert.deepEqual(JSON.parse(gunzipSync([...objects.values()][0])), { ...sample, since: 1, at: 2 });
-  assert.equal(sql.prepare('SELECT count(*) AS n FROM snapshots').get().n, 0);
+  assert.deepEqual(JSON.parse(gunzipSync([...objects.values()][0])), { ...sample, since: at - 2 * day, at: at - day - 10 });
+  assert.equal(sql.prepare('SELECT archived FROM snapshots').get().archived, 1);
 });
 
 test('concurrent update cannot be marked archived by older upload', async () => {
@@ -138,4 +161,24 @@ test('concurrent update cannot be marked archived by older upload', async () => 
   env.ARCHIVE.put = () => put();
   await cron();
   assert.equal(sql.prepare('SELECT archived FROM snapshots').get().archived, 0);
+});
+
+test('archived rows stay for 365 days and older R2 archives are pruned in bounded runs', async () => {
+  const { sql, cron, objects } = setup();
+  const insert = sql.prepare('INSERT INTO snapshots (id, since, at, domains, total, dropped, archived) VALUES (?, ?, ?, ?, 0, 0, 1)');
+  insert.run(crypto.randomUUID(), at - 366 * day, at - 366 * day, '{"scope":"totals"}');
+  insert.run(crypto.randomUUID(), at - 364 * day, at - 364 * day, '{"scope":"totals"}');
+  const oldKey = 'windows/2020-01-01/' + crypto.randomUUID() + '.json.gz';
+  const newKey = 'windows/' + new Date((at - 10 * day) * 1000).toISOString().slice(0, 10) + '/new.json.gz';
+  objects.set(oldKey, new Uint8Array());
+  objects.set(newKey, new Uint8Array());
+  await cron();
+  assert.equal(sql.prepare('SELECT count(*) AS n FROM snapshots').get().n, 1);
+  assert.equal(objects.has(oldKey), false);
+  assert.equal(objects.has(newKey), true);
+  for (let i = 0; i < 150; i++) objects.set(`windows/2020-01-02/${i}.json.gz`, new Uint8Array());
+  await cron();
+  assert.equal([...objects.keys()].filter(key => key.startsWith('windows/2020-01-02/')).length, 50);
+  await cron();
+  assert.equal([...objects.keys()].filter(key => key.startsWith('windows/2020-01-02/')).length, 0);
 });

@@ -289,10 +289,10 @@ test('connect validates the Worker and token, confirms disclosure and clears sec
   assert.equal(token.value,''); assert.deepEqual(c.calls,[['cloudStatus']]);
   token.value=secret; c.click('Connect and enable');
   const consent = c.find('dialog').textContent;
-  for (const phrase of [url,'5 minutes','Client addresses are not included','previous saved copy']) assert.ok(consent.includes(phrase));
+  for (const phrase of [url,'30 minutes','Client addresses are not included','previous saved copy']) assert.ok(consent.includes(phrase));
   assert.ok(!c.text().includes(secret)); assert.equal(token.value,'');
   await c.approve();
-  assert.deepEqual(c.calls.slice(1),[['connect',url,secret,'totals'],['status']]);
+  assert.deepEqual(c.calls.slice(1),[['connect','cloudflare',url,'',secret,30,'totals'],['status']]);
   assert.equal(c.window.localStorage.length+c.window.sessionStorage.length,0);
   assert.match(c.text(), /Could not connect/);
 });
@@ -321,15 +321,53 @@ test('removing a leftover token is separate from switching destinations', async 
 test('cloud history is on demand and text-only; both disconnect and switching require consent', async () => {
   const c = await setupCloud({cloudStatus:connected,history:{windows:3,total:7,dropped:1,domains:[{name:'<img>',queries:7}]}},undefined,{mode:'cloud'});
   assert.equal(c.find('[type=password]'),null);
-  for (const label of ['1 day','7 days','30 days']) { c.click(label); await tick(); }
+  for (const label of ['1 day','7 days','30 days','90 days','1 year']) { c.click(label); await tick(); }
   assert.equal(c.find('td').textContent,'<img>'); assert.equal(c.find('img'),null);
   assert.match(c.text(), /Incomplete history/);
   c.click('Disconnect'); c.click('Cancel'); await tick();
-  assert.deepEqual(c.calls,[['cloudStatus'],['history',1],['history',7],['history',30]]);
+  assert.deepEqual(c.calls,[['cloudStatus'],['history',1],['history',7],['history',30],['history',90],['history',365]]);
   await c.select('ram'); c.click('Use temporary');
-  assert.match(c.find('dialog').textContent, /history stays on Cloudflare/);
+  assert.match(c.find('dialog').textContent, /Uploaded history stays in the cloud/);
   c.click('Cancel'); await tick(); await c.select('cloud');
   c.click('Disconnect'); await c.approve(); assert.deepEqual(c.calls.at(-2), ['cloudDisconnect']);
+});
+
+test('Turso setup validates URL and token, sends provider fields and saves the chosen interval', async () => {
+  const c = await setupCloud({}, 'https://router.test/');
+  c.find('[value=turso]').click();
+  await tick();
+  assert.equal(c.find('.ew-detail a').href, 'https://github.com/wpfyorg/EasyWRT/blob/main/docs/storage.md#turso');
+  assert.equal(c.find('.ew-detail a').textContent, 'How to set up Turso');
+  const url = c.find('[type=url]'), token = c.find('[type=password]'), interval = c.find('select');
+  const secret = 'eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.signature';
+  for (const bad of ['https://db.turso.io/path', 'https://db.example.org', 'https://db.turso.io?x=1', 'libsql://db.turso.io/']) {
+    url.value = bad; token.value = secret; c.click('Connect and enable uploads'); assert.equal(c.find('dialog'), null);
+  }
+  url.value = 'libsql://db-test.turso.io';
+  for (const bad of ['', 'abc', 'a.b', 'a.b.c.d', `${secret}!`]) {
+    token.value = bad; c.click('Connect and enable uploads'); assert.equal(c.find('dialog'), null);
+  }
+  token.value = secret;
+  interval.value = '15';
+  c.click('Connect and enable uploads');
+  const consent = c.find('dialog').textContent;
+  for (const phrase of ['libsql://db-test.turso.io', '15 minutes', 'Turso can see the router’s public IP']) assert.ok(consent.includes(phrase));
+  assert.equal(token.value, '');
+  await c.approve();
+  assert.deepEqual(c.calls.slice(1), [['connect', 'turso', '', 'libsql://db-test.turso.io', secret, 15, 'totals'], ['status']]);
+});
+
+test('connected cloud status shows provider and interval and saves interval changes', async () => {
+  const c = await setupCloud({cloudStatus: {configured: true, active: true, curl: true, provider: 'turso', url: 'https://db-test.turso.io', interval: 15}}, undefined, {mode: 'cloud'});
+  assert.match(c.text(), /Turso/);
+  assert.match(c.text(), /https:\/\/db-test\.turso\.io/);
+  assert.match(c.text(), /Uploads every 15 minutes/);
+  const select = c.find('select');
+  assert.equal(select.value, '15');
+  select.value = '60';
+  select.dispatchEvent(new c.window.Event('change'));
+  await tick();
+  assert.deepEqual(c.calls, [['cloudStatus'], ['interval', 60], ['status']]);
 });
 
 test('JSON preview is local, sorted, rejects invalid files in full and allows reselection', async () => {

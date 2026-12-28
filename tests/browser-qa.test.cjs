@@ -77,7 +77,7 @@ function makeOnboarding(opts = {}) {
 		return el;
 	}
 
-	const calls = { inventory: 0, review: [], apply: [], onboarding: 0, saves: [] };
+	const calls = { inventory: 0, review: [], apply: [], mode_review: [], mode_apply: [], feature_review: [], feature_apply: [], job_status: [], onboarding: 0, saves: [] };
 	let onboarding = opts.onboarding || { state: 'pending', step: null, mode: null, addons: [] };
 	let inventory = opts.inventory === undefined ? defaultInventory() : opts.inventory;
 	const uciData = Object.assign({
@@ -98,7 +98,10 @@ function makeOnboarding(opts = {}) {
 			const rows = uciData[config] && uciData[config][section];
 			if (Array.isArray(rows)) return option ? rows[0]?.[option] : rows[0];
 			return rows ? (option ? rows[option] : rows) : null;
-		}
+		},
+		set: () => {},
+		unset: () => {},
+		save: async () => {}
 	};
 
 	const saveResult = (args, record = true) => {
@@ -139,6 +142,39 @@ function makeOnboarding(opts = {}) {
 					return opts.applyFn ? opts.applyFn(args) : { ok: false, error: 'install_unavailable', reason: 'Signed compatible release metadata is unavailable.' };
 				};
 			}
+			if (method === 'dependencies') return async () => opts.dependencies || null;
+			if (method === 'mode_review') {
+				assert.equal(JSON.stringify(params), JSON.stringify([ 'mode' ]));
+				return async (mode) => { calls.mode_review.push(mode); return opts.modeReviewFn ? opts.modeReviewFn(mode, inventory) : null; };
+			}
+			if (method === 'mode_apply') {
+				assert.equal(JSON.stringify(params), JSON.stringify([ 'mode', 'confirm' ]));
+				return async (mode, confirm) => {
+					calls.mode_apply.push({ mode, confirm });
+					return opts.modeApplyFn ? opts.modeApplyFn(mode, confirm, inventory)
+						: { ok: false, error: 'unavailable', reason: 'Mode changes are not available.' };
+				};
+			}
+			if (method === 'feature_review') {
+				assert.equal(JSON.stringify(params), JSON.stringify([ 'feature' ]));
+				return async (feature) => {
+					calls.feature_review.push(feature);
+					if (opts.featureReviewFn) return opts.featureReviewFn(feature);
+					return { ok: true, feature, can_apply: false, missing: [], blockers: [], warnings: [], reason: 'All required packages are already installed.' };
+				};
+			}
+			if (method === 'feature_apply') {
+				assert.equal(JSON.stringify(params), JSON.stringify([ 'feature', 'confirm' ]));
+				return async (feature, confirm) => {
+					calls.feature_apply.push({ feature, confirm });
+					return opts.featureApplyFn ? opts.featureApplyFn(feature, confirm)
+						: { ok: false, error: 'unavailable', reason: 'Feature installs are not available.' };
+				};
+			}
+			if (method === 'job_status') {
+				assert.equal(JSON.stringify(params), JSON.stringify([ 'id' ]));
+				return async (id) => { calls.job_status.push(id); return opts.jobStatusFn ? opts.jobStatusFn(id) : { ok: false, error: 'missing', reason: 'No job status.' }; };
+			}
 			if (method === 'onboarding') return async () => { calls.onboarding++; return onboarding; };
 			if (method === 'onboarding_save') {
 				assert.equal(JSON.stringify(params), JSON.stringify([ 'state', 'step', 'mode', 'addons' ]));
@@ -164,17 +200,71 @@ function makeOnboarding(opts = {}) {
 		info: async () => opts.info || { memory: { total: 512 * 1024 * 1024 }, root: { total: 224 * 1024, avail: 168 * 1024 }, ports: 4 },
 		board: async () => opts.board || { model: 'JioRouter AX6000', release: { description: 'OpenWrt 25.12.6' } },
 		radios: async () => opts.radios || { radio0: {}, radio1: {} },
-		ifaces: async () => opts.ifaces || [ { interface: 'wan', up: true } ]
+		ifaces: async () => opts.ifaces || [ { interface: 'wan', up: true } ],
+		load: async () => opts.snapshot || { uplink: { iface: { interface: 'wan', up: true }, kind: 'wan', proto: 'dhcp', gateway: '192.168.1.1' },
+			wans: [ { '.name': 'wan', proto: 'dhcp', up: true } ] }
 	};
+	class Form {
+		constructor(onchange) { this.onchange = onchange; this.rows = []; this.node = E('div', { class: 'u-form' }); }
+		head(title) { this.node.append(E('div', { class: 'u-fhead' }, [ title ])); }
+		add(f) {
+			f.err = E('div', { class: 'u-ferr' });
+			f.row = E('div', { class: 'u-frow' }, [
+				E('div', { class: 'u-flabel' }, [ f.label ]),
+				E('div', { class: 'u-fctl' }, [ f.ctl, f.help ? E('div', { class: 'u-fhelp' }, [ f.help ]) : '', f.err ])
+			]);
+			this.rows.push(f); this.node.append(f.row);
+		}
+		input(key, label, val, o = {}) {
+			const i = E('input', { class: 'cbi-input-text', type: o.password ? 'password' : 'text', 'aria-label': label });
+			i.value = val == null ? '' : String(val);
+			i.addEventListener('input', () => this.changed());
+			const f = { key, label, ctl: i, help: o.help || '', validate: o.validate,
+				get: () => o.trim === false ? i.value : i.value.trim(),
+				set: (v) => { i.value = v == null ? '' : String(v); } };
+			this.add(f); return f;
+		}
+		select(key, label, val, choices, o = {}) {
+			const s = E('select', { class: 'cbi-input-select', 'aria-label': label },
+				choices.map(([ v, t ]) => E('option', { value: v }, [ t ])));
+			s.value = val == null ? '' : String(val);
+			s.addEventListener('change', () => this.changed());
+			const f = { key, label, ctl: s, help: o.help || '', validate: o.validate,
+				get: () => s.value, set: (v) => { s.value = v == null ? '' : String(v); } };
+			this.add(f); return f;
+		}
+		changed() { if (this.onchange) this.onchange(); }
+		values() { const out = {}; for (const f of this.rows) if (f.key) out[f.key] = f.get(); return out; }
+		validate() {
+			const v = this.values(); let ok = true;
+			for (const f of this.rows) {
+				if (!f.key || !f.validate) continue;
+				const msg = f.validate(v[f.key], v) || '';
+				f.err.textContent = msg;
+				f.row.classList.toggle('u-invalid', !!msg);
+				if (msg) ok = false;
+			}
+			return ok;
+		}
+	}
 	const set = {
 		useStyles: async () => null,
 		loadOpt: async () => opts.configs || [ 'system', 'network', 'wireless', 'firewall' ],
+		timezones: async () => ({ 'Asia/Kolkata': { tzstring: 'IST-5:30' }, 'UTC': { tzstring: 'UTC0' } }),
 		wans: () => [ { '.name': 'wan', proto: 'dhcp' } ],
-		PROTO_LABEL: { dhcp: 'DHCP' }
+		PROTO_LABEL: { dhcp: 'DHCP' },
+		ADMIN_PW_MIN: 8,
+		vHost: (v, opt) => (opt && !v) || /^[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?$/.test(v || '') ? null
+			: 'Letters, digits and hyphens (not at the start or end), up to 63 characters.',
+		vAdminPw: (v) => String(v ?? '').length >= 8 ? null : 'Use at least 8 characters.',
+		put: () => {},
+		setPassword: async () => true,
+		Form
 	};
 	const location = { href: 'https://router.test/admin/settings/onboarding' };
 	const menuFlushes = [];
 	const ui = {
+		changes: { init: async () => {}, apply: async () => {} },
 		menu: {
 			load: async () => opts.menuTree || ({ children: { admin: { children: { settings: { children: {
 				onboarding: { satisfied: opts.menuSatisfied !== false, readonly: opts.readOnly === true },
@@ -251,6 +341,7 @@ async function makeAddons(handlers = {}, inventoryResult, options = {}) {
 		return el;
 	}
 	const ui = {
+		changes: { init: async () => {}, apply: async () => {} },
 		menu: { load: async () => ({ children: { admin: { children: { settings: { children: {
 			addons: { satisfied: options.menuSatisfied !== false, readonly: options.readOnly === true }
 		} } } } } }), flushCache() { menuFlushes.push(1); } },
@@ -360,12 +451,12 @@ test('onboarding focus moves to each step heading, then to a review error alert 
 	await h.click('Get started');
 	assert.match(h.document.activeElement.textContent, /How will you use this router/);
 	await h.click('Continue');
-	assert.match(h.document.activeElement.textContent, /Check basic settings/);
+	assert.match(h.document.activeElement.textContent, /Choose plugins/);
 	await h.click('Continue');
-	assert.match(h.document.activeElement.textContent, /Add optional features/);
+	assert.match(h.document.activeElement.textContent, /Review and install/);
 
 	const err = makeOnboarding({
-		onboarding: { state: 'in_progress', step: 5, mode: 'single', addons: [] },
+		onboarding: { state: 'in_progress', step: 4, mode: 'single', addons: [] },
 		reviewFn: () => { throw new Error('RPC failed'); }
 	});
 	await err.run();
@@ -402,7 +493,7 @@ test('restricted onboarding and add-ons sessions render read-only views without 
 test('wired Multi AP controller onboarding keeps Connect APs, skips Configure Wi-Fi and can finish unpaired', async () => {
 	const inv = installedInventory([ 'wifi', 'multiap' ], 'multiap');
 	const h = makeOnboarding({
-		onboarding: { state: 'in_progress', step: 8, mode: 'multiap', addons: [] },
+		onboarding: { state: 'in_progress', step: 6, mode: 'multiap', addons: [] },
 		inventory: inv,
 		configs: [ 'system', 'network', 'firewall' ],
 		radios: {},
@@ -417,7 +508,7 @@ test('wired Multi AP controller onboarding keeps Connect APs, skips Configure Wi
 	assert.equal(h.link('Open Access Points').getAttribute('href'), '/admin/settings/accesspoints');
 	assert.equal(h.document.querySelector('.u-wiz-head h2').getAttribute('tabindex'), '-1');
 	await h.click('Skip for now');
-	assert.equal(h.calls.saves.at(-1).step, 9);
+	assert.equal(h.calls.saves.at(-1).step, 7);
 	assert.match(h.document.body.textContent, /Selected mode: Multi AP/);
 	assert.match(h.document.body.textContent, /Multi AP/);
 	assert.equal(h.calls.apply.length, 0);
@@ -428,8 +519,8 @@ test('wired Multi AP controller onboarding keeps Connect APs, skips Configure Wi
 		uci: { wireless: {} }
 	});
 	await fresh.run();
-	assert.match(fresh.document.body.textContent, /No Wi-Fi radios found/);
 	await fresh.click('Get started');
+	assert.match(fresh.document.body.textContent, /No local Wi-Fi radios were found/);
 	const checked = fresh.nodes().find((n) => n.matches('input[type=radio]:checked'));
 	assert.equal(checked.value, 'router');
 	const multi = fresh.nodes().find((n) => n.matches('input[type=radio][value=multiap]'));
@@ -455,7 +546,7 @@ test('Single AP onboarding recommends local Wi-Fi, installs only Wi-Fi and never
 		}
 	});
 	await h.run();
-	assert.match(h.document.body.textContent, /2 Wi-Fi radios/);
+	assert.match(h.document.body.textContent, /Online through WAN/);
 	await h.click('Get started');
 	const checked = h.nodes().find((n) => n.matches('input[type=radio]:checked'));
 	assert.equal(checked.value, 'single');
@@ -463,24 +554,23 @@ test('Single AP onboarding recommends local Wi-Fi, installs only Wi-Fi and never
 	assert.equal(h.stepLabels().includes('Connect APs'), false);
 	await h.click('Continue');
 	await h.click('Continue');
-	await h.click('Continue');
 	assert.deepEqual(h.calls.review.at(-1), { ids: [ 'wifi' ] });
-	assert.match(h.document.body.textContent, /Review before installing/);
+	assert.match(h.document.body.textContent, /Review and install/);
 	await h.click('Install 1 item');
 	assert.deepEqual(h.calls.apply, [ { ids: [ 'wifi' ], operation: 'install', confirm: true } ]);
-	await h.click('Continue with installed features');
-	assert.equal(h.calls.saves.at(-1).step, 7);
+	await h.click('Continue');
+	assert.equal(h.calls.saves.at(-1).step, 5);
 	assert.match(h.document.body.textContent, /Configure Wi-Fi/);
 	assert.equal(h.stepLabels().includes('Connect APs'), false);
 	await h.click('Keep current Wi-Fi');
-	assert.equal(h.calls.saves.at(-1).step, 9);
+	assert.equal(h.calls.saves.at(-1).step, 7);
 	assert.match(h.document.body.textContent, /Selected mode: Single AP/);
 	assert.equal(h.link('Open Access Points'), undefined);
 });
 
 test('denied onboarding transitions clear incompatible add-ons and blocked reviews never apply', async () => {
 	const wired = makeOnboarding({
-		onboarding: { state: 'in_progress', step: 4, mode: 'router', addons: [ 'usteer' ] },
+		onboarding: { state: 'in_progress', step: 3, mode: 'router', addons: [ 'usteer' ] },
 		inventory: installedInventory([ 'wifi' ], 'wifi'),
 		configs: [ 'system', 'network', 'firewall' ],
 		radios: {},
@@ -504,7 +594,7 @@ test('denied onboarding transitions clear incompatible add-ons and blocked revie
 	assert.equal(invalid.nodes().find((n) => n.matches('input[type=radio]:checked')).value, 'router');
 
 	const blocked = makeOnboarding({
-		onboarding: { state: 'in_progress', step: 5, mode: 'single', addons: [] },
+		onboarding: { state: 'in_progress', step: 4, mode: 'single', addons: [] },
 		reviewFn: (args) => ({ ok: false, ids: args.ids, operation: 'install',
 			items: args.ids.map((id) => ({ id, name: id, action: 'unavailable', reason: 'Blocked by policy.' })),
 			blockers: [ 'Blocked by policy.' ], warnings: [], can_apply: false, reason: 'Blocked by policy.' })
@@ -512,12 +602,13 @@ test('denied onboarding transitions clear incompatible add-ons and blocked revie
 	await blocked.run();
 	assert.match(blocked.document.body.textContent, /Blocked by policy/);
 	assert.equal(blocked.byText('button', 'Install 1 item').length, 0);
+	const reviews = blocked.calls.review.length;
+	await blocked.click('Retry');
+	assert.equal(blocked.calls.apply.length, 0);
+	assert.ok(blocked.calls.review.length > reviews);
 	await blocked.click('Continue');
 	assert.equal(blocked.calls.apply.length, 0);
 	assert.match(blocked.document.body.textContent, /Blocked by policy/);
-	await blocked.click('Retry');
-	assert.equal(blocked.calls.apply.length, 0);
-	assert.equal(blocked.calls.review.length, 3);
 });
 
 test('onboarding partial install reports installed and failed items, stops before later add-ons and retries only missing ids', async () => {
@@ -525,7 +616,7 @@ test('onboarding partial install reports installed and failed items, stops befor
 	const seen = [];
 	let failSpeed = true;
 	const h = makeOnboarding({
-		onboarding: { state: 'in_progress', step: 5, mode: 'single', addons: [ 'speedtest', 'adguard' ] },
+		onboarding: { state: 'in_progress', step: 4, mode: 'single', addons: [ 'speedtest', 'adguard' ] },
 		inventory: inv,
 		applyFn: (args) => {
 			const id = args.ids[0];
@@ -540,19 +631,19 @@ test('onboarding partial install reports installed and failed items, stops befor
 	});
 	await h.run();
 	await h.click('Install 3 items');
-	assert.deepEqual(seen, [ 'wifi', 'speedtest' ]);
+	assert.deepEqual(seen, [ 'wifi', 'speedtest', 'adguard' ]);
 	assert.match(h.document.body.textContent, /Installation finished with a problem/);
-	assert.match(h.document.body.textContent, /Installed Wi-Fi\. Speed Test could not be installed/);
+	assert.match(h.document.body.textContent, /Finished Wi-Fi, AdGuard Home\. Speed Test failed/);
 	assert.ok(h.nodes().some((n) => n.matches('.u-chip') && n.textContent.trim() === 'Installed'));
 	assert.ok(h.nodes().some((n) => n.matches('.u-chip') && n.textContent.trim() === 'Failed'));
 	assert.equal(h.document.activeElement.getAttribute('role'), 'alert');
 	assert.equal(h.window.localStorage.length, 0);
 	assert.equal(h.window.sessionStorage.length, 0);
-	await h.click('Retry');
-	assert.deepEqual(h.calls.review.at(-1), { ids: [ 'speedtest', 'adguard' ] });
+	const reviews = h.calls.review.length;
 	failSpeed = false;
-	await h.click('Install 2 items');
-	assert.deepEqual(seen, [ 'wifi', 'speedtest', 'speedtest', 'adguard' ]);
+	await h.click('Retry');
+	assert.equal(h.calls.review.length, reviews);
+	assert.deepEqual(seen, [ 'wifi', 'speedtest', 'adguard', 'speedtest' ]);
 	assert.match(h.document.body.textContent, /Installation finished/);
 	assert.doesNotMatch(h.document.body.textContent, /Installation finished with a problem/);
 });
@@ -711,7 +802,7 @@ test('QA regression: broken onboarding packages need repair, hide broken links a
 	adguard.installed = true; adguard.available = false; adguard.state = 'broken';
 	adguard.action = 'unavailable'; adguard.route = null; adguard.reason = 'Integration files are missing.';
 	const h = makeOnboarding({
-		onboarding: { state: 'in_progress', step: 5, mode: 'single', addons: [ 'speedtest', 'usteer', 'adguard' ] },
+		onboarding: { state: 'in_progress', step: 3, mode: 'single', addons: [ 'speedtest', 'usteer', 'adguard' ] },
 		inventory: inv,
 		applyFn: (args) => {
 			const id = args.ids[0];
@@ -723,12 +814,16 @@ test('QA regression: broken onboarding packages need repair, hide broken links a
 		}
 	});
 	await h.run();
+	const adguardRow = h.nodes().find((n) => n.matches('label.u-wiz-plugin') && n.textContent.includes('AdGuard Home'));
+	assert.match(adguardRow.textContent, /Needs repair/);
+	assert.equal(adguardRow.querySelector('input'), null);
+	await h.click('Continue');
 	await h.click('Install 3 items');
-	assert.match(h.document.body.textContent, /Not attempted: uSteer/);
-	await h.click('Continue with installed features');
+	assert.match(h.document.body.textContent, /Installation finished with a problem/);
+	assert.match(h.document.body.textContent, /uSteer/);
+	await h.click('Continue');
 	await h.click('Keep current Wi-Fi');
-	assert.match(h.document.body.textContent, /AdGuard Home.*Needs repair/);
+	assert.match(h.document.body.textContent, /Speed Test.*Failed/);
 	assert.equal(h.link('Open AdGuard Home'), undefined);
 	assert.doesNotMatch(h.document.body.textContent, /Installation did not run/);
-	assert.match(h.document.body.textContent, /Installation finished with a problem/);
 });

@@ -64,14 +64,14 @@ async function ingest(request, db) {
     VALUES (?, ?, ?, ?, ?, ?)
     ON CONFLICT(id) DO UPDATE SET since=excluded.since, at=excluded.at,
       domains=excluded.domains, total=excluded.total, dropped=excluded.dropped, archived=0
-    WHERE excluded.at > snapshots.at`)
+    WHERE excluded.at > snapshots.at OR (excluded.at = snapshots.at AND (excluded.total > snapshots.total OR (excluded.total = snapshots.total AND excluded.domains != snapshots.domains)))`)
     .bind(id.toLowerCase(), since, at, totalsOnly ? TOTALS_MARKER : JSON.stringify(domains), total, dropped).run();
   return ok();
 }
 
 async function history(url, db) {
   const value = url.searchParams.get('days') ?? '7';
-  if (!['1', '7', '30'].includes(value)) return reply(400);
+  if (!['1', '7', '30', '90', '365'].includes(value)) return reply(400);
   const days = Number(value);
   const cutoff = now() - days * DAY;
   const [summary, hosts] = await db.batch([
@@ -124,7 +124,22 @@ async function archive({ DB, ARCHIVE }) {
     // A newer PUT during compression/upload must stay pending.
     await DB.prepare('UPDATE snapshots SET archived=1 WHERE id=? AND at=?').bind(row.id, row.at).run();
   }
-  await DB.prepare('DELETE FROM snapshots WHERE archived=1 AND at < ?').bind(time - 30 * DAY).run();
+  await DB.prepare('DELETE FROM snapshots WHERE archived=1 AND at < ?').bind(time - 365 * DAY).run();
+}
+
+// Remove expired R2 archive objects, bounded per scheduled run.
+async function pruneArchives({ ARCHIVE }, time) {
+  const cutoff = new Date((time - 365 * DAY) * 1000).toISOString().slice(0, 10);
+  const listing = await ARCHIVE.list({ prefix: 'windows/', limit: 1000 });
+  let removed = 0;
+  for (const obj of listing?.objects || []) {
+    const key = obj?.key;
+    if (typeof key !== 'string') continue;
+    const date = key.slice(8, 18);
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || date >= cutoff) continue;
+    await ARCHIVE.delete(key);
+    if (++removed >= 100) break;
+  }
 }
 
 export default {
@@ -132,6 +147,6 @@ export default {
     try { return await route(request, env); } catch { return reply(503); }
   },
   async scheduled(_, env) {
-    try { await archive(env); } catch { throw new Error('Archive failed'); }
+    try { await archive(env); await pruneArchives(env, now()); } catch { throw new Error('Archive failed'); }
   },
 };

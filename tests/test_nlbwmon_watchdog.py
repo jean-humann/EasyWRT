@@ -530,16 +530,25 @@ class WatchdogBehaviorTest(unittest.TestCase):
         self.assertEqual(self.fx.init_calls(), '')
         link.symlink_to('../init.d/nlbwmon')
 
-        self.fx.ubus_running.write_text('false\n')
+        self.fx.nlbw.chmod(0o644)
         self.assertEqual(self.fx.cycles(3).returncode, 0)
         self.assertEqual(self.fx.spawned_pids(), [])
         self.assertEqual(self.fx.init_calls(), '')
-        self.fx.ubus_running.write_text('true\n')
+        self.fx.nlbw.chmod(0o755)
 
         self.fx.nlbw.chmod(0o644)
         self.assertEqual(self.fx.cycles(3).returncode, 0)
         self.assertEqual(self.fx.spawned_pids(), [])
         self.assertEqual(self.fx.init_calls(), '')
+
+    def test_exited_daemon_is_restarted_once_per_cooldown(self):
+        # BUG-A3-5: procd keeps a killed instance as running=false and does not respawn it
+        self.fx.ubus_running.write_text('false\n')
+        self.assertEqual(self.fx.cycles(3).returncode, 0)
+        self.assertEqual(self.fx.init_calls().split(), ['restart'])
+        self.assertIn('nlbwmon exited; restarting service', self.fx.logs())
+        self.assertTrue((self.fx.root / 'var/run/easywrt-nlbwmon-watchdog/cooldown').exists())
+        self.fx.assert_recovery_lock_released('exited restart')
 
     def test_changed_pid_resets_timeout_count(self):
         self.fx.mode.write_text('hang-list\n')

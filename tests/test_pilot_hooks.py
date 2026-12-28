@@ -120,6 +120,8 @@ class PilotHookTest(unittest.TestCase):
         result = self.run_hook('install', env, wrapper)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn('enable', (log / 'init.log').read_text())
+        # start registers the reload trigger for later schedule changes
+        self.assertIn('init start', (log / 'init.log').read_text())
         self.assertIn('cron', (log / 'speedtest.log').read_text())
         self.assertIn('reload', (log / 'rpcd.log').read_text())
         self.assertEqual(self.read_crontab(root), '*/5 * * * * /bin/keep # other\n')

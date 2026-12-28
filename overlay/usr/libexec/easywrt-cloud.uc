@@ -11,5 +11,5 @@ if (!fs.access('/etc/easywrt-cloud/config.json')) exit(0);
 while (!stopping && fs.access('/etc/easywrt-cloud/config.json')) {
 	let result = storage('sync');
 	if (result.ok && result.pending && !stopping) storage('sync');
-	for (let n = 0; n < 300 && !stopping && fs.access('/etc/easywrt-cloud/config.json'); n++) sleep(1000);
+	for (let n = 0; n < 60 && !stopping && fs.access('/etc/easywrt-cloud/config.json'); n++) sleep(1000);
 }
