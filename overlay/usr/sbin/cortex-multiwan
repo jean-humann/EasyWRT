@@ -174,6 +174,9 @@ function has_owned_state() {
 
 /* Remove ONLY rules and routing tables that cortex-multiwan itself recorded in
  * memory or APPLIED_FILE; never touch foreign rules (e.g. mwan3) or tables. */
+/* Tag our default routes so cleanup leaves later additions alone. */
+const ROUTE_PROTO = 242;
+
 function teardown() {
 	const disk = read_applied_file();
 	const rules = length(applied.rules) ? applied.rules : (disk?.rules ?? []);
@@ -184,7 +187,7 @@ function teardown() {
 		for (let r in rules)
 			run(rule_cmd('del', r));
 		for (let t in tables)
-			run(`ip -4 route flush table ${sh_quote(t)}`);
+			run(`ip -4 route flush table ${sh_quote(t)} proto ${ROUTE_PROTO}`);
 	}
 	run(`nft delete table inet ${mw.NFT_TABLE}`);
 	fs.unlink(`${RUN}/nft`);
@@ -249,6 +252,15 @@ function apply(decision, members) {
 	const want_keys = map(want_rules, rule_key);
 	const want_tables = map(r.routes, (x) => '' + x[0]);
 
+	for (let t in want_tables) {
+		if (t in applied.tables) continue;
+		const check = run(`ip -4 route show table ${sh_quote(t)}`);
+		if (check.code != 0 && index(check.out, 'FIB table does not exist') < 0)
+			return fail_apply(`Cannot inspect routing table ${t}`);
+		if (check.code == 0 && trim(check.out))
+			return fail_apply(`Routing table ${t} is in use`);
+	}
+
 	/* persist union of old and new owned objects before mutating kernel so
 	 * even an interrupted apply can be torn down without touching others */
 	const union_rules = merge_rules(applied.rules, want_rules);
@@ -259,14 +271,14 @@ function apply(decision, members) {
 
 	/* routes first, so a rule never points at an empty table it needs */
 	for (let x in r.routes) {
-		const res = run('ip -4 route replace table ' + join(' ', map(x, sh_quote)));
+		const res = run('ip -4 route replace table ' + join(' ', map(x, sh_quote)) + ` proto ${ROUTE_PROTO}`);
 
 		if (res.code != 0)
 			return fail_apply('ip route failed: ' + (trim(res.out) || `exit ${res.code}`));
 	}
 	for (let t in union_tables)
 		if (!(t in want_tables)) {
-			const res = run(`ip -4 route flush table ${sh_quote(t)}`);
+			const res = run(`ip -4 route flush table ${sh_quote(t)} proto ${ROUTE_PROTO}`);
 
 			if (res.code != 0)
 				return fail_apply('ip route flush failed: ' + (trim(res.out) || `exit ${res.code}`));

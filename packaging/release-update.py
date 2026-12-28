@@ -151,6 +151,10 @@ def build_metadata(version, apk, ipk, changelog, existing=None, rollbacks=(), pa
     if version in sets_doc:
         # Bundled updaters ignore sets. Listing them would permit a core-only migration.
         releases = {v: entry for v, entry in releases.items() if v in sets_doc}
+    if len(releases) > 8:
+        keep = sorted(releases, key=version_key, reverse=True)[:8]
+        releases = {k: releases[k] for k in keep}
+        sets_doc = {k: v for k, v in sets_doc.items() if k in releases}
     # Older updaters reject unknown module IDs anywhere in the feed.
     # Analytics was added in r25 (r23..r24 reject it) and multiwan in r28
     # (r23..r27 reject it); new modules remain available through the upgraded
@@ -161,10 +165,6 @@ def build_metadata(version, apk, ipk, changelog, existing=None, rollbacks=(), pa
     if any(version_key(SPLIT_COMPAT_MIN) <= version_key(v) < version_key(MULTIWAN_SINCE) for v in sets_doc):
         for entry in sets_doc.values():
             entry.pop('multiwan', None)
-    if len(releases) > 8:
-        keep = sorted(releases, key=version_key, reverse=True)[:8]
-        releases = {k: releases[k] for k in keep}
-        sets_doc = {k: v for k, v in sets_doc.items() if k in releases}
     text = Path(changelog).read_text()
     if not re.search(r'^##\s+\[?' + re.escape(version) + r'\]?(?:\(|\s|$)', text, re.M):
         raise ValueError(f'Changelog has no release heading for {version}')

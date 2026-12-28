@@ -1472,6 +1472,12 @@ fi
             full = release['build_metadata'](*args, sets=[(new, base)])
             self.assertIn('analytics', full['sets'][new])
             self.assertIn('multiwan', full['sets'][new])
+            versions = {f'1.1.0-r{n}': {} for n in range(27, 36)}
+            previous = base / 'existing.json'
+            previous.write_text(json.dumps({'schema': 1, 'releases': versions, 'sets': versions}))
+            pruned = release['build_metadata'](*args, existing=previous, sets=[(new, base)])
+            self.assertNotIn(old, pruned['sets'])
+            self.assertIn('multiwan', pruned['sets'][new])
 
     def test_release_tool_adds_and_preserves_split_sets(self):
         with tempfile.TemporaryDirectory() as tmp:

@@ -205,12 +205,11 @@ function set(req) {
 		}
 	}
 
-	c.save(CONF);
-	c.commit(CONF);
-	if (next_mode == 'failover')
-		system(`${INIT} enable >/dev/null 2>&1; ${INIT} restart >/dev/null 2>&1`);
-	else
-		system(`${INIT} stop >/dev/null 2>&1; ${INIT} disable >/dev/null 2>&1`);
+	if (!c.save(CONF) || !c.commit(CONF))
+		return { ok: false, error: 'save' };
+	for (let action in next_mode == 'failover' ? [ 'enable', 'restart' ] : [ 'stop', 'disable' ])
+		if (system(`${INIT} ${action} >/dev/null 2>&1`) != 0)
+			return { ok: false, error: action };
 	return { ok: true };
 }
 

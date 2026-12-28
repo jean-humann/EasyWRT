@@ -166,6 +166,7 @@ export function cursor(dir) {
 		},
 		commit: function(conf) {
 			logline('commit ' + conf);
+			if (fs.access(base + '/commit-fail')) return false;
 			write_sections(conf_path(base, conf), cache[conf] ?? []);
 			return true;
 		}
@@ -723,7 +724,11 @@ if args[:3] == ["-4", "route", "show"] and args[3] == "table":
         print(line)
     sys.exit(0)
 if args[:3] == ["-4", "route", "flush"] and args[3] == "table":
-    st["routes"].pop(args[4], None)
+    remaining = [line for line in st['routes'].get(args[4], []) if args[5:] and ' '.join(args[5:]) not in line]
+    if remaining:
+        st['routes'][args[4]] = remaining
+    else:
+        st['routes'].pop(args[4], None)
     json.dump(st, open(st_path, "w"))
     sys.exit(0)
 sys.exit(0)
@@ -926,6 +931,9 @@ sys.exit(0)
         applied = json.loads((run_dir / 'applied.json').read_text())
         self.assertEqual(applied['tables'], ['201', '202'])
 
+        kernel = json.loads(kernel_state.read_text())
+        kernel['routes']['201'].append('192.0.2.0/24 dev other')
+        kernel_state.write_text(json.dumps(kernel))
         # Run stop in a separate process (simulating service stop / package remove)
         cmd_log.write_text('')
         res2 = self.run_cli('stop', stub, env)
@@ -933,7 +941,8 @@ sys.exit(0)
         log = cmd_log.read_text()
         # Deleted by full selector, never bare pref
         self.assertIn('ip -4 rule del pref 32650 fwmark 0x01000000/0x0f000000 lookup 201', log)
-        self.assertIn('ip -4 route flush table 201', log)
+        self.assertEqual(json.loads(kernel_state.read_text())['routes']['201'], ['192.0.2.0/24 dev other'])
+        self.assertIn('ip -4 route flush table 201 proto 242', log)
         self.assertIn('ip -4 route flush table 202', log)
         self.assertNotIn('ip -4 route flush table 203', log)
         self.assertNotIn('ip -4 route flush table 1\n', log)
@@ -949,7 +958,22 @@ sys.exit(0)
             [5270, 'from all lookup 52'],
             [32766, 'from all lookup main'],
         ])
-        self.assertEqual(after['routes'], {'1': ['default via 9.9.9.1 dev eth9']})
+        self.assertEqual(after['routes'], {'1': ['default via 9.9.9.1 dev eth9'], '201': ['192.0.2.0/24 dev other']})
+
+    def test_occupied_table_is_not_claimed_before_a_failed_install(self):
+        base, _, conf, run_dir, stub, log, _, _, env = self.make_env()
+        (conf / 'cortex-multiwan').write_text(
+            "config settings 'main'\n\toption mode 'failover'\n\tlist target '1.1.1.1'\n\n"
+            "config wan 'wan'\n\toption priority '1'\n\toption enabled '1'\n\n"
+            "config wan 'wan2'\n\toption priority '2'\n\toption enabled '1'\n")
+        path = base / 'kernel.json'
+        kernel = json.loads(path.read_text())
+        kernel['routes']['202'] = ['default dev other']
+        path.write_text(json.dumps(kernel))
+        self.run_cli('daemon', stub, dict(env, MW_FAIL_IP_ROUTE='1'), rounds=1)
+        self.assertIn('202', json.loads((run_dir / 'status.json').read_text())['error'])
+        self.assertEqual(json.loads(path.read_text())['routes'], kernel['routes'])
+        self.assertNotIn('route replace', log.read_text())
 
     def test_failed_nft_reports_steering_false_and_retries_next_round(self):
         base, _, conf, run_dir, stub, cmd_log, _, _, env = self.make_env()
@@ -1023,7 +1047,7 @@ sys.exit(0)
         log = cmd_log.read_text()
         self.assertIn('kernel routing/nftables state lost: re-applying', log)
         kernel = json.loads(kernel_state.read_text())
-        self.assertEqual(kernel['routes']['201'], ['default via 1.0.0.1 dev eth0 onlink'])
+        self.assertEqual(kernel['routes']['201'], ['default via 1.0.0.1 dev eth0 onlink proto 242'])
         # Rules must not be duplicated during repair
         rule_tuples = [tuple(r) for r in kernel['rules']]
         self.assertEqual(len(rule_tuples), len(set(rule_tuples)))
@@ -1188,6 +1212,17 @@ class MultiwanRpcdTest(unittest.TestCase):
         self.assertEqual(st2['active'], 'wan')
         self.assertEqual(st2['wans'][0]['rtt'], 11.2)
         self.assertEqual(st2['candidates'], [])
+
+    def test_set_reports_commit_and_service_failures(self):
+        root, conf, _, log, _, call = self.make_rpcd()
+        (conf / 'commit-fail').touch()
+        self.assertFalse(call('set', {'mode': 'off'})['ok'])
+        self.assertFalse(log.exists())
+        (conf / 'commit-fail').unlink()
+        for action in ('enable', 'restart', 'stop', 'disable'):
+            (root / 'etc/init.d/cortex-multiwan').write_text(f'#!/bin/sh\n[ "$1" != "{action}" ]\n')
+            mode = 'off' if action in ('stop', 'disable') else 'failover'
+            self.assertEqual(call('set', {'mode': mode})['error'], action)
 
     def test_set_validates_inputs_and_lifecycle(self):
         _, _, _, init_log, uci_log, call = self.make_rpcd()
