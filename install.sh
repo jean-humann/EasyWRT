@@ -368,15 +368,15 @@ setup_history() (
     done
     key=luci_statistics.collectd_interface
     if [ -n "$(uci changes luci_statistics 2>/dev/null)" ]; then
-        [ "$ACTION" = install ] && echo 'EasyWRT: History not configured: luci_statistics has pending changes.'
+        { [ "$ACTION" = install ] || [ "$ACTION" = setup ]; } && echo 'EasyWRT: History not configured: luci_statistics has pending changes.'
         exit 1
     fi
     if [ "$(uci -q get "$key.enable")" != 1 ]; then
-        [ "$ACTION" = install ] && echo 'EasyWRT: History not configured: interface collection is turned off in Statistics.'
+        { [ "$ACTION" = install ] || [ "$ACTION" = setup ]; } && echo 'EasyWRT: History not configured: interface collection is turned off in Statistics.'
         exit 1
     fi
     if [ "$(uci -q get luci_statistics.collectd_rrdtool.enable)" != 1 ]; then
-        [ "$ACTION" = install ] && echo 'EasyWRT: History not configured: history storage (RRDtool) is turned off in Statistics.'
+        { [ "$ACTION" = install ] || [ "$ACTION" = setup ]; } && echo 'EasyWRT: History not configured: history storage (RRDtool) is turned off in Statistics.'
         exit 1
     fi
     old=$(uci -q get "$key.Interfaces") || old=
@@ -411,7 +411,7 @@ setup_history() (
         fi
         uci commit luci_statistics || exit 1
         "$service" restart || exit 1
-    elif [ "$ACTION" = install ] && ! /etc/init.d/collectd running; then
+    elif { [ "$ACTION" = install ] || [ "$ACTION" = setup ]; } && ! /etc/init.d/collectd running; then
         "$service" start || :
     fi
     [ "$ACTION" = install ] || [ "$ACTION" = setup ] || exit 0

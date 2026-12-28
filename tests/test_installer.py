@@ -190,8 +190,15 @@ class History(unittest.TestCase):
         )
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn('enabled', result.stdout)
+        # collectd was not running and the list was already right: setup still starts it
+        self.assertIn('start', result.stdout)
         self.assertNotIn('Checking traffic samples', result.stdout)
         self.assertNotIn('History not verified', result.stdout)
+        result = self.run_hook(
+            'ACTION=setup; dev=wan; old=wan; ignore=0; pending=x; is_list=0; '
+            'collectd_host=; system_host=host; second=1; datadir=@DATADIR@\n', hook=hook)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn('pending changes', result.stdout)
 
     def test_list_vs_option_interfaces(self):
         base = ('ACTION=ifup; dev=wan; old="br-lan eth1"; ignore=0; pending=; '

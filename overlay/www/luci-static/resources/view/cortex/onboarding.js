@@ -1112,7 +1112,7 @@ return view.extend({
 				if (r.ok !== true && r.error === 'no_change') {
 					r = { ok: true, skipped: true, reason: text(r.reason, _('No OpenWrt packages needed to be added.')), warnings: r.warnings };
 				}
-				if (r.ok === true) await this.refreshInventory();
+				if (r.ok === true) await this.refreshInventory(5);
 			}
 			item.running = false;
 			item.progress = null;
