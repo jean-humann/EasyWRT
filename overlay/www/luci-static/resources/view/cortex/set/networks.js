@@ -7,7 +7,7 @@
 'require cortex.vlan as vlan';
 'require cortex.vlanui as vui';
 'require cortex.ui as cui';
-// Modified by EasyWRT on 2026-12-20; based on luci-cortex by dtechterminal.
+// Modified by EasyWRT on 2026-12-28; based on luci-cortex by dtechterminal.
 
 /*
  * Settings > Networks: the local networks (static interfaces outside the
@@ -107,6 +107,36 @@ return view.extend({
 	/* the bridge device section a network sits on directly (br-lan for lan), else null */
 	bridgeOf(s) {
 		return s?.device ? uci.sections('network', 'device').filter((d) => d.type == 'bridge' && d.name == s.device)[0] || null : null;
+	},
+
+	/* create or reuse an empty bridge device so a WiFi-only network has a real Linux device to shape */
+	ensureBridge(name) {
+		const devs = uci.sections('network', 'device');
+		const ifs = uci.sections('network', 'interface');
+		const used = (d) => ifs.some((i) => i['.name'] != name && i.device == d);
+		const base = `br-${name}`.slice(0, 15);
+
+		for (let i = 1; ; i++) {
+			const suf = i == 1 ? '' : String(i);
+			const dev = `${base.slice(0, 15 - suf.length)}${suf}`;
+
+			if (used(dev))
+				continue;
+
+			const ex = devs.find((d) => d.name == dev);
+
+			if (ex && (ex.type != 'bridge' || L.toArray(ex.ports).length))
+				continue;
+
+			const sid = ex ? ex['.name'] : uci.add('network', 'device');
+
+			set.put('network', sid, 'name', dev);
+			set.put('network', sid, 'type', 'bridge');
+			set.put('network', sid, 'bridge_empty', '1');
+			set.put('network', name, 'device', dev);
+
+			return dev;
+		}
 	},
 
 	/* a local network must not overlap an Internet connection's subnet: the router would
@@ -422,7 +452,7 @@ return view.extend({
 				helpPopover: true, help: _('Needed when nothing else on this network sends IGMP/MLD queries. Another querier (e.g. an upstream router) takes over automatically.') });
 		}
 
-		const canSqm = !!(this.haveSqm && this.sqm && (!n || this.sqm.netIface(s, n)));
+		const canSqm = !!(this.haveSqm && this.sqm && (!n || this.sqm.netIface(s, n) || (!s.device && s.proto == 'static' && n != 'loopback')));
 		const bwBefore = canSqm ? this.sqm.netExtras(s, n) : null;
 
 		if (canSqm)
@@ -519,7 +549,10 @@ return view.extend({
 		}
 
 		if (this.haveSqm && this.sqm && v.bwLimit !== undefined) {
-			const dev = this.sqm.netIface(uci.get('network', name), name);
+			let dev = this.sqm.netIface(uci.get('network', name), name);
+
+			if (!dev && v.bwLimit)
+				dev = this.ensureBridge(name);
 
 			this.sqm.netSave(name, dev, v, bwBefore);
 		}

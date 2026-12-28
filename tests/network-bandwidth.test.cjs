@@ -309,17 +309,19 @@ test('networks.js has no top-level cortex.sqm import and compiles when sqm.js is
   }
 });
 
-test('sqm.netIface resolves local devices, falls back to br-<name> for staged static nets, and skips VPN/Tailscale/unmanaged', () => {
+test('sqm.netIface resolves local devices, handles legacy type=bridge, and skips device-less/VPN/Tailscale/unmanaged', () => {
   const { sqm } = makeHarness();
 
   assert.equal(sqm.netIface({ '.name': 'lan', proto: 'static', device: 'br-lan' }, 'lan'), 'br-lan');
   assert.equal(sqm.netIface({ '.name': 'guest', proto: 'static', device: 'br-guest' }, 'guest'), 'br-guest');
   assert.equal(sqm.netIface({ '.name': 'iot', proto: 'static', device: 'br-lan.20' }, 'iot'), 'br-lan.20');
-  assert.equal(sqm.netIface({ '.name': 'wifi_only', proto: 'static' }, 'wifi_only'), 'br-wifi_only');
-  assert.equal(sqm.netIface({ '.name': 'very_long_network', proto: 'static' }, 'very_long_network'), 'br-very_long_ne');
+  assert.equal(sqm.netIface({ '.name': 'legacy_br', proto: 'static', type: 'bridge' }, 'legacy_br'), 'br-legacy_br');
+  assert.equal(sqm.netIface({ '.name': 'very_long_network', proto: 'static', type: 'bridge' }, 'very_long_network'), 'br-very_long_ne');
 
-  // Skipped interfaces
+  // Skipped interfaces (including device-less non-bridge static nets and whitespace devices)
   assert.equal(sqm.netIface(null, null), null);
+  assert.equal(sqm.netIface({ '.name': 'wifi_only', proto: 'static' }, 'wifi_only'), null);
+  assert.equal(sqm.netIface({ '.name': 'bad_dev', proto: 'static', device: 'eth0 eth1' }, 'bad_dev'), null);
   assert.equal(sqm.netIface({ '.name': 'loopback', proto: 'static', device: 'lo' }, 'loopback'), null);
   assert.equal(sqm.netIface({ '.name': 'ts', proto: 'none', device: 'tailscale0' }, 'ts'), null);
   assert.equal(sqm.netIface({ '.name': 'ts2', proto: 'static', device: 'tailscale0' }, 'ts2'), null);
@@ -346,8 +348,9 @@ test('LAN direction inversion: bwDown maps to UCI upload (egress) and bwUp maps 
 
   const bwRow = findRow(h.drawer.box, 'Bandwidth Limit');
   assert.ok(bwRow, 'Bandwidth Limit row is rendered');
-  assert.match(bwRow.textContent, /Caps shared speed for devices on this network using Smart Queues \(cake\)\./);
-  assert.match(bwRow.textContent, /Hardware flow offloading skips software queues, so offloaded flows are not capped\./);
+  assert.match(bwRow.textContent, /Caps shared speed for devices on this network\./);
+  assert.match(bwRow.textContent, /Hardware flow offloading skips software queues, so offloaded traffic is not capped\./);
+  assert.doesNotMatch(bwRow.textContent, /\(cake\)/, 'UI copy avoids kernel qdisc jargon');
 
   const toggle = bwRow.querySelector('input[type="checkbox"]');
   const downInput = findRow(h.drawer.box, 'Download limit (Mbit/s)').querySelector('input');
@@ -717,4 +720,270 @@ test('Dashboard sqm.widget() isolates WAN queues from Guest/LAN bandwidth caps',
   });
   assert.match(brWanCard.textContent, /Active/);
   assert.match(brWanCard.textContent, /Smart Queues on br-wan: ↓ 200, ↑ 50 Mbit\/s/);
+});
+
+
+test('WiFi-only networks (new, existing, or VLAN cleared) stage a real empty bridge only when Bandwidth Limit is enabled', async () => {
+  // 1. Brand-new WiFi-only network (empty VLAN ID) with Bandwidth Limit ON -> creates br-kids bridge + binds device + shapes br-kids
+  const h = makeHarness();
+  await h.mount();
+
+  h.networks.edit(null);
+  setInput(findRow(h.drawer.box, 'Name').querySelector('input'), 'kids');
+  setInput(findRow(h.drawer.box, 'Gateway IP/Subnet').querySelector('input'), '192.168.30.1/24');
+  findButton(h.drawer.box, 'Advanced').click();
+  setCheck(findRow(h.drawer.box, 'Bandwidth Limit').querySelector('input'), true);
+  setInput(findRow(h.drawer.box, 'Download limit (Mbit/s)').querySelector('input'), '15');
+  setInput(findRow(h.drawer.box, 'Upload limit (Mbit/s)').querySelector('input'), '5');
+  findButton(h.drawer.box, 'Create').click();
+  await tick();
+
+  assert.equal(h.uci.get('network', 'kids', 'device'), 'br-kids');
+  const brKids = h.uci.sections('network', 'device').find((d) => d.name === 'br-kids');
+  assert.ok(brKids, 'real bridge device created for WiFi-only network');
+  assert.equal(brKids.type, 'bridge');
+  assert.equal(brKids.bridge_empty, '1');
+  const qKids = h.uci.get('sqm', 'br_kids');
+  assert.ok(qKids);
+  assert.equal(qKids.interface, 'br-kids');
+  assert.equal(qKids.upload, '15000');
+  assert.equal(qKids.download, '5000');
+  assert.equal(qKids.enabled, '1');
+
+  // 2. Brand-new WiFi-only network with Bandwidth Limit OFF -> leaves device unset and creates no bridge/sqm
+  h.networks.edit(null);
+  setInput(findRow(h.drawer.box, 'Name').querySelector('input'), 'plain');
+  setInput(findRow(h.drawer.box, 'Gateway IP/Subnet').querySelector('input'), '192.168.31.1/24');
+  findButton(h.drawer.box, 'Create').click();
+  await tick();
+
+  assert.equal(h.uci.get('network', 'plain', 'device'), null);
+  assert.equal(h.uci.sections('network', 'device').some((d) => d.name === 'br-plain'), false);
+  assert.equal(h.uci.sections('sqm', 'queue').some((q) => q.interface === 'br-plain'), false);
+
+  // 3. Existing device-less static network enabling Bandwidth Limit skips wired br-plain and picks br-plain2
+  h.uci.store.network.push({ '.type': 'device', '.name': 'wired_plain', name: 'br-plain', type: 'bridge', ports: ['lan4'] });
+  h.networks.edit(h.uci.get('network', 'plain'));
+  findButton(h.drawer.box, 'Advanced').click();
+  setCheck(findRow(h.drawer.box, 'Bandwidth Limit').querySelector('input'), true);
+  setInput(findRow(h.drawer.box, 'Download limit (Mbit/s)').querySelector('input'), '12');
+  findButton(h.drawer.box, 'Apply Changes').click();
+  await tick();
+
+  assert.equal(h.uci.get('network', 'plain', 'device'), 'br-plain2');
+  assert.deepEqual(h.uci.get('network', 'wired_plain', 'ports'), ['lan4'], 'wired bridge untouched');
+  assert.equal(h.uci.get('sqm', 'br_plain2', 'interface'), 'br-plain2');
+  assert.equal(h.uci.get('sqm', 'br_plain2', 'upload'), '12000');
+  assert.equal(h.uci.get('sqm', 'br_plain2', 'download'), '0');
+
+  // 4. Clearing VLAN ID on an active capped network creates a real bridge and migrates its queue
+  const hClear = makeHarness();
+  hClear.uci.store.sqm = [
+    { '.type': 'queue', '.name': 'br_lan_20', interface: 'br-lan.20', enabled: '1', upload: '20000', download: '5000' },
+  ];
+  await hClear.mount();
+  hClear.networks.edit(hClear.uci.get('network', 'iot'));
+  setInput(findRow(hClear.drawer.box, 'VLAN ID').querySelector('input'), '');
+  findButton(hClear.drawer.box, 'Apply Changes').click();
+  await tick();
+
+  assert.equal(hClear.uci.get('network', 'iot', 'device'), 'br-iot');
+  assert.ok(hClear.uci.sections('network', 'device').some((d) => d.name === 'br-iot' && d.type === 'bridge' && d.bridge_empty === '1'));
+  assert.equal(hClear.uci.get('sqm', 'br_lan_20', 'interface'), 'br-iot');
+  assert.equal(hClear.uci.get('sqm', 'br_lan_20', 'enabled'), '1');
+});
+
+test('netSave handles disabled queue with missing direction, equivalent formatting, stale b.q, duplicate queues, and sid collisions', async () => {
+  // 1. Existing disabled queue with upload='25000' and MISSING download -> toggling ON writes download='0' and enabled='1' without touching upload
+  const h = makeHarness();
+  h.uci.store.sqm = [
+    { '.type': 'queue', '.name': 'br_guest', interface: 'br-guest', enabled: '0', upload: '25000' },
+  ];
+  await h.mount();
+
+  const guest = h.uci.get('network', 'guest');
+  assert.deepEqual(h.sqm.netExtras(guest, 'guest'), { q: 'br_guest', bwLimit: false, bwDown: '25', bwUp: '' });
+
+  h.networks.edit(guest);
+  findButton(h.drawer.box, 'Advanced').click();
+  h.uci.ops.length = 0;
+  setCheck(findRow(h.drawer.box, 'Bandwidth Limit').querySelector('input'), true);
+  findButton(h.drawer.box, 'Apply Changes').click();
+  await tick();
+
+  assert.equal(h.uci.get('sqm', 'br_guest', 'enabled'), '1');
+  assert.equal(h.uci.get('sqm', 'br_guest', 'upload'), '25000');
+  assert.equal(h.uci.get('sqm', 'br_guest', 'download'), '0');
+  assert.deepEqual(
+    h.uci.ops.filter(([op, cfg]) => op === 'set' && cfg === 'sqm'),
+    [
+      ['set', 'sqm', 'br_guest', 'download', '0'],
+      ['set', 'sqm', 'br_guest', 'enabled', '1'],
+    ]
+  );
+
+  // 2. Saving with numerically equivalent rate ('25.0' vs '25') stages zero sqm writes
+  h.networks.edit(guest);
+  findButton(h.drawer.box, 'Advanced').click();
+  h.uci.ops.length = 0;
+  setInput(findRow(h.drawer.box, 'Download limit (Mbit/s)').querySelector('input'), '25.0');
+  findButton(h.drawer.box, 'Apply Changes').click();
+  await tick();
+  assert.equal(h.uci.ops.some(([op, cfg]) => op === 'set' && cfg === 'sqm'), false);
+
+  // 3. Multiple enabled queues on same interface -> toggling OFF disables ALL of them
+  h.uci.store.sqm.push({ '.type': 'queue', '.name': 'extra_guest', interface: 'br-guest', enabled: '1', upload: '9000', download: '9000' });
+  h.networks.edit(guest);
+  findButton(h.drawer.box, 'Advanced').click();
+  setCheck(findRow(h.drawer.box, 'Bandwidth Limit').querySelector('input'), false);
+  findButton(h.drawer.box, 'Apply Changes').click();
+  await tick();
+  assert.equal(h.uci.get('sqm', 'br_guest', 'enabled'), '0');
+  assert.equal(h.uci.get('sqm', 'extra_guest', 'enabled'), '0');
+
+  // 4. Stale b.q deleted before save does not throw and falls back cleanly
+  const hStale = makeHarness();
+  await hStale.mount();
+  assert.doesNotThrow(() => {
+    hStale.sqm.netSave('guest', 'br-guest', { bwLimit: true, bwDown: '20', bwUp: '' }, { q: 'deleted_sid', bwLimit: false, bwDown: '', bwUp: '' });
+  });
+  assert.equal(hStale.uci.get('sqm', 'br_guest', 'enabled'), '1');
+  assert.equal(hStale.uci.get('sqm', 'br_guest', 'upload'), '20000');
+
+  // 5. VLAN migration disables competing active queue on target, avoids duplicating disabled queues, and sid collision uses anonymous sid
+  const hMig = makeHarness();
+  hMig.uci.store.sqm = [
+    { '.type': 'queue', '.name': 'br_lan_20', interface: 'br-lan.20', enabled: '1', upload: '20000', download: '5000' },
+    { '.type': 'queue', '.name': 'stale_30', interface: 'br-lan.30', enabled: '1', upload: '99000', download: '99000' },
+  ];
+  await hMig.mount();
+  hMig.networks.edit(hMig.uci.get('network', 'iot'));
+  setInput(findRow(hMig.drawer.box, 'VLAN ID').querySelector('input'), '30');
+  findButton(hMig.drawer.box, 'Apply Changes').click();
+  await tick();
+
+  assert.equal(hMig.uci.get('sqm', 'br_lan_20', 'interface'), 'br-lan.30');
+  assert.equal(hMig.uci.get('sqm', 'br_lan_20', 'enabled'), '1');
+  assert.equal(hMig.uci.get('sqm', 'stale_30', 'enabled'), '0', 'competing active queue on target VLAN disabled');
+
+  // Creating a new VLAN 20 network now collides with sid 'br_lan_20' (which now owns br-lan.30) -> allocates anonymous sid without clobbering br_lan_20
+  hMig.networks.edit(null);
+  setInput(findRow(hMig.drawer.box, 'Name').querySelector('input'), 'cam');
+  setInput(findRow(hMig.drawer.box, 'Gateway IP/Subnet').querySelector('input'), '192.168.40.1/24');
+  setInput(findRow(hMig.drawer.box, 'VLAN ID').querySelector('input'), '20');
+  findButton(hMig.drawer.box, 'Advanced').click();
+  setCheck(findRow(hMig.drawer.box, 'Bandwidth Limit').querySelector('input'), true);
+  setInput(findRow(hMig.drawer.box, 'Download limit (Mbit/s)').querySelector('input'), '8');
+  findButton(hMig.drawer.box, 'Create').click();
+  await tick();
+
+  assert.equal(hMig.uci.get('sqm', 'br_lan_20', 'interface'), 'br-lan.30', 'existing migrated section untouched');
+  const camQ = hMig.uci.sections('sqm', 'queue').find((x) => x.interface === 'br-lan.20');
+  assert.ok(camQ && camQ['.name'] !== 'br_lan_20', 'allocated non-colliding anonymous sid');
+  assert.equal(camQ.upload, '8000');
+  assert.equal(camQ.download, '0');
+  assert.equal(camQ.enabled, '1');
+
+  // Migrating a disabled queue onto a target that already has a queue does not create a duplicate disabled orphan
+  const hDup = makeHarness();
+  hDup.uci.store.sqm = [
+    { '.type': 'queue', '.name': 'br_lan_20', interface: 'br-lan.20', enabled: '0', upload: '20000', download: '5000' },
+    { '.type': 'queue', '.name': 'br_lan_30', interface: 'br-lan.30', enabled: '0', upload: '10000', download: '2000' },
+  ];
+  await hDup.mount();
+  hDup.networks.edit(hDup.uci.get('network', 'iot'));
+  setInput(findRow(hDup.drawer.box, 'VLAN ID').querySelector('input'), '30');
+  findButton(hDup.drawer.box, 'Apply Changes').click();
+  await tick();
+  assert.equal(hDup.uci.sections('sqm', 'queue').filter((x) => x.interface === 'br-lan.30').length, 1);
+});
+
+test('Dashboard sqm.widget() recognizes Wi-Fi WAN, VLAN WAN, and custom static uplink while ignoring LAN VLAN caps', async () => {
+  // 1. Wi-Fi WAN (wwan on phy0-sta0) + Guest cap -> picks phy0-sta0
+  const wifiWan = makeHarness({
+    uciData: {
+      network: [],
+      firewall: [],
+      sqm: [
+        { '.type': 'queue', '.name': 'br_guest', interface: 'br-guest', enabled: '1', upload: '20000', download: '10000' },
+        { '.type': 'queue', '.name': 'wwan_q', interface: 'phy0-sta0', enabled: '1', download: '80000', upload: '15000' },
+      ],
+    },
+  });
+  await wifiWan.sqm.load();
+  const wifiCard = wifiWan.sqm.widget({
+    haveSqm: true,
+    snap: {
+      wans: [{ interface: 'wwan', proto: 'dhcp', device: 'phy0-sta0', l3_device: 'phy0-sta0', up: true }],
+      uplink: { kind: 'wifi', device: 'phy0-sta0', iface: { interface: 'wwan', l3_device: 'phy0-sta0' } },
+      ifaces: [
+        { interface: 'wwan', proto: 'dhcp', device: 'phy0-sta0', l3_device: 'phy0-sta0' },
+        { interface: 'guest', proto: 'static', device: 'br-guest', l3_device: 'br-guest' },
+      ],
+      netcfg: {
+        wwan: { '.type': 'interface', proto: 'dhcp' },
+        guest: { '.type': 'interface', proto: 'static', device: 'br-guest' },
+      },
+    },
+  });
+  assert.match(wifiCard.textContent, /Active/);
+  assert.match(wifiCard.textContent, /Smart Queues on phy0-sta0: ↓ 80, ↑ 15 Mbit\/s/);
+
+  // 2. WAN VLAN (eth0.20) + LAN VLAN cap (br-lan.20) -> Active on eth0.20; with WAN queue off -> Off
+  const vlanWan = makeHarness({
+    uciData: {
+      network: [],
+      firewall: [],
+      sqm: [
+        { '.type': 'queue', '.name': 'br_lan_20', interface: 'br-lan.20', enabled: '1', upload: '10000', download: '5000' },
+        { '.type': 'queue', '.name': 'eth0_20', interface: 'eth0.20', enabled: '1', download: '300000', upload: '100000' },
+      ],
+    },
+  });
+  await vlanWan.sqm.load();
+  const vlanSnap = {
+    wans: [{ interface: 'wan', proto: 'dhcp', device: 'eth0.20', l3_device: 'eth0.20', up: true }],
+    ifaces: [
+      { interface: 'wan', proto: 'dhcp', device: 'eth0.20', l3_device: 'eth0.20' },
+      { interface: 'iot', proto: 'static', device: 'br-lan.20', l3_device: 'br-lan.20' },
+    ],
+    netcfg: {
+      wan: { '.type': 'interface', '.name': 'wan', proto: 'dhcp', device: 'eth0.20' },
+      iot: { '.type': 'interface', '.name': 'iot', proto: 'static', device: 'br-lan.20' },
+    },
+  };
+  assert.match(vlanWan.sqm.widget({ haveSqm: true, snap: vlanSnap }).textContent, /Smart Queues on eth0\.20: ↓ 300, ↑ 100 Mbit\/s/);
+
+  vlanWan.uci.set('sqm', 'eth0_20', 'enabled', '0');
+  const vlanOff = vlanWan.sqm.widget({ haveSqm: true, snap: vlanSnap });
+  assert.match(vlanOff.textContent, /Off/);
+  assert.doesNotMatch(vlanOff.textContent, /br-lan\.20/);
+
+  // 3. Custom-named static WAN recognized via snap.uplink even without firewall UCI loaded
+  const staticWan = makeHarness({
+    uciData: {
+      network: [],
+      firewall: [],
+      sqm: [
+        { '.type': 'queue', '.name': 'br_guest', interface: 'br-guest', enabled: '1', upload: '10000', download: '5000' },
+        { '.type': 'queue', '.name': 'fiber_q', interface: 'eth0.100', enabled: '1', download: '500000', upload: '250000' },
+      ],
+    },
+  });
+  await staticWan.sqm.load();
+  const staticCard = staticWan.sqm.widget({
+    haveSqm: true,
+    snap: {
+      wans: [],
+      uplink: { kind: 'wan', device: 'eth0.100', iface: { interface: 'fiber', device: 'eth0.100', l3_device: 'eth0.100' } },
+      ifaces: [
+        { interface: 'fiber', proto: 'static', device: 'eth0.100', l3_device: 'eth0.100' },
+      ],
+      netcfg: {
+        fiber: { '.type': 'interface', proto: 'static', device: 'eth0.100', gateway: '198.51.100.1' },
+      },
+    },
+  });
+  assert.match(staticCard.textContent, /Active/);
+  assert.match(staticCard.textContent, /Smart Queues on eth0\.100: ↓ 500, ↑ 250 Mbit\/s/);
 });

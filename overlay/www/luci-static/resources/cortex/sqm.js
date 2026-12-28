@@ -118,8 +118,9 @@ return baseclass.extend({
 	 * A UCI rate of '0' disables shaping in that direction (unlimited).
 	 */
 
-	/* Linux device shaped for a local network (`s.device` or `br-<name>` fallback
-	   for staged static interfaces); returns null for VPN/Tailscale/unmanaged */
+	/* Linux device shaped for a local network (`s.device`, or `br-<name>` for
+	   legacy `type 'bridge'` interfaces); returns null for VPN/Tailscale/unmanaged
+	   or device-less static interfaces */
 	netIface(s, name) {
 		if (!s)
 			return null;
@@ -131,9 +132,9 @@ return baseclass.extend({
 			return null;
 
 		const raw = typeof s.device == 'string' ? s.device.trim() : '';
-		const dev = raw || (proto == 'static' && n ? `br-${n}`.slice(0, 15) : '');
+		const dev = raw || (s.type == 'bridge' && n ? `br-${n}`.slice(0, 15) : '');
 
-		if (!dev || dev == 'lo' || dev[0] == '@' || /^tailscale/i.test(dev))
+		if (!dev || /\s/.test(dev) || dev == 'lo' || dev[0] == '@' || /^tailscale/i.test(dev))
 			return null;
 
 		return dev;
@@ -155,9 +156,8 @@ return baseclass.extend({
 	},
 
 	/* Bandwidth Limit fields for the Settings > Networks editor */
-	netFields(f, x, o) {
+	netFields(f, x) {
 		x = x || { q: null, bwLimit: false, bwDown: '', bwUp: '' };
-		const adv = o?.adv !== false;
 		const vLim = (other) => (v, a) => {
 			if (a && !a.bwLimit) return null;
 			const s = String(v ?? '').trim();
@@ -167,17 +167,17 @@ return baseclass.extend({
 		};
 
 		f.check('bwLimit', _('Bandwidth Limit'), !!x.bwLimit, _('Limit total speed on this network'), {
-			adv,
-			help: _('Caps shared speed for devices on this network using Smart Queues (cake). Hardware flow offloading skips software queues, so offloaded flows are not capped.')
+			adv: true,
+			help: _('Caps shared speed for devices on this network. Hardware flow offloading skips software queues, so offloaded traffic is not capped.')
 		});
 		f.input('bwDown', _('Download limit (Mbit/s)'), x.bwDown || '', {
-			adv,
+			adv: true,
 			show: (v) => v.bwLimit,
 			placeholder: _('Unlimited'),
 			validate: vLim('bwUp')
 		});
 		f.input('bwUp', _('Upload limit (Mbit/s)'), x.bwUp || '', {
-			adv,
+			adv: true,
 			show: (v) => v.bwLimit,
 			placeholder: _('Unlimited'),
 			validate: vLim('bwDown')
@@ -199,32 +199,45 @@ return baseclass.extend({
 		const q = b.q ? uci.get('sqm', b.q) : null;
 		const bwDown = String(v.bwDown ?? '').trim();
 		const bwUp = String(v.bwUp ?? '').trim();
-		const ch = !!v.bwLimit !== !!b.bwLimit || (!!v.bwLimit && (bwDown !== (b.bwDown || '') || bwUp !== (b.bwUp || '')));
+		const ch = !!v.bwLimit !== !!b.bwLimit || (!!v.bwLimit && (kb(bwDown) !== kb(b.bwDown) || kb(bwUp) !== kb(b.bwUp)));
 		const moved = !!(q && iface && q.interface != iface);
 
 		if (v.bwLimit && (ch || moved)) {
 			if (!iface)
 				return;
 
-			let sid = b.q || (uci.sections('sqm', 'queue') || []).filter((x) => x.interface == iface)[0]?.['.name'];
-			const fresh = !sid;
+			const qs = uci.sections('sqm', 'queue') || [];
+			let sid = q?.['.name'] || (qs.find((x) => x.interface == iface && x.enabled == '1') || qs.find((x) => x.interface == iface))?.['.name'];
 
 			if (!sid) {
 				const base = iface.replace(/[^A-Za-z0-9_]/g, '_');
-				sid = uci.get('sqm', base) ? uci.add('sqm', 'queue') : uci.add('sqm', 'queue', base);
+				sid = !base || uci.get('sqm', base) ? uci.add('sqm', 'queue') : uci.add('sqm', 'queue', base);
 				set.put('sqm', sid, 'qdisc', 'cake');
 				set.put('sqm', sid, 'script', 'piece_of_cake.qos');
 			}
 
-			if (fresh || !b.q || moved) set.put('sqm', sid, 'interface', iface);
+			set.put('sqm', sid, 'interface', iface);
 			/* LAN direction inversion: client Download = LAN egress (upload), client Upload = LAN ingress (download) */
-			if (fresh || !b.q || bwDown !== (b.bwDown || '')) set.put('sqm', sid, 'upload', kb(bwDown));
-			if (fresh || !b.q || bwUp !== (b.bwUp || '')) set.put('sqm', sid, 'download', kb(bwUp));
-			if (fresh || !b.q || !b.bwLimit) set.put('sqm', sid, 'enabled', '1');
+			set.put('sqm', sid, 'upload', kb(bwDown));
+			set.put('sqm', sid, 'download', kb(bwUp));
+			set.put('sqm', sid, 'enabled', '1');
+			(uci.sections('sqm', 'queue') || []).forEach((x) => {
+				if (x['.name'] != sid && x.interface == iface && x.enabled == '1')
+					set.put('sqm', x['.name'], 'enabled', '0');
+			});
 		}
-		else if (!v.bwLimit && q) {
-			if (ch) set.put('sqm', b.q, 'enabled', '0');
-			if (moved) set.put('sqm', b.q, 'interface', iface);
+		else if (!v.bwLimit) {
+			if (q) {
+				if (ch) set.put('sqm', q['.name'], 'enabled', '0');
+				if (moved && !(uci.sections('sqm', 'queue') || []).some((x) => x['.name'] != q['.name'] && x.interface == iface))
+					set.put('sqm', q['.name'], 'interface', iface);
+			}
+			if (ch && iface) {
+				(uci.sections('sqm', 'queue') || []).forEach((x) => {
+					if (x.interface == iface && x.enabled == '1')
+						set.put('sqm', x['.name'], 'enabled', '0');
+				});
+			}
 		}
 	},
 
@@ -251,10 +264,18 @@ return baseclass.extend({
 		const addDev = (target, d) => { if (typeof d == 'string' && d.trim()) target.add(d.trim()); };
 		const isUpstream = (p) => !!p && p != 'static' && UPSTREAM_PROTO.test(p);
 
-		/* Dashboard passes `this` with `snap` (wans, ifaces, lan, netcfg) */
+		/* Dashboard passes `this` with `snap` (wans, uplink, ifaces, lan, netcfg) */
 		const snap = v?.snap;
 		if (snap) {
 			const wanNames = new Set((snap.wans || []).map((w) => w?.interface).filter(Boolean));
+
+			if (snap.uplink && (snap.uplink.kind == 'wan' || snap.uplink.kind == 'wifi')) {
+				if (snap.uplink.iface?.interface)
+					wanNames.add(snap.uplink.iface.interface);
+				addDev(wanDevs, snap.uplink.device);
+				addDev(wanDevs, snap.uplink.iface?.l3_device);
+				addDev(wanDevs, snap.uplink.iface?.device);
+			}
 
 			(snap.wans || []).forEach((w) => {
 				addDev(wanDevs, w?.l3_device);
@@ -262,10 +283,10 @@ return baseclass.extend({
 				addDev(wanDevs, this.sqmIface(w?.proto, w?.interface, w?.device || ''));
 			});
 
-			Object.values(snap.netcfg || {}).forEach((s) => {
-				if (!s || s['.type'] != 'interface' || !s['.name'] || s['.name'] == 'loopback')
+			Object.entries(snap.netcfg || {}).forEach(([ k, s ]) => {
+				const n = s?.['.name'] || k;
+				if (!s || s['.type'] != 'interface' || !n || n == 'loopback')
 					return;
-				const n = s['.name'];
 				if (wanNames.has(n) || isUpstream(s.proto)) {
 					addDev(wanDevs, this.sqmIface(s.proto, n, s.device || ''));
 					addDev(wanDevs, s.device);
