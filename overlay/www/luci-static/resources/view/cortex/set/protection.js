@@ -410,11 +410,11 @@ return view.extend({
 			const chosen = new Set(result.services.map(s => s.id).filter(id => client.services?.includes(id)));
 			const groups = new Map();
 			for (const service of result.services) {
-				const box = E('input', { type: 'checkbox', style: 'width:auto', checked: chosen.has(service.id) ? '' : null,
+				const box = E('input', { type: 'checkbox', style: 'width:16px;min-width:16px;flex:0 0 16px;margin:0', checked: chosen.has(service.id) ? '' : null,
 					change: ev => ev.target.checked ? chosen.add(service.id) : chosen.delete(service.id) });
 				const title = serviceGroups[service.group] || _('Other');
 				if (!groups.has(title)) groups.set(title, []);
-				groups.get(title).push({ name: service.name, node: E('label', { style: 'display:block;padding:4px 0' }, [box, ' ', service.name]) });
+				groups.get(title).push({ name: service.name, node: E('label', { style: 'display:flex;align-items:center;gap:8px;padding:4px 0' }, [box, service.name]) });
 			}
 			const sections = [...groups].map(([title, items]) => ({ items,
 				node: E('fieldset', { style: 'border:0;margin:0 0 12px;padding:0' }, [groups.size > 1 ? E('legend', {}, [title]) : '', ...items.map(i => i.node)]) }));
