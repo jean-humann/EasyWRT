@@ -792,79 +792,72 @@ export function liveRoutes() {
 
 const MAX_FLOWS = 1000;
 
-function indexFrom(s, needle, pos) {
-	if (pos == null || pos <= 0) return index(s, needle);
-	let i = index(substr(s, pos), needle);
-	return i < 0 ? -1 : i + pos;
-}
-
 function parseFlowLine(line, full) {
-	let len = length(line), pos = 0, proto = '';
+	let len = length(line);
 	if (index(line, '\t') >= 0) return parseLine(line);
 	let hs = split(substr(line, 0, 40), ' ');
 	let ht = [];
 	for (let t in hs) if (length(t)) push(ht, t);
 	if (length(ht) < 3) return null;
-	proto = ht[2];
-	let hpos = index(line, proto);
-	pos = hpos >= 0 ? hpos + length(proto) : 0;
+	let proto = ht[2];
 	if (!proto) return null;
 	let p = lc(proto || '');
 	if (p == 'icmp' || p == 'icmpv6' || p == 'ipv6-icmp' || p == 'gre')
 		return parseLine(line);
 	let src = null, dst = null, rdst = null, sport = null, dport = null, zone = null, n;
 	let bytes = 0, packets = 0;
-	let kp, a, e;
-	kp = indexFrom(line, ' src=', pos);
+	let kp, rest, e, next;
+	kp = index(line, ' src=');
 	if (kp >= 0) {
-		a = kp + 5; e = indexFrom(line, ' ', a);
-		src = e >= 0 ? substr(line, a, e - a) : substr(line, a);
-		pos = e >= 0 ? e : len;
+		rest = substr(line, kp + 5); e = index(rest, ' ');
+		src = e >= 0 ? substr(rest, 0, e) : rest;
 	}
-	kp = indexFrom(line, ' dst=', pos);
+	kp = index(line, ' dst=');
 	if (kp >= 0) {
-		a = kp + 5; e = indexFrom(line, ' ', a);
-		dst = e >= 0 ? substr(line, a, e - a) : substr(line, a);
-		pos = e >= 0 ? e : len;
+		rest = substr(line, kp + 5); e = index(rest, ' ');
+		dst = e >= 0 ? substr(rest, 0, e) : rest;
+		let after = kp + 5 + (e >= 0 ? e : length(rest));
+		let dp = index(substr(line, after), ' dst=');
+		if (dp >= 0) {
+			rest = substr(line, after + dp + 5); e = index(rest, ' ');
+			rdst = e >= 0 ? substr(rest, 0, e) : rest;
+		}
 	}
-	kp = indexFrom(line, ' sport=', pos);
+	kp = index(line, ' sport=');
 	if (kp >= 0) {
-		a = kp + 7; e = indexFrom(line, ' ', a);
-		sport = e >= 0 ? substr(line, a, e - a) : substr(line, a);
-		pos = e >= 0 ? e : len;
+		rest = substr(line, kp + 7); e = index(rest, ' ');
+		sport = e >= 0 ? substr(rest, 0, e) : rest;
 	}
-	kp = indexFrom(line, ' dport=', pos);
+	kp = index(line, ' dport=');
 	if (kp >= 0) {
-		a = kp + 7; e = indexFrom(line, ' ', a);
-		dport = e >= 0 ? substr(line, a, e - a) : substr(line, a);
-		pos = e >= 0 ? e : len;
+		rest = substr(line, kp + 7); e = index(rest, ' ');
+		dport = e >= 0 ? substr(rest, 0, e) : rest;
 	}
-	kp = indexFrom(line, ' dst=', pos);
-	if (kp >= 0) {
-		a = kp + 5; e = indexFrom(line, ' ', a);
-		rdst = e >= 0 ? substr(line, a, e - a) : substr(line, a);
-		pos = e >= 0 ? e : len;
-	}
-	let tail = pos;
-	kp = indexFrom(line, ' bytes=', tail);
+	kp = index(line, ' bytes=');
 	while (kp >= 0) {
-		a = kp + 7; e = indexFrom(line, ' ', a);
-		n = +(e >= 0 ? substr(line, a, e - a) : substr(line, a));
+		rest = substr(line, kp + 7); e = index(rest, ' ');
+		n = +(e >= 0 ? substr(rest, 0, e) : rest);
 		if (n == n && n >= 0) bytes += n;
-		kp = indexFrom(line, ' bytes=', e >= 0 ? e : len);
+		if (e < 0) break;
+		next = index(substr(line, kp + 7 + e), ' bytes=');
+		if (next < 0) break;
+		kp = kp + 7 + e + next;
 	}
 	if (full) {
-		kp = indexFrom(line, ' packets=', tail);
+		kp = index(line, ' packets=');
 		while (kp >= 0) {
-			a = kp + 9; e = indexFrom(line, ' ', a);
-			n = +(e >= 0 ? substr(line, a, e - a) : substr(line, a));
+			rest = substr(line, kp + 9); e = index(rest, ' ');
+			n = +(e >= 0 ? substr(rest, 0, e) : rest);
 			if (n == n && n >= 0) packets += n;
-			kp = indexFrom(line, ' packets=', e >= 0 ? e : len);
+			if (e < 0) break;
+			next = index(substr(line, kp + 9 + e), ' packets=');
+			if (next < 0) break;
+			kp = kp + 9 + e + next;
 		}
 		let zp = index(line, ' zone=');
 		if (zp >= 0) {
-			let za = zp + 6, ze = indexFrom(line, ' ', za);
-			zone = ze >= 0 ? substr(line, za, ze - za) : substr(line, za);
+			rest = substr(line, zp + 6); e = index(rest, ' ');
+			zone = e >= 0 ? substr(rest, 0, e) : rest;
 		}
 	}
 	if (!src || !dst) return null;
@@ -882,12 +875,15 @@ function parseFlowLine(line, full) {
 }
 
 function flowPackets(line) {
-	let packets = 0, kp = index(line, ' packets='), a, e, n, len = length(line);
+	let packets = 0, kp = index(line, ' packets='), rest, e, n, next;
 	while (kp >= 0) {
-		a = kp + 9; e = indexFrom(line, ' ', a);
-		n = +(e >= 0 ? substr(line, a, e - a) : substr(line, a));
+		rest = substr(line, kp + 9); e = index(rest, ' ');
+		n = +(e >= 0 ? substr(rest, 0, e) : rest);
 		if (n == n && n >= 0) packets += n;
-		kp = indexFrom(line, ' packets=', e >= 0 ? e : len);
+		if (e < 0) break;
+		next = index(substr(line, kp + 9 + e), ' packets=');
+		if (next < 0) break;
+		kp = kp + 9 + e + next;
 	}
 	return num(packets);
 }
