@@ -501,6 +501,9 @@ test('Guest preset refuses default Allow, isolates from multiple zones, and pres
   // With defaults.forward=REJECT, staging creates guest2 (preserving dhcp.guest for iot) and blocks lan/iot/vpn while allowing wan
   h.uci.set('firewall', 'def0', 'forward', 'REJECT');
   assert.equal(h.wifi.guestDefaults().net, 'guest2');
+  const stale = h.uci.add('firewall', 'forwarding');
+  h.uci.set('firewall', stale, 'src', 'net_guest2');
+  h.uci.set('firewall', stale, 'dest', 'lan');
   findButton(root, 'Create Guest Network').click();
   setInput(h.drawer.box.querySelector('input[aria-label="Password"]'), 'multizone123');
   findButton(h.drawer.box, 'Create').click();
@@ -512,10 +515,12 @@ test('Guest preset refuses default Allow, isolates from multiple zones, and pres
   assert.equal(h.uci.get('dhcp', 'guest2', 'interface'), 'guest2', 'new guest DHCP uses free section name');
 
   const fwModel = new h.fw.Model([]);
-  assert.equal(fwModel.base('net_guest2', 'wan'), 'ACCEPT');
-  assert.equal(fwModel.base('net_guest2', 'lan'), 'REJECT');
-  assert.equal(fwModel.base('net_guest2', 'iot'), 'REJECT');
-  assert.equal(fwModel.base('net_guest2', 'vpn'), 'REJECT');
+  const zone = h.uci.sections('firewall', 'zone').find(z => z.network.includes('guest2')).name;
+  assert.notEqual(zone, 'net_guest2');
+  assert.equal(fwModel.base(zone, 'wan'), 'ACCEPT');
+  assert.equal(fwModel.base(zone, 'lan'), 'REJECT');
+  assert.equal(fwModel.base(zone, 'iot'), 'REJECT');
+  assert.equal(fwModel.base(zone, 'vpn'), 'REJECT');
 });
 
 test('Adding another radio to an isolated guest SSID and moving SSIDs onto/off guest keeps bridge_isolate in sync', async () => {
