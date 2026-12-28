@@ -217,9 +217,20 @@ function clientidClients() {
 
 function readAps(now) {
 	let aps = {}, enrolled = {}, clients = {};
-	let dirs = [];
-	try { dirs = fs.lsdir(APS_BASE) || []; } catch (e) { dirs = []; }
-	for (let id in dirs) {
+	let dirs = null, ok = false;
+	try {
+		dirs = fs.lsdir(APS_BASE);
+		if (type(dirs) == 'array') {
+			ok = true;
+		} else {
+			let err = fs.error();
+			if (!fs.lstat(APS_BASE) && err == 'No such file or directory') {
+				dirs = [];
+				ok = true;
+			}
+		}
+	} catch (e) { dirs = null; ok = false; }
+	for (let id in (dirs || [])) {
 		if (!match(id, /^[0-9a-f]{12}$/)) continue;
 		enrolled[id] = true;
 		let name = '';
@@ -247,7 +258,7 @@ function readAps(now) {
 			};
 		}
 	}
-	return { aps, enrolled, clients };
+	return { aps, enrolled, apsOk: ok, clients };
 }
 
 function wiredPorts() {
@@ -358,7 +369,7 @@ function collect(now) {
 		}
 	}
 
-	return { clients: out, aps: inv.aps, enrolled: inv.enrolled };
+	return { clients: out, aps: inv.aps, enrolled: inv.enrolled, apsOk: inv.apsOk };
 }
 
 function uplinkKey(u) {
@@ -488,10 +499,12 @@ export function capture(now) {
 			dirty = true;
 		}
 	}
-	for (let id, p in prev.aps) {
-		if (!snap.enrolled[id]) {
-			da[id] = null;
-			dirty = true;
+	if (snap.apsOk) {
+		for (let id, p in prev.aps) {
+			if (!snap.enrolled[id]) {
+				da[id] = null;
+				dirty = true;
+			}
 		}
 	}
 	if (!dirty) return true;

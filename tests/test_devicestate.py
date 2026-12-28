@@ -296,6 +296,24 @@ print([methods.state.call({{ args: {{ time: {t0} }} }}).time,
         self.assertEqual(self.fx.changes(t0 + 161, t0 + 240)['items'], [])
         self.assertEqual(self.fx.state(t0 + 240)['aps'][1], {'id': ap, 'name': 'Hall', 'online': True})
 
+        # A failed inventory scan must not drop tracked APs or lose a subsequent outage.
+        saved_base = self.fx.aps_base.with_name('easywrt-aps.saved')
+        self.fx.aps_base.rename(saved_base)
+        self.fx.aps_base.write_text('not-a-directory')
+        try:
+            self.assertTrue(self.fx.capture(t0 + 250))
+            self.assertEqual(self.fx.state(t0 + 250)['aps'][1], {'id': ap, 'name': 'Hall', 'online': True})
+            self.assertEqual(self.fx.changes(t0 + 161, t0 + 250)['items'], [])
+        finally:
+            self.fx.aps_base.unlink()
+            saved_base.rename(self.fx.aps_base)
+        self.fx.write_ap(ap, 'Hall', t0 + 260, False)
+        self.assertTrue(self.fx.capture(t0 + 260))
+        self.assertEqual(
+            [(i['time'] - t0, i['kind'], i['mac'], i['name'], i['from'], i['to'])
+             for i in self.fx.changes(t0 + 161, t0 + 260)['items']],
+            [(260, 'ap_offline', MAC, 'Hall', True, False)])
+
         # Pruning a removal delta into the keyframe preserves the deletion.
         pruned = self.fx.run_expr(
             "import * as d from 'cortex.devicestate'; "

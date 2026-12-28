@@ -1107,6 +1107,8 @@ return view.extend({
 	/* A device's picture where the event names a device; a line icon for
 	   ports and services. */
 	eventPicture(event, info) {
+		if (info.kind === 'ap' && info.key.startsWith('mac:'))
+			return cui.client({ mac: info.key.slice(4), name: event.name || info.label, kind: 'ap' }, 28, PIC);
 		if (info.client) return cui.client(info.client, 28, PIC);
 		if (info.key.startsWith('mac:')) return cui.client({ mac: info.key.slice(4), name: event.name, kind: info.kind }, 28, PIC);
 		return data.icon(info.icon);

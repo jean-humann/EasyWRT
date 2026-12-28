@@ -126,7 +126,7 @@ async function setup(opts = {}) {
 	const view = window.Function('view', 'rpc', 'dom', 'ui', 'data', 'cui', 'E', 'L', '_', 'window', source)(
 		{ extend: (x) => x }, rpc, { content }, {}, data,
 		{ side: (nodes) => E('div', { class: 'side-host' }, nodes),
-			client: (c, px, cls) => E('img', { class: `pic ${cls}`, 'data-mac': c.mac, width: String(px) }) },
+			client: (c, px, cls) => E('img', { class: `pic ${cls}`, 'data-mac': c.mac, 'data-kind': c.kind || '', 'data-dev': c.dev ? '1' : '', width: String(px) }) },
 		E, L, (s) => s, window);
 	const loaded = await view.load();
 	const root = view.render(loaded);
@@ -589,7 +589,7 @@ test('AP availability changes read as reports, filter by AP and keep its own log
 	const AP = '02:00:00:00:03:01';
 	const t = at(0, 0);
 	const snap = sampleSnap();
-	snap.clients.push({ mac: AP, display: 'openwrt', online: true, kind: 'router' });
+	snap.clients.push({ mac: AP, display: 'openwrt', online: true, kind: 'router', dev: { src: 'router.png' } });
 	const ctx = await setup({ snap,
 		events: { events: [ { time: t + 500, category: 'wifi', device: AP, action: 'Disconnected', detail: 'Home', source: 'hostapd' } ] },
 		changes: { first: t, last: t + 400, items: [
@@ -603,6 +603,15 @@ test('AP availability changes read as reports, filter by AP and keep its own log
 	assert.deepEqual(ap().map((r) => r.querySelector('.ew-tl-act').className), [ 'ew-tl-act ok', 'ew-tl-act warn' ]);
 	assert.deepEqual(ap().map((r) => r.getAttribute('data-category')), [ 'device', 'device' ]);
 	assert.equal(rows(ctx.root).length, 4, 'the Wi-Fi log line of the AP is a separate event');
+
+	// Shared MAC with a client record: AP events and the AP picker entry use kind='ap',
+	// while unrelated events for the same MAC keep the normal client image.
+	assert.deepEqual(ap().map((r) => [ r.querySelector('.ew-tl-icon img').getAttribute('data-kind'), r.querySelector('.ew-tl-icon img').getAttribute('data-dev') ]), [
+		[ 'ap', '' ], [ 'ap', '' ] ]);
+	const wifiRow = rows(ctx.root).find((r) => r.querySelector('.ew-tl-act').textContent === 'Disconnected');
+	assert.deepEqual([ wifiRow.querySelector('.ew-tl-icon img').getAttribute('data-kind'), wifiRow.querySelector('.ew-tl-icon img').getAttribute('data-dev') ], [ 'router', '1' ]);
+	const pickerBtn = Array.from(ctx.root.querySelectorAll('.ew-tl-device')).find((b) => b.textContent.trim() === 'Garage');
+	assert.deepEqual([ pickerBtn.querySelector('img').getAttribute('data-kind'), pickerBtn.querySelector('img').getAttribute('data-dev') ], [ 'ap', '' ]);
 
 	// AP name stays searchable and shown even when a newer Wi-Fi log uses a different label.
 	assert.equal(texts(ctx.root.querySelectorAll('.ew-tl-device')).includes('Garage'), true);
