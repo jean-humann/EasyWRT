@@ -887,6 +887,7 @@ return view.extend({
 		if (typeof callJobStatus !== 'function')
 			return { ok: false, error: 'unavailable', reason: _('The router cannot report progress for this installation.') };
 		const deadline = Date.now() + (this.jobTimeoutMs ?? 120000);
+		this.statusFailures = 0;
 		const TIMEOUT = {};
 		const timeoutResult = () => ({ ok: false, error: 'timeout', reason: _('The installation is still running. Reload this page to check the result.') });
 		for (;;) {
@@ -900,8 +901,17 @@ return view.extend({
 					new Promise((resolve) => { timer = setTimeout(() => resolve(TIMEOUT), remaining); })
 				]);
 			}
-			catch (e) { return { ok: false, error: 'status', reason: _('Could not check the installation progress. Check the router connection.') }; }
+			catch (e) {
+				/* rpcd reloads at the end of a job, so a few calls can fail */
+				if (++this.statusFailures <= 5) {
+					clearTimeout(timer);
+					await new Promise((resolve) => setTimeout(resolve, this.jobPollMs ?? 1000));
+					continue;
+				}
+				return { ok: false, error: 'status', reason: _('Could not check the installation progress. Check the router connection.') };
+			}
 			finally { if (timer) clearTimeout(timer); }
+			this.statusFailures = 0;
 			if (raw === TIMEOUT) return timeoutResult();
 			if (raw && typeof raw === 'object' && raw.ok === false && !raw.job && raw.done !== true) {
 				return { ok: false, error: text(raw.error, 'status'),

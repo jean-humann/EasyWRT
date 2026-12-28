@@ -885,9 +885,27 @@ test('partial detached job and missing or timed-out job status are reported hone
 	modal = broken.document.getElementById('test-modal');
 	confirm = button(modal, 'Install New Tool');
 	confirm.click();
-	await tick(); await tick();
+	/* a few failed status calls are retried (rpcd reloads at the end of a job) before giving up */
+	for (let i = 0; i < 80 && !modal.querySelector('[role="alert"]'); i++) await new Promise((r) => setTimeout(r, 100));
 	assert.match(modal.querySelector('[role="alert"]').textContent, /Could not check whether the change finished\./);
 	assert.equal(confirm.disabled, true);
+
+	let flaky = 0;
+	const transient = await mount({ review, apply,
+		job_status: async () => {
+			if (++flaky <= 2) throw new Error('Not found');
+			return { id: 'job-3', done: true, ok: true, steps: [{ id: 'newtool', text: 'Install New Tool', status: 'ok' }] };
+		}
+	}, fixture(packages()));
+	filter(transient.root, 'available').click();
+	button(transient.root.querySelector('[data-addon="newtool"]'), 'Install').click();
+	await tick(); await tick();
+	modal = transient.document.getElementById('test-modal');
+	button(modal, 'Install New Tool').click();
+	for (let i = 0; i < 40 && flaky < 3; i++) await new Promise((r) => setTimeout(r, 100));
+	await tick(); await tick();
+	assert.equal(flaky, 3);
+	assert.doesNotMatch(transient.document.body.textContent, /Could not check whether the change finished/);
 
 	const pending = await mount({ review, apply,
 		job_status: async () => ({ id: 'job-3', done: false, ok: null, steps: [{ id: 'newtool', text: 'Install New Tool', status: 'running' }] })

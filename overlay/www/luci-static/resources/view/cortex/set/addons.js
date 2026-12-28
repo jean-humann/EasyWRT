@@ -44,11 +44,18 @@ function jobFailureText(job, fallback) {
 }
 
 async function waitForJob(id, onProgress) {
+	let failures = 0;
 	for (let i = 0; i < JOB_MAX_POLLS; i++) {
 		let raw;
 		try {
 			raw = await callJobStatus(id);
+			failures = 0;
 		} catch (e) {
+			/* rpcd reloads at the end of a job, so a few calls can fail */
+			if (++failures <= 5) {
+				await new Promise((resolve) => window.setTimeout(resolve, JOB_POLL_MS));
+				continue;
+			}
 			return { done: true, ok: false, error: 'progress',
 				reason: _('Could not check whether the change finished. Refresh the add-ons list before trying again.') };
 		}

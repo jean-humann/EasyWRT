@@ -1099,3 +1099,24 @@ test('plugin rows render their notes as text, never as [object ...]', async () =
 	assert.match(h.plugin('Speed Test').textContent, /OpenWrt packages will be downloaded: curl\./);
 	assert.doesNotMatch(h.document.body.textContent, /\[object /);
 });
+
+test('a few failed job status calls during the end-of-job rpcd reload do not fail the install', async () => {
+	const inv = installedInventory([ 'wifi' ], 'single');
+	let calls = 0;
+	const h = makeHarness({ inventory: inv, onboarding: { state: 'in_progress', step: 3, mode: 'single', addons: [] }, jobPollMs: 1,
+		applyFn: () => ({ ok: true, accepted: true, job: { id: 'job-1' } }),
+		jobStatusFn: (id) => {
+			if (++calls <= 3) throw new Error('Not found');
+			const p = inv.packages.find((x) => x.id === 'speedtest');
+			p.installed = true; p.action = 'open'; p.state = 'installed';
+			return { ok: true, done: true, job: { id } };
+		} });
+	await h.run();
+	await h.toggle('Speed Test', true);
+	await h.click('Continue');
+	await h.click('Install 1 item');
+	for (let i = 0; i < 20 && !/Installation finished/.test(h.document.body.textContent); i++) await flush();
+	assert.equal(calls, 4);
+	assert.match(h.document.body.textContent, /Installation finished/);
+	assert.doesNotMatch(h.document.body.textContent, /Could not check the installation progress/);
+});
