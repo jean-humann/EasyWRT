@@ -20,6 +20,7 @@ let settingsWritable = true;
 let activityDeps = { ok: true, missing: {} };
 let nlbwModule = null;
 let clientidAvailable = true;
+let wolAvailable = false;
 
 function missingActivity(deps) {
 	if (!deps || deps.ok === false || !deps.missing || !Array.isArray(deps.missing.activity))
@@ -204,6 +205,56 @@ function clientHistory(mac, range) {
 	return callHistory(mac, range);
 }
 
+let callWolStatus = null;
+function wolStatus() {
+	callWolStatus ??= rpc.declare({ object: 'easywrt', method: 'wol_status' });
+	if (typeof callWolStatus !== 'function')
+		return Promise.resolve({ available: false });
+	return Promise.resolve().then(() => callWolStatus()).then(
+		(r) => ({ available: r?.available === true }),
+		() => ({ available: false })
+	);
+}
+
+let callWolWake = null;
+function wolWake(mac, iface) {
+	callWolWake ??= rpc.declare({ object: 'easywrt', method: 'wake', params: [ 'mac', 'iface' ] });
+	if (typeof callWolWake !== 'function')
+		return Promise.resolve({ ok: false, error: _('Wake-on-LAN is unavailable.') });
+	return Promise.resolve().then(() => callWolWake(mac, iface));
+}
+
+function validUnicastMac(mac) {
+	if (typeof mac !== 'string' || !/^[0-9a-fA-F]{2}(:[0-9a-fA-F]{2}){5}$/.test(mac))
+		return false;
+	const lower = mac.toLowerCase();
+	if (lower === '00:00:00:00:00:00' || lower === 'ff:ff:ff:ff:ff:ff')
+		return false;
+	return (parseInt(lower.slice(0, 2), 16) & 1) === 0;
+}
+
+function wolIface(c, snap) {
+	const ifaces = Array.isArray(snap?.ifaces) ? snap.ifaces : [];
+	const wans = new Set((snap?.wans || []).map((w) => w?.interface).filter(Boolean));
+	const labelOf = typeof data.netLabel === 'function' ? data.netLabel : (n) => String(n ?? '');
+	const pick = (i) => i && !wans.has(i.interface) && i.interface !== 'loopback'
+		? (i.l3_device || i.device || null) : null;
+	if (c?.network) {
+		const want = String(c.network).toLowerCase();
+		const match = ifaces.find((i) => i && !wans.has(i.interface) && (
+			String(i.interface || '').toLowerCase() === want ||
+			String(labelOf(i.interface) || '').toLowerCase() === want
+		));
+		const dev = pick(match);
+		if (dev && dev !== 'lo')
+			return dev;
+	}
+	const lanDev = pick(snap?.lan) || pick(ifaces.find((i) => i?.interface === 'lan'));
+	if (lanDev && lanDev !== 'lo')
+		return lanDev;
+	return 'br-lan';
+}
+
 async function snapshot(refresh) {
 	const [ s, remote ] = await Promise.all([
 		data.load(refresh),
@@ -269,9 +320,10 @@ return view.extend({
 			? await nlbwModule.dependencies().catch(() => ({ ok: false, denied: false, missing: {} }))
 			: { ok: true, missing: {} };
 		activityDeps = deps || { ok: true, missing: {} };
-		return Promise.all([ data.useStyles(), snapshot() ]).then((r) => {
+		return Promise.all([ data.useStyles(), snapshot(), wolStatus() ]).then((r) => {
 			const snap = r[1];
 			clientidAvailable = snap.clientidAvailable === true || (snap.clientidAvailable === undefined && snap.identify === true);
+			wolAvailable = r[2]?.available === true;
 			return snap;
 		});
 	},
@@ -279,6 +331,7 @@ return view.extend({
 	render(snap) {
 		this.snap = snap;
 		this.clientidAvailable = clientidAvailable;
+		this.wolAvailable = wolAvailable;
 		this.trafficAvailable = !!nlbwModule;
 		this.nlbwMissing = missingActivity(activityDeps);
 		this.activityDeps = activityDeps;
@@ -1105,6 +1158,30 @@ return view.extend({
 			return Promise.all(tasks).then(() => host ? stage(_('Reservation removal staged.')) : this.panel.draw(), (e) => bad(e.message));
 		};
 
+		const canWake = this.wolAvailable === true && clientWritable && !c.gateway && validUnicastMac(c.mac);
+		const targetIface = canWake ? wolIface(c, this.snap) : null;
+		const wake = () => ui.showModal(_('Wake %s?').format(c.display || c.mac), [
+			E('p', {}, [ _('Send a Wake-on-LAN magic packet to %s on %s.').format(c.mac, targetIface) ]),
+			E('div', { 'class': 'right' }, [
+				E('button', { 'class': 'btn', 'click': ui.hideModal }, [ _('Cancel') ]), ' ',
+				E('button', { 'class': 'btn cbi-button-positive important', 'click': () => {
+					ui.hideModal();
+
+					return wolWake(c.mac, targetIface).then((r) => {
+						if (!r || r.ok !== true)
+							return bad(r?.error || _('Could not send Wake-on-LAN packet.'));
+						dom.content(status, _('Magic packet sent to %s.').format(c.mac));
+						status.className = 'u-acts-msg u-ok';
+					}, (e) => bad(e.message || String(e)));
+				} }, [ _('Wake') ])
+			])
+		]);
+
+		const quickActions = [
+			cui.quick('unplug', _('Disconnect'), kick, kickDisabled, kickWhy),
+			canWake ? cui.quick('power', _('Wake'), wake) : null
+		].filter(Boolean);
+
 		return [
 			cui.section(_('IP Settings'), [
 				E('label', { 'class': 'u-check' }, [ fixed, E('span', {}, [ _('Fixed IP Address') ]) ]),
@@ -1114,9 +1191,7 @@ return view.extend({
 				save,
 				host ? E('p', { 'class': 'u-muted' }, [ _('Reserved: %s').format(host.ip || '-') ]) : ''
 			], { id: 'client.ip' }),
-			cui.section(_('Quick Actions'), [ E('div', { 'class': 'u-qacts' }, [
-				cui.quick('unplug', _('Disconnect'), kick, kickDisabled, kickWhy)
-			]) ], { id: 'client.quick' }),
+			cui.section(_('Quick Actions'), [ E('div', { 'class': 'u-qacts' }, quickActions) ], { id: 'client.quick' }),
 			rule ? cui.section(null, [ E('div', { 'class': 'u-acts-row' }, [ E('span', { 'class': 'u-bad' }, [ _('Blocked') ]),
 				E('button', { 'class': 'btn', 'click': () => { uci.remove('firewall', rule['.name']); return stage(_('Unblock staged.')); } }, [ _('Unblock') ]) ]) ]) : '',
 			cui.danger([

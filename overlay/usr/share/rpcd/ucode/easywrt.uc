@@ -136,6 +136,16 @@ function roams() {
 		return { ts: state.ts, moves: slice(moves, 0, 100) };
 	} catch (e) { return {}; }
 }
+let wol_mod = null;
+function load_wol() {
+    if (wol_mod) return wol_mod;
+    try {
+        const load = loadstring("import * as m from 'cortex.wol'; return m;");
+        const mod = type(load) == 'function' ? load() : null;
+        if (type(mod) == 'object') wol_mod = mod;
+    } catch (e) {}
+    return wol_mod;
+}
 return { 'easywrt': {
     health: { call: function() {
         const line = split(readfile('/proc/stat') ?? '', '\n')[0];
@@ -149,6 +159,17 @@ return { 'easywrt': {
             connections: count == null ? null : +trim(count), limit: max == null ? null : +trim(max) };
     } },
     roams: { call: roams },
+    wol_status: { call: function() {
+        const mod = load_wol();
+        return mod ? mod.status() : { available: false };
+    } },
+    wake: {
+        args: { mac: '', iface: '' },
+        call: function(req) {
+            const mod = load_wol();
+            return mod ? mod.wake(req?.args ?? {}) : { ok: false, error: 'Wake-on-LAN module unavailable.' };
+        }
+    },
     dependencies: { call: function() {
         const cache = {};
         const missing = {};
