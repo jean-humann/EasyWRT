@@ -809,7 +809,7 @@ return baseclass.extend({
 			return Promise.resolve().then(fn).finally(() => { busy = false; });
 		};
 
-		document.addEventListener('visibilitychange', () => { if (!document.hidden) run(); });
+		document.addEventListener('visibilitychange', () => { if (!document.hidden && poll.active()) run(); });
 
 		return poll.add(run, interval);
 	},

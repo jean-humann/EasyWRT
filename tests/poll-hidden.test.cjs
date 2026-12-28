@@ -9,8 +9,8 @@ test('data.poll skips ticks while the document is hidden and refreshes once when
   let hidden = true, now = 100000;
   Object.defineProperty(document, 'hidden', { get: () => hidden, configurable: true });
   class FakeDate extends Date { static now() { return now; } }
-  let tickFn = null;
-  const poll = { add(fn) { tickFn = fn; return { stop() {} }; } };
+  let tickFn = null, active = true;
+  const poll = { add(fn) { tickFn = fn; return { stop() {} }; }, active: () => active };
   const rpc = { declare: () => async () => ({}) };
   const baseclass = { extend: (o) => o };
   const L = { require: () => Promise.reject(new Error('absent')) };
@@ -41,5 +41,13 @@ test('data.poll skips ticks while the document is hidden and refreshes once when
   now += 5000;
   await tickFn();
   assert.equal(calls, 2, 'visible tick resumes polling');
+
+  active = false;
+  hidden = true;
+  document.dispatchEvent(new window.Event('visibilitychange'));
+  hidden = false;
+  document.dispatchEvent(new window.Event('visibilitychange'));
+  await new Promise((r) => setImmediate(r));
+  assert.equal(calls, 2, 'stopped polling stays stopped when the tab is shown');
   dom.window.close();
 });
