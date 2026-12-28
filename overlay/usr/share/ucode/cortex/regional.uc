@@ -118,14 +118,16 @@ function ipKey(s) {
 	return (length(a) == 4 ? '4:' : '6:') + arrtoip(a);
 }
 
-// True when arrtoip(iptoarr(s)) returns s for a valid dotted IPv4 string.
+// Fast check for dotted IPv4 strings whose arrtoip(iptoarr(s)) round trip is a no-op.
 function canonV4(s) {
 	if (substr(s, 0, 1) == '0' && substr(s, 1, 1) != '.') return false;
-	let p = index(s, '.0');
+	let tail = s;
+	let p = index(tail, '.0');
 	while (p >= 0) {
-		let c = substr(s, p + 2, 1);
+		let c = substr(tail, p + 2, 1);
 		if (c >= '0' && c <= '9') return false;
-		p = index(s, '.0', p + 2);
+		tail = substr(tail, p + 2);
+		p = index(tail, '.0');
 	}
 	return true;
 }
@@ -296,6 +298,12 @@ function parseLineSlow(line) {
 	};
 }
 
+function cutToken(s, pos) {
+	let t = substr(s, pos);
+	let e = index(t, ' ');
+	return e < 0 ? t : substr(t, 0, e);
+}
+
 // Canonical kernel lines avoid split()/regex tokenisation and round-trip every token.
 function parseLine(line) {
 	let s = trim(line);
@@ -311,76 +319,64 @@ function parseLine(line) {
 	let gre = p == 'gre';
 	let body = ' ' + rest;
 	let sp = index(body, ' src=');
-	let src = null, dst = null, rdst = '', sport = '', dport = '', zone = '';
-	if (sp >= 0) {
-		let e = index(body, ' ', sp + 5);
-		src = e < 0 ? substr(body, sp + 5) : substr(body, sp + 5, e - sp - 5);
-	}
+	let src = sp >= 0 ? cutToken(body, sp + 5) : null;
 	let dp = index(body, ' dst=');
+	let dst = null, rdst = '';
 	if (dp >= 0) {
-		let e = index(body, ' ', dp + 5);
-		dst = e < 0 ? substr(body, dp + 5) : substr(body, dp + 5, e - dp - 5);
-		let dp2 = index(body, ' dst=', dp + 5);
-		if (dp2 >= 0) {
-			let e2 = index(body, ' ', dp2 + 5);
-			rdst = e2 < 0 ? substr(body, dp2 + 5) : substr(body, dp2 + 5, e2 - dp2 - 5);
-		}
+		dst = cutToken(body, dp + 5);
+		let tail = substr(body, dp + 5);
+		let dp2 = index(tail, ' dst=');
+		if (dp2 >= 0) rdst = cutToken(tail, dp2 + 5);
 	}
 	let q = index(body, ' sport=');
-	if (q >= 0) {
-		let e = index(body, ' ', q + 7);
-		sport = e < 0 ? substr(body, q + 7) : substr(body, q + 7, e - q - 7);
-	}
+	let sport = q >= 0 ? cutToken(body, q + 7) : '';
 	q = index(body, ' dport=');
-	if (q >= 0) {
-		let e = index(body, ' ', q + 7);
-		dport = e < 0 ? substr(body, q + 7) : substr(body, q + 7, e - q - 7);
-	}
-	q = index(body, ' zone=');
+	let dport = q >= 0 ? cutToken(body, q + 7) : '';
+	let zone = '';
+	let tail = body;
+	q = index(tail, ' zone=');
 	while (q >= 0) {
-		let e = index(body, ' ', q + 6);
-		zone = e < 0 ? substr(body, q + 6) : substr(body, q + 6, e - q - 6);
-		q = index(body, ' zone=', q + 6);
+		tail = substr(tail, q + 6);
+		let e = index(tail, ' ');
+		zone = e < 0 ? tail : substr(tail, 0, e);
+		q = index(tail, ' zone=');
 	}
 	let bytes = 0;
-	q = index(body, ' bytes=');
+	tail = body;
+	q = index(tail, ' bytes=');
 	while (q >= 0) {
-		let e = index(body, ' ', q + 7);
-		let n = +(e < 0 ? substr(body, q + 7) : substr(body, q + 7, e - q - 7));
+		tail = substr(tail, q + 7);
+		let e = index(tail, ' ');
+		let n = +(e < 0 ? tail : substr(tail, 0, e));
 		if (n == n && n >= 0) bytes = addNum(bytes, n);
-		q = index(body, ' bytes=', q + 7);
+		q = index(tail, ' bytes=');
 	}
 	let itype = null, icode = null, iid = null, srckey = null, dstkey = null;
 	if (icmp) {
-		let sp2 = sp >= 0 ? index(body, ' src=', sp + 5) : -1;
+		let sp2 = -1;
+		if (sp >= 0) {
+			let st = substr(body, sp + 5);
+			let p2 = index(st, ' src=');
+			if (p2 >= 0) sp2 = sp + 5 + p2;
+		}
 		q = index(body, ' type=');
-		if (q >= 0 && (sp2 < 0 || q < sp2)) {
-			let e = index(body, ' ', q + 6);
-			itype = e < 0 ? substr(body, q + 6) : substr(body, q + 6, e - q - 6);
-		}
+		if (q >= 0 && (sp2 < 0 || q < sp2)) itype = cutToken(body, q + 6);
 		q = index(body, ' code=');
-		if (q >= 0 && (sp2 < 0 || q < sp2)) {
-			let e = index(body, ' ', q + 6);
-			icode = e < 0 ? substr(body, q + 6) : substr(body, q + 6, e - q - 6);
-		}
+		if (q >= 0 && (sp2 < 0 || q < sp2)) icode = cutToken(body, q + 6);
 		q = index(body, ' id=');
-		if (q >= 0 && (sp2 < 0 || q < sp2)) {
-			let e = index(body, ' ', q + 4);
-			iid = e < 0 ? substr(body, q + 4) : substr(body, q + 4, e - q - 4);
-		}
+		if (q >= 0 && (sp2 < 0 || q < sp2)) iid = cutToken(body, q + 4);
 	}
 	else if (gre) {
-		let sp2 = sp >= 0 ? index(body, ' src=', sp + 5) : -1;
+		let sp2 = -1;
+		if (sp >= 0) {
+			let st = substr(body, sp + 5);
+			let p2 = index(st, ' src=');
+			if (p2 >= 0) sp2 = sp + 5 + p2;
+		}
 		q = index(body, ' srckey=');
-		if (q >= 0 && (sp2 < 0 || q < sp2)) {
-			let e = index(body, ' ', q + 8);
-			srckey = e < 0 ? substr(body, q + 8) : substr(body, q + 8, e - q - 8);
-		}
+		if (q >= 0 && (sp2 < 0 || q < sp2)) srckey = cutToken(body, q + 8);
 		q = index(body, ' dstkey=');
-		if (q >= 0 && (sp2 < 0 || q < sp2)) {
-			let e = index(body, ' ', q + 8);
-			dstkey = e < 0 ? substr(body, q + 8) : substr(body, q + 8, e - q - 8);
-		}
+		if (q >= 0 && (sp2 < 0 || q < sp2)) dstkey = cutToken(body, q + 8);
 	}
 	if (!src || !dst) return null;
 	if (index(src, ':') >= 0 || index(dst, ':') >= 0) {
