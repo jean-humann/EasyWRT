@@ -189,6 +189,20 @@ test('devices.js reviewDeploy waits settle, retries deployConfirm on recovery, a
   assert.match(v1Modal.textContent, /Applied · backup saved/);
 });
 
+test('cortex/accesspoints.js declares deployConfirm with nobatch: true for multi-AP parallel confirms', () => {
+  const specs = [];
+  const src = fs.readFileSync(path.join(resources, 'cortex/accesspoints.js'), 'utf8');
+  Function('baseclass', 'rpc', 'L', src)(
+    { extend: x => x },
+    { declare: spec => { specs.push(spec); return () => {}; } },
+    { resolveDefault: p => p }
+  );
+  const confirmSpec = specs.find(s => s.object === 'easywrt.aps' && s.method === 'deploy_confirm');
+  assert.ok(confirmSpec, 'deploy_confirm RPC spec missing');
+  assert.equal(confirmSpec.nobatch, true);
+  assert.equal(confirmSpec.reject, true);
+});
+
 test('devices.js has zero bleed when easywrt-multiap is absent', async () => {
   const { view, snap } = await loadDevices({ withAp: false });
   assert.equal(view.apRoute, false);

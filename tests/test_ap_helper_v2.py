@@ -452,6 +452,16 @@ echo "$@" >> "{ctx['wifi_log']}"
             self.assertEqual(ctx['wireless'].read_text(), WIRELESS)
             self.assertFalse(ctx['owned'].exists())
 
+    def test_keep_rejects_when_rolledback_marker_already_present_with_confirm(self):
+        with tempfile.TemporaryDirectory() as folder:
+            ctx = self.setup_helper(Path(folder), timeout=30)
+            ctx['confirm'].write_text('999999 ' + 'a' * 64 + '\n')
+            ctx['rolledback'].write_text('')
+            res = self.run_ctl(ctx, 'easywrt-ctl:keep')
+            self.assertNotEqual(res.returncode, 0)
+            self.assertNotIn('KEPT', res.stdout)
+            self.assertTrue(ctx['rolledback'].is_file())
+
     def test_revoke_cleans_up_deadmans_state_files(self):
         with tempfile.TemporaryDirectory() as folder:
             tmp = Path(folder)

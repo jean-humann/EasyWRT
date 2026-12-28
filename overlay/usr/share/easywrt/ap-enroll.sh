@@ -219,6 +219,7 @@ arm_rollback() {
         cur_pid= cur_tok=
         read -r cur_pid cur_tok < "$confirm" 2>/dev/null || exit 0
         [ "$cur_tok" = "$token" ] || exit 0
+        trap '' TERM
         [ ! -L "$rolledback" ] && : > "$rolledback" 2>/dev/null || :
         rm -f "$confirm"
         if [ -f "$prev_wifi" ] && [ ! -L "$prev_wifi" ]; then
@@ -398,8 +399,9 @@ apply_wifi() {
 }
 keep_wifi() {
     [ ! -L "$confirm" ] && [ ! -L "$rolledback" ] && [ ! -L "$prev_wifi" ] || exit 1
+    [ ! -e "$rolledback" ] || exit 1
     if [ ! -e "$confirm" ]; then
-        [ ! -e "$rolledback" ] && [ ! -e "$prev_wifi" ] || exit 1
+        [ ! -e "$prev_wifi" ] || exit 1
         echo KEPT
         return 0
     fi
@@ -408,8 +410,9 @@ keep_wifi() {
     read -r pid tok < "$confirm" 2>/dev/null || exit 1
     case $tok in ''|*[!0-9a-f]*) exit 1;; esac
     [ "${#tok}" -eq 64 ] || exit 1
-    cancel_pending
-    rm -f "$rolledback"
+    cancel_timer_only
+    [ ! -e "$rolledback" ] || exit 1
+    rm -f "$prev_wifi" "$prev_owned"
     echo KEPT
 }
 kick_client() {
