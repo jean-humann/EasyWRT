@@ -24,7 +24,7 @@ class OverlayTest(unittest.TestCase):
                     self.assertFalse(data.startswith(b'\x7fELF'))
                     self.assertEqual(data, (OVERLAY / entry.name).read_bytes())
                     if entry.name.startswith('etc/config/'):
-                        self.assertIn(Path(entry.name).name, ['cortex-speedtest', 'cortex-chanai', 'cortex-latency', 'easywrt'])
+                        self.assertIn(Path(entry.name).name, ['cortex-speedtest', 'cortex-chanai', 'cortex-latency', 'cortex-multiwan', 'easywrt'])
 
     def test_routes(self):
         menu = {}
@@ -73,6 +73,10 @@ class OverlayTest(unittest.TestCase):
             self.assertNotIn('/usr/bin/rrdtool', path)
         self.assertNotIn('sqm', core_acl['read']['uci'])
         self.assertNotIn('sqm', core_acl['write']['uci'])
+        self.assertNotIn('cortex-multiwan', core_acl['read']['uci'])
+        self.assertNotIn('cortex-multiwan', core_acl['write']['uci'])
+        self.assertNotIn('cortex.multiwan', core_acl['read']['ubus'])
+        self.assertNotIn('cortex.multiwan', core_acl['write']['ubus'])
 
         traffic = json.loads((acl_dir / 'easywrt-traffic.json').read_text())['easywrt-traffic']
         self.assertTrue(any('nlbw ' in p for p in traffic['read']['file']))
@@ -97,7 +101,7 @@ class OverlayTest(unittest.TestCase):
         services = (OVERLAY / 'usr/libexec/easywrt-services').read_text()
         for token in ('easywrt-cloud', 'easywrt-activity', 'easywrt-aps',
                       'easywrt-nlbwmon-watchdog', 'clientid', 'latency',
-                      'speedtest', 'chanai'):
+                      'speedtest', 'chanai', 'multiwan'):
             self.assertNotIn(token, services)
         self.assertIn('easywrt-update', services)
         self.assertIn('start_one live', services)

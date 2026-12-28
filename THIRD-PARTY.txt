@@ -31,8 +31,8 @@ and feature availability. Modified files carry dated notices. LuCI menu
 JSON is route data and cannot carry comments; see the file-specific list
 in overlay/usr/share/easywrt/theme-notices.txt.
 LuCI templates adapted from OpenWrt LuCI.
-cortex-common, cortex-clientid, cortex-speedtest, cortex-latency and
-cortex-chanai: GPL-2.0-only (overlay/usr/share/easywrt/GPL-2.0.txt).
+cortex-common, cortex-clientid, cortex-speedtest, cortex-latency,
+cortex-chanai and cortex-multiwan: GPL-2.0-only (overlay/usr/share/easywrt/GPL-2.0.txt).
 Modified source is included in overlay/ and distributed as source in the
 packages. No upstream Nokia firmware or IEEE OUI database is bundled.
 See the respective file headers and overlay/www/luci-static/easywrt-license.txt.

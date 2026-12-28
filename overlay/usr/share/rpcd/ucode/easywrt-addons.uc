@@ -100,7 +100,7 @@ const MAX_SIG = 8192;
 const MAX_KEY = 8192;
 const MAX_PKG = 20 * 1024 * 1024;
 const RECOVERY_PKG = 'luci-theme-easywrt';
-const CATALOG_IDS = [ 'speedtest', 'adguard', 'usteer', 'wifi', 'multiap', 'traffic', 'latency', 'clientid', 'chanai', 'dns-activity', 'history', 'analytics', 'cloud', 'storage', 'sqm' ];
+const CATALOG_IDS = [ 'speedtest', 'adguard', 'usteer', 'wifi', 'multiap', 'traffic', 'latency', 'clientid', 'chanai', 'dns-activity', 'history', 'analytics', 'cloud', 'storage', 'sqm', 'multiwan' ];
 const OPERATIONS = [ 'install', 'remove', 'repair', 'update' ];
 const VERSION_RE = /^([0-9]{1,5})\.([0-9]{1,5})\.([0-9]{1,5})-r([0-9]{1,5})$/;
 const SHA_RE = /^[0-9a-f]{64}$/;
@@ -160,8 +160,8 @@ const USTEER_SETTING_RANGES = {
 };
 const SNAPSHOT_RE = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/;
 const LEGACY_IDS = [ 'multiap', 'wifi', 'speedtest', 'adguard', 'usteer' ];
-const KNOWN_IDS = [ 'multiap', 'wifi', 'speedtest', 'adguard', 'usteer', 'traffic', 'latency', 'clientid', 'chanai', 'dns-activity', 'history', 'analytics', 'cloud', 'storage', 'sqm' ];
-const OPTIONAL_IDS = [ 'speedtest', 'adguard', 'usteer', 'traffic', 'latency', 'clientid', 'chanai', 'dns-activity', 'history', 'analytics', 'cloud', 'storage', 'sqm' ];
+const KNOWN_IDS = [ 'multiap', 'wifi', 'speedtest', 'adguard', 'usteer', 'traffic', 'latency', 'clientid', 'chanai', 'dns-activity', 'history', 'analytics', 'cloud', 'storage', 'sqm', 'multiwan' ];
+const OPTIONAL_IDS = [ 'speedtest', 'adguard', 'usteer', 'traffic', 'latency', 'clientid', 'chanai', 'dns-activity', 'history', 'analytics', 'cloud', 'storage', 'sqm', 'multiwan' ];
 const REMOVE_LIMIT_REASON = 'Only Speed Test, AdGuard Home and uSteer can be removed here.';
 
 function adguard_base_present() {
@@ -469,6 +469,23 @@ const ADDONS = [
 			RPCD + '/acl.d/easywrt-sqm.json'
 		],
 		route: 'admin/settings/internet',
+		dependencies: []
+	},
+	{
+		id: 'multiwan',
+		name: 'WAN Failover',
+		summary: 'Monitor multiple IPv4 WAN links with health probes and automatic failover.',
+		pkg: 'easywrt-addon-multiwan',
+		files: [
+			'/etc/config/cortex-multiwan',
+			'/etc/init.d/cortex-multiwan',
+			'/usr/sbin/cortex-multiwan',
+			RPCD + '/acl.d/cortex-multiwan.json',
+			RPCD + '/ucode/cortex-multiwan.uc',
+			'/usr/share/ucode/cortex/multiwan.uc',
+			WWW + '/cortex/multiwan.js'
+		],
+		route: 'admin/settings/internet#multiwan',
 		dependencies: []
 	}
 ];

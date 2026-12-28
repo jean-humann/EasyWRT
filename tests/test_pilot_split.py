@@ -157,6 +157,15 @@ SQM = {
     'www/luci-static/resources/cortex/sqm.js',
     'usr/share/rpcd/acl.d/easywrt-sqm.json',
 }
+MULTIWAN = {
+    'etc/config/cortex-multiwan',
+    'etc/init.d/cortex-multiwan',
+    'usr/sbin/cortex-multiwan',
+    'usr/share/rpcd/acl.d/cortex-multiwan.json',
+    'usr/share/rpcd/ucode/cortex-multiwan.uc',
+    'usr/share/ucode/cortex/multiwan.uc',
+    'www/luci-static/resources/cortex/multiwan.js',
+}
 
 
 class PilotSplitTest(unittest.TestCase):
@@ -188,6 +197,7 @@ class PilotSplitTest(unittest.TestCase):
             cloud = self.read(out / 'easywrt-addon-cloud-files.tar.gz')
             storage = self.read(out / 'easywrt-addon-storage-files.tar.gz')
             sqm = self.read(out / 'easywrt-addon-sqm-files.tar.gz')
+            multiwan = self.read(out / 'easywrt-addon-multiwan-files.tar.gz')
             clientid_expected = CLIENTID_FIXED | {
                 p.relative_to(OVERLAY).as_posix()
                 for p in (OVERLAY / 'usr/share/ucode/cortex/clientid').glob('*.uc')}
@@ -210,8 +220,9 @@ class PilotSplitTest(unittest.TestCase):
             self.assertEqual(set(cloud), CLOUD)
             self.assertEqual(set(storage), STORAGE)
             self.assertEqual(set(sqm), SQM)
+            self.assertEqual(set(multiwan), MULTIWAN)
             all_modules = (addon, multiap, wifi, adguard, usteer, traffic, latency,
-                           clientid, chanai, dns_activity, history, analytics, cloud, storage, sqm)
+                           clientid, chanai, dns_activity, history, analytics, cloud, storage, sqm, multiwan)
             owned = set().union(*map(set, all_modules))
             self.assertEqual(set(core), expected - owned)
             groups = (core,) + all_modules
@@ -230,7 +241,7 @@ class PilotSplitTest(unittest.TestCase):
                 if name == 'usr/libexec/easywrt-services':
                     for token in (b'speedtest', b'easywrt-aps', b'easywrt-cloud',
                                   b'easywrt-activity', b'easywrt-nlbwmon-watchdog',
-                                  b'clientid', b'latency', b'chanai'):
+                                  b'clientid', b'latency', b'chanai', b'multiwan'):
                         self.assertNotIn(token, data)
                     self.assertIn(b'easywrt-update', data)
                     self.assertIn(b'start_one live', data)
@@ -269,7 +280,8 @@ class PilotSplitTest(unittest.TestCase):
                 'easywrt-addon-dns-activity-files.tar.gz', 'easywrt-addon-history-files.tar.gz',
                 'easywrt-addon-analytics-files.tar.gz',
                 'easywrt-addon-cloud-files.tar.gz', 'easywrt-addon-storage-files.tar.gz',
-                'easywrt-addon-sqm-files.tar.gz')}
+                'easywrt-addon-sqm-files.tar.gz',
+                'easywrt-addon-multiwan-files.tar.gz')}
             self.build(out)
             for name, data in first.items():
                 self.assertEqual((out / name).read_bytes(), data, name)

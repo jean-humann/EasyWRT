@@ -34,6 +34,7 @@ SPLIT_MODULES = {
     'cloud': ('easywrt-addon-cloud', [NAME, 'easywrt-addon-storage']),
     'storage': ('easywrt-addon-storage', [NAME]),
     'sqm': ('easywrt-addon-sqm', [NAME]),
+    'multiwan': ('easywrt-addon-multiwan', [NAME]),
 }
 
 
@@ -86,7 +87,7 @@ def split_set(version, folder):
     result = {}
     for key, (pkg, depends) in SPLIT_MODULES.items():
         # An r24 transition feed uses only the 16 packages known to r24.
-        if key == 'analytics' and version_key(version) < version_key('1.1.0-r25') and not any(
+        if key in ('analytics', 'multiwan') and version_key(version) < version_key('1.1.0-r25') and not any(
                 (folder / module_package_name(pkg, version, kind)).exists() for kind in ('apk', 'ipk')):
             continue
         entry = {'package': pkg, 'version': version, 'depends': list(depends)}
@@ -147,6 +148,7 @@ def build_metadata(version, apk, ipk, changelog, existing=None, rollbacks=(), pa
     if '1.1.0-r23' in sets_doc or '1.1.0-r24' in sets_doc:
         for entry in sets_doc.values():
             entry.pop('analytics', None)
+            entry.pop('multiwan', None)
     if len(releases) > 8:
         keep = sorted(releases, key=version_key, reverse=True)[:8]
         releases = {k: releases[k] for k in keep}

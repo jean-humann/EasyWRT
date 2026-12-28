@@ -19,6 +19,7 @@ HOOKS = {
     'cloud': PILOT / 'cloud-hook.sh',
     'storage': PILOT / 'storage-hook.sh',
     'sqm': PILOT / 'sqm-hook.sh',
+    'multiwan': PILOT / 'multiwan-hook.sh',
 }
 
 
