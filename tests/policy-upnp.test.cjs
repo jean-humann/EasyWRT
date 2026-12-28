@@ -520,6 +520,59 @@ test('defensively handles malformed and partial UPnP rule fields without throwin
 	rows[0].click();
 	rows[1].click();
 	assert.equal(h.drawerOpens.length, 2);
+
+	// Non-array rules must not mark rpcOk true or falsely claim no active mappings
+	for (const badStatus of [ {}, { rules: 'not-an-array' }, { rules: null }, { rules: {} } ]) {
+		const badH = createHarness({
+			upnpStatus: badStatus,
+			upnpRoute: true,
+			uci: { upnpd: [ { '.type': 'upnpd', '.name': 'config', enabled: '1' } ] }
+		});
+		const badRoot = await badH.mount();
+		assert.doesNotMatch(badRoot.textContent, /and active UPnP leases/);
+		selectPolicyType(badRoot, 'UPnP Leases (0)');
+		assert.match(badRoot.textContent, /UPnP status is currently unavailable/);
+	}
+
+	// Boolean/array port & expiry coercion, huge expiry, hostile HTML in descr/host_hint, regex metacharacters in search
+	const hostileH = createHarness({
+		upnpStatus: {
+			rules: [
+				{
+					proto: 'tcp',
+					extport: true,
+					intaddr: '192.168.1.99',
+					intport: [ 80 ],
+					host_hint: '<script>window.__xss=1</script>',
+					descr: '<img src=x onerror=alert(1)>',
+					expires: true
+				},
+				{
+					proto: 'udp',
+					extport: '443',
+					intaddr: '192.168.1.98',
+					intport: 443,
+					descr: 'Long [Lease] (test)+',
+					expires: 4294967295
+				}
+			]
+		},
+		uci: { upnpd: [ { '.type': 'upnpd', '.name': 'config', enabled: '1', internal_iface: 'lan guest' } ] }
+	});
+	const hostileRoot = await hostileH.mount();
+	selectPolicyType(hostileRoot, 'UPnP Leases (2)');
+	assert.equal(hostileRoot.querySelector('img, script'), null, 'hostile HTML must be escaped as text');
+	const hRows = Array.from(hostileRoot.querySelectorAll('tbody tr'));
+	const hc0 = Array.from(hRows[0].querySelectorAll('td')).map((td) => td.textContent.trim());
+	assert.deepEqual(hc0, [ '<img src=x onerror=alert(1)>', 'TCP', '—', '192.168.1.99 (<script>window.__xss=1</script>)', '—' ]);
+	const hc1 = Array.from(hRows[1].querySelectorAll('td')).map((td) => td.textContent.trim());
+	assert.deepEqual(hc1, [ 'Long [Lease] (test)+', 'UDP', '443', '192.168.1.98:443', '49710d 6h' ]);
+	hRows[0].click();
+	const hostileDrawer = hostileH.drawerOpens[0].host;
+	assert.equal(hostileDrawer.querySelector('img, script'), null, 'drawer must escape hostile HTML as text');
+	setSearch(hostileRoot, '[Lease] (test)+');
+	assert.equal(hostileRoot.querySelectorAll('tbody tr').length, 1);
+	assert.match(hostileRoot.querySelector('tbody tr').textContent, /Long \[Lease\] \(test\)\+/);
 });
 
 test('limits scope note to firewall, forwarding, NAT, UPnP, and all-policy views', async () => {

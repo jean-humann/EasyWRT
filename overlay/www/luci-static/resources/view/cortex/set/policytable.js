@@ -48,13 +48,15 @@ async function routeAllowed(path) {
 }
 
 function fmtPort(v) {
-	if (v == null || v === '') return '';
+	if (typeof v !== 'number' && typeof v !== 'string') return '';
+	if (typeof v === 'string' && !v.trim()) return '';
 	const n = Number(v);
 	return Number.isInteger(n) && n >= 1 && n <= 65535 ? String(n) : '';
 }
 
 function fmtExpires(v) {
-	if (v == null || v === '') return '—';
+	if (typeof v !== 'number' && typeof v !== 'string') return '—';
+	if (typeof v === 'string' && !v.trim()) return '—';
 	const n = Number(v);
 	if (!Number.isFinite(n) || n <= 0) return '—';
 	return typeof data.fmtDuration == 'function' ? data.fmtDuration(n) : `${Math.floor(n)}s`;
@@ -83,11 +85,11 @@ function clientHint(intaddr, rawHint) {
 }
 
 function parseUpnp(status) {
-	const rpcOk = !!(status && typeof status == 'object' && !Array.isArray(status));
+	const rpcOk = !!(status && typeof status == 'object' && !Array.isArray(status) && Array.isArray(status.rules));
 	const cfgs = uci.sections('upnpd', 'upnpd') || [];
 	const cfg = cfgs.find((s) => s && s['.name'] === 'config') || cfgs[0] || null;
 	const enabled = cfg ? parseUpnpEnabled(cfg.enabled) : null;
-	const raw = rpcOk && Array.isArray(status.rules) ? status.rules : [];
+	const raw = rpcOk ? status.rules : [];
 	const leases = [];
 
 	raw.forEach((r, idx) => {
@@ -115,8 +117,8 @@ function parseUpnp(status) {
 		available: rpcOk || !!cfg,
 		rpcOk,
 		enabled,
-		extIface: typeof cfg?.external_iface == 'string' && cfg.external_iface.trim() ? cfg.external_iface.trim() : 'wan',
-		intIface: typeof cfg?.internal_iface == 'string' && cfg.internal_iface.trim() ? cfg.internal_iface.trim() : 'lan',
+		extIface: list(cfg?.external_iface)[0] || 'wan',
+		intIface: list(cfg?.internal_iface)[0] || 'lan',
 		leases
 	};
 }
