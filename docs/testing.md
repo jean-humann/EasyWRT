@@ -19,6 +19,8 @@ python3 -m unittest discover -s tests -p 'test_*.py' -v
 NODE_PATH=.work/tests/node_modules node --test tests/*.test.cjs cloudflare/worker.test.mjs
 ```
 
+On pull requests, [Host checks](../.github/workflows/host.yml) runs Node, catalog and identity checks alongside eight Python jobs on separate runners. After building the overlay, use `python3 tools/test-shard.py 3 8` to reproduce Python job 3 of 8 at the same commit. Keep using discovery above for a full local run. These jobs do not boot VMs or publish packages.
+
 Rebuild `dist/easywrt-files.tar.gz` after editing `overlay/`. The overlay test compares every file, including modes, with this archive. No donor firmware is needed.
 
 **Check skipped tests.** For full coverage, provide native ucode builds in `.work/ctest/` and `.work/ctest25/`, each with `ucode` and its matching `fs.so` and `socket.so`. Some fixtures only search these directories, even if `ucode` is on `PATH`. AP pairing also needs `/usr/bin/ssh-keygen`. The protection RPC test accepts `UCODE` or looks for `.work/ctest25/ucode` then `ucode` on `PATH`.

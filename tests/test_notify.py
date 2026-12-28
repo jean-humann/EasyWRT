@@ -87,7 +87,8 @@ class NotifyTest(unittest.TestCase):
 
         def rewrite(source):
             text = source.read_text()
-            for prefix in ('/etc/', '/tmp/', '/var/', '/sbin/', '/usr/bin/curl', '/usr/share/'):
+            # Rewrite /tmp first so Linux's own temporary path isn't prefixed twice.
+            for prefix in ('/tmp/', '/etc/', '/var/', '/sbin/', '/usr/bin/curl', '/usr/share/'):
                 text = text.replace(f"'{prefix}", f"'{self.root}{prefix}")
             return (text.replace("PROC = '/proc'", f"PROC = '{self.root}/proc'")
                     .replace('st.uid == 0', f'st.uid == {os.getuid()}')

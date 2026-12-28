@@ -21,7 +21,7 @@ function ucodeJobView(raw) {
 	const source = `
 import * as upd from 'cortex.update';
 import * as fs from 'fs';
-let raw = json(fs.readfile('/dev/stdin') ?? '');
+let raw = json(fs.stdin.read('all'));
 print(sprintf('%J\\n', upd.job_view({}, raw)));
 `;
 	const r = spawnSync(path.join(UCODE_DIR, 'ucode'), [
