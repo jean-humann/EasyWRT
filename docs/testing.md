@@ -66,7 +66,7 @@ After `python3 build.py`, run `python3 packaging/build-ipk.py` for OPKG or `./pa
 
 ## OpenWrt smoke tests
 
-On Apple Silicon with Swift and macOS virtualization available, run one VM at a time. The host downloads checksum-pinned ARM64 images and shares `.work/runtime/` between runs. The guest has no external network or persistent disk. **Never run the guest scripts on a real router.** They change passwords, packages and settings.
+On Apple Silicon with Swift and macOS virtualization available, run one VM at a time except for the isolated migration pair below. The host downloads checksum-pinned ARM64 images and shares `.work/runtime/` between runs. The guest has no external network or persistent disk. **Never run the guest scripts on a real router.** They change passwords, packages and settings.
 
 - `OPENWRT_RELEASE=25.12.7 runtime/smoke.sh` checks the unpacked overlay, login, session, native status page and assets via `runtime/guest.sh`.
 - For installer tests, use the **published** package pair from `packages/` matching the version and hashes in `install.sh`. Copy them into `dist/` in a clean checkout. A new local build or `VERSION` alone will not satisfy the pinned checks.
@@ -103,8 +103,7 @@ Additional offline pilot rehearsals (cached images, no network/downloads, unique
 ```sh
 ./runtime/lifecycle-smoke.sh opkg
 APK=/tmp/easywrt-d-apk/build/src/apk ./runtime/lifecycle-smoke.sh apk
-./runtime/migration-smoke.sh apk
-./runtime/migration-smoke.sh opkg
+./runtime/migration-smoke.sh both  # Or run apk and opkg individually.
 ./runtime/image-smoke.sh 25.12.6
 ./runtime/image-smoke.sh 24.10.5
 ```
