@@ -475,7 +475,7 @@ return view.extend({
 	keyOf(raw, category) {
 		const s = cleanText(raw);
 		if (!s) return '';
-		const port = category !== 'internet' ? this.findPort(s) : null;
+		const port = category === 'port' ? this.findPort(s) : null;
 		if (port) return 'port:' + port.device;
 		if (category === 'port') return 'port:' + s;
 		const client = this.findClient(s);
@@ -491,7 +491,7 @@ return view.extend({
 
 	infoForRaw(raw, category) {
 		const s = cleanText(raw);
-		const port = category !== 'internet' ? this.findPort(s) : null;
+		const port = category === 'port' ? this.findPort(s) : null;
 		if (port) {
 			return {
 				key: 'port:' + port.device,
@@ -830,7 +830,8 @@ return view.extend({
 		CATS.forEach(([ id ]) => counts[id] = 0);
 		devFiltered.forEach((e) => { counts[e.category] = (counts[e.category] || 0) + 1; });
 
-		const selectedInfo = this.deviceKey ? this.infoForRaw(this.deviceKey.replace(/^[^:]+:/, ''), this.category) : null;
+		const selectedCat = this.deviceKey?.startsWith('port:') ? 'port' : (this.category === 'port' ? null : this.category);
+		const selectedInfo = this.deviceKey ? this.infoForRaw(this.deviceKey.replace(/^[^:]+:/, ''), selectedCat) : null;
 		const title = selectedInfo ? selectedInfo.label :
 			this.category ? (CATS.find(([ id ]) => id === this.category) || [ null, _('Today’s events') ])[1] :
 			this.date === today ? _('Today’s events') : dateShort(this.date);
@@ -895,8 +896,9 @@ return view.extend({
 		}
 		if (this.deviceKey && !map.has(this.deviceKey)) {
 			const raw = this.deviceKey.replace(/^[^:]+:/, '');
-			const info = this.infoForRaw(raw, this.category);
-			map.set(this.deviceKey, Object.assign({ raw, key: this.deviceKey, label: info.label || raw, labels: [] }, info));
+			const cat = this.deviceKey.startsWith('port:') ? 'port' : (this.category === 'port' ? null : this.category);
+			const info = this.infoForRaw(raw, cat);
+			map.set(this.deviceKey, Object.assign({ raw, label: info.label || raw, labels: [] }, info, { key: this.deviceKey }));
 		}
 		const all = Array.from(map.values()).sort((a, b) => String(a.label).localeCompare(String(b.label), undefined, { numeric: true }));
 		const q = this.query;

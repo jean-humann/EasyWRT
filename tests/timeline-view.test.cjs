@@ -852,5 +852,47 @@ test('WAN DHCP lease, IPv6-PD, and PPPoE events render cleanly under Internet fi
 	assert.ok(wanDev);
 	wanDev.click();
 	assert.equal(view.category, 'internet');
+	assert.equal(view.deviceKey, 'name:wan');
 	assert.equal(rows(root).length, 2);
+	assert.equal(root.querySelector('.ew-tl-title h1').textContent, 'wan');
+	assert.equal(ctx.window.location.hash, '#device=wan');
+
+	// Switching to All events or Ethernet ports while name:wan is selected keeps name:wan separate from port:wan.
+	const allBtn = Array.from(root.querySelectorAll('.ew-tl-filter')).find((b) => b.textContent.includes('All events'));
+	allBtn.click();
+	assert.equal(view.category, null);
+	assert.equal(view.deviceKey, 'name:wan');
+	assert.equal(root.querySelector('.ew-tl-title h1').textContent, 'wan');
+	assert.equal(rows(root).length, 2);
+
+	const portBtn = Array.from(root.querySelectorAll('.ew-tl-filter')).find((b) => b.textContent.includes('Ethernet ports'));
+	portBtn.click();
+	assert.equal(view.category, 'port');
+	assert.equal(view.deviceKey, 'name:wan');
+	assert.equal(root.querySelector('.ew-tl-title h1').textContent, 'wan');
+	assert.equal(rows(root).length, 0);
+	const devBtns = Array.from(root.querySelectorAll('.ew-tl-device')).map((b) => [ b.textContent.trim(), b.getAttribute('data-focus-id'), b.getAttribute('aria-pressed') ]);
+	assert.deepEqual(devBtns, [
+		[ 'All devices', 'device:', 'false' ],
+		[ 'wan', 'device:name:wan', 'true' ],
+		[ 'WAN', 'device:port:wan', 'false' ]
+	]);
+
+	// Deep-linking #port=wan selects only the physical wan port event and shows port state.
+	const portCtx = await setup({ url: 'https://router.test/cgi-bin/luci/admin/timeline#port=wan', snap, events: { events, persistent: true, truncated: false } });
+	assert.equal(portCtx.view.category, 'port');
+	assert.equal(portCtx.view.deviceKey, 'port:wan');
+	assert.equal(portCtx.root.querySelector('.ew-tl-title h1').textContent, 'WAN');
+	assert.equal(rows(portCtx.root).length, 1);
+	assert.equal(rows(portCtx.root)[0].querySelector('.ew-tl-act').textContent, 'Link up');
+	assert.equal(portCtx.root.querySelector('.ew-tl-state').hidden, false);
+	assert.equal(portCtx.root.querySelector('.ew-tl-state strong').textContent, 'Link up');
+
+	// Deep-linking #device=wan selects only the Internet wan events, not the physical wan port.
+	const devCtx = await setup({ url: 'https://router.test/cgi-bin/luci/admin/timeline#device=wan', snap, events: { events, persistent: true, truncated: false } });
+	assert.equal(devCtx.view.category, null);
+	assert.equal(devCtx.view.deviceKey, 'name:wan');
+	assert.equal(devCtx.root.querySelector('.ew-tl-title h1').textContent, 'wan');
+	assert.equal(rows(devCtx.root).length, 2);
+	assert.equal(devCtx.root.querySelector('.ew-tl-state').hidden, true);
 });

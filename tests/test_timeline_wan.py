@@ -47,6 +47,10 @@ class TimelineWanTest(unittest.TestCase):
                     'Mon Jan  2 10:00:02 2026 daemon.notice netifd: wan2 (2234): udhcpc: lease of 198.51.100.20 obtained, lease time 86400',
                     'Mon Jan  2 10:00:03 2026 daemon.info udhcpc[99]: lease of 203.0.113.11 obtained from 192.0.2.1',
                     'Mon Jan  2 10:00:04 2026 daemon.info udhcpc[99]: wwan: lease of 10.20.30.40 obtained, lease time 7200',
+                    'Mon Jan  2 10:00:20 2026 daemon.info udhcpc[99]: lease of 203.0.113.12 obtained',
+                    'Mon Jan  2 10:00:21 2026 daemon.info udhcpc[99]: lease of 203.0.113.13 obtained, lease time 0',
+                    'Mon Jan  2 10:00:22 2026 daemon.info udhcpc[99]: lease of 203.0.113.14 obtained, lease time 999999999999999999999',
+                    'Mon Jan  2 10:00:23 2026 daemon.info udhcpc[99]: lease of 203.0.113.15 obtained, lease time 3600bad',
                     'Mon Jan  2 10:00:05 2026 daemon.notice netifd: wan (1234): udhcpc: deconfiguring interface eth1',
                     'Mon Jan  2 10:00:06 2026 daemon.notice netifd: wan (1234): udhcpc: lease lost, entering init state',
                     'Mon Jan  2 10:00:07 2026 daemon.info udhcpc[99]: no lease, failing',
@@ -61,16 +65,22 @@ class TimelineWanTest(unittest.TestCase):
                     'Mon Jan  2 10:00:14 2026 daemon.notice netifd: lan (1234): udhcpc: lease of 192.168.1.50 obtained, lease time 3600',
                     'Mon Jan  2 10:00:15 2026 daemon.info udhcpc[99]: br-lan: lease of 192.168.1.51 obtained, lease time 3600',
                     'Mon Jan  2 10:00:16 2026 daemon.notice netifd: guest (4321): udhcpc: lease lost',
-                    # Malformed IPv4 must be rejected
+                    'Mon Jan  2 10:00:24 2026 daemon.info udhcpc[99]: pppoe-wan-secretpw: lease of 203.0.113.16 obtained, lease time 3600',
+                    'Mon Jan  2 10:00:25 2026 daemon.info udhcpc[99]: wwan-secretssid: lease of 203.0.113.17 obtained, lease time 3600',
+                    # Malformed or unspecified IPv4 must be rejected
                     'Mon Jan  2 10:00:17 2026 daemon.notice netifd: wan (1234): udhcpc: lease of 999.0.113.10 obtained, lease time 3600',
                     'Mon Jan  2 10:00:18 2026 daemon.info udhcpc[99]: lease of 203.0.113.10.5 obtained, lease time 3600',
                     'Mon Jan  2 10:00:19 2026 daemon.info udhcpc[99]: lease of 2001:db8::1 obtained, lease time 3600',
+                    'Mon Jan  2 10:00:26 2026 daemon.info udhcpc[99]: lease of 0.0.0.0 obtained, lease time 3600',
                 ]
                 doc = self.run_case(binary, lines)
                 blob = json.dumps(doc)
                 self.assertNotIn('secret1', blob)
+                self.assertNotIn('secretpw', blob)
+                self.assertNotIn('secretssid', blob)
                 self.assertNotIn('192.168.1.', blob)
                 self.assertNotIn('999.0.113', blob)
+                self.assertNotIn('0.0.0.0', blob)
                 got = [(e['time'] - ts(2026, 1, 2, 10, 0, 0), e['category'], e['device'], e['action'], e['detail'], e['source'])
                        for e in reversed(doc['events'])]
                 self.assertEqual(got, [
@@ -82,6 +92,10 @@ class TimelineWanTest(unittest.TestCase):
                     (6, 'internet', 'wan', 'WAN lease lost', '', 'udhcpc'),
                     (7, 'internet', 'wan', 'WAN lease lost', '', 'udhcpc'),
                     (8, 'internet', 'wan', 'WAN lease released', '', 'udhcpc'),
+                    (20, 'internet', 'wan', 'WAN lease obtained', '203.0.113.12', 'udhcpc'),
+                    (21, 'internet', 'wan', 'WAN lease obtained', '203.0.113.13', 'udhcpc'),
+                    (22, 'internet', 'wan', 'WAN lease obtained', '203.0.113.14', 'udhcpc'),
+                    (23, 'internet', 'wan', 'WAN lease obtained', '203.0.113.15', 'udhcpc'),
                 ])
 
     def test_ipv6_pd_wan6_odhcp6c_and_netifd(self):
@@ -98,26 +112,49 @@ class TimelineWanTest(unittest.TestCase):
                     'Mon Jan  2 11:00:08 2026 daemon.info odhcp6c[512]: No usable IPv6 prefix',
                     'Mon Jan  2 11:00:09 2026 daemon.info odhcp6c[512]: Got address 2001:0db8::0001/128',
                     'Mon Jan  2 11:00:10 2026 daemon.notice netifd: wan_6 (513): Address 2001:db8::2/64 preferred 1800',
-                    # Malformed prefixes & addresses must be rejected
+                    # Uncompressed IPv6, ULA, trailing period, and delegated prefix loss
+                    'Mon Jan  2 11:00:22 2026 daemon.info odhcp6c[512]: Got prefix 2001:0db8:0001:0002:0000:0000:0000:0000/56.',
+                    'Mon Jan  2 11:00:23 2026 daemon.info odhcp6c[512]: Got prefix fd00:1234::/48',
+                    'Mon Jan  2 11:00:24 2026 daemon.info odhcp6c[512]: Lost delegated prefix 2001:db8:1::/56',
+                    'Mon Jan  2 11:00:25 2026 daemon.info odhcp6c[512]: Lost prefix foo2001:db8::/56',
+                    # Malformed, IPv4-in-IPv6, link-local, unspecified, loopback, multicast must be rejected
                     'Mon Jan  2 11:00:11 2026 daemon.info odhcp6c[512]: Got prefix 2001:db8::/0',
                     'Mon Jan  2 11:00:12 2026 daemon.info odhcp6c[512]: Got prefix 2001:db8::/129',
                     'Mon Jan  2 11:00:13 2026 daemon.info odhcp6c[512]: Got prefix 2001:db8:::1/56',
                     'Mon Jan  2 11:00:14 2026 daemon.info odhcp6c[512]: Got prefix 192.168.1.0/24',
                     'Mon Jan  2 11:00:15 2026 daemon.info odhcp6c[512]: Got prefix 2001:db8::/56bad',
                     'Mon Jan  2 11:00:16 2026 daemon.info odhcp6c[512]: Got address 2001:db8::zzzz/64',
+                    'Mon Jan  2 11:00:26 2026 daemon.info odhcp6c[512]: Got prefix 2001:db8::/056',
+                    'Mon Jan  2 11:00:27 2026 daemon.info odhcp6c[512]: Got address fe80::1/64',
+                    'Mon Jan  2 11:00:28 2026 daemon.info odhcp6c[512]: Got prefix fe80::/64',
+                    'Mon Jan  2 11:00:29 2026 daemon.info odhcp6c[512]: Got prefix ::/64',
+                    'Mon Jan  2 11:00:30 2026 daemon.info odhcp6c[512]: Got address ::1/128',
+                    'Mon Jan  2 11:00:31 2026 daemon.info odhcp6c[512]: Got prefix ff02::/64',
+                    'Mon Jan  2 11:00:32 2026 daemon.info odhcp6c[512]: Got address ::ffff:c000:201/128',
+                    'Mon Jan  2 11:00:33 2026 daemon.info odhcp6c[512]: Prefix 192.0.2.1/24 expired',
+                    'Mon Jan  2 11:00:34 2026 daemon.info odhcp6c[512]: Prefix fe80::/64 expired',
+                    'Mon Jan  2 11:00:35 2026 daemon.info odhcp6c[512]: Prefix 2001:db8::/0 expired',
                     # Non-WAN interfaces must be ignored
                     'Mon Jan  2 11:00:17 2026 daemon.notice netifd: lan (512): Got prefix 2001:db8:9::/64',
                     'Mon Jan  2 11:00:18 2026 daemon.info odhcp6c[512]: lan: Got prefix 2001:db8:9::/64',
                     "Mon Jan  2 11:00:19 2026 daemon.notice netifd: Interface 'lan' updated prefix 2001:db8:9::/64",
-                    # Noise / negative phrasing must not emit delegated
+                    'Mon Jan  2 11:00:36 2026 daemon.info odhcp6c[512]: wwan-secret: Got prefix 2001:db8:9::/64',
+                    # Noise / negative / error / removal phrasing must not emit delegated or assigned
                     'Mon Jan  2 11:00:20 2026 daemon.info odhcp6c[512]: Sending SOLICIT on eth1',
                     'Mon Jan  2 11:00:21 2026 daemon.info odhcp6c[512]: Failed to assign prefix 2001:db8:8::/56',
+                    'Mon Jan  2 11:00:37 2026 daemon.info odhcp6c[512]: error: assigning prefix 2001:db8:8::/56',
+                    'Mon Jan  2 11:00:38 2026 daemon.info odhcp6c[512]: Removing delegated prefix 2001:db8:8::/56',
+                    'Mon Jan  2 11:00:39 2026 daemon.info odhcp6c[512]: Failed adding address 2001:db8:8::1/128',
                 ]
                 doc = self.run_case(binary, lines)
                 blob = json.dumps(doc)
                 self.assertNotIn('tok2', blob)
                 self.assertNotIn('2001:db8:9::', blob)
                 self.assertNotIn('2001:db8:8::', blob)
+                self.assertNotIn('fe80', blob)
+                self.assertNotIn('ff02', blob)
+                self.assertNotIn('ffff', blob)
+                self.assertNotIn('wwan-secret', blob)
                 got = [(e['time'] - ts(2026, 1, 2, 11, 0, 0), e['category'], e['device'], e['action'], e['detail'], e['source'])
                        for e in reversed(doc['events'])]
                 self.assertEqual(got, [
@@ -131,12 +168,16 @@ class TimelineWanTest(unittest.TestCase):
                     (8, 'internet', 'wan6', 'IPv6 prefix lost', '', 'odhcp6c'),
                     (9, 'internet', 'wan6', 'WAN IPv6 assigned', '2001:db8::1/128', 'odhcp6c'),
                     (10, 'internet', 'wan_6', 'WAN IPv6 assigned', '2001:db8::2/64', 'netifd'),
+                    (22, 'internet', 'wan6', 'IPv6 prefix delegated', '2001:db8:1:2::/56', 'odhcp6c'),
+                    (23, 'internet', 'wan6', 'IPv6 prefix delegated', 'fd00:1234::/48', 'odhcp6c'),
+                    (24, 'internet', 'wan6', 'IPv6 prefix lost', '2001:db8:1::/56', 'odhcp6c'),
+                    (25, 'internet', 'wan6', 'IPv6 prefix lost', '', 'odhcp6c'),
                 ])
 
     def test_iface_category_wan_variants(self):
         for binary in BINS:
             with self.subTest(binary=binary):
-                ifaces = ['wan', 'wan6', 'wan_6', 'wan2', 'wwan', 'pppoe-wan', 'pppoe-wan2', 'lan']
+                ifaces = ['wan', 'wan6', 'wan_6', 'wan2', 'wwan', 'pppoe-wan', 'pppoe-wan2', 'lan', 'pppoe-wan-secret', 'wwan-secret']
                 lines = [
                     f"Mon Jan  2 12:00:{i:02d} 2026 daemon.notice netifd: Interface '{iface}' is now up"
                     for i, iface in enumerate(ifaces)
@@ -145,7 +186,8 @@ class TimelineWanTest(unittest.TestCase):
                 by_dev = {e['device']: (e['category'], e['action']) for e in doc['events']}
                 for iface in ['wan', 'wan6', 'wan_6', 'wan2', 'wwan', 'pppoe-wan', 'pppoe-wan2']:
                     self.assertEqual(by_dev[iface], ('internet', 'WAN up'))
-                self.assertEqual(by_dev['lan'], ('system', 'Interface up'))
+                for iface in ['lan', 'pppoe-wan-secret', 'wwan-secret']:
+                    self.assertEqual(by_dev[iface], ('system', 'Interface up'))
 
     def test_pppoe_events_and_validation(self):
         for binary in BINS:
@@ -154,17 +196,21 @@ class TimelineWanTest(unittest.TestCase):
                     'Mon Jan  2 13:00:01 2026 daemon.info pppd[700]: local  IP address 198.51.100.7',
                     'Mon Jan  2 13:00:02 2026 daemon.info pppd[700]: remote IP address 198.51.100.1',
                     'Mon Jan  2 13:00:03 2026 daemon.info pppd[700]: Connection terminated.',
-                    'Mon Jan  2 13:00:04 2026 daemon.info pppd[700]: LCP terminated by peer',
+                    'Mon Jan  2 13:00:04 2026 daemon.info pppd[700]: LCP terminated by peer (User Request: secretreason)',
                     'Mon Jan  2 13:00:05 2026 daemon.info pppd[700]: No response to 5 echo-requests',
                     'Mon Jan  2 13:00:06 2026 daemon.err pppd[700]: PAP authentication failed password=secretpw',
                     'Mon Jan  2 13:00:07 2026 daemon.err pppd[700]: CHAP authentication failed user=secretuser',
-                    # Invalid IPv4 rejected
+                    # Invalid or unspecified IPv4 rejected
                     'Mon Jan  2 13:00:08 2026 daemon.info pppd[700]: local  IP address 300.1.2.3',
+                    'Mon Jan  2 13:00:09 2026 daemon.info pppd[700]: local  IP address 0.0.0.0',
+                    'Mon Jan  2 13:00:10 2026 daemon.info pppd[700]: local  IP address 198.51.100.7bad',
                 ]
                 doc = self.run_case(binary, lines)
                 blob = json.dumps(doc)
                 self.assertNotIn('secretpw', blob)
                 self.assertNotIn('secretuser', blob)
+                self.assertNotIn('secretreason', blob)
+                self.assertNotIn('0.0.0.0', blob)
                 got = [(e['time'] - ts(2026, 1, 2, 13, 0, 0), e['category'], e['device'], e['action'], e['detail'], e['source'])
                        for e in reversed(doc['events'])]
                 self.assertEqual(got, [
