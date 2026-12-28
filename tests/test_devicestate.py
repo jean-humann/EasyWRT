@@ -246,7 +246,7 @@ print([methods.state.call({{ args: {{ time: {t0} }} }}).time,
         self.fx.marker()
         t0 = 1767261600
         ap, ap2 = 'aabbccddeeff', '112233445566'
-        self.fx.write_clients({MAC2: {'name': 'Phone', 'ipaddr': '192.168.1.10', 'last_seen': t0 + 100}})
+        self.fx.write_clients({MAC2: {'name': 'Phone', 'ipaddr': '192.168.1.10', 'last_seen': t0}})
         # An AP that was already offline when recording started has not gone offline.
         self.fx.write_ap(ap2, 'Office', t0, False)
         self.assertTrue(self.fx.capture(t0))
@@ -271,48 +271,48 @@ print([methods.state.call({{ args: {{ time: {t0} }} }}).time,
         self.assertTrue(self.fx.capture(t0 + 50))
         self.fx.write_ap(ap, 'Garage', t0 + 60, True)
         self.assertTrue(self.fx.capture(t0 + 60))
-        self.assertTrue(self.fx.capture(t0 + 300))
-        items = self.fx.changes(t0, t0 + 300)['items']
+        self.assertTrue(self.fx.capture(t0 + 160))
+        items = self.fx.changes(t0, t0 + 160)['items']
         self.assertEqual([(i['time'] - t0, i['kind'], i['mac'], i['name'], i['from'], i['to']) for i in items], [
-            (300, 'ap_offline', MAC, 'Garage', True, False),
+            (160, 'ap_offline', MAC, 'Garage', True, False),
             (60, 'ap_online', MAC, 'Garage', False, True),
             (50, 'ap_offline', MAC, 'Garage', True, False)])
 
-        self.assertEqual(self.fx.changes(t0, t0 + 300, mac=MAC.upper())['items'], items)
-        self.assertEqual(self.fx.changes(t0, t0 + 300, mac=MAC2)['items'], [])
+        self.assertEqual(self.fx.changes(t0, t0 + 160, mac=MAC.upper())['items'], items)
+        self.assertEqual(self.fx.changes(t0, t0 + 160, mac=MAC2)['items'], [])
         self.assertEqual([i['kind'] for i in self.fx.changes(t0 + 55, t0 + 70)['items']], ['ap_online'])
         ticks = self.fx.run_expr(
             "import * as d from 'cortex.devicestate'; "
-            f"print(sprintf('%J', d.changes({{ to: {t0 + 300}, ticks: 1 }}).items));")
-        self.assertEqual([tick['time'] - t0 for tick in ticks], [50, 60, 300])
+            f"print(sprintf('%J', d.changes({{ to: {t0 + 160}, ticks: 1 }}).items));")
+        self.assertEqual([tick['time'] - t0 for tick in ticks], [50, 60, 160])
 
         # Removing an offline AP drops it from state; re-pairing the same MAC is not a recovery.
         shutil.rmtree(self.fx.aps_base / ap)
         (self.fx.aps_cache / (ap + '.json')).unlink()
-        self.assertTrue(self.fx.capture(t0 + 340))
-        self.assertEqual([a['id'] for a in self.fx.state(t0 + 340)['aps']], [ap2])
-        self.fx.write_ap(ap, 'Hall', t0 + 380, True)
-        self.assertTrue(self.fx.capture(t0 + 380))
-        self.assertEqual(self.fx.changes(t0 + 301, t0 + 380)['items'], [])
-        self.assertEqual(self.fx.state(t0 + 380)['aps'][1], {'id': ap, 'name': 'Hall', 'online': True})
+        self.assertTrue(self.fx.capture(t0 + 200))
+        self.assertEqual([a['id'] for a in self.fx.state(t0 + 200)['aps']], [ap2])
+        self.fx.write_ap(ap, 'Hall', t0 + 240, True)
+        self.assertTrue(self.fx.capture(t0 + 240))
+        self.assertEqual(self.fx.changes(t0 + 161, t0 + 240)['items'], [])
+        self.assertEqual(self.fx.state(t0 + 240)['aps'][1], {'id': ap, 'name': 'Hall', 'online': True})
 
         # A failed inventory scan must not drop tracked APs or lose a subsequent outage.
         saved_base = self.fx.aps_base.with_name('easywrt-aps.saved')
         self.fx.aps_base.rename(saved_base)
         self.fx.aps_base.write_text('not-a-directory')
         try:
-            self.assertTrue(self.fx.capture(t0 + 390))
-            self.assertEqual(self.fx.state(t0 + 390)['aps'][1], {'id': ap, 'name': 'Hall', 'online': True})
-            self.assertEqual(self.fx.changes(t0 + 301, t0 + 390)['items'], [])
+            self.assertTrue(self.fx.capture(t0 + 250))
+            self.assertEqual(self.fx.state(t0 + 250)['aps'][1], {'id': ap, 'name': 'Hall', 'online': True})
+            self.assertEqual(self.fx.changes(t0 + 161, t0 + 250)['items'], [])
         finally:
             self.fx.aps_base.unlink()
             saved_base.rename(self.fx.aps_base)
-        self.fx.write_ap(ap, 'Hall', t0 + 400, False)
-        self.assertTrue(self.fx.capture(t0 + 400))
+        self.fx.write_ap(ap, 'Hall', t0 + 260, False)
+        self.assertTrue(self.fx.capture(t0 + 260))
         self.assertEqual(
             [(i['time'] - t0, i['kind'], i['mac'], i['name'], i['from'], i['to'])
-             for i in self.fx.changes(t0 + 301, t0 + 400)['items']],
-            [(400, 'ap_offline', MAC, 'Hall', True, False)])
+             for i in self.fx.changes(t0 + 161, t0 + 260)['items']],
+            [(260, 'ap_offline', MAC, 'Hall', True, False)])
 
         # Pruning a removal delta into the keyframe preserves the deletion.
         pruned = self.fx.run_expr(
