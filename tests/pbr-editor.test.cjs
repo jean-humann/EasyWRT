@@ -223,6 +223,21 @@ test('clearing priority checks the enabled position within the IP family', async
 	}
 });
 
+test('enabling a rule cannot shift an automatic goto onto its target', async () => {
+	const t = setup([ { '.type': 'rule', name: 'Off', disabled: '1', lookup: 'main' }, { '.type': 'rule', goto: '2' } ]);
+	t.open(t.cells().findIndex(row => row.join().includes('Off')));
+	t.toggle();
+	assert.equal((await t.apply()).length, 1);
+	assert.equal(t.rules()[0].disabled, '1');
+});
+
+test('a catch-all block cannot jump ahead of other rules', async () => {
+	const t = setup([ { '.type': 'rule', action: 'blackhole', priority: '300' } ]);
+	t.open();
+	t.fill({ Priority: '1' });
+	assert.equal((await t.apply()).length, 1);
+});
+
 test('a goto rule only jumps forward', async () => {
 	const t = setup([ { '.type': 'rule', in: 'lan', goto: '500', priority: '1' } ]);
 	t.open();

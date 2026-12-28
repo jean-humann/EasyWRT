@@ -351,7 +351,15 @@ return view.extend({
 		const u32 = (v) => /^(0x[0-9a-f]+|0|[1-9]\d*)$/i.test(v) && +v <= 0xffffffff;
 
 		f.input('name', _('Name'), s?.name || '');
-		f.check('enabled', _('Enabled'), s ? s.disabled != '1' : true);
+		f.check('enabled', _('Enabled'), s ? s.disabled != '1' : true, null, {
+			validate: (enabled) => {
+				if (!enabled || s?.disabled != '1') return null;
+				const pos = autoPriority();
+				const invalid = uci.sections('network', s['.type']).filter((r) => r.disabled != '1')
+					.some((r, i) => i + 1 >= pos && !r.priority && +r.goto == i + 2);
+				return invalid ? _('Enabling this rule would stop a later Go to rule from jumping forward. Set its priority first.') : null;
+			}
+		});
 		f.radios('family', _('IP Version'), s?.['.type'] || 'rule', [ [ 'rule', 'IPv4', !!s ], [ 'rule6', 'IPv6', !!s ] ],
 			{ help: s ? _('An existing rule keeps its IP version. The other version needs its own rule.') : _('A rule routes only this IP version. The other version needs its own rule.') });
 
@@ -364,7 +372,7 @@ return view.extend({
 		f.radios('action', '', act0, actions, { help: _('Blackhole drops traffic silently. Unreachable and Prohibit answer with an error.'),
 			/* an unchanged catch-all block stays editable: earlier rules may make it safe */
 			validate: (v, all) => [ 'blackhole', 'unreachable', 'prohibit' ].includes(v) && !restricted(all) && !has(s, PBR_KEPT_MATCH) &&
-				(v != act0 || restricted(s) || s?.disabled == '1' && all.enabled) ? _('Add a condition to match. Blocking all traffic would cut off the router.') : null });
+				(v != act0 || restricted(s) || all.enabled && (s?.disabled == '1' || all.priority != (s?.priority || ''))) ? _('Add a condition to match. Blocking all traffic would cut off the router.') : null });
 		f.select('lookup', _('Routing table'), s?.lookup || '', [ [ '', _('Select a table') ], [ 'main', _('Main') ] ]
 			.concat([ ...new Set(tables.concat(s?.lookup || [])) ].filter((t) => t != 'main').map((t) => [ t, t ]), [ [ '+', _('Other') ] ]), {
 			show: (v) => v.action == 'unicast', validate: (v) => v ? null : _('Select a routing table.'),
