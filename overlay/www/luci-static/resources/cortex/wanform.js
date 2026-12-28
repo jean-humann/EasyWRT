@@ -235,10 +235,13 @@ return baseclass.extend({
 		const done = () => { uiMod?.hideModal(); draw(); f.changed(); };
 		const label = (s) => s == CF ? 'Cloudflare' : s;
 		const cgnatMsg = () => _('WAN IP %s is a private or CGNAT address; ddns-scripts skips private IPv4 addresses by default, so interface-based DDNS will not update until this connection has a public IPv4 address.').format(privIp);
+		const statusOf = (sid) => sid && this.ddnsStatus && typeof this.ddnsStatus == 'object' &&
+			Object.prototype.hasOwnProperty.call(this.ddnsStatus, sid) &&
+			this.ddnsStatus[sid] && typeof this.ddnsStatus[sid] == 'object' ? this.ddnsStatus[sid] : null;
 		const statusCell = (i) => {
 			if (!i.enabled) return E('span', { 'class': 'u-muted' }, [ _('Off') ]);
 			if (!i.sid) return E('span', { 'class': 'u-muted' }, [ _('Unsaved') ]);
-			const st = this.ddnsStatus?.[i.sid];
+			const st = statusOf(i.sid);
 			if (!st) return '-';
 			const running = +st.pid > 0;
 			const txt = running ? (st.ip || _('Running')) : (st.ip ? `${_('Stopped')} · ${st.ip}` : _('Stopped'));
@@ -252,7 +255,7 @@ return baseclass.extend({
 		};
 		const draw = () => {
 			const shown = items.filter((i) => !i.del);
-			const hasStatus = !!(this.ddnsStatus && typeof this.ddnsStatus == 'object' && shown.some((i) => i.sid && this.ddnsStatus[i.sid]));
+			const hasStatus = shown.some((i) => !!statusOf(i.sid));
 			const showCgnat = !!privIp && shown.some((i) => i.ipv != '6' && i.ipSource == 'network');
 			const cols = [
 				[ _('Service'), (i) => i.service ? label(i.service) : (i.sid || i.url || i.script ? _('Custom') : '-') ],
@@ -408,8 +411,13 @@ return baseclass.extend({
 				set.put('ddns', sid, 'use_ipv6', d.ipv == '6' ? '1' : null);
 			}
 
-			if (fresh || d.service !== was.service)
+			if (fresh || d.service !== was.service) {
 				set.put('ddns', sid, 'service_name', d.service || null);
+				if (!fresh && d.service && !was.service) {
+					set.put('ddns', sid, 'update_url', null);
+					set.put('ddns', sid, 'update_script', null);
+				}
+			}
 
 			if (cf) {
 				if (fresh || d.host !== was.host || d.zone !== was.zone || was.service !== CF) {

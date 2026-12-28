@@ -917,7 +917,70 @@ test('WAN removal prioritizes ip_network when ip_source is network so removing w
   assert.equal(h.configs.ddns.w2_via_ipnet.enabled, '0');
 });
 
-test('Ships OpenWrt 24.10 ucitrack descriptor for ddns apply restarts', () => {
+test('Switching a custom update_script/update_url service to a named provider clears custom fields', async () => {
+  const h = makeHarness({
+    ddnsSections: [
+      {
+        '.name': 'custom_svc',
+        enabled: '1',
+        update_url: 'https://ddns.example/update?ip=[IP]',
+        update_script: '/usr/local/bin/my-ddns.sh',
+        domain: 'home.example.com',
+        lookup_host: 'home.example.com',
+        interface: 'wan',
+        ip_network: 'wan',
+        ip_source: 'network'
+      }
+    ]
+  });
+  await h.wanform.load();
+  const { form, before } = h.wanform.build(h.wanSection, h.ctxFor());
+  form.node.querySelector('.u-wddns tbody tr').click();
+  const modal = h.getModal();
+  setFieldValue(modal, 'Service', 'duckdns.org');
+  setFieldValue(modal, 'Password / Token', 'duck-tok');
+  clickButton(modal, 'Done');
+  assert.equal(h.getModal(), null);
+
+  h.wanform.save('wan', form.values(), ['eth0'], before);
+  assert.equal(h.configs.ddns.custom_svc.service_name, 'duckdns.org');
+  assert.equal(h.configs.ddns.custom_svc.update_url, undefined);
+  assert.equal(h.configs.ddns.custom_svc.update_script, undefined);
+  assert.equal(h.configs.ddns.custom_svc.password, 'duck-tok');
+});
+
+test('Renders DDNS hostnames and live status text safely without HTML injection and ignores non-object status keys', async () => {
+  const payload = '<img src=x onerror=alert(1)>';
+  const h = makeHarness({
+    ddnsSections: [
+      { '.name': 'xss_row', enabled: '1', service_name: 'duckdns.org', domain: payload, lookup_host: payload, password: 'tok', interface: 'wan', ip_network: 'wan', ip_source: 'network' }
+    ],
+    ddnsStatus: {
+      _enabled: 1,
+      xss_row: { pid: 99, ip: payload, last_update: payload }
+    }
+  });
+  await h.wanform.load();
+  const { form } = h.wanform.build(h.wanSection, h.ctxFor());
+  const wrap = form.node.querySelector('.u-wddns');
+  assert.equal(wrap.querySelector('img'), null, 'must not inject HTML elements from hostname or status');
+  assert.equal(wrap.querySelector('.u-wddns-host').textContent, payload);
+  assert.match(wrap.querySelector('.u-stat').textContent, /<img src=x onerror=alert\(1\)>/);
+  assert.match(wrap.querySelector('.u-stat').dataset.tip, /<img src=x onerror=alert\(1\)>/);
+
+  // Non-object status entries (e.g. _enabled: 1) must not trigger a Status column
+  const hPrim = makeHarness({
+    ddnsSections: [
+      { '.name': '_enabled', enabled: '1', service_name: 'duckdns.org', domain: 'a.example.com', password: 'tok', interface: 'wan', ip_network: 'wan', ip_source: 'network' }
+    ],
+    ddnsStatus: { _enabled: 1 }
+  });
+  await hPrim.wanform.load();
+  const headers = Array.from(hPrim.wanform.build(hPrim.wanSection, hPrim.ctxFor()).form.node.querySelectorAll('.u-wddns th')).map((th) => th.textContent);
+  assert.deepEqual(headers, ['Service', 'Hostname', 'Address']);
+});
+
+test('Ships OpenWrt 24.10 ucitrack descriptor for ddns apply restarts and reloads ucitrack in package hooks', () => {
   const ucitrackPath = path.join(__dirname, '../overlay/usr/share/ucitrack/easywrt-ddns.json');
   assert.ok(fs.existsSync(ucitrackPath), 'overlay/usr/share/ucitrack/easywrt-ddns.json must exist');
   const parsed = JSON.parse(fs.readFileSync(ucitrackPath, 'utf8'));
@@ -925,4 +988,8 @@ test('Ships OpenWrt 24.10 ucitrack descriptor for ddns apply restarts', () => {
     config: 'ddns',
     exec: '/etc/init.d/ddns restart'
   });
+  for (const rel of ['../packaging/activate.sh', '../packaging/pilot/activate.sh', '../packaging/removed.sh']) {
+    const script = fs.readFileSync(path.join(__dirname, rel), 'utf8');
+    assert.match(script, /\/etc\/init\.d\/ucitrack.*reload/, `${rel} should reload ucitrack when present`);
+  }
 });
