@@ -25,6 +25,9 @@ test('all bundled marks and new logos resolve locally and round-trip', () => {
       const src = logo.attrs.src;
       assert.match(src, /^\/luci-static\/easywrt\/marks\/[0-9a-f]{12}\.png$/);
       assert.ok(fs.existsSync(path.join(root, 'overlay/www', src)), src);
+      assert.equal(logo.attrs.loading, 'lazy');
+      assert.equal(logo.attrs.decoding, 'async');
+      assert.equal(typeof logo.onerror, 'function');
     }
     else {
       assert.equal(logo.tag, 'svg');
