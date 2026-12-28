@@ -353,6 +353,7 @@ return view.extend({
 					this.flowsAvailable = false;
 			}
 			if (request !== this.flowReq) return;
+			if (reply && reply.error) reply = null;
 			if (reply !== undefined && reply !== null) {
 				if (!Array.isArray(reply?.rows)) {
 					this.flowsCapped = false;

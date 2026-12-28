@@ -792,20 +792,23 @@ export function liveRoutes() {
 
 const MAX_FLOWS = 1000;
 
-function parseFlowLine(line) {
-	let s1 = index(line, ' ');
-	if (s1 < 0) return null;
-	let s2 = index(line, ' ', s1 + 1);
-	if (s2 < 0) return null;
-	let s3 = index(line, ' ', s2 + 1);
-	if (s3 < 0) return null;
-	let proto = substr(line, s2 + 1, s3 - s2 - 1);
+function parseFlowLine(line, full) {
+	let len = length(line), pos = 0, proto = '';
+	if (index(line, '\t') >= 0) return parseLine(line);
+	let hs = split(substr(line, 0, 40), ' ');
+	let ht = [];
+	for (let t in hs) if (length(t)) push(ht, t);
+	if (length(ht) < 3) return null;
+	proto = ht[2];
+	let hpos = index(line, proto);
+	pos = hpos >= 0 ? hpos + length(proto) : 0;
+	if (!proto) return null;
 	let p = lc(proto || '');
-	if (p == 'icmp' || p == 'icmpv6' || p == 'ipv6-icmp' || p == 'gre' || index(line, '\t') >= 0)
+	if (p == 'icmp' || p == 'icmpv6' || p == 'ipv6-icmp' || p == 'gre')
 		return parseLine(line);
-	let src = null, dst = null, rdst = null, sport = null, dport = null, n;
+	let src = null, dst = null, rdst = null, sport = null, dport = null, zone = null, n;
 	let bytes = 0, packets = 0;
-	let pos = s3 + 1, len = length(line), kp, a, e;
+	let kp, a, e;
 	kp = index(line, ' src=', pos);
 	if (kp >= 0) {
 		a = kp + 5; e = index(line, ' ', a);
@@ -844,12 +847,19 @@ function parseFlowLine(line) {
 		if (n == n && n >= 0) bytes += n;
 		kp = index(line, ' bytes=', e >= 0 ? e : len);
 	}
-	kp = index(line, ' packets=', tail);
-	while (kp >= 0) {
-		a = kp + 9; e = index(line, ' ', a);
-		n = +(e >= 0 ? substr(line, a, e - a) : substr(line, a));
-		if (n == n && n >= 0) packets += n;
-		kp = index(line, ' packets=', e >= 0 ? e : len);
+	if (full) {
+		kp = index(line, ' packets=', tail);
+		while (kp >= 0) {
+			a = kp + 9; e = index(line, ' ', a);
+			n = +(e >= 0 ? substr(line, a, e - a) : substr(line, a));
+			if (n == n && n >= 0) packets += n;
+			kp = index(line, ' packets=', e >= 0 ? e : len);
+		}
+		let zp = index(line, ' zone=');
+		if (zp >= 0) {
+			let za = zp + 6, ze = index(line, ' ', za);
+			zone = ze >= 0 ? substr(line, za, ze - za) : substr(line, za);
+		}
 	}
 	if (!src || !dst) return null;
 	if (index(src, ':') >= 0 || index(dst, ':') >= 0) {
@@ -861,8 +871,19 @@ function parseFlowLine(line) {
 	return {
 		proto: proto || '', p: p, src: src, dst: dst, rdst: rdst || '',
 		sport: sport || '', dport: dport || '',
-		zone: null, bytes: num(bytes), packets: num(packets)
+		zone: zone || '', bytes: num(bytes), packets: full ? num(packets) : null
 	};
+}
+
+function flowPackets(line) {
+	let packets = 0, kp = index(line, ' packets='), a, e, n, len = length(line);
+	while (kp >= 0) {
+		a = kp + 9; e = index(line, ' ', a);
+		n = +(e >= 0 ? substr(line, a, e - a) : substr(line, a));
+		if (n == n && n >= 0) packets += n;
+		kp = index(line, ' packets=', e >= 0 ? e : len);
+	}
+	return num(packets);
 }
 
 function flowEndpoint(ip, port) {
@@ -982,6 +1003,46 @@ function flowHeapReplace(heap, item) {
 	}
 	heap[j] = item;
 }
+function buildFlowJoinMap(routes, apps, locals) {
+	let map = {}, seen = {}, count = 0;
+	let f = null;
+	try { f = fs.open(CONNTRACK, 'r'); } catch (e) {}
+	if (!f) {
+		try { f = fs.open(CONNTRACK_ALT, 'r'); } catch (e) {}
+	}
+	if (!f) return map;
+	let line;
+	while (count < MAX_LIVE) {
+		try { line = f.read('line'); } catch (e) { line = null; }
+		if (!line) break;
+		if (length(line) > 4096) continue;
+		let e = parseFlowLine(line, true);
+		if (!e) continue;
+		if (!isLanSource(e.src, locals) || !isPublicDst(e.dst, locals)) continue;
+		let info = classify(routes, e.rdst);
+		let app = appFor(apps, e);
+		if (!info && !app) continue;
+		let tkey = tupleKey(e);
+		if (seen[tkey]) continue;
+		seen[tkey] = true;
+		count++;
+		let ep = e.p;
+		if (ep == null) ep = lc(e.proto || '');
+		let jkey = e.sport + '|' + e.dst + '|' + e.dport + '|' + ep;
+		let m = map[e.src];
+		if (!m) m = map[e.src] = {};
+		if (exists(m, jkey)) m[jkey] = null;
+		else {
+			let next = {};
+			if (info) { next.route = info.route; next.exit = info.exit; next.kind = flowRouteKind(info.route); }
+			if (app) next.app = app;
+			m[jkey] = next;
+		}
+	}
+	f.close();
+	return map;
+}
+
 export function flows(opts) {
 	let o = type(opts) == 'object' && opts ? opts : {};
 	let q = type(o.q) == 'string' ? lc(trim(o.q)) : '';
@@ -995,6 +1056,7 @@ export function flows(opts) {
 	let routes = routeMap();
 	let apps = recentApps();
 	let locals = localAddresses();
+	let joinMap = buildFlowJoinMap(routes, apps, locals);
 	let f = null;
 	try { f = fs.open(CONNTRACK, 'r'); } catch (e) {}
 	if (!f) {
@@ -1004,15 +1066,13 @@ export function flows(opts) {
 	let protos = { all: {}, direct: {}, vpn: {}, unknown: {} };
 	if (!f) return { rows: null, total: 0, matched: 0, capped: false, routeCounts: routeCounts, protocolsByRoute: protos };
 	let heap = [], heapReady = false, heapMin = -1, total = 0, matched = 0;
-	let joinMap = {}, joinSeen = {}, joinCount = 0;
 	let countries = {}, providers = {}, dstSeen = {}, upCache = {}, geoCount = 0;
-	let n = 0, line;
-	while (n < MAX_LINES) {
+	let line;
+	while (true) {
 		try { line = f.read('line'); } catch (e) { line = null; }
 		if (!line) break;
-		n++;
 		if (length(line) > 4096) continue;
-		let e = parseFlowLine(line);
+		let e = parseFlowLine(line, false);
 		if (!e) continue;
 		total++;
 		let ep = e.p;
@@ -1022,35 +1082,6 @@ export function flows(opts) {
 		if (jsrc) {
 			let jkey = e.sport + '|' + e.dst + '|' + e.dport + '|' + ep;
 			if (exists(jsrc, jkey)) join = jsrc[jkey];
-		}
-		if (joinCount < MAX_LIVE && isLanSource(e.src, locals) && isPublicDst(e.dst, locals)) {
-			let info = classify(routes, e.rdst);
-			let app = appFor(apps, e);
-			if (info || app) {
-				if (e.zone == null) {
-					e.zone = '';
-					let zp = index(line, ' zone=');
-					while (zp >= 0) {
-						let v = substr(line, zp + 6), zx = index(v, ' ');
-						e.zone = zx >= 0 ? substr(v, 0, zx) : v;
-						zp = index(line, ' zone=', zp + 6);
-					}
-				}
-				let tkey = tupleKey(e);
-				if (!joinSeen[tkey]) {
-					joinSeen[tkey] = true;
-					joinCount++;
-					let next = {};
-					if (info) { next.route = info.route; next.exit = info.exit; next.kind = flowRouteKind(info.route); }
-					if (app) next.app = app;
-					let jkey = e.sport + '|' + e.dst + '|' + e.dport + '|' + ep;
-					let map = joinMap[e.src];
-					if (!map) map = joinMap[e.src] = {};
-					if (exists(map, jkey)) map[jkey] = null;
-					else map[jkey] = next;
-					join = map[jkey];
-				}
-			}
 		}
 		let dst = e.dst;
 		if (length(terms) && (geo || prov)) {
@@ -1088,18 +1119,18 @@ export function flows(opts) {
 		pk[pname] = (pk[pname] || 0) + 1;
 		let idx = matched;
 		if (!heapReady) {
-			if (length(heap) < MAX_FLOWS) push(heap, { e: e, join: join, pn: pn, bytes: b, index: idx });
+			if (length(heap) < MAX_FLOWS) push(heap, { e: e, join: join, pn: pn, bytes: b, index: idx, line: line });
 			else {
 				flowHeapify(heap);
 				heapReady = true;
 				heapMin = heap[0].bytes;
 				if (b > heapMin) {
-					flowHeapReplace(heap, { e: e, join: join, pn: pn, bytes: b, index: idx });
+					flowHeapReplace(heap, { e: e, join: join, pn: pn, bytes: b, index: idx, line: line });
 					heapMin = heap[0].bytes;
 				}
 			}
 		} else if (b > heapMin) {
-			flowHeapReplace(heap, { e: e, join: join, pn: pn, bytes: b, index: idx });
+			flowHeapReplace(heap, { e: e, join: join, pn: pn, bytes: b, index: idx, line: line });
 			heapMin = heap[0].bytes;
 		}
 	}
@@ -1135,10 +1166,12 @@ export function flows(opts) {
 				}
 			}
 		}
+		let pkts = e.packets;
+		if (pkts == null) pkts = flowPackets(it.line);
 		let row = {
 			src: e.src, dst: e.dst, sport: e.sport, dport: e.dport,
 			protocol: it.pn,
-			bytes: e.bytes ?? null, packets: e.packets ?? null
+			bytes: e.bytes ?? null, packets: pkts
 		};
 		if (join) {
 			if (join.route != null) row.route = join.route;

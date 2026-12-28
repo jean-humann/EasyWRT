@@ -109,9 +109,9 @@ return {{
             text=True, timeout=10)
         return json.loads(out.strip().splitlines()[-1])
 
-    def line(self, src, dst, b1, b2, mark=0, sport=12345, dport=443, rdst=None):
+    def line(self, src, dst, b1, b2, mark: int | str | None = 0, sport=12345, dport=443, rdst=None):
         reply_dst = rdst if rdst is not None else src
-        return (f"ipv4 2 tcp 6 100 ESTABLISHED src={src} dst={dst} sport={sport} dport={dport} "
+        return (f"ipv4     2 tcp      6 100 ESTABLISHED src={src} dst={dst} sport={sport} dport={dport} "
                 f"src={dst} dst={reply_dst} sport={dport} dport={sport} [ASSURED] "
                 f"mark={mark} packets=1 bytes={b1} packets=1 bytes={b2} use=1\n")
 
@@ -423,7 +423,7 @@ print(sprintf('%J', { routes: routes, a: a, b: b, s: summary(1) }));
              'ipv6-address': [{'address': 'fd00:7::2', 'mask': 128}]},
         ]}))
         v6line = lambda src, dst, b, sport, rdst: (
-            f"ipv6 10 udp 17 100 ESTABLISHED src={src} dst={dst} sport={sport} dport=53 "
+            f"ipv6     10 udp      17 100 ESTABLISHED src={src} dst={dst} sport={sport} dport=53 "
             f"src={dst} dst={rdst} sport=53 dport={sport} [ASSURED] mark=0 packets=1 bytes={b} use=1\n")
         self.ct.write_text(
             v6line('fd12:3456:0000:0000:0000:0000:0000:0010', '2001:4860:4860::8888', 100, 20001, '2001:db8:1::10') +
@@ -502,13 +502,13 @@ print(sprintf('%J', { a: a, b: b, c: c, d: d, s: s,
     def test_icmp_and_icmpv6_tuple_identity_uses_original_type_code_id(self):
         def icmp4(src, dst, typ, code, iid, b, rtyp=0, rcode=0, rid=None):
             reply_id = iid if rid is None else rid
-            return (f"ipv4 2 icmp 1 29 src={src} dst={dst} type={typ} code={code} id={iid} "
+            return (f"ipv4     2 icmp     1 29 src={src} dst={dst} type={typ} code={code} id={iid} "
                     f"src={dst} dst={src} type={rtyp} code={rcode} id={reply_id} "
                     f"mark=0 packets=1 bytes={b} use=1\n")
 
         def icmp6(src, dst, typ, code, iid, b, rid=None):
             reply_id = iid if rid is None else rid
-            return (f"ipv6 10 icmpv6 58 120 src={src} dst={dst} type={typ} code={code} id={iid} "
+            return (f"ipv6     10 icmpv6   58 120 src={src} dst={dst} type={typ} code={code} id={iid} "
                     f"src={dst} dst={src} type=129 code=0 id={reply_id} "
                     f"mark=0 packets=1 bytes={b} use=1\n")
 
@@ -551,7 +551,7 @@ print(sprintf('%J', { a: a, b: b, s1: s1, s2: s2 }));
         def gre(src, dst, skey, dkey, b, rskey=None, rdkey=None):
             rskey = dkey if rskey is None else rskey
             rdkey = skey if rdkey is None else rdkey
-            return (f"ipv4 2 gre 47 0 src={src} dst={dst} srckey={skey} dstkey={dkey} "
+            return (f"ipv4     2 gre      47 0 src={src} dst={dst} srckey={skey} dstkey={dkey} "
                     f"src={dst} dst={src} srckey={rskey} dstkey={rdkey} "
                     f"mark=0 packets=1 bytes={b} use=1\n")
 
@@ -686,6 +686,48 @@ print(sprintf('%J', { f: f, q: q, all: all, direct: direct }));
         self.assertFalse(r['direct']['capped'])
         self.assertEqual(r['direct']['matched'], 256)
         self.assertTrue(all(x['route'] == 'Direct' for x in r['direct']['rows']))
+
+
+    def test_flows_join_collision_leaves_both_unclassified(self):
+        self.ubus.write_text(json.dumps({'interface': [
+            {'interface': 'wan', 'up': True, 'proto': 'dhcp', 'device': 'eth0', 'l3_device': 'eth0',
+             'ipv4-address': [{'address': '203.0.113.10', 'mask': 24}],
+             'route': [{'target': '0.0.0.0', 'mask': 0, 'source': '0.0.0.0/0'}]},
+            {'interface': 'wg0', 'up': True, 'proto': 'wireguard', 'device': 'wg0', 'l3_device': 'wg0',
+             'ipv4-address': [{'address': '10.7.0.2', 'mask': 24}]},
+        ]}))
+        l1 = self.line('192.168.1.10', '8.8.8.8', 100, 0, 0, 10001, 443, '203.0.113.10').replace('mark=0', 'zone=1 mark=0')
+        l2 = self.line('192.168.1.10', '8.8.8.8', 100, 0, 0, 10001, 443, '10.7.0.2').replace('mark=0', 'zone=2 mark=0')
+        self.ct.write_text(l1 + l2)
+        r = self.run_uc("let f = flows({}); print(sprintf('%J', f));")
+        self.assertEqual(r['total'], 2)
+        self.assertEqual(len(r['rows']), 2)
+        self.assertTrue(all('route' not in x for x in r['rows']))
+        self.assertEqual(r['routeCounts'], {'all': 2, 'direct': 0, 'vpn': 0, 'unknown': 2})
+        self.assertEqual(r['protocolsByRoute']['unknown'], {'TCP': 2})
+
+    def test_flows_scans_past_65536_for_exact_counts(self):
+        self.ubus.write_text(json.dumps({'interface': [
+            {'interface': 'wan', 'up': True, 'proto': 'dhcp', 'device': 'eth0', 'l3_device': 'eth0',
+             'ipv4-address': [{'address': '203.0.113.10', 'mask': 24}],
+             'route': [{'target': '0.0.0.0', 'mask': 0, 'source': '0.0.0.0/0'}]},
+        ]}))
+        lines = []
+        for i in range(1, 65541):
+            dst = f'93.{1 + (i // 250) % 250}.{1 + i % 250}.{1 + i // 62500}'
+            lines.append(self.line('192.168.1.10', dst, i, 0, 0, 443, 443, '203.0.113.10'))
+        self.ct.write_text(''.join(lines))
+        r = self.run_uc("let f = flows({}); let q = flows({ q: '93.13.41.2' }); print(sprintf('%J', { f: f, q: q }));")
+        f = r['f']
+        self.assertEqual(f['total'], 65540)
+        self.assertEqual(f['matched'], 65540)
+        self.assertEqual(len(f['rows']), 1000)
+        self.assertTrue(f['capped'])
+        self.assertEqual(f['rows'][0]['bytes'], 65540)
+        self.assertEqual(f['routeCounts']['all'], 65540)
+        self.assertEqual(sum(f['protocolsByRoute']['all'].values()), 65540)
+        self.assertEqual(r['q']['matched'], 1)
+        self.assertEqual(r['q']['rows'][0]['bytes'], 65540)
 
     def test_flows_geo_lookup_cap_matches_browser_unique_destination_limit(self):
         lines = [self.line('192.168.1.10', f'11.0.{i // 250}.{1 + i % 250}', 100, 100, 0, 10000 + i, 443, '11.0.0.1')

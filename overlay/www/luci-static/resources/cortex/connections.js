@@ -454,8 +454,15 @@ return baseclass.extend({
 		}
 
 		function renderFoot(total) {
-			if (state.status !== 'ok' || !total) {
+			if (state.status !== 'ok') {
 				dom.content(footHost, '');
+				return;
+			}
+			const note = state.meta && state.meta.capped
+				? E('p', { class: 'ew-conn-note' }, [ _('Showing the %s busiest of %s connections').format(Number(state.rows.length).toLocaleString(), Number(state.meta.matched ?? state.meta.total).toLocaleString()) ])
+				: '';
+			if (!total) {
+				dom.content(footHost, note ? [ note ] : '');
 				return;
 			}
 			const start = state.page * PAGE_SIZE;
@@ -485,9 +492,6 @@ return baseclass.extend({
 					}
 				}, [ _('Next') ])
 			]);
-			const note = state.meta && state.meta.capped
-				? E('p', { class: 'ew-conn-note' }, [ _('Showing the %s busiest of %s connections').format(Number(state.rows.length).toLocaleString(), Number(state.meta.matched ?? state.meta.total).toLocaleString()) ])
-				: '';
 			dom.content(footHost, [ note, E('div', { class: 'ew-conn-foot' }, [
 				E('span', { role: 'status' }, [ status ]), pager || ''
 			]) ]);

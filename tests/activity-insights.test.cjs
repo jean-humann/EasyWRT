@@ -996,13 +996,14 @@ test('Live connections below the cap render identically through old and new path
 	assert.deepEqual(normalize(newCtx.view.live), normalize(oldCtx.view.live));
 	const conn = ctx => ctx.root.querySelector('.ew-conn');
 	assert.equal(conn(newCtx).textContent, conn(oldCtx).textContent);
-	const search = ctx => ctx.root.querySelector('input[type="search"]');
-	for (const q of [ '8.8', 'google', 'private' ]) {
+	const search = ctx => conn(ctx).querySelector('input[type="search"]');
+	for (const [ q, expected ] of [ [ '8.8', 2 ], [ 'google', 1 ], [ 'private', 1 ] ]) {
 		search(oldCtx).value = q;
 		search(oldCtx).dispatchEvent(new oldCtx.window.Event('input', { bubbles: true }));
 		search(newCtx).value = q;
 		search(newCtx).dispatchEvent(new newCtx.window.Event('input', { bubbles: true }));
 		assert.equal(conn(newCtx).textContent, conn(oldCtx).textContent);
+		assert.equal(conn(newCtx).querySelectorAll('.ew-conn-row').length, expected);
 		assert.deepEqual([...conn(newCtx).querySelectorAll('.ew-conn-route')].map(b => b.textContent),
 			[...conn(oldCtx).querySelectorAll('.ew-conn-route')].map(b => b.textContent));
 	}
@@ -1013,9 +1014,10 @@ test('Live connections above the cap show top rows, exact counts and the cap lin
 	for (let i = 2100; i > 100; i--)
 		rows.push({ src: '192.168.1.5', dst: '8.8.8.8', sport: String(i), dport: '443', protocol: 'TCP', bytes: i, packets: 1, route: i > 900 ? 'Direct' : 'VPN' });
 	const flows = async (q) => q ? {
-		rows: rows.slice(0, 5), total: 2100, matched: 5, capped: false,
-		routeCounts: { all: 5, direct: 5, vpn: 0, unknown: 0 },
-		protocolsByRoute: { all: { TCP: 5 }, direct: { TCP: 5 }, vpn: {}, unknown: {} }
+		rows: [ { src: '192.168.1.5', dst: '1.1.1.1', sport: '2100', dport: '443', protocol: 'TCP', bytes: 2100, packets: 1, route: 'VPN' } ],
+		total: 2100, matched: 1, capped: false,
+		routeCounts: { all: 1, direct: 0, vpn: 1, unknown: 0 },
+		protocolsByRoute: { all: { TCP: 1 }, direct: {}, vpn: { TCP: 1 }, unknown: {} }
 	} : {
 		rows, total: 2100, matched: 2100, capped: true,
 		routeCounts: { all: 2100, direct: 1200, vpn: 600, unknown: 300 },
@@ -1049,13 +1051,55 @@ test('Live connections above the cap show top rows, exact counts and the cap lin
 		clients: { '192.168.1.5': 'laptop' }, countries: {},
 		scopes: { private: 'private network', multicast: 'multicast' }
 	} ]);
-	assert.equal(ctx.view.live.length, 5);
+	assert.equal(ctx.view.live.length, 1);
+	assert.equal(conn.querySelectorAll('.ew-conn-row').length, 1);
+	assert.match(conn.querySelector('.ew-conn-row').textContent, /1\.1\.1\.1/);
+	assert.match(conn.querySelector('.ew-conn-row').textContent, /VPN/);
 	await ctx.view.fetchFlows();
 	assert.deepEqual(rpcCalls(ctx, 'flows').at(-1).args, [ '1.1.1.1', true, false, {
 		clients: { '192.168.1.5': 'laptop' }, countries: {},
 		scopes: { private: 'private network', multicast: 'multicast' }
 	} ]);
-	assert.equal(ctx.view.live.length, 5);
+	assert.equal(ctx.view.live.length, 1);
+	assert.equal(conn.querySelectorAll('.ew-conn-row').length, 1);
+});
+
+
+test('Live connections keep search usable when flows returns an error', async () => {
+	const ctx = await setupInsights({
+		store: key => key === 'cortex.ins.view' ? 'flows' : null,
+		flows: async () => ({ error: 'invalid' }),
+		getConntrackList: async () => ({ result: [ { src: '192.168.1.5', dst: '8.8.8.8', sport: 1000, dport: 443, layer4: 'tcp', bytes: 10, packets: 1 } ] }),
+		routes: async () => ({ routes: [] })
+	});
+	ctx.calls.length = 0;
+	ctx.view.analytics = { geoip: false };
+	await ctx.view.fetchFlows();
+	const conn = ctx.root.querySelector('.ew-conn');
+	assert.equal(conn.querySelectorAll('.ew-conn-row').length, 1);
+	const input = conn.querySelector('input[type="search"]');
+	assert.equal(input.disabled, false);
+	assert.ok(rpcCalls(ctx, 'getConntrackList').length >= 1);
+});
+
+test('Live connections keep the cap line when a filter has no retained rows', async () => {
+	const ctx = await setupInsights({
+		store: key => key === 'cortex.ins.view' ? 'flows' : null,
+		flows: async () => ({
+			rows: [ { src: '192.168.1.5', dst: '8.8.8.8', sport: '1000', dport: '443', protocol: 'TCP', bytes: 100, packets: 1, route: 'Direct' } ],
+			total: 2100, matched: 2100, capped: true,
+			routeCounts: { all: 2100, direct: 2100, vpn: 0, unknown: 0 },
+			protocolsByRoute: { all: { TCP: 2100 }, direct: { TCP: 2100 }, vpn: {}, unknown: {} }
+		})
+	});
+	ctx.calls.length = 0;
+	ctx.view.analytics = { geoip: false };
+	await ctx.view.fetchFlows();
+	const conn = ctx.root.querySelector('.ew-conn');
+	const vpn = [...conn.querySelectorAll('.ew-conn-route')].find(b => b.getAttribute('data-route') === 'vpn');
+	vpn.click();
+	assert.equal(conn.querySelectorAll('.ew-conn-row').length, 0);
+	assert.match(conn.querySelector('.ew-conn-note').textContent, /Showing the 1 busiest of 2,100 connections/);
 });
 
 test('Live connections fall back to the old path when analytics flows is missing', async () => {
