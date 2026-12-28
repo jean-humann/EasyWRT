@@ -103,13 +103,17 @@ function cleanState(c) {
 function copyState(key) {
 	let clients = {}, aps = {};
 	for (let mac, c in key.clients || {}) clients[mac] = copyClient(c);
-	for (let id, a in key.aps || {}) aps[id] = { name: a.name ?? id, online: !!a.online };
+	for (let id, a in key.aps || {})
+		if (a != null) aps[id] = { name: a.name ?? id, online: !!a.online };
 	return { clients, aps };
 }
 
 function applyDelta(state, d) {
 	for (let mac, c in d.c || {}) state.clients[mac] = copyClient(c);
-	for (let id, a in d.a || {}) state.aps[id] = { name: a.name ?? id, online: !!a.online };
+	for (let id, a in d.a || {}) {
+		if (a == null) delete state.aps[id];
+		else state.aps[id] = { name: a.name ?? id, online: !!a.online };
+	}
 }
 
 function lastState(doc) {
@@ -212,17 +216,31 @@ function clientidClients() {
 }
 
 function readAps(now) {
-	let aps = {}, clients = {};
-	let dirs = [];
-	try { dirs = fs.lsdir(APS_BASE) || []; } catch (e) { dirs = []; }
-	for (let id in dirs) {
+	let aps = {}, enrolled = {}, clients = {};
+	let dirs = null, ok = false;
+	try {
+		dirs = fs.lsdir(APS_BASE);
+		if (type(dirs) == 'array') {
+			ok = true;
+		} else {
+			let err = fs.error();
+			if (!fs.lstat(APS_BASE) && err == 'No such file or directory') {
+				dirs = [];
+				ok = true;
+			}
+		}
+	} catch (e) { dirs = null; ok = false; }
+	for (let id in (dirs || [])) {
 		if (!match(id, /^[0-9a-f]{12}$/)) continue;
+		enrolled[id] = true;
 		let name = '';
 		try { name = clean(trim(fs.readfile(APS_BASE + '/' + id + '/name', 256) || ''), 80); } catch (e) {}
 		if (!name) name = id;
 		let cache = readJson(APS_CACHE + '/' + id + '.json', 262144);
+		// Not polled yet, after pairing or a restart: that is not an outage.
+		if (!cache) continue;
 		let online = false;
-		if (cache && type(cache.ts) == 'int' && cache.ts <= now + 5 && now - cache.ts < 90)
+		if (type(cache.ts) == 'int' && cache.ts <= now + 5 && now - cache.ts < 90)
 			online = cache.online === true;
 		aps[id] = { name, online };
 		if (!online || type(cache.clients) != 'array') continue;
@@ -240,7 +258,7 @@ function readAps(now) {
 			};
 		}
 	}
-	return { aps, clients };
+	return { aps, enrolled, apsOk: ok, clients };
 }
 
 function wiredPorts() {
@@ -351,7 +369,7 @@ function collect(now) {
 		}
 	}
 
-	return { clients: out, aps: inv.aps };
+	return { clients: out, aps: inv.aps, enrolled: inv.enrolled, apsOk: inv.apsOk };
 }
 
 function uplinkKey(u) {
@@ -481,6 +499,14 @@ export function capture(now) {
 			dirty = true;
 		}
 	}
+	if (snap.apsOk) {
+		for (let id, p in prev.aps) {
+			if (!snap.enrolled[id]) {
+				da[id] = null;
+				dirty = true;
+			}
+		}
+	}
 	if (!dirty) return true;
 	push(doc.d, { t: now, c: dc, a: da });
 	doc.last = now;
@@ -537,22 +563,34 @@ export function changes(args) {
 	let items = [];
 	// Topology has 201 tick positions. Keep one actual change per position.
 	let span = max(1, min(to, end) - doc.first);
+	function add(list, t) {
+		if (!a.ticks) {
+			for (let item in list) push(items, item);
+		} else if (length(list)) {
+			let pos = int((t - doc.first) * 200.0 / span + 0.5);
+			items[max(0, pos)] ??= { time: t };
+		}
+	}
 	for (let d in doc.d) {
 		if (d.t > to && !a.ticks) break;
 		for (let mac, c in d.c || {}) {
 			let p = cur.clients[mac];
-			if (d.t >= from && d.t <= to && (!fmac || mac == fmac)) {
-				let list = diff(mac, p, copyClient(c), d.t);
-				if (!a.ticks) {
-					for (let item in list) push(items, item);
-				} else if (length(list)) {
-					let pos = int((d.t - doc.first) * 200.0 / span + 0.5);
-					items[max(0, pos)] ??= { time: d.t };
-				}
-			}
+			if (d.t >= from && d.t <= to && (!fmac || mac == fmac))
+				add(diff(mac, p, copyClient(c), d.t), d.t);
 			cur.clients[mac] = copyClient(c);
 		}
-		for (let id, ap in d.a || {}) cur.aps[id] = { name: ap.name ?? id, online: !!ap.online };
+		for (let id, ap in d.a || {}) {
+			if (ap == null) {
+				delete cur.aps[id];
+				continue;
+			}
+			let p = cur.aps[id], online = !!ap.online;
+			let mac = join(':', map(match(id, /../g), m => m[0]));
+			// A new or renamed AP is not an availability change.
+			if (p && p.online != online && d.t >= from && d.t <= to && (!fmac || mac == fmac))
+				add([ changeItem(mac, copyClient(ap), d.t, online ? 'ap_online' : 'ap_offline', p.online, online, null) ], d.t);
+			cur.aps[id] = { name: ap.name ?? id, online };
+		}
 	}
 	if (a.ticks) return { first: doc.first, last: doc.last, version, items: filter(items, x => x != null) };
 	sort(items, (x, y) => {

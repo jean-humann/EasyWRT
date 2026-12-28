@@ -51,6 +51,7 @@ const SPLIT_MODULES = [
 	{ id: 'cloud', pkg: 'easywrt-addon-cloud', depends: [ 'storage' ] },
 	{ id: 'storage', pkg: 'easywrt-addon-storage', depends: [] },
 	{ id: 'sqm', pkg: 'easywrt-addon-sqm', depends: [] },
+	{ id: 'vpn', pkg: 'easywrt-addon-vpn', depends: [] },
 	{ id: 'multiwan', pkg: 'easywrt-addon-multiwan', depends: [] }
 ];
 const HEALTH_FILES = [

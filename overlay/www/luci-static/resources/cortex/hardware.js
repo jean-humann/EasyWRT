@@ -341,6 +341,12 @@ function specsCard(opts) {
 	if (!live)
 		rows.push([ _('Memory used'), mem ? `${fmtBytes(mem.used)} of ${fmtBytes(mem.total)}` : '-' ]);
 	rows.push([ _('Free space'), free != null ? fmtBytes(free) : '-' ]);
+	/* system.info counts /tmp in KiB and swap in bytes */
+	const { tmp, swap } = (!opts.remote && opts.snap?.info) || {};
+	if (tmp?.total > 0 && finite(tmp.used))
+		rows.push([ _('Temporary storage'), `${fmtBytes(tmp.used * 1024)} of ${fmtBytes(tmp.total * 1024)}` ]);
+	if (swap?.total > 0 && finite(swap.free))
+		rows.push([ hw.swapZram ? _('Swap (zram)') : _('Swap'), `${fmtBytes(Math.max(0, swap.total - swap.free))} of ${fmtBytes(swap.total)}` ]);
 	rows.push([ _('OpenWrt'), release || '-' ]);
 	rows.push([ _('Kernel'), kernel || '-' ]);
 	const missing = opts.ap && (!opts.hardware || !Object.keys(opts.hardware).length);

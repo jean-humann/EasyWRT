@@ -22,15 +22,19 @@ function allowedRoutes() {
 		};
 	}).catch(() => none);
 }
+let localOnly = false;
+/* with Cloudflare history, the last uploaded day once it has more than the local log;
+   after a reset, show the new local counters only */
+const read = () => !localOnly && typeof activity.withUploaded === 'function' ? activity.withUploaded() : activity.snapshot();
 return view.extend({
-	load() { return Promise.all([set.useStyles(), activity.snapshot(), allowedRoutes()]); },
+	load() { return Promise.all([set.useStyles(), read(), allowedRoutes()]); },
 	render([, state, routes]) {
 		routes = routes || { protection: false, storage: false };
 		const root = E('div', { class: 'u-set u-ov ew-activity' });
 		let tab = Object.keys(labels).includes(location.hash.slice(1)) ? location.hash.slice(1) : 'apps';
 		let revision = 0;
 		const refresh = async () => {
-			const id = ++revision, next = await activity.snapshot();
+			const id = ++revision, next = await read();
 			if (revision === id) { state = next; draw(); }
 		};
 		const configure = source => {
@@ -44,6 +48,7 @@ return view.extend({
 				try {
 					const reply = await activity.configure(source);
 					if (!reply?.ok) throw new Error(_('Could not change the collector. Check source availability and permissions.'));
+					if (source === 'clear') localOnly = true;
 					ui.hideModal(); await refresh();
 				} catch (e) { ui.addNotification(null, E('p', {}, [e.message]), 'error'); }
 				finally { submit.disabled = false; }
@@ -75,7 +80,8 @@ return view.extend({
 					[_('DNS queries'), r => r.queries.toLocaleString()], [_('Share'), r => (100 * r.queries / s.total).toFixed(1) + '%']];
 				const links = Object.keys(labels).filter(k => k !== tab).map(k => [labels[k], () => { tab = k; history.replaceState(null, '', '#' + k); draw(); }]);
 				content.unshift(set.box(labels[tab], null, [
-					E('p', {}, [ok ? _('%d queries · %d domains · since %s').format(s.total, s.unique, date(s.since)) : status]),
+					E('p', {}, [!ok ? status : s.uploaded ? _('%d queries · uploaded history from Cloudflare').format(s.total)
+						: _('%d queries · %d domains · since %s').format(s.total, s.unique, date(s.since))]),
 					E('p', {}, [tab === 'sites' ? _('Grouped by website, excluding known ads and shared services.') : tab === 'domains' ? _('All queried hostnames, including ads.') : _('Grouped by app, excluding known ads and shared services.')]),
 					set.table(cols, rows, null, activity.message(s, tab)) ], [...links, [_('Refresh'), refresh]]));
 			}

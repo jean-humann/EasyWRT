@@ -22,6 +22,7 @@ FEATURE_PACKAGES = {
     'channels': ['ucode-mod-uloop', 'ucode-mod-nl80211'],
     'protection': ['ucode-mod-socket'],
     'protection_pairing': ['python3-light', 'python3-bcrypt', 'coreutils-stat', 'curl'],
+    'vpn': ['luci-proto-wireguard', 'wireguard-tools'],
 }
 
 
@@ -31,6 +32,7 @@ class FeatureFixture(Fixture):
         self.feed_apk = self.etc / 'apk/repositories'
         self.feed_apk.parent.mkdir(parents=True, exist_ok=True)
         self.feed_apk.write_text('https://downloads.openwrt.org/releases/25.12.6/packages/x86_64/base\n')
+        self.feed_apk_dir = self.etc / 'apk/repositories.d'
         self.feed_opkg = self.etc / 'opkg/distfeeds.conf'
         self.feed_opkg.parent.mkdir(parents=True, exist_ok=True)
         self.feed_opkg.write_text('src/gz base https://downloads.openwrt.org/releases/24.10.5/packages/x86_64/base\n')
@@ -137,6 +139,7 @@ sys.exit(0)
         q = lambda p: "'" + str(p) + "'"
         for old, new in [
             ("'/etc/apk/repositories'", q(self.feed_apk)),
+            ("'/etc/apk/repositories.d'", q(self.feed_apk_dir)),
             ("'/etc/opkg/distfeeds.conf'", q(self.feed_opkg)),
             ("'/etc/init.d/rpcd'", q(self.rpcd_init)),
         ]:
@@ -290,6 +293,17 @@ class FeatureRepairTest(unittest.TestCase):
         review = self.review('activity')
         self.assertFalse(review['ok'])
         self.assertTrue(any('feed' in b.lower() for b in review['blockers']), review)
+        self.assert_no_mutation()
+        # OpenWrt 25.x: feeds live in repositories.d; comment-only lists do not count.
+        self.fx.feed_apk.unlink()
+        self.fx.feed_apk_dir.mkdir()
+        (self.fx.feed_apk_dir / 'customfeeds.list').write_text('# Add your custom feeds here\n')
+        review = self.review('activity')
+        self.assertTrue(any('feed' in b.lower() for b in review['blockers']), review)
+        (self.fx.feed_apk_dir / 'distfeeds.list').write_text(
+            '# auto-generated\nhttps://downloads.openwrt.org/releases/25.12.7/packages/x86_64/base/packages.adb\n')
+        review = self.review('activity')
+        self.assertFalse(any('feed' in b.lower() for b in review['blockers']), review)
         self.assert_no_mutation()
         self.fx.apk.unlink()
         self.fx.feed_opkg.unlink()
@@ -525,33 +539,35 @@ class FeatureRepairTest(unittest.TestCase):
                 self.assertEqual([s['id'] for s in res['steps']], ['feeds', 'packages', 'reload'])
                 self.assertTrue(all(s['status'] == 'ok' for s in res['steps']))
 
-    def test_feed_refresh_failure_blocks_install_apk_and_opkg(self):
+    def test_feed_refresh_failure_still_tries_install_apk_and_opkg(self):
+        # One bad feed fails `update`; packages from the other feeds still install.
         for kind in ('apk', 'opkg'):
-            with self.subTest(kind=kind):
-                self.fx.close()
-                folder = tempfile.TemporaryDirectory()
-                self.addCleanup(folder.cleanup)
-                tmp = Path(folder.name)
-                self.fx = FeatureFixture(tmp)
-                if kind == 'opkg':
-                    self.fx.apk.unlink()
-                self.fx.set_packages({})
-                self.fx.df_tool()
-                self.fx.control.write_text(json.dumps({'update': 'fail'}))
-                res = self.apply_feature('activity')
-                self.assertFalse(res['ok'])
-                self.assertEqual(res['error'], 'feed_refresh_failed')
-                self.assertFalse(res['result']['applied'])
-                self.assertFalse(res['result']['reloaded'])
-                self.assertEqual(res['result']['packages'], [])
-                self.assertEqual(self.fx.mutation_calls(), [])
-                self.assertNotIn('nlbwmon', self.fx.packages())
-                self.assertEqual([s['id'] for s in res['steps']], ['feeds', 'packages', 'reload'])
-                self.assertEqual(res['steps'][0]['status'], 'failed')
-                self.assertEqual(res['steps'][1]['status'], 'pending')
-                self.assertEqual(res['steps'][2]['status'], 'pending')
-                self.assertFalse(self.fx.rpcd_log.exists())
-                self.assertFalse(self.fx.lock_dir.exists())
+            for needs_update in (False, True):
+                with self.subTest(kind=kind, needs_update=needs_update):
+                    self.fx.close()
+                    folder = tempfile.TemporaryDirectory()
+                    self.addCleanup(folder.cleanup)
+                    tmp = Path(folder.name)
+                    self.fx = FeatureFixture(tmp)
+                    if kind == 'opkg':
+                        self.fx.apk.unlink()
+                    self.fx.set_packages({})
+                    self.fx.df_tool()
+                    self.fx.control.write_text(json.dumps({'update': 'fail', 'require_update': needs_update}))
+                    res = self.apply_feature('activity')
+                    self.assertFalse(self.fx.lock_dir.exists())
+                    self.assertEqual([s['id'] for s in res['steps']], ['feeds', 'packages', 'reload'])
+                    self.assertEqual(res['steps'][0]['detail'], 'Some package feeds could not be refreshed.')
+                    if needs_update:
+                        self.assertFalse(res['ok'])
+                        self.assertEqual(res['error'], 'package_manager_failed')
+                        self.assertIn('Some package feeds could not be refreshed.', res['reason'])
+                        self.assertFalse(res['result']['applied'])
+                        self.assertNotIn('nlbwmon', self.fx.packages())
+                    else:
+                        self.assertTrue(res['ok'], res)
+                        self.assertEqual(res['result']['packages'], ['nlbwmon', 'luci-app-nlbwmon'])
+                        self.assertEqual(res['warnings'], ['Some package feeds could not be refreshed.'])
 
     def test_reload_failure_fails_job_and_missing_rpcd_is_tolerated(self):
         self.ready()

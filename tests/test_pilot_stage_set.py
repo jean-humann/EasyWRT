@@ -46,6 +46,7 @@ def make_opkg_fixture(base, version, *, tag='ok', overlap=False, bad_file=None):
         'cloud': ('easywrt-addon-cloud', ['luci-theme-easywrt', 'easywrt-addon-storage']),
         'storage': ('easywrt-addon-storage', ['luci-theme-easywrt']),
         'sqm': ('easywrt-addon-sqm', ['luci-theme-easywrt']),
+        'vpn': ('easywrt-addon-vpn', ['luci-theme-easywrt']),
         'multiwan': ('easywrt-addon-multiwan', ['luci-theme-easywrt']),
     }
     catalog = {
@@ -113,6 +114,7 @@ def make_apk_fixture(base, version, *, tag='ok'):
         'cloud': ('easywrt-addon-cloud', ['luci-theme-easywrt', 'easywrt-addon-storage']),
         'storage': ('easywrt-addon-storage', ['luci-theme-easywrt']),
         'sqm': ('easywrt-addon-sqm', ['luci-theme-easywrt']),
+        'vpn': ('easywrt-addon-vpn', ['luci-theme-easywrt']),
         'multiwan': ('easywrt-addon-multiwan', ['luci-theme-easywrt']),
     }
     catalog = {

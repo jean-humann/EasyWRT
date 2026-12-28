@@ -77,7 +77,7 @@ install_set() {
     install_one "/r$v-core.$ext"
     set --
     for short in wifi multiap speedtest adguard usteer traffic latency \
-        clientid chanai dns-activity history analytics storage cloud sqm multiwan catalog; do
+        clientid chanai dns-activity history analytics storage cloud sqm vpn multiwan catalog; do
         set -- "$@" "/r$v-$short.$ext"
     done
     if [ "$pm" = apk ]; then
@@ -101,7 +101,7 @@ verify_set() {
         easywrt-addon-traffic easywrt-addon-latency easywrt-addon-clientid \
         easywrt-addon-chanai easywrt-addon-dns-activity easywrt-addon-history \
         easywrt-addon-analytics easywrt-addon-cloud easywrt-addon-storage easywrt-addon-sqm \
-        easywrt-addon-multiwan easywrt-pilot-catalog; do
+        easywrt-addon-vpn easywrt-addon-multiwan easywrt-pilot-catalog; do
         installed "$pkg" "1.1.0-r$v" || { echo "not installed: $pkg r$v"; exit 1; }
     done
 }
@@ -144,7 +144,7 @@ for v in 19 20 21; do
             chanai:easywrt-addon-chanai dns-activity:easywrt-addon-dns-activity \
             history:easywrt-addon-history analytics:easywrt-addon-analytics \
             cloud:easywrt-addon-cloud storage:easywrt-addon-storage sqm:easywrt-addon-sqm \
-            multiwan:easywrt-addon-multiwan catalog:easywrt-pilot-catalog; do
+            vpn:easywrt-addon-vpn multiwan:easywrt-addon-multiwan catalog:easywrt-pilot-catalog; do
             id=${pair%%:*}; pkg=${pair#*:}
             cp "/r$v-$id.apk" "$d/$pkg-1.1.0-r$v.apk"
         done
@@ -157,7 +157,7 @@ for v in 19 20 21; do
             chanai:easywrt-addon-chanai dns-activity:easywrt-addon-dns-activity \
             history:easywrt-addon-history analytics:easywrt-addon-analytics \
             cloud:easywrt-addon-cloud storage:easywrt-addon-storage sqm:easywrt-addon-sqm \
-            multiwan:easywrt-addon-multiwan catalog:easywrt-pilot-catalog; do
+            vpn:easywrt-addon-vpn multiwan:easywrt-addon-multiwan catalog:easywrt-pilot-catalog; do
             id=${pair%%:*}; pkg=${pair#*:}
             cp "/r$v-$id.ipk" "$d/${pkg}_1.1.0-r${v}_all.ipk"
         done
@@ -192,7 +192,7 @@ module_entry() {
 }
 set_json() {
     v=$1
-    printf '{%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s}' \
+    printf '{%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s}' \
         "$(module_entry wifi easywrt-wifi '["luci-theme-easywrt"]' "$v")" \
         "$(module_entry multiap easywrt-multiap '["luci-theme-easywrt","easywrt-wifi"]' "$v")" \
         "$(module_entry speedtest easywrt-addon-speedtest '["luci-theme-easywrt"]' "$v")" \
@@ -209,6 +209,7 @@ set_json() {
         "$(module_entry cloud easywrt-addon-cloud '["luci-theme-easywrt","easywrt-addon-storage"]' "$v")" \
         "$(module_entry storage easywrt-addon-storage '["luci-theme-easywrt"]' "$v")" \
         "$(module_entry sqm easywrt-addon-sqm '["luci-theme-easywrt"]' "$v")" \
+        "$(module_entry vpn easywrt-addon-vpn '["luci-theme-easywrt"]' "$v")" \
         "$(module_entry multiwan easywrt-addon-multiwan '["luci-theme-easywrt"]' "$v")"
 }
 write_meta() {
@@ -335,7 +336,7 @@ gzip -dc "$base-rootfs.cpio.gz" > upd-ram
                 chanai:easywrt-addon-chanai dns-activity:easywrt-addon-dns-activity \
                 history:easywrt-addon-history analytics:easywrt-addon-analytics \
                 cloud:easywrt-addon-cloud storage:easywrt-addon-storage sqm:easywrt-addon-sqm \
-                multiwan:easywrt-addon-multiwan catalog:easywrt-pilot-catalog; do
+                vpn:easywrt-addon-vpn multiwan:easywrt-addon-multiwan catalog:easywrt-pilot-catalog; do
                 short=${spec%%:*}
                 pkg=${spec#*:}
                 if [ "$pm" = apk ]; then

@@ -4,7 +4,7 @@ Run commands from the repository root on a development computer, not on the rout
 
 ## r25 pilot checks
 
-The full pilot now includes 17 packages. Rebuild the overlay before `tests.test_overlay` and move aside cached `.work/update-fixture/split-r{19,20,21}` directories before `runtime/update-fixtures.sh split` when source files change. Fixture revision numbers are not public release versions.
+The full pilot now includes 18 packages. Rebuild the overlay before `tests.test_overlay` and move aside cached `.work/update-fixture/split-r{19,20,21}` directories before `runtime/update-fixtures.sh split` when source files change. Fixture revision numbers are not public release versions.
 
 `tests.test_analytics_runtime` exercises the actual ucode imports, event checkpoint/restore and sampled regional counters against isolated files. `tests.test_analyticsstore_r25` checks USB identity, replacement and missing storage support. The pilot guests also verify that installation leaves collection off, then enable events through rpcd, check the checkpoint and Timeline response, and turn collection off again. These tests do not confirm live radio measurements, client attribution or a physical USB reboot.
 
@@ -42,7 +42,7 @@ Files are under `tests/` unless noted. Run a single file by replacing the Node g
 | LuCI | `navigation.test.cjs`, `releases.test.cjs` | Navigation, native tabs, update eligibility and review |
 | Dashboard | `dashboard.test.cjs`, `dashboard-tiles.test.cjs` | Module imports, WAN counters, sampling and fallback, chart labels, widgets and protection switches |
 | APs | `test_adoption.py`, `test_ap_poll.py`, `test_ap_controller.py`, `ap-inventory.test.cjs`, `apview.test.cjs` | Pairing, permissions, polling, inventory, AP details/actions, Wi-Fi provisioning, groups, backups and rollback |
-| Clients | `clients.test.cjs`, `topology.test.cjs` | Association filters, placement, missing data and pagination |
+| Clients | `clients.test.cjs`, `topology.test.cjs`, `test_block.py` | Association filters, placement, missing data, pagination, block rule order and ending a blocked device's open connections |
 | Recognition | `identity.uc`, `brands.test.cjs`, `recognition.test.cjs` | Identity conflicts, device models, local marks and domain grouping |
 | DNS activity | `test_activity.py`, `test_activity_collector.py` | Catalog, ACLs, source parsing, counts, reset and collector fixtures |
 | nlbwmon watchdog | `test_nlbwmon_watchdog.py` | Bounded probes, stall detection/recovery, idle/disabled/changed-PID safety, cooldown, no orphan clients, lifecycle and pilot packaging |
@@ -51,6 +51,7 @@ Files are under `tests/` unless noted. Run a single file by replacing the Node g
 | Service ownership and uSteer | `test_service_ownership.py`, `test_usteer_lifecycle.py` | Durable root-only ownership/transaction/snapshot state, no-secret records, explicit import/connect, DAWN conflict, eligible network and coordination consent, 802.11r preservation, retain/purge |
 | Add-on jobs and staging | `test_addons_jobs.py`, `test_pilot_stage_set.py`, `test_timeout_safety.py` | Detached job progress/terminal results/replay/stale recovery, single-command staged set apply/rollback and guards, fixture timeout cleanup |
 | Split updater | `test_update_split.py` | Signed matching sets, journal recovery, whole-set rollback, core-only update blocking, release metadata preservation |
+| Firewall policies | `fw-selectors.test.cjs` | Device and Network choices, stored MAC and subnet values, reopening, IP version checks |
 | Routing | `routing.test.cjs` | WAN metric staging, rule order and actions, VPN versus main-table routes |
 | Storage | `storage.test.cjs`, `test_storage.py`, `test_prepare.py` | Destination selection, USB identity and consent, checkpoint and recovery fixtures |
 | Cloudflare | `test_cloud.py`, `cloudflare/worker.test.mjs` | Mock transport, privacy scope, retries, history and archiving with in-memory SQLite and simulated object storage |

@@ -17,9 +17,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 VERSION_RE = re.compile(r'^([0-9]{1,5})\.([0-9]{1,5})\.([0-9]{1,5})-r([0-9]{1,5})$')
 NAME = 'luci-theme-easywrt'
-SPLIT_COMPAT_MIN = '1.1.0-r23'
-ANALYTICS_SINCE = '1.1.0-r25'
-MULTIWAN_SINCE = '1.1.0-r28'
+R28_MODULES = ('vpn', 'multiwan')
+R28_SINCE = '1.1.0-r28'
 SPLIT_MODULES = {
     'wifi': ('easywrt-wifi', [NAME]),
     'multiap': ('easywrt-multiap', [NAME, 'easywrt-wifi']),
@@ -37,6 +36,7 @@ SPLIT_MODULES = {
     'cloud': ('easywrt-addon-cloud', [NAME, 'easywrt-addon-storage']),
     'storage': ('easywrt-addon-storage', [NAME]),
     'sqm': ('easywrt-addon-sqm', [NAME]),
+    'vpn': ('easywrt-addon-vpn', [NAME]),
     'multiwan': ('easywrt-addon-multiwan', [NAME]),
 }
 
@@ -84,17 +84,14 @@ def module_package_name(pkg, version, kind):
     return f'{pkg}-{version}.apk' if kind == 'apk' else f'{pkg}_{version}_all.ipk'
 
 
-def split_set(version, folder):
+def split_set(version, folder, only=None):
     folder = Path(folder)
     version_key(version)
-    module_since = {
-        'analytics': ANALYTICS_SINCE,
-        'multiwan': MULTIWAN_SINCE,
-    }
     result = {}
     for key, (pkg, depends) in SPLIT_MODULES.items():
-        # Releases before a module was introduced do not ship its packages.
-        since = module_since.get(key)
+        if only and key != only:
+            continue
+        since = '1.1.0-r25' if key == 'analytics' else R28_SINCE if key in R28_MODULES else None
         if since and version_key(version) < version_key(since) and not any(
                 (folder / module_package_name(pkg, version, kind)).exists() for kind in ('apk', 'ipk')):
             continue
@@ -155,16 +152,19 @@ def build_metadata(version, apk, ipk, changelog, existing=None, rollbacks=(), pa
         keep = sorted(releases, key=version_key, reverse=True)[:8]
         releases = {k: releases[k] for k in keep}
         sets_doc = {k: v for k, v in sets_doc.items() if k in releases}
-    # Older updaters reject unknown module IDs anywhere in the feed.
-    # Analytics was added in r25 (r23..r24 reject it) and multiwan in r28
-    # (r23..r27 reject it); new modules remain available through the upgraded
-    # catalog rather than breaking transition feeds.
-    if any(version_key(SPLIT_COMPAT_MIN) <= version_key(v) < version_key(ANALYTICS_SINCE) for v in sets_doc):
+    # r23/r24 reject unknown IDs anywhere in the feed. Analytics remains
+    # available through the upgraded catalog, not as part of this transition.
+    if '1.1.0-r23' in sets_doc or '1.1.0-r24' in sets_doc:
         for entry in sets_doc.values():
             entry.pop('analytics', None)
-    if any(version_key(SPLIT_COMPAT_MIN) <= version_key(v) < version_key(MULTIWAN_SINCE) for v in sets_doc):
-        for entry in sets_doc.values():
-            entry.pop('multiwan', None)
+    transition = any(version_key(v) < version_key(R28_SINCE) for v in sets_doc)
+    for v, entry in sets_doc.items():
+        for key in R28_MODULES:
+            if transition:
+                entry.pop(key, None)
+            elif key not in entry:
+                # Restore rollback packages omitted by earlier transition feeds.
+                entry.update(split_set(v, packages_dir or Path(existing).parent, key))
     text = Path(changelog).read_text()
     if not re.search(r'^##\s+\[?' + re.escape(version) + r'\]?(?:\(|\s|$)', text, re.M):
         raise ValueError(f'Changelog has no release heading for {version}')

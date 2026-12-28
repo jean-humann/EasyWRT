@@ -1,0 +1,17 @@
+{
+	"easywrt-vpn": {
+		"description": "Manage WireGuard VPN servers and clients",
+		"read": {
+			"ubus": {
+				"luci.wireguard": [ "getWgInstances" ]
+			},
+			"uci": [ "network", "firewall" ]
+		},
+		"write": {
+			"ubus": {
+				"luci.wireguard": [ "generateKeyPair", "getPublicAndPrivateKeyFromPrivate", "generatePsk" ]
+			},
+			"uci": [ "network", "firewall" ]
+		}
+	}
+}
