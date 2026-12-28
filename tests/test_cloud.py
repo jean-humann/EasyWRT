@@ -2,6 +2,7 @@ import json
 import os
 from pathlib import Path
 import secrets
+import sqlite3
 import subprocess
 import tempfile
 import unittest
@@ -325,7 +326,7 @@ print(Path('code').read_text(), end='')
                 reqs = body['requests']
                 self.assertEqual(len(reqs), 3)
                 self.assertIn('INSERT INTO snapshots', reqs[0]['stmt']['sql'])
-                self.assertIn('excluded.total > snapshots.total OR (excluded.total = snapshots.total AND excluded.domains != snapshots.domains)', reqs[0]['stmt']['sql'])
+                upsert = reqs[0]['stmt']['sql']
                 args = reqs[0]['stmt']['args']
                 self.assertEqual([a['type'] for a in args],
                                  ['text', 'integer', 'integer', 'text', 'integer', 'integer'])
@@ -340,11 +341,17 @@ print(Path('code').read_text(), end='')
                 self.assertTrue(before - 365 * 86400 - 2 <= cutoff <= after - 365 * 86400 + 2)
                 self.assertEqual(reqs[2], {'type': 'close'})
 
-                totals = dict(snap, id=str(uuid.uuid4()), scope='totals', total=5, domains={})
+                totals = dict(snap, scope='totals', total=3, domains={})
                 self.assertEqual(run('upload', snapshot=totals), {'ok': True})
                 body = json.loads((base / 'last_body').read_text())
                 self.assertEqual(body['requests'][0]['stmt']['args'][3]['value'], '{"scope":"totals"}')
-                self.assertEqual(body['requests'][0]['stmt']['args'][4]['value'], '5')
+                self.assertEqual(body['requests'][0]['stmt']['args'][4]['value'], '3')
+                db = sqlite3.connect(':memory:')
+                db.executescript((ROOT / 'cloudflare/schema.sql').read_text())
+                for values in (args, body['requests'][0]['stmt']['args'], args):
+                    db.execute(upsert, [a['value'] for a in values])
+                self.assertEqual(db.execute('SELECT domains FROM snapshots').fetchone()[0], '{"scope":"totals"}')
+                db.close()
                 call_count = len(calls.read_text().splitlines())
                 self.assertIn('error', run('upload', snapshot=dict(snap, id='bad')))
                 self.assertIn('error', run('upload', snapshot=dict(snap, domains={'bad_host': 1})))

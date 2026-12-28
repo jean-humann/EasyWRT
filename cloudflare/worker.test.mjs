@@ -84,7 +84,7 @@ test('latest cumulative snapshot replaces hosts; retry and stale arrival do not 
   assert.equal(result.total, 1836);
 });
 
-test('equal timestamp replaces only when total increases', async () => {
+test('equal timestamps prefer higher totals, then totals-only on a tie', async () => {
   const { put, call } = setup();
   const id = crypto.randomUUID();
   const snap = { id, since: at - day, at, domains: { 'a.example': 3 } };
@@ -96,8 +96,9 @@ test('equal timestamp replaces only when total increases', async () => {
   assert.deepEqual(await (await call('history')).json(), {
     days: 7, windows: 1, total: 5, dropped: 1, domains: [{ name: 'a.example', queries: 5 }],
   });
-  // a scope change in the same second with the same total still replaces the names
+  // A replay must not restore names after switching to totals in the same second.
   await put({ ...snap, scope: 'totals', total: 5, domains: {} });
+  await put({ ...snap, domains: { 'a.example': 5 } });
   assert.deepEqual((await (await call('history')).json()).domains, []);
   assert.equal((await (await call('history')).json()).total, 5);
 });
@@ -153,6 +154,22 @@ test('archive failure preserves expired data; successful retry gzips before prun
   await cron();
   assert.deepEqual(JSON.parse(gunzipSync([...objects.values()][0])), { ...sample, since: at - 2 * day, at: at - day - 10 });
   assert.equal(sql.prepare('SELECT archived FROM snapshots').get().archived, 1);
+});
+
+test('same-second replacement during upload gets archived instead of stale names', async () => {
+  const { put, sql, env, cron, objects } = setup();
+  const snap = { since: at - 2 * day, at: at - day - 1 };
+  await put(snap);
+  const save = env.ARCHIVE.put;
+  env.ARCHIVE.put = async (key, data) => {
+    env.ARCHIVE.put = save;
+    await put({ ...snap, scope: 'totals', total: 3, domains: {} });
+    return save(key, data);
+  };
+  await cron();
+  assert.equal(sql.prepare('SELECT archived FROM snapshots').get().archived, 1);
+  assert.deepEqual(JSON.parse(gunzipSync([...objects.values()][0])),
+    { ...sample, ...snap, scope: 'totals', total: 3, domains: {} });
 });
 
 test('concurrent update cannot be marked archived by older upload', async () => {

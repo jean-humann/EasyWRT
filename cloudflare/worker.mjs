@@ -64,7 +64,9 @@ async function ingest(request, db) {
     VALUES (?, ?, ?, ?, ?, ?)
     ON CONFLICT(id) DO UPDATE SET since=excluded.since, at=excluded.at,
       domains=excluded.domains, total=excluded.total, dropped=excluded.dropped, archived=0
-    WHERE excluded.at > snapshots.at OR (excluded.at = snapshots.at AND (excluded.total > snapshots.total OR (excluded.total = snapshots.total AND excluded.domains != snapshots.domains)))`)
+    WHERE excluded.at > snapshots.at OR (excluded.at = snapshots.at AND (
+      excluded.total > snapshots.total OR (excluded.total = snapshots.total
+        AND excluded.domains = '${TOTALS_MARKER}' AND excluded.domains != snapshots.domains)))`)
     .bind(id.toLowerCase(), since, at, totalsOnly ? TOTALS_MARKER : JSON.stringify(domains), total, dropped).run();
   return ok();
 }
@@ -139,6 +141,7 @@ async function archive({ DB, ARCHIVE }) {
     const row = await DB.prepare(`SELECT id, since, at, domains, total, dropped FROM snapshots
       WHERE archived=0 AND at < ? ORDER BY at LIMIT 1`).bind(time - DAY).first();
     if (!row) break;
+    const { domains, total } = row;
     if (row.domains === TOTALS_MARKER) {
       row.scope = 'totals';
       row.domains = {};
@@ -153,8 +156,10 @@ async function archive({ DB, ARCHIVE }) {
       httpMetadata: { contentType: 'application/json', contentEncoding: 'gzip' },
     });
     if (!saved) throw new Error('Archive failed');
-    // A newer PUT during compression/upload must stay pending.
-    await DB.prepare('UPDATE snapshots SET archived=1 WHERE id=? AND at=?').bind(row.id, row.at).run();
+    // A replacement can have the same timestamp as the uploaded snapshot.
+    await DB.prepare(`UPDATE snapshots SET archived=1
+      WHERE id=? AND at=? AND since=? AND domains=? AND total=? AND dropped=?`)
+      .bind(row.id, row.at, row.since, domains, total, row.dropped).run();
   }
   await DB.prepare('DELETE FROM snapshots WHERE archived=1 AND at < ?').bind(time - 365 * DAY).run();
   await DB.prepare('DELETE FROM usage WHERE at < ?').bind(time - 400 * DAY).run();
