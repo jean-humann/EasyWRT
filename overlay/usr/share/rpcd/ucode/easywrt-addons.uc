@@ -400,7 +400,8 @@ const ADDONS = [
 			WWW + '/cortex/history.js',
 			RPCD + '/acl.d/easywrt-history.json'
 		],
-		route: null,
+		/* its charts are on the dashboard */
+		route: 'admin/dashboard',
 		dependencies: []
 	},
 	{
