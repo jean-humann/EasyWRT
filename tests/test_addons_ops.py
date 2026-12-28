@@ -1064,6 +1064,14 @@ class AddonsOpsTest(unittest.TestCase):
         review = self.fx.run(self.exe, 'review', ids=['storage'], operation='remove')
         self.assertIn('Cloud History depends on Log Storage.', review['blockers'])
         self.assert_no_mutation()
+        # Log Storage removed outside EasyWRT: Cloud History says it cannot work.
+        packages = self.fx.packages()
+        del packages['easywrt-addon-storage']
+        self.fx.set_packages(packages)
+        inv = {p['id']: p for p in self.fx.run(self.exe, 'inventory')['packages']}
+        self.assertEqual(inv['cloud']['action'], 'unavailable')
+        self.assertEqual(inv['cloud']['reason'], 'Needs Log Storage. Install it again in Settings > Add-ons.')
+        self.assertTrue(inv['cloud']['can_remove'])
 
     def test_signed_catalog_install_remove_happy_path_apk(self):
         self.ready()

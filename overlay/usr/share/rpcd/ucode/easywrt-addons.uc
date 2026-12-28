@@ -1278,6 +1278,17 @@ function build_inventory(cat) {
 			action = 'unavailable';
 			reason = reason ?? install_reason_text;
 		}
+		/* an add-on whose required add-on was removed (e.g. outside EasyWRT) cannot work */
+		if (installed && state == 'installed' && mgr)
+			for (let dep_id in def.dependencies) {
+				let dep_def = addon_def(dep_id);
+				if (dep_def && !package_state(mgr, dep_def.pkg).installed) {
+					action = 'unavailable';
+					route = null;
+					reason = 'Needs ' + dep_def.name + '. Install it again in Settings > Add-ons.';
+					break;
+				}
+			}
 
 		let remove_blocker = null;
 		if (installed) {
