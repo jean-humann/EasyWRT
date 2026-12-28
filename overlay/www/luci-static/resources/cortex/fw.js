@@ -114,7 +114,7 @@ function subnetOf(cidr) {
 	const bits = v4 ? set.mask2bits(mask) : /^\d+$/.test(mask) ? +mask : 0;
 
 	if (v4)
-		return bits > 0 && bits < 32 ? `${data.n2ip(data.netOf(ip, bits))}/${bits}` : null;
+		return bits > 0 && bits < 32 && (!data.IP4.test(mask) || set.bits2mask(bits) == mask) ? `${data.n2ip(data.netOf(ip, bits))}/${bits}` : null;
 
 	if (!data.isIp6(ip) || data.isLinkLocal(ip) || !(bits > 0 && bits < 128))
 		return null;

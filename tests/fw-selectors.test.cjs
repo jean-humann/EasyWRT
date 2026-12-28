@@ -257,8 +257,45 @@ test('devices are read once, on the first drawer, and prefer the alias', async (
 
 test('a malformed interface address offers no network and does not block the editor', async () => {
   const bad = [ '2001:db8:::1/64', '2001:db8::1/255.255.255.0', '2001:db8::1/64/extra', '2001:db8::1/', '2001:db8::1/129' ];
-  const d = await setup({ networks: [ { '.name': 'lan', proto: 'static', ipaddr: [ '192.168.1.1/24/extra', '192.168.2.1/24' ], ip6addr: [ ...bad, '2001:db8:1::1/64' ] } ] }).open();
+  const d = await setup({ networks: [
+    { '.name': 'lan', proto: 'static', ipaddr: [ '192.168.1.1/24/extra', '192.168.2.1/24', '192.168.3.1/255.0.255.0', '192.168.4.1/0.0.0.1' ], ip6addr: [ ...bad, '2001:db8:1::1/64' ] },
+    { '.name': 'badmask', proto: 'static', ipaddr: '192.168.5.1', netmask: '255.0.255.0' }
+  ] }).open();
   assert.deepEqual(d.options('src_net').map((o) => o[0]), [ '192.168.2.0/24', '2001:db8:1::/64' ]);
+});
+
+test('IPv6-only, static-host, and link-local-only clients are handled properly', async () => {
+  const v6Only = '02:00:00:00:00:0b';
+  const staticHost = '02:00:00:00:00:0c';
+  const llOnly = '02:00:00:00:00:0d';
+  const t = setup({ hints: {
+    [v6Only.toUpperCase()]: { ip6addrs: [ '2001:db8::5' ] },
+    [staticHost.toUpperCase()]: { name: 'NAS' },
+    [llOnly.toUpperCase()]: { ip6addrs: [ 'fe80::1' ] }
+  } });
+  const d = await t.open();
+  assert.deepEqual(d.options('src_dev'), [
+    [ v6Only, v6Only ],
+    [ staticHost, `NAS (${staticHost})` ]
+  ]);
+});
+
+test('switching between Device, Network, IP, and Any clears stale UCI fields', async () => {
+  const t = setup({ rules: [ { src_mac: TV, dest_ip: '192.168.20.0/24' } ] });
+  let d = await t.open(0);
+  d.pick('src_kind', 'network');
+  d.choose('src_net', '192.168.10.0/24');
+  d.pick('dest_kind', 'any');
+  let rule = await d.save();
+  assert.deepEqual(rule.src_ip, [ '192.168.10.0/24' ]);
+  assert.equal('src_mac' in rule, false);
+  assert.equal('dest_ip' in rule, false);
+
+  d = await t.open(0);
+  d.pick('src_kind', 'any');
+  rule = await d.save();
+  assert.equal('src_ip' in rule, false);
+  assert.equal('src_mac' in rule, false);
 });
 
 test('an upper-case MAC or IPv6 subnet reopens as its choice, unchanged', async () => {
