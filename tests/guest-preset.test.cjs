@@ -208,7 +208,7 @@ function makeHarness({
     baseclass, uci, data, set, E, _: (s) => s, window, document,
   });
   const fw = evalModule('cortex/fw.js', {
-    baseclass, dom, uci, ui, data, set,
+    baseclass, dom, uci, ui, rpc, data, set,
     cui: { chip: (t) => E('span', {}, [t]), drawer: () => {} },
     L, E, _: (s) => s, window, document, location: window.location,
   });
