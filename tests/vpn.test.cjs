@@ -144,6 +144,14 @@ test('creates a server in the chosen zone with a visible WAN port rule', async (
 	assert.deepEqual(w.log, [ 'save', 'apply' ]);
 });
 
+test('missing WAN zone cannot create a source-less allow rule', async () => {
+	const confs = base();
+	confs.firewall.pop();
+	const w = world(confs);
+	await assert.rejects(w.wg.saveServer(null, { name: 'wg0' }), /wan firewall zone/);
+	assert.deepEqual(w.log, []);
+});
+
 test('stages nothing when the router cannot make a key', async () => {
 	for (const [ confs, open, fail ] of [ [ base(), 0, 'generateKeyPair' ], [ withServer(), 1, 'generatePsk' ] ]) {
 		const w = world(confs, { fail }), before = JSON.stringify(confs);

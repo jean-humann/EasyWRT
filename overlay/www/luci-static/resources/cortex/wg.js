@@ -240,6 +240,7 @@ return baseclass.extend({
 		const sid = s ? s['.name'] : v.name;
 
 		if (!s) {
+			if (!set.wanZone()) throw new Error(_('Create a wan firewall zone before adding a VPN server.'));
 			const k = await this.keys();
 
 			uci.add('network', 'interface', sid);
