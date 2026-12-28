@@ -331,7 +331,7 @@ return view.extend({
 			act0 == 'goto' ? _('Go to rule %s').format(s.goto) : act0 == 'none' ? _('Unspecified') : act0 ] ]);
 		const has = (o, keys) => keys.some((k) => o?.[k]);
 		const restricted = (o) => o?.in || o?.out || [ o?.src, o?.dest ].some((p) => p && !/\/(0|0\.0\.0\.0)$/.test(p)) ||
-			o?.mark && Number(o.mark.split('/')[1]) !== 0;
+			o?.mark && Number(o.mark.split('/')[1] ?? o.mark) !== 0;
 		const autoPriority = () => uci.sections('network', s['.type'])
 			.filter((r) => r.disabled != '1' || r['.name'] == s['.name']).findIndex((r) => r['.name'] == s['.name']) + 1;
 		const kept = Object.keys(s || {}).filter((k) => k[0] != '.' && !PBR_EDITED.includes(k));
