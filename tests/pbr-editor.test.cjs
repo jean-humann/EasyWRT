@@ -62,7 +62,8 @@ function setup(sections = []) {
 	const source = fs.readFileSync(path.join(resources, 'cortex/data.js'), 'utf8');
 	const pick = (re) => { const m = re.exec(source); assert.ok(m, String(re)); return m[0]; };
 	env.data = window.Function('L', [ pick(/^const IP4 = .*$/m), pick(/^function isIp6[\s\S]*?^}/m), pick(/^const isIp = .*$/m),
-		pick(/^const splitList = .*$/m), pick(/^const isMainTable = .*$/m) ].join('\n') + '\nreturn { IP4, isIp6, isIp, splitList, isMainTable };')(env.L);
+		pick(/^const splitList = .*$/m), pick(/^const isMainTable = .*$/m), pick(/^function ip2n[\s\S]*?^}/m), pick(/^function n2ip[\s\S]*?^}/m)
+	].join('\n') + '\nreturn { IP4, isIp6, isIp, splitList, isMainTable, ip2n, n2ip };')(env.L);
 	Object.assign(env.data, { icon: () => '', netLabel: (n) => String(n ?? '').toUpperCase(), store: () => null });
 	env.set = load('cortex/set');
 
@@ -199,6 +200,35 @@ test('switches between a table and a block action', async () => {
 	assert.deepEqual(options(t.rules()[0]), { in: 'lan', lookup: 'main' });
 });
 
+test('a block action clears the table; an untouched block rule keeps its own', async () => {
+	const t = setup([ { '.type': 'rule', in: 'lan', lookup: 'vpn_table' }, { '.type': 'rule', in: 'iot', action: 'blackhole', lookup: '100' } ]);
+	t.open(0);
+	t.choose('blackhole');
+	assert.deepEqual(await t.apply(), []);
+	assert.deepEqual(options(t.rules()[0]), { in: 'lan', action: 'blackhole' });
+	t.open(1);
+	t.fill({ Name: 'Kept' });
+	assert.deepEqual(await t.apply(), []);
+	assert.deepEqual(options(t.rules()[1]), { in: 'iot', action: 'blackhole', lookup: '100', name: 'Kept' });
+});
+
+test('a goto rule only jumps forward', async () => {
+	const t = setup([ { '.type': 'rule', in: 'lan', goto: '500', priority: '1' } ]);
+	t.open();
+	for (const bad of [ '500', '501' ]) {
+		t.fill({ Priority: bad });
+		assert.equal((await t.apply()).length, 1, `priority ${bad}`);
+	}
+	t.fill({ Priority: '499' });
+	assert.deepEqual(await t.apply(), []);
+	assert.deepEqual(options(t.rules()[0]), { in: 'lan', goto: '500', priority: '499' });
+	t.open();
+	t.choose('prohibit');
+	t.fill({ Priority: '600' });
+	assert.deepEqual(await t.apply(), []);
+	assert.deepEqual(options(t.rules()[0]), { in: 'lan', priority: '600', action: 'prohibit' });
+});
+
 test('disables, enables and removes a rule', async () => {
 	const t = setup([ { '.type': 'rule', name: 'A', in: 'lan', lookup: '100' } ]);
 	t.open();
@@ -221,8 +251,10 @@ test('disables, enables and removes a rule', async () => {
 
 test('refuses values the router would drop or misread', async () => {
 	const cases = [
-		[ 'rule', 'Source', [ '2001:db8::1', '2001:db8::/32', '192.168.1.0/33', '192.168.1.0/', '192.168.1', '192.168.1.0/24/1', 'lan', '10.0.0.0/8 10.1.0.0/16' ], [ '192.168.1.1', '0.0.0.0/0', '10.0.0.0/255.0.0.0' ] ],
-		[ 'rule6', 'Destination', [ '192.168.1.0/24', '2001:db8::/129', '2001:db8::/ffff::', '2001:db8' ], [ '2001:db8::1', '::/0', 'fd00::/8' ] ],
+		[ 'rule', 'Source', [ '2001:db8::1', '2001:db8::/32', '192.168.1.0/33', '192.168.1.0/', '192.168.1', '192.168.1.0/24/1', 'lan', '10.0.0.0/8 10.1.0.0/16',
+			'10.0.0.0/08', '10.0.0.0/024', '10.0.0.0/1.2.3.4', '10.0.0.0/255.0.255.0' ],
+			[ '192.168.1.1', '0.0.0.0/0', '10.0.0.0/8', '10.0.0.0/255.0.0.0', '192.168.1.0/255.255.255.0', '192.168.1.1/255.255.255.255' ] ],
+		[ 'rule6', 'Destination', [ '192.168.1.0/24', '2001:db8::/129', '2001:db8::/ffff::', '2001:db8', '2001:db8::/064', '2001:db8::/255.255.255.0' ], [ '2001:db8::1', '::/0', 'fd00::/8' ] ],
 		[ 'rule', 'Priority', [ '-1', '32766', '1.5', '010', 'x' ], [ '0', '32765' ] ],
 		[ 'rule', 'Firewall mark', [ 'x', '0x', '0x100000000', '0x1/', '/0xff', '0x1/0x1/0x1', '010', '-1' ], [ '1', '0x0/0x1', '0xffffffff' ] ]
 	];
@@ -277,6 +309,12 @@ test('lists rules in the order netifd runs them, with the IP version', () => {
 	assert.deepEqual(rows.map((r) => r[1]), [ 'first', 'off · Disabled', 'auto', 'numbered', 'six' ]);
 	assert.deepEqual(rows.map((r) => r[2]), [ 'IPv4', 'IPv4', 'IPv4', 'IPv4', 'IPv6' ]);
 	assert.deepEqual(rows.map((r) => r[6]), [ 'Main table', 'Main table', 'Main table', 'Table 100', 'Unreachable' ]);
+});
+
+test('an empty or invalid priority sorts by position', () => {
+	const t = setup([ { '.type': 'rule', name: 'one', priority: '1', lookup: 'main' }, { '.type': 'rule', name: 'a', lookup: 'main' },
+		{ '.type': 'rule', name: 'empty', priority: '', lookup: 'main' }, { '.type': 'rule', name: 'bad', priority: 'x', lookup: 'main' }, { '.type': 'rule', name: 'two', priority: '2', lookup: 'main' } ]);
+	assert.deepEqual(t.cells().map((r) => r[1]), [ 'one', 'a', 'two', 'empty', 'bad' ]);
 });
 
 test('create and edit stay on the page; LuCI is only a footer link', () => {

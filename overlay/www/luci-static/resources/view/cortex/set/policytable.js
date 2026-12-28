@@ -95,7 +95,7 @@ return view.extend({
 			/* netifd numbers a rule without a priority by its place among the enabled ones */
 			let pos = 1;
 			const rules = uci.sections('network', family).map((s) => {
-				const order = +(s.priority ?? pos);
+				const order = s.priority != null && s.priority !== '' && !isNaN(+s.priority) ? +s.priority : pos;
 
 				if (s.disabled != '1') pos++;
 				return { s, order };
@@ -331,13 +331,16 @@ return view.extend({
 			act0 == 'goto' ? _('Go to rule %s').format(s.goto) : act0 == 'none' ? _('Unspecified') : act0 ] ]);
 		const has = (o, keys) => keys.some((k) => o?.[k]);
 		const kept = Object.keys(s || {}).filter((k) => k[0] != '.' && !PBR_EDITED.includes(k));
+		/* netifd reads a prefix length with a leading 0 as octal, and widens a netmask with gaps */
+		const vBits = (bits, v6) => /^(0|[1-9]\d{0,2})$/.test(bits) ? +bits <= (v6 ? 128 : 32) :
+			!v6 && data.IP4.test(bits) && set.bits2mask(set.mask2bits(bits)) === bits;
 		const vPrefix = (v, all) => {
 			const [ , ip, bits ] = /^([^/]+)(?:\/(.+))?$/.exec(v) || [];
 
 			if (!v) return null;
 			if (data.isIp(ip) && data.isIp6(ip) != six(all)) return six(all) ? _('An IPv6 rule needs an IPv6 address.') : _('An IPv4 rule needs an IPv4 address.');
 
-			return data.isIp(ip) && (bits == null || (/^\d{1,3}$/.test(bits) ? +bits <= (six(all) ? 128 : 32) : !six(all) && data.IP4.test(bits))) ? null :
+			return data.isIp(ip) && (bits == null || vBits(bits, six(all))) ? null :
 				_('Enter an address or subnet, e.g. %s.').format(six(all) ? '2001:db8::/64' : '192.168.20.0/24');
 		};
 		/* netifd reads a leading 0 as octal, so it is refused in every number */
@@ -366,7 +369,9 @@ return view.extend({
 			validate: (v) => /^[a-z_][\w.-]*$/i.test(v) || u32(v) && +v > 0 ? null : _('Enter a table number from 1 to 4294967295, or a name.'),
 			help: _('A name must already be listed in /etc/iproute2/rt_tables.') });
 		f.input('priority', _('Priority'), s?.priority || '', { placeholder: _('Auto'),
-			validate: (v) => !v || v === s?.priority || /^(0|[1-9]\d{0,4})$/.test(v) && +v <= 32765 ? null : _('Enter a number from 0 to 32765.'),
+			/* the kernel refuses a goto that does not jump forward */
+			validate: (v, all) => v && s?.goto != null && all.action == act0 && +v >= +s.goto ? _('Enter a number lower than %s, the rule this one goes to.').format(s.goto) :
+				!v || v === s?.priority || /^(0|[1-9]\d{0,4})$/.test(v) && +v <= 32765 ? null : _('Enter a number from 0 to 32765.'),
 			help: _('Lower numbers run first. Auto uses the position in the list (1, 2, ...), usually ahead of numbered rules.') });
 
 		if (kept.length)
@@ -389,6 +394,8 @@ return view.extend({
 				put('action', v.action == 'unicast' ? null : v.action);
 				/* the kernel refuses a goto next to another action */
 				put('goto', null);
+				/* netifd still resolves a leftover table, and drops the rule if it is unknown */
+				if (v.action != 'unicast') put('lookup', null);
 			}
 
 			if (v.action == 'unicast') put('lookup', v.lookup == '+' ? v.table : v.lookup);
