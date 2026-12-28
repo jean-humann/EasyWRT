@@ -23,7 +23,10 @@ const ID_RE = /^[0-9]{8}-[0-9]{6}(-[0-9a-f]{4})?$/;
 const ARCHIVE_RE = /^([0-9]{8}-[0-9]{6}(-[0-9a-f]{4})?)\.tar\.gz$/;
 
 export function valid_id(id) {
-	return type(id) == 'string' && index(id, '\0') < 0 && !!match(id, ID_RE);
+	if (type(id) != 'string' || index(id, '\0') >= 0 || index(id, '\n') >= 0 || index(id, '\r') >= 0)
+		return false;
+	let m = match(id, ID_RE);
+	return m != null && m[0] == id;
 };
 
 export function clean_note(note) {
@@ -322,8 +325,9 @@ function scan_snapshots(dir, uid) {
 	if (!entries) return [];
 	let snaps = [];
 	for (let name in entries) {
+		if (index(name, '\0') >= 0 || index(name, '\n') >= 0 || index(name, '\r') >= 0) continue;
 		let m = match(name, ARCHIVE_RE);
-		if (!m) continue;
+		if (!m || m[0] != name) continue;
 		let id = m[1];
 		let path = dir + '/' + name;
 		let st = fs.lstat(path);
