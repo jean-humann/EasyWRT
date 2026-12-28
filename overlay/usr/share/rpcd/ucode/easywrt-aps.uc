@@ -385,6 +385,8 @@ function confirm(req) {
 	if (!put(dir, 'enabled', '1')) return { error: 'write' };
 	fs.unlink(dir + '/proof');
 	if (first) reconcile();
+	// The poller may be in its slow idle sleep: fetch the new AP's first report now.
+	else system('/usr/libexec/easywrt-ap-poll cycle >/dev/null 2>&1 &');
 	return { ok: true };
 }
 function upgrade(req) {
