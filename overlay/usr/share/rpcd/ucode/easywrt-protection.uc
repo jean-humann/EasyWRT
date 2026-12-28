@@ -167,7 +167,8 @@ function client(args) {
 		if (sep < 0 || !code || substr(code, 0, 1) != '2') die('rejected');
 		if (data != null) return true;
 		let value = json(substr(raw, sep + 4));
-		return type(value) == 'object' ? value : null;
+		// Older AdGuard Home versions list services as a bare array.
+		return type(value) == 'object' || (type(value) == 'array' && path == 'blocked_services/all') ? value : null;
 	};
 }
 
@@ -315,21 +316,30 @@ function devices(info) {
 	let records = pauses(), out = [];
 	for (let device in info.clients)
 		if (type(device.name) == 'string' && type(device.ids) == 'array')
-			push(out, { name: device.name, ids: device.ids, paused: !!original(records, device), global: flag(device.use_global_settings) });
+			push(out, { name: device.name, ids: device.ids, paused: !!original(records, device), global: flag(device.use_global_settings),
+				globalServices: flag(device.use_global_blocked_services),
+				services: type(device.blocked_services) == 'array' ? device.blocked_services : [] });
 	return out;
 }
-function toggleDevice(api, name, pause) {
+function findDevice(api, name) {
 	if (!name || length(name) > 256 || match(name, /[[:cntrl:]]/)) die('invalid');
 	let clients = api('clients')?.clients;
 	if (type(clients) != 'array') die('unsupported');
 	let device = filter(clients, item => item.name === name)[0];
 	if (!device) die('missing');
-	if (type(device.ids) != 'array' || !length(device.ids) || flag(device.safe_search?.enabled) == null ||
-		type(device.blocked_services) != 'array') die('unsupported');
+	if (type(device.ids) != 'array' || !length(device.ids)) die('unsupported');
+	return device;
+}
+// A CIDR client can represent an entire network, not one device.
+function rejectNetwork(device) {
+	for (let id in device.ids) if (type(id) != 'string' || index(id, '/') >= 0) die('unsupported');
+}
+function toggleDevice(api, name, pause) {
+	let device = findDevice(api, name);
+	if (flag(device.safe_search?.enabled) == null || type(device.blocked_services) != 'array') die('unsupported');
 	let records = pauses(), record = original(records, device);
 	if (pause) {
-		// A CIDR client can represent an entire network, not one device.
-		for (let id in device.ids) if (type(id) != 'string' || index(id, '/') >= 0) die('unsupported');
+		rejectNetwork(device);
 		if (record) die('duplicate');
 		let settings = { blocked_services: device.blocked_services, search: device.safe_search.enabled };
 		for (let key in ['use_global_settings','filtering_enabled','parental_enabled','safebrowsing_enabled','use_global_blocked_services']) {
@@ -363,6 +373,36 @@ function toggleDevice(api, name, pause) {
 	}
 	if (ok && !pause) save(filter(records, item => item !== record));
 	return ok;
+}
+
+function serviceCatalog(api) {
+	let data = api('blocked_services/all'), list = type(data) == 'array' ? data : data?.blocked_services;
+	if (type(list) != 'array') die('unsupported');
+	let out = [];
+	for (let item in list)
+		if (type(item) == 'object' && type(item.id) == 'string' && item.id)
+			push(out, { id: item.id, name: type(item.name) == 'string' && item.name ? item.name : item.id,
+				group: type(item.group_id) == 'string' ? item.group_id : '' });
+	return out;
+}
+function setClientServices(api, value) {
+	if (length(value) > 16384) die('invalid');
+	let input;
+	try { input = json(value); } catch (e) { die('invalid'); }
+	if (type(input) != 'object' || type(input.name) != 'string' || flag(input.global) == null ||
+		(!input.global && type(input.services) != 'array')) die('invalid');
+	let device = findDevice(api, input.name);
+	rejectNetwork(device);
+	if (flag(device.use_global_blocked_services) == null) die('unsupported');
+	// Resuming restores the saved services, so an edit made while paused would be lost.
+	if (original(pauses(), device)) die('paused');
+	device.use_global_blocked_services = input.global;
+	if (!input.global) {
+		let known = map(serviceCatalog(api), item => item.id);
+		for (let id in input.services) if (type(id) != 'string' || index(known, id) < 0) die('service');
+		device.blocked_services = uniq(input.services);
+	}
+	return api('clients/update', { name: device.name, data: device });
 }
 
 function topClients(rows) {
@@ -420,6 +460,8 @@ function change(api, action, value) {
 	let enabled = value == 'on', ok;
 	if (action == 'pause' || action == 'resume') {
 		ok = toggleDevice(api, value, action == 'pause');
+	} else if (action == 'client_services') {
+		ok = setClientServices(api, value);
 	} else if (index(['list_add','list_set','list_remove','list_refresh'], action) >= 0) {
 		ok = subscription(api, action, value);
 	} else if (index(['add','remove','allow','unallow'], action) >= 0) {
@@ -484,15 +526,15 @@ function setupPending() {
 	return type(info?.web_port) == 'int' && type(info?.dns_port) == 'int';
 }
 
-function run(args, write) {
+function run(args, write, read) {
 	if (!socket_module()) return dependencyError();
 	try {
 		if (!write && !config() && setupPending()) return { error: 'setup' };
 		let api = client(args);
-		return write ? change(api, args.action, args.value || '') : inspect(api);
+		return write ? change(api, args.action, args.value || '') : (read || inspect)(api);
 	} catch (e) {
 		if (e.message == 'dependency') return dependencyError();
-		let errors = ['listener','credentials','offline','response','auth','limited','rejected','unsupported','domain','upstream','duplicate','missing','invalid'];
+		let errors = ['listener','credentials','offline','response','auth','limited','rejected','unsupported','domain','upstream','duplicate','missing','invalid','paused','service'];
 		return { error: index(errors, e.message) >= 0 ? e.message : 'response' };
 	}
 }
@@ -604,6 +646,7 @@ return { 'easywrt.protection': {
 	pair: { args: { user: '', password: '' }, call: req => changed(pair(req.args)) },
 	unpair: { call: () => changed(unpair()) },
 	snapshot: { args: { user: '', password: '' }, call: req => run(req.args, false) },
+	services: { args: { user: '', password: '' }, call: req => run(req.args, false, api => ({ services: serviceCatalog(api) })) },
 	configure: { args: { user: '', password: '', action: '', value: '' }, call: req => changed(run(req.args, true)) },
 	detect: { call: () => lifecycle('detect') },
 	review: { args: { action: '', choice: '', options: {} }, call: lifecycle_review },

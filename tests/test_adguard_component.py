@@ -47,7 +47,7 @@ class AdGuardComponentTest(unittest.TestCase):
         }})
         self.assertEqual(acl['easywrt-protection']['write'], {
             'ubus': {
-                'easywrt.protection': ['snapshot', 'configure', 'toggle', 'pair', 'unpair'],
+                'easywrt.protection': ['snapshot', 'services', 'configure', 'toggle', 'pair', 'unpair'],
                 'easywrt.addons': ['adguard_service_apply'],
             },
         })

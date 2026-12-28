@@ -78,7 +78,7 @@ test('AdGuard package files, owned menu route and ACL stay intact in the full ov
     'easywrt.addons': ['adguard_service_state', 'adguard_service_review', 'adguard_job_status'],
   } });
   assert.deepEqual(acl.write.ubus['easywrt.protection'],
-    ['snapshot', 'configure', 'toggle', 'pair', 'unpair']);
+    ['snapshot', 'services', 'configure', 'toggle', 'pair', 'unpair']);
   assert.deepEqual(acl.write.ubus['easywrt.addons'], ['adguard_service_apply']);
   assert.equal(acl.write.file, undefined);
 
@@ -99,6 +99,7 @@ test('core views compile with the AdGuard protection view physically absent', ()
       if (ADGUARD_RESOURCES.includes(rel)) continue;
       const source = fs.readFileSync(file, 'utf8');
       assert.doesNotMatch(source, /^'require (view\.cortex\.set\.protection|cortex\.blocking)\b/m, rel);
+      assert.doesNotMatch(source, /blocked_services|client_services/, rel);
       assert.doesNotThrow(() => Function(source), rel);
       for (const match of source.matchAll(/'require (cortex\.[^']+?)(?: as [^']+)?'/g))
         assert.ok(fs.existsSync(path.join(copy, match[1].replaceAll('.', '/') + '.js')), `${rel} imports missing ${match[1]}`);
