@@ -538,25 +538,20 @@ return view.extend({
 		};
 		const weak = clients.filter((c) => c.signal != null && (data.signalLevel
 			? data.signalLevel(c.signal)?.tone !== 'ok' : c.signal < -70)).length;
-		const clientRadio = new Map();
-		for (const c of clients) {
-			const r = radios.find((x) => x.channel != null && x.channel === c.channel && (x.ssids || []).some((w) => w.ssid === c.ssid)) ||
-				radios.find((x) => (x.ssids || []).some((w) => w.ssid === c.ssid)) ||
-				radios.find((x) => x.channel != null && x.channel === c.channel);
-			if (r) clientRadio.set(c, r.name);
-		}
-		const radioClients = (r) => clients.filter((c) => clientRadio.get(c) === r.name).length;
+		const radioOf = (c) => {
+			const active = radios.filter((x) => !x.disabled && (!c.band || !x.band || x.band === c.band));
+			const hasSsid = (x) => (x.ssids || []).some((w) => !w.disabled && w.ssid === c.ssid);
+			const one = (list) => list.length === 1 ? list[0] : null;
+			return one(active.filter((x) => x.channel != null && x.channel === c.channel && hasSsid(x))) ||
+				one(active.filter((x) => hasSsid(x))) ||
+				one(active.filter((x) => x.channel != null && x.channel === c.channel));
+		};
+		const radioClients = (r) => clients.filter((c) => radioOf(c) === r).length;
 		const rate = (c) => {
 			const r = Math.max(c.rx_rate || 0, c.tx_rate || 0);
 			if (!r) return '-';
 			const mbps = r / 1000;
 			return (mbps >= 10 ? mbps.toFixed(0) : mbps.toFixed(1)) + ' Mbps';
-		};
-		const bandOf = (c) => {
-			const r = radios.find((x) => x.channel != null && x.channel === c.channel && (x.ssids || []).some((w) => w.ssid === c.ssid)) ||
-				radios.find((x) => (x.ssids || []).some((w) => w.ssid === c.ssid)) ||
-				radios.find((x) => x.channel != null && x.channel === c.channel);
-			return r ? apBand(r.band) : '-';
 		};
 		const actions = apActionRow([
 			E('button', { type: 'button', class: 'btn', click: () => this.pingAP(d) }, [ _('Ping') ]),
@@ -587,7 +582,7 @@ return view.extend({
 		]);
 		const clientRows = clients.map((c) => [
 			c.name || c.mac,
-			bandOf(c),
+			apBand(c.band || radioOf(c)?.band),
 			c.ssid || '-',
 			E('span', {}, [ (c.signal != null ? c.signal + ' dBm' : '-'), signalWord(c.signal) ? ' · ' + signalWord(c.signal) : '' ]),
 			rate(c)

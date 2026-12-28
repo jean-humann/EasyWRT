@@ -110,6 +110,70 @@ test('AP details show reported stats, radios, clients, ports, connection and con
 	assert.equal(v.snap.aps.length, 2);
 });
 
+test('Auto radios use the live channel, and their clients keep their own band', () => {
+	const source = fs.readFileSync(path.join(__dirname, '../overlay/www/luci-static/resources/cortex/accesspoints.js'), 'utf8');
+	const { merge } = new Function('baseclass', 'rpc', source)({ extend: x => x }, { declare() {} });
+	const radio = (name, band, channel) => ({ name, band, channel, disabled: false, ssids: [{ ssid: 'Home', disabled: false }] });
+	const ap = (id, name) => ({ id, mac: '02:00:00:00:00:' + id, name, source: 'native', online: true, clients: [], ports: [],
+		radios: [radio('radio0', '2g', null), radio('radio1', '5g', null)],
+		hardware: { radios: [{ device: 'phy0', band: '2.4 GHz', channel: 6 }, { device: 'phy1', band: '5 GHz', channel: 36 }] } });
+	// Reports made before clients had a band.
+	const hall = { ...ap('10', 'Hall'), clients: [
+		{ mac: '02:00:00:00:00:01', name: 'Laptop', ssid: 'Home', channel: 36, signal: -52 },
+		{ mac: '02:00:00:00:00:02', name: 'Plug', ssid: 'Home', channel: 6, signal: -60 },
+		{ mac: '02:00:00:00:00:03', name: 'Headset', ssid: 'Home', channel: 5, band: '6g', signal: -50 }] };
+	const v = page('devices');
+	v.row = () => ({ id: 'self' });
+	v.snap = { ...merge({ aps: [hall, ap('20', 'Attic')] }), radios: [] };
+	const d = v.inventory()[1];
+	assert.deepEqual([d.ch2, d.ch5], ['6', '36']);
+	const text = JSON.stringify(v.apOverview(d));
+	for (const conflict of ['2.4 GHz Channel 6: Attic', '5 GHz Channel 36: Attic']) assert.ok(text.includes(conflict), conflict);
+	const rows = [], walk = n => Array.isArray(n) ? n.forEach(walk) : n?.tag === 'tr' ? rows.push(n.children.map(c => c.children[0])) : n && typeof n === 'object' && walk(Object.values(n));
+	walk(v.apOverview(d));
+	for (const [name, band] of [['Laptop', '5 GHz'], ['Plug', '2.4 GHz'], ['Headset', '6 GHz']])
+		assert.equal(rows.find(r => r[0] === name)[1], band);
+	assert.deepEqual(rows.filter(r => /^radio/.test(r[1])).map(r => [r[2], r[5]]), [['6', '1'], ['36', '1']]);
+
+	// Two 5 GHz radios on Auto: the report cannot tell them apart, and clients are not guessed onto the first one.
+	const triple = { ...ap('30', 'Attic'), clients: [
+		{ mac: '02:00:00:00:00:04', name: 'Phone', ssid: 'Home', channel: 149, band: '5g', signal: -55 } ] };
+	triple.radios.push(radio('radio2', '5g', null));
+	triple.hardware.radios.push({ device: 'phy2', band: '5 GHz', channel: 149 });
+	const mergedTriple = merge({ aps: [triple] });
+	assert.deepEqual(mergedTriple.aps[0].radios.map(r => r.channel), [6, null, null]);
+	v.snap = { ...mergedTriple, radios: [] };
+	const tripleRows = [];
+	const collect = (n, out) => Array.isArray(n) ? n.forEach(x => collect(x, out)) : n?.tag === 'tr' ? out.push(n.children.map(c => c.children[0])) : n && typeof n === 'object' && collect(Object.values(n), out);
+	collect(v.apOverview(v.inventory()[1]), tripleRows);
+	assert.deepEqual(tripleRows.filter(r => /^radio/.test(r[1])).map(r => r[5]), ['0', '0', '0']);
+	assert.equal(tripleRows.find(r => r[0] === 'Phone')[1], '5 GHz');
+
+	// Legacy 6 GHz-only AP without client.band: channel 5 and 149 stay 6 GHz rather than 2.4 or 5 GHz.
+	const only6 = { id: '35', mac: '02:00:00:00:00:35', name: 'Studio', source: 'native', online: true, ports: [],
+		radios: [radio('radio0', '6g', 5)],
+		clients: [
+			{ mac: '02:00:00:00:00:05', name: 'VR', ssid: 'Home', channel: 5, signal: -50 },
+			{ mac: '02:00:00:00:00:06', name: 'Deck', ssid: 'Home', channel: 149, signal: -52 } ] };
+	assert.deepEqual(merge({ aps: [only6] }).aps[0].clients.map(c => c.band), ['6g', '6g']);
+
+	// Disabled radios and disabled SSIDs never steal clients from an active radio.
+	const withOff = { id: '36', mac: '02:00:00:00:00:36', name: 'Den', source: 'native', online: true, ports: [],
+		radios: [
+			{ name: 'radio0', band: '5g', channel: 36, disabled: true, ssids: [{ ssid: 'Home', disabled: false }] },
+			{ name: 'radio1', band: '5g', channel: 44, disabled: false, ssids: [{ ssid: 'Home', disabled: true }] },
+			{ name: 'radio2', band: '5g', channel: 149, disabled: false, ssids: [{ ssid: 'Home', disabled: false }] } ],
+		clients: [ { mac: '02:00:00:00:00:07', name: 'TV', ssid: 'Home', channel: 149, band: '5g', signal: -55 } ] };
+	v.snap = { ...merge({ aps: [withOff] }), radios: [] };
+	const offRows = [];
+	collect(v.apOverview(v.inventory()[1]), offRows);
+	assert.deepEqual(offRows.filter(r => /^radio/.test(r[1])).map(r => r[5]), ['0', '0', '1']);
+
+	// A configured channel is kept, and older reports have no hardware.
+	const fixed = { ...ap('40', 'Attic'), radios: [radio('radio0', '2g', 11), radio('radio1', '5g', null)], hardware: undefined };
+	assert.deepEqual(merge({ aps: [fixed] }).aps[0].radios.map(r => r.channel), [11, null]);
+});
+
 test('identically named AP port cannot expose router stats or settings', () => {
 	const v = page('ports');
 	v.scope = 'a:1';

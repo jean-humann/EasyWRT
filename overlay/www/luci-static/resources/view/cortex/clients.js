@@ -232,11 +232,12 @@ async function snapshot(refresh) {
 			const local = rows.get(mac) || hidden.get(mac);
 			if (local?.gateway || local?.wireless) continue;
 			const name = ap.name || ap.mac || ap.id;
+			const band = sta.band === '2g' ? '2.4 GHz' : sta.band === '5g' ? '5 GHz' : sta.band === '6g' ? '6 GHz' : null;
 			const c = {
 				mac, kind: 'generic', display: sta.name || mac, ipaddrs: [], ip6addrs: [],
 				...local, online: true, llonly: false, port: null, tech: null,
 				ap: name, via: [ name, sta.ssid ].filter(Boolean).join(' · '),
-				signal: sta.signal, wireless: { sta, iface: { ssid: sta.ssid, radio: { channel: sta.channel } } }
+				signal: sta.signal, wireless: { sta, iface: { ssid: sta.ssid, radio: { band, bandId: sta.band, channel: sta.channel } } }
 			};
 			c.experience = data.experience(c);
 			rows.set(mac, c);

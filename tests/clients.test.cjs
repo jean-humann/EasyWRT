@@ -136,6 +136,24 @@ test('quick filters count the listed clients and narrow the table', async () => 
 	assert.equal(text(col('ip').render({ ...snap.clients[0], ipaddrs: ['10.0.0.3'] })), '10.0.0.3');
 });
 
+test('band counters include access point clients', async () => {
+	const { merge } = new Function('baseclass', 'rpc', read('cortex/accesspoints.js'))({ extend: x => x }, { declare() {} });
+	const snap = { clients: [
+		{ mac: 'A', display: 'Laptop', online: true, wireless: { iface: { ssid: 'Home', radio: { bandId: '5g' } } } } ] };
+	const sta = (n, channel, band) => ({ mac: `02:00:00:00:00:0${n}`, ssid: 'Home', channel, band, signal: -60 });
+	const saved = { aps: [ { mac: '02:00:00:00:00:10', name: 'Hall', online: true,
+		clients: [ sta(1, 44), sta(2, 149, '5g'), sta(3, 11), sta(4, 5, '6g') ] } ] };
+	const steering = { '192.0.2.2#ap0': { ssid: 'Home', freq: 5180, channel: 36 } };
+	const links = { '02:00:00:00:00:05': { '192.0.2.2#ap0': { connected: true, signal: -60 } } };
+	const { view, quick } = await clients(() => merge(saved, steering, links), { snap });
+	const buttons = () => quick.children.children;
+	assert.deepEqual(buttons().map(b => b.attrs['aria-label']), ['All 6', 'Online 6', '5 GHz 4', '2.4 GHz 1', '6 GHz 1', 'Wired 0']);
+	assert.equal(view.snap.clients.find(c => c.mac === '02:00:00:00:00:01').wireless.iface.radio.band, '5 GHz');
+	assert.equal(view.snap.clients.find(c => c.mac === '02:00:00:00:00:04').wireless.iface.radio.band, '6 GHz');
+	buttons()[3].attrs.click();
+	assert.deepEqual(view.table.rows.map(c => c.mac), ['02:00:00:00:00:03']);
+});
+
 test('the new default columns join a saved column list once', async () => {
 	const store = { 'cortex.cols.clients': ['vendor', 'ip'] };
 	await clients(() => ({ aps: [] }), { store });

@@ -7,6 +7,31 @@ const inventory = call('easywrt.aps', 'list');
 const hints = call('luci-rpc', 'getHostHints');
 const valid = m => /^[\da-f][02468ace](:[\da-f]{2}){5}$/i.test(m);
 
+const BAND = { '2g': '2.4 GHz', '5g': '5 GHz', '6g': '6 GHz' };
+// The channel ranges match devicestate.uc, for reports without a frequency.
+const bandOf = (freq, ch) => freq > 0 ? (freq < 3000 ? '2g' : freq < 5930 ? '5g' : '6g')
+	: ch >= 1 && ch <= 14 ? '2g' : ch >= 32 && ch <= 177 ? '5g' : null;
+const hasSsid = (r, ssid) => !ssid || (r.ssids || []).some(w => !w.disabled && w.ssid === ssid);
+
+// Prefer an unambiguous active radio match before guessing by channel number,
+// so legacy 6 GHz reports (channels 1-233) are not misread as 2.4 or 5 GHz.
+function clientBand(radios, c) {
+	if (c.band) return c.band;
+	const active = (radios || []).filter(r => !r.disabled && r.band && hasSsid(r, c.ssid));
+	const byCh = c.channel != null ? active.filter(r => r.channel != null && +r.channel === +c.channel) : [];
+	const bands = [...new Set((byCh.length ? byCh : active).map(r => r.band))];
+	return bands.length === 1 ? bands[0] : bandOf(null, c.channel);
+}
+
+// A radio on Auto has no configured channel. Use the live one, unless the
+// band has several radios and the report cannot tell which is which.
+function liveChannel(ap, r) {
+	if (r.channel || r.disabled) return r.channel;
+	const live = (ap.hardware?.radios || []).filter(x => x.band === BAND[r.band]);
+	const same = ap.radios.filter(x => !x.disabled && x.band === r.band);
+	return live.length === 1 && same.length === 1 ? live[0].channel ?? null : null;
+}
+
 async function steeringData() {
 	if (typeof L == 'undefined' || !L.require) return {};
 	let mod = await L.require('cortex.profiles').catch(() => null);
@@ -23,8 +48,11 @@ function merge(saved, radios, clients, hosts) {
 	}
 	for (const ap of saved?.aps || []) {
 		if (!valid(ap.mac)) continue;
+		const apRadios = ap.radios && ap.radios.map(r => ({ ...r, channel: liveChannel(ap, r) }));
 		aps.set(ap.mac.toUpperCase(), { ...ap, id: ap.id || ap.mac, source: ap.source || 'inventory', online: !!ap.online,
-			clients: ap.online ? ap.clients.map(c => ({ ...c, name: hosts?.[c.mac]?.name || c.name || c.mac })) : [] });
+			...(apRadios && { radios: apRadios }),
+			clients: ap.online ? ap.clients.map(c => ({ ...c, name: hosts?.[c.mac]?.name || c.name || c.mac,
+				band: clientBand(apRadios, c) })) : [] });
 	}
 	for (const [key, radio] of Object.entries(radios || {})) {
 		const pos = key.indexOf('#');
@@ -39,7 +67,7 @@ function merge(saved, radios, clients, hosts) {
 			if (!valid(addr) || links?.[key]?.connected !== true) continue;
 			const m = addr.toUpperCase(), link = links[key];
 			if (!ap.clients.some(c => c.mac === m)) ap.clients.push({ mac: m, name: hosts?.[m]?.name || m,
-				ssid: radio.ssid, signal: link.signal, channel: radio.channel });
+				ssid: radio.ssid, signal: link.signal, channel: radio.channel, band: bandOf(radio.freq, radio.channel) });
 		}
 	}
 	for (const [address, mac] of byIP) {
