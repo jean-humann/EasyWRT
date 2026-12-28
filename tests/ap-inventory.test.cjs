@@ -189,6 +189,17 @@ test('Auto radios use the live channel, and their clients keep their own band', 
 	assert.deepEqual(channel6Rows.filter(r => /^radio/.test(r[1])).map(r => r[5]), ['1', '0']);
 	assert.equal(channel6Rows.find(r => r[0] === 'Legacy6')[1], '2.4 GHz');
 
+	// 6 GHz channel 2 (5935 MHz) overlaps 2.4 GHz channel 2, so keep it unknown.
+	const channel2 = { id: '42', mac: '02:00:00:00:00:42', name: 'Hallway', source: 'native', online: true, ports: [],
+		radios: [radio('radio0', '2g', 2), radio('radio1', '6g', null)],
+		clients: [ { mac: '02:00:00:00:00:0e', name: 'Legacy2', ssid: 'Home', channel: 2, signal: -56 } ] };
+	assert.deepEqual(merge({ aps: [channel2] }).aps[0].clients.map(c => c.band), [null]);
+	v.snap = { ...merge({ aps: [channel2] }), radios: [] };
+	const channel2Rows = [];
+	collect(v.apOverview(v.inventory()[1]), channel2Rows);
+	assert.deepEqual(channel2Rows.filter(r => /^radio/.test(r[1])).map(r => r[5]), ['0', '0']);
+	assert.equal(channel2Rows.find(r => r[0] === 'Legacy2')[1], '-');
+
 	// A fixed radio and an Auto radio on the same band can both carry the client.
 	const sameBandAuto = { id: '39', mac: '02:00:00:00:00:39', name: 'Deck', source: 'native', online: true, ports: [],
 		radios: [radio('radio0', '5g', 36), radio('radio1', '5g', null)],

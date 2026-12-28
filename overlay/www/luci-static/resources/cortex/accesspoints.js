@@ -13,7 +13,7 @@ const bandOf = (freq, ch) => freq > 0 ? (freq < 3000 ? '2g' : freq < 5930 ? '5g'
 	: ch >= 1 && ch <= 14 ? '2g' : ch >= 32 && ch <= 177 ? '5g' : null;
 const inBand = (band, ch) => ch == null || (band === '2g' ? ch >= 1 && ch <= 14
 	: band === '5g' ? ch >= 32 && ch <= 177
-	: band === '6g' ? ch >= 1 && ch <= 233 && (ch - 1) % 4 === 0 : false);
+	: band === '6g' ? ch >= 1 && ch <= 233 && ((ch - 1) % 4 === 0 || ch === 2) : false);
 const hasSsid = (r, ssid) => !ssid || (r.ssids || []).some(w => !w.disabled && w.ssid === ssid);
 
 // Prefer an unambiguous active radio match and keep the band unknown when
