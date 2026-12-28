@@ -1057,7 +1057,7 @@ return view.extend({
 			: !c.ap ? null
 			: (!apModule || !apWritable || !c.apMac) ? _('Manage this client on its access point.')
 			: !c.apManage ? _('Allow device management for this AP in Settings › Access Points.')
-			: (c.apCtl || 1) < 2 ? _('Update the AP helper (v2) in Settings › Access Points to disconnect clients.')
+			: (c.apCtl || 1) < 2 ? _('Update device management on this AP in Settings › Access Points to disconnect clients.')
 			: null;
 
 		const kick = () => ui.showModal(_('Disconnect %s?').format(c.display), [
@@ -1071,7 +1071,7 @@ return view.extend({
 
 					if (c.ap) {
 						return apModule.kickClient(c.apMac, c.mac).then((r) => {
-							if (r?.error === 'helper_upgrade') return bad(_('Update the AP helper (v2) in Settings › Access Points to disconnect clients.'));
+							if (r?.error === 'helper_upgrade') return bad(_('Update device management on this AP in Settings › Access Points to disconnect clients.'));
 							if (r?.error === 'not_found') return bad(_('Client is no longer connected to this access point.'));
 							if (r?.error) return bad(_('Could not disconnect this client from the access point.'));
 							dom.content(status, _('Disconnected.'));

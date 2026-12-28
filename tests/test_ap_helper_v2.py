@@ -234,12 +234,13 @@ exit 1
         report_sh = tmp / f'easywrt-report-{ID}'
         return dict(helper=helper, report=report_sh, wireless=wireless, owned=tmp / f'easywrt-ctl-{ID}.owned',
                     confirm=tmp / f'state-ctl-{ID}.confirm', prev_wifi=tmp / f'state-ctl-{ID}.prev-wifi',
-                    prev_owned=tmp / f'state-ctl-{ID}.prev-owned', wifi_log=wifi_log, ubus_log=ubus_log,
+                    prev_owned=tmp / f'state-ctl-{ID}.prev-owned', rolledback=tmp / f'state-ctl-{ID}.rolledback',
+                    wifi_bin=bin_dir / 'wifi', wifi_log=wifi_log, ubus_log=ubus_log,
                     ubus_del_fail=ubus_del_fail, keys=keys, env=env)
 
     def run_ctl(self, ctx, command, stdin=''):
         return subprocess.run(['sh', str(ctx['helper'])], input=stdin, capture_output=True, text=True,
-                              timeout=5, env=dict(ctx['env'], SSH_ORIGINAL_COMMAND=command))
+                              timeout=20, env=dict(ctx['env'], SSH_ORIGINAL_COMMAND=command))
 
     def test_report_advertises_ctl_2_and_authorized_keys_size(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -250,7 +251,7 @@ exit 1
 
     def test_deadmans_switch_auto_rollback_when_keep_missing(self):
         with tempfile.TemporaryDirectory() as folder:
-            ctx = self.setup_helper(Path(folder), timeout=1)
+            ctx = self.setup_helper(Path(folder), timeout=2)
             payload = 'EASYWRT-WIFI 1\nD\twifi1\t2g\tlan\tpsk2\tNewSSID\tpassword1\n'
             res = self.run_ctl(ctx, 'easywrt-ctl:apply', payload)
             self.assertEqual(res.returncode, 0, res.stderr)
@@ -259,7 +260,7 @@ exit 1
             self.assertTrue(ctx['confirm'].is_file())
             self.assertTrue(ctx['owned'].is_file())
 
-            deadline = time.time() + 4.0
+            deadline = time.time() + 8.0
             while time.time() < deadline:
                 if not ctx['confirm'].exists() and "option ssid 'NewSSID'" not in ctx['wireless'].read_text():
                     break
@@ -270,12 +271,13 @@ exit 1
             self.assertFalse(ctx['confirm'].exists())
             self.assertFalse(ctx['prev_wifi'].exists())
             self.assertFalse(ctx['prev_owned'].exists())
+            self.assertTrue(ctx['rolledback'].is_file())
             self.assertGreaterEqual(len(ctx['wifi_log'].read_text().splitlines()), 2)
             self.assertNotEqual(self.run_ctl(ctx, 'easywrt-ctl:keep').returncode, 0)
 
     def test_keep_cancels_timer_and_never_kills_unrelated_pid(self):
         with tempfile.TemporaryDirectory() as folder:
-            ctx = self.setup_helper(Path(folder), timeout=2)
+            ctx = self.setup_helper(Path(folder), timeout=3)
             payload = 'EASYWRT-WIFI 1\nD\twifi1\t2g\tlan\tpsk2\tKeptSSID\tpassword1\n'
             res = self.run_ctl(ctx, 'easywrt-ctl:apply', payload)
             self.assertEqual(res.returncode, 0, res.stderr)
@@ -288,7 +290,12 @@ exit 1
             self.assertFalse(ctx['prev_wifi'].exists())
             self.assertFalse(ctx['prev_owned'].exists())
 
-            time.sleep(2.4)
+            # Duplicate keep must be idempotent so a lost KEPT reply can be retried.
+            kept2 = self.run_ctl(ctx, 'easywrt-ctl:keep')
+            self.assertEqual(kept2.returncode, 0, kept2.stderr)
+            self.assertEqual(kept2.stdout.strip(), 'KEPT')
+
+            time.sleep(3.4)
             self.assertIn("option ssid 'KeptSSID'", ctx['wireless'].read_text())
             self.assertEqual(len(ctx['wifi_log'].read_text().splitlines()), 1)
 
@@ -307,7 +314,7 @@ exit 1
 
     def test_rollback_cancels_armed_timer_without_second_rollback(self):
         with tempfile.TemporaryDirectory() as folder:
-            ctx = self.setup_helper(Path(folder), timeout=1)
+            ctx = self.setup_helper(Path(folder), timeout=3)
             backup = self.run_ctl(ctx, 'easywrt-ctl:backup')
             self.assertEqual(backup.returncode, 0)
             payload = 'EASYWRT-WIFI 1\nD\twifi1\t2g\tlan\tpsk2\tTempSSID\tpassword1\n'
@@ -320,14 +327,136 @@ exit 1
             self.assertFalse(ctx['confirm'].exists())
             self.assertEqual(ctx['wireless'].read_text(), WIRELESS)
             reloads_after_rb = len(ctx['wifi_log'].read_text().splitlines())
-            time.sleep(1.5)
+            time.sleep(3.4)
             self.assertEqual(len(ctx['wifi_log'].read_text().splitlines()), reloads_after_rb)
+
+    def test_double_apply_before_keep_rolls_back_to_original_baseline(self):
+        with tempfile.TemporaryDirectory() as folder:
+            ctx = self.setup_helper(Path(folder), timeout=4)
+            # Case 1: empty initial .owned; apply SSID1 then apply SSID2 without keep.
+            p1 = 'EASYWRT-WIFI 1\nD\twifi1\t2g\tlan\tpsk2\tSSIDOne\tpassword1\n'
+            p2 = 'EASYWRT-WIFI 1\nD\twifi2\t2g\tlan\tpsk2\tSSIDTwo\tpassword2\n'
+            r1 = self.run_ctl(ctx, 'easywrt-ctl:apply', p1)
+            self.assertEqual(r1.returncode, 0, r1.stderr)
+            self.assertTrue(ctx['confirm'].is_file())
+            r2 = self.run_ctl(ctx, 'easywrt-ctl:apply', p2)
+            self.assertEqual(r2.returncode, 0, r2.stderr)
+            self.assertIn("option ssid 'SSIDOne'", ctx['wireless'].read_text())
+            self.assertIn("option ssid 'SSIDTwo'", ctx['wireless'].read_text())
+
+            deadline = time.time() + 8.0
+            while time.time() < deadline:
+                if not ctx['confirm'].exists() and "option ssid 'SSIDOne'" not in ctx['wireless'].read_text():
+                    break
+                time.sleep(0.1)
+
+            self.assertEqual(ctx['wireless'].read_text(), WIRELESS)
+            self.assertFalse(ctx['owned'].exists())
+            self.assertFalse(ctx['confirm'].exists())
+            self.assertFalse(ctx['prev_wifi'].exists())
+            self.assertFalse(ctx['prev_owned'].exists())
+
+        with tempfile.TemporaryDirectory() as folder:
+            ctx = self.setup_helper(Path(folder), timeout=4)
+            # Case 2: pre-existing confirmed deployment + .owned preserved across double apply.
+            p0 = 'EASYWRT-WIFI 1\nD\twifi0\t2g\tlan\tpsk2\tBaseSSID\tpassword0\n'
+            self.assertEqual(self.run_ctl(ctx, 'easywrt-ctl:apply', p0).returncode, 0)
+            self.assertEqual(self.run_ctl(ctx, 'easywrt-ctl:keep').returncode, 0)
+            baseline_wifi = ctx['wireless'].read_text()
+            self.assertEqual(ctx['owned'].read_text().splitlines(), ['ew_wifi0_2g'])
+
+            p1 = 'EASYWRT-WIFI 1\nD\twifi1\t2g\tlan\tpsk2\tTempOne\tpassword1\n'
+            p2 = 'EASYWRT-WIFI 1\nD\twifi2\t2g\tlan\tpsk2\tTempTwo\tpassword2\n'
+            self.assertEqual(self.run_ctl(ctx, 'easywrt-ctl:apply', p1).returncode, 0)
+            self.assertEqual(self.run_ctl(ctx, 'easywrt-ctl:apply', p2).returncode, 0)
+            self.assertIn("option ssid 'TempTwo'", ctx['wireless'].read_text())
+
+            deadline = time.time() + 8.0
+            while time.time() < deadline:
+                if not ctx['confirm'].exists() and "option ssid 'TempOne'" not in ctx['wireless'].read_text():
+                    break
+                time.sleep(0.1)
+
+            self.assertEqual(ctx['wireless'].read_text(), baseline_wifi)
+            self.assertEqual(ctx['owned'].read_text().splitlines(), ['ew_wifi0_2g'])
+
+    def test_timer_armed_before_wifi_reload_rolls_back_on_reload_kill(self):
+        with tempfile.TemporaryDirectory() as folder:
+            tmp = Path(folder)
+            ctx = self.setup_helper(tmp, timeout=2)
+            hang_marker = tmp / 'reload-started'
+            had_confirm = tmp / 'had-confirm'
+            hang_once = tmp / 'hang-once'
+            hang_once.write_text('1')
+            ctx['wifi_bin'].write_text(f'''#!/bin/sh
+echo "$@" >> "{ctx['wifi_log']}"
+if [ -f "{hang_once}" ]; then
+    rm -f "{hang_once}"
+    [ -f "{ctx['confirm']}" ] && : > "{had_confirm}"
+    : > "{hang_marker}"
+    sleep 30
+fi
+''')
+            ctx['wifi_bin'].chmod(0o700)
+            payload = 'EASYWRT-WIFI 1\nD\twifi1\t2g\tlan\tpsk2\tHangSSID\tpassword1\n'
+            with subprocess.Popen(['sh', str(ctx['helper'])], stdin=subprocess.PIPE,
+                                  stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, text=True,
+                                  env=dict(ctx['env'], SSH_ORIGINAL_COMMAND='easywrt-ctl:apply')) as proc:
+                proc.stdin.write(payload)
+                proc.stdin.close()
+                deadline = time.time() + 15.0
+                while time.time() < deadline and not hang_marker.exists():
+                    time.sleep(0.05)
+                self.assertTrue(hang_marker.exists(), 'wifi reload never started')
+                self.assertTrue(had_confirm.exists(), 'rollback timer was not armed before wifi reload')
+                proc.kill()
+                proc.wait(timeout=5)
+
+            deadline = time.time() + 8.0
+            while time.time() < deadline:
+                if not ctx['confirm'].exists() and "option ssid 'HangSSID'" not in ctx['wireless'].read_text():
+                    break
+                time.sleep(0.1)
+
+            self.assertEqual(ctx['wireless'].read_text(), WIRELESS)
+            self.assertFalse(ctx['owned'].exists())
+
+    def test_failed_rollback_preserves_armed_timer(self):
+        with tempfile.TemporaryDirectory() as folder:
+            tmp = Path(folder)
+            ctx = self.setup_helper(tmp, timeout=3)
+            wifi_fail = tmp / 'wifi-fail'
+            ctx['wifi_bin'].write_text(f'''#!/bin/sh
+echo "$@" >> "{ctx['wifi_log']}"
+[ ! -f "{wifi_fail}" ] || exit 1
+''')
+            ctx['wifi_bin'].chmod(0o700)
+            backup = self.run_ctl(ctx, 'easywrt-ctl:backup')
+            self.assertEqual(backup.returncode, 0)
+            payload = 'EASYWRT-WIFI 1\nD\twifi1\t2g\tlan\tpsk2\tProtectedSSID\tpassword1\n'
+            self.assertEqual(self.run_ctl(ctx, 'easywrt-ctl:apply', payload).returncode, 0)
+            self.assertTrue(ctx['confirm'].is_file())
+
+            wifi_fail.write_text('1')
+            rb = self.run_ctl(ctx, 'easywrt-ctl:rollback', backup.stdout)
+            self.assertNotEqual(rb.returncode, 0)
+            self.assertTrue(ctx['confirm'].is_file(), 'failed manual rollback cleared armed timer')
+            wifi_fail.unlink()
+
+            deadline = time.time() + 8.0
+            while time.time() < deadline:
+                if not ctx['confirm'].exists() and "option ssid 'ProtectedSSID'" not in ctx['wireless'].read_text():
+                    break
+                time.sleep(0.1)
+
+            self.assertEqual(ctx['wireless'].read_text(), WIRELESS)
+            self.assertFalse(ctx['owned'].exists())
 
     def test_revoke_cleans_up_deadmans_state_files(self):
         with tempfile.TemporaryDirectory() as folder:
             tmp = Path(folder)
             ctx = self.setup_helper(tmp, timeout=30)
-            for f in (ctx['confirm'], ctx['prev_wifi'], ctx['prev_owned']):
+            for f in (ctx['confirm'], ctx['prev_wifi'], ctx['prev_owned'], ctx['rolledback']):
                 f.write_text('state\n')
             revoke = (SHARE / 'easywrt/ap-revoke.sh').read_text()
             revoke = (revoke.replace('@ID@', ID).replace('@PUBLIC@', 'ssh-ed25519 ' + 'A' * 68)
@@ -335,7 +464,7 @@ exit 1
                       .replace('/etc/dropbear/', str(tmp) + '/')
                       .replace('/tmp/easywrt-ctl-', str(tmp) + '/state-ctl-'))
             subprocess.check_output(['sh', '-c', revoke], cwd=tmp)
-            for f in (ctx['helper'], ctx['report'], ctx['confirm'], ctx['prev_wifi'], ctx['prev_owned']):
+            for f in (ctx['helper'], ctx['report'], ctx['confirm'], ctx['prev_wifi'], ctx['prev_owned'], ctx['rolledback']):
                 self.assertFalse(f.exists(), str(f))
 
     def test_kick_client_validation_and_ubus_calls(self):
@@ -496,46 +625,84 @@ esac
             script = tmp / 'controller.uc'
             script.write_text(source + "\nprint(obj['easywrt.aps'][ARGV[0]].call({args: json(ARGV[1])}));")
 
-            def rpc(method, **args):
-                out = subprocess.check_output([str(exe), '-L', str(exe.parent / '*.so'), str(script), method, json.dumps(args)])
+            def rpc(method, env_extra=None, **args):
+                env = dict(os.environ, EASYWRT_AP_KEEP_SETTLE='0')
+                if env_extra:
+                    env.update(env_extra)
+                out = subprocess.check_output([str(exe), '-L', str(exe.parent / '*.so'), str(script), method, json.dumps(args)], env=env)
                 return json.loads(out)
 
             rpc('wifi_save', name='Office', ssid='Office', encryption='psk2', key='password1', network='lan', bands=['2g'])
 
+            # CTL 2: deploy_apply does NOT call keep immediately and stages pending-deploy.json instead of deployed.json.
             (cache / (ID + '.json')).write_text(json.dumps(make_report(ctl=2)))
             self.assertEqual(rpc('list')['aps'][0]['ctl'], 2)
             res = rpc('deploy_apply', defs=['wifi1'], aps=[MAC], confirm=True)
             self.assertTrue(res['ok'])
-            self.assertTrue(res['results'][0]['confirmed'])
+            self.assertTrue(res['results'][0]['pending_confirm'])
+            self.assertEqual(res['results'][0]['ctl'], 2)
             call_lines = calls.read_text().splitlines()
             self.assertTrue(any(' apply ' in l for l in call_lines))
-            self.assertTrue(any(l.endswith(' keep') for l in call_lines))
-            self.assertTrue((ap / 'deployed.json').is_file())
+            self.assertFalse(any(l.endswith(' keep') for l in call_lines), 'keep must not run immediately inside deploy_apply')
+            self.assertFalse((ap / 'deployed.json').exists(), 'deployed.json must not be written before confirm')
+            self.assertTrue((ap / 'pending-deploy.json').is_file())
 
-            (ap / 'deployed.json').unlink()
+            # Briefly restarting wireless-uplink AP: first confirm fails (even while poll cache says offline), retry succeeds.
             keep_fail.write_text('1')
-            failed = rpc('deploy_apply', defs=['wifi1'], aps=[MAC], confirm=True)
-            self.assertFalse(failed['ok'])
-            self.assertEqual(failed['results'][0]['error'], 'keep')
+            (cache / (ID + '.json')).write_text(json.dumps(make_report(online=False, ctl=2)))
+            retry1 = rpc('deploy_confirm', mac=MAC)
+            self.assertEqual(retry1, {'ok': False, 'error': 'keep'})
+            self.assertFalse((ap / 'deployed.json').exists())
+            self.assertTrue((ap / 'pending-deploy.json').is_file())
+
+            keep_fail.unlink()
+            retry2 = rpc('deploy_confirm', mac=MAC)
+            self.assertEqual(retry2, {'ok': True, 'confirmed': True})
+            self.assertTrue((ap / 'deployed.json').is_file())
+            self.assertFalse((ap / 'pending-deploy.json').exists())
+
+            # Duplicate deploy_confirm succeeds idempotently.
+            (cache / (ID + '.json')).write_text(json.dumps(make_report(ctl=2)))
+            self.assertEqual(rpc('deploy_confirm', mac=MAC), {'ok': True, 'confirmed': True})
+
+            # Dying link after apply: settle wait delays keep so link drop is caught and deployed.json stays untouched.
+            (ap / 'deployed.json').unlink()
+            calls.write_text('')
+            t_apply = time.monotonic()
+            res2 = rpc('deploy_apply', env_extra={'EASYWRT_AP_KEEP_SETTLE': '1'}, defs=['wifi1'], aps=[MAC], confirm=True)
+            self.assertTrue(res2['ok'])
+            self.assertEqual(res2['results'][0]['settle'], 1)
+            self.assertFalse(any(l.endswith(' keep') for l in calls.read_text().splitlines()))
+            keep_fail.write_text('1')
+            failed = rpc('deploy_confirm', env_extra={'EASYWRT_AP_KEEP_SETTLE': '1'}, mac=MAC)
+            elapsed = time.monotonic() - t_apply
+            self.assertGreaterEqual(elapsed, 0.9, 'deploy_confirm did not honor settle wait')
+            self.assertEqual(failed, {'ok': False, 'error': 'keep'})
             self.assertFalse((ap / 'deployed.json').exists())
             keep_fail.unlink()
+            (ap / 'pending-deploy.json').unlink(missing_ok=True)
 
             self.assertEqual(rpc('kick_client', mac=MAC, client='bad'), {'error': 'invalid'})
             self.assertEqual(rpc('kick_client', mac=MAC, client='02:11:22:33:44:55;id'), {'error': 'invalid'})
             self.assertEqual(rpc('kick_client', mac=MAC, client='00:00:00:00:00:00'), {'error': 'invalid'})
             self.assertEqual(rpc('kick_client', mac=MAC, client=CLIENT_MAC.upper()), {'ok': True, 'kicked': True})
+            self.assertEqual(rpc('list')['aps'][0]['clients'], [], 'kicked client should be pruned from cached list')
             self.assertEqual(rpc('kick_client', mac=MAC, client='02:99:88:77:66:55'), {'ok': False, 'error': 'not_found'})
 
             for ctl_val in (1, None):
                 calls.write_text('')
+                (ap / 'deployed.json').unlink(missing_ok=True)
                 (cache / (ID + '.json')).write_text(json.dumps(make_report(ctl=ctl_val)))
                 self.assertEqual(rpc('list')['aps'][0]['ctl'], 1)
                 dep = rpc('deploy_apply', defs=['wifi1'], aps=[MAC], confirm=True)
                 self.assertTrue(dep['ok'])
                 self.assertNotIn('confirmed', dep['results'][0])
+                self.assertNotIn('pending_confirm', dep['results'][0])
+                self.assertTrue((ap / 'deployed.json').is_file())
                 self.assertFalse(any(' keep' in l for l in calls.read_text().splitlines()))
                 kick_v1 = rpc('kick_client', mac=MAC, client=CLIENT_MAC)
                 self.assertEqual(kick_v1, {'error': 'helper_upgrade', 'ctl': 1, 'required': 2})
+                self.assertEqual(rpc('deploy_confirm', mac=MAC), {'error': 'unavailable'})
 
             (cache / (ID + '.json')).write_text(json.dumps(make_report(manage=False, ctl=None)))
             self.assertEqual(rpc('kick_client', mac=MAC, client=CLIENT_MAC), {'error': 'unavailable'})

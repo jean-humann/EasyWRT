@@ -160,6 +160,7 @@ drop=${owned%/*}
 confirm=/tmp/easywrt-ctl-@ID@.confirm
 prev_wifi=/tmp/easywrt-ctl-@ID@.prev-wifi
 prev_owned=/tmp/easywrt-ctl-@ID@.prev-owned
+rolledback=/tmp/easywrt-ctl-@ID@.rolledback
 confirm_timeout=90
 write_tmp() {
     src=$1 dst=$2
@@ -176,17 +177,29 @@ is_timer_pid() {
     fi
     ps -o args= -p "$1" 2>/dev/null | grep -Fq "easywrt-ctl-@ID@"
 }
-cancel_pending() {
+is_pending() {
+    [ -f "$confirm" ] && [ ! -L "$confirm" ] && [ -f "$prev_wifi" ] && [ ! -L "$prev_wifi" ] && [ ! -L "$prev_owned" ] || return 1
+    p_pid= p_tok=
+    read -r p_pid p_tok < "$confirm" 2>/dev/null || return 1
+    case $p_tok in ''|*[!0-9a-f]*) return 1;; esac
+    [ "${#p_tok}" -eq 64 ]
+}
+cancel_timer_only() {
     pid= tok=
     if [ -f "$confirm" ] && [ ! -L "$confirm" ]; then
         read -r pid tok < "$confirm" 2>/dev/null || :
     fi
-    rm -f "$confirm" "$prev_wifi" "$prev_owned"
+    rm -f "$confirm"
     case $tok in ''|*[!0-9a-f]*) return 0;; esac
     [ "${#tok}" -eq 64 ] || return 0
     if is_timer_pid "$pid"; then
         kill "$pid" 2>/dev/null || :
     fi
+    return 0
+}
+cancel_pending() {
+    cancel_timer_only
+    rm -f "$prev_wifi" "$prev_owned"
     return 0
 }
 arm_rollback() {
@@ -206,6 +219,7 @@ arm_rollback() {
         cur_pid= cur_tok=
         read -r cur_pid cur_tok < "$confirm" 2>/dev/null || exit 0
         [ "$cur_tok" = "$token" ] || exit 0
+        [ ! -L "$rolledback" ] && : > "$rolledback" 2>/dev/null || :
         rm -f "$confirm"
         if [ -f "$prev_wifi" ] && [ ! -L "$prev_wifi" ]; then
             if [ -f "$prev_owned" ] && [ ! -L "$prev_owned" ]; then
@@ -252,13 +266,17 @@ set_owned() {
     if ! cp "$src" "$t" || ! chmod 600 "$t" || ! mv "$t" "$owned"; then rm -f "$t"; return 1; fi
     return 0
 }
-install_config() {
+write_config() {
     src=$1
     new=$(mktemp /etc/config/.wireless.XXXXXX) || return 1
     if ! cp "$src" "$new" || ! chmod 600 "$new" || ! mv "$new" "$wifi"; then
         rm -f "$new"
         return 1
     fi
+    return 0
+}
+install_config() {
+    write_config "$1" || return 1
     if ! wifi reload >/dev/null 2>&1; then
         return 1
     fi
@@ -339,33 +357,59 @@ apply_wifi() {
     [ -s "$work/wireless" ] || exit 1
     cp "$wifi" "$work/prev" || exit 1
     if [ -f "$owned" ] && [ ! -L "$owned" ]; then cp "$owned" "$work/prev-owned" || exit 1; else : > "$work/prev-owned"; fi
-    cancel_pending
-    if ! write_tmp "$work/prev" "$prev_wifi" || ! write_tmp "$work/prev-owned" "$prev_owned"; then
-        rm -f "$prev_wifi" "$prev_owned"
+    old_pid=
+    had_pending=0
+    if is_pending; then
+        had_pending=1
+        read -r old_pid old_tok < "$confirm" 2>/dev/null || old_pid=
+    else
+        cancel_pending
+        if ! write_tmp "$work/prev" "$prev_wifi" || ! write_tmp "$work/prev-owned" "$prev_owned"; then
+            rm -f "$prev_wifi" "$prev_owned"
+            exit 1
+        fi
+    fi
+    rm -f "$rolledback"
+    if ! set_owned "$work/owned"; then
+        [ "$had_pending" = 1 ] || rm -f "$prev_wifi" "$prev_owned"
         exit 1
     fi
-    set_owned "$work/owned" || { rm -f "$prev_wifi" "$prev_owned"; exit 1; }
-    if ! install_config "$work/wireless"; then
+    if ! write_config "$work/wireless"; then
         set_owned "$work/prev-owned" || :
-        install_config "$work/prev" || :
-        rm -f "$prev_wifi" "$prev_owned"
+        [ "$had_pending" = 1 ] || rm -f "$prev_wifi" "$prev_owned"
         exit 1
     fi
     if ! arm_rollback; then
         set_owned "$work/prev-owned" || :
+        write_config "$work/prev" || :
+        [ "$had_pending" = 1 ] || rm -f "$confirm" "$prev_wifi" "$prev_owned"
+        exit 1
+    fi
+    if [ "$had_pending" = 1 ] && is_timer_pid "$old_pid"; then
+        kill "$old_pid" 2>/dev/null || :
+    fi
+    if ! wifi reload >/dev/null 2>&1; then
+        set_owned "$work/prev-owned" || :
         install_config "$work/prev" || :
-        rm -f "$confirm" "$prev_wifi" "$prev_owned"
+        [ "$had_pending" = 1 ] || cancel_pending
         exit 1
     fi
     echo "OK $applied $skipped"
 }
 keep_wifi() {
-    [ -f "$confirm" ] && [ ! -L "$confirm" ] || exit 1
+    [ ! -L "$confirm" ] && [ ! -L "$rolledback" ] && [ ! -L "$prev_wifi" ] || exit 1
+    if [ ! -e "$confirm" ]; then
+        [ ! -e "$rolledback" ] && [ ! -e "$prev_wifi" ] || exit 1
+        echo KEPT
+        return 0
+    fi
+    [ -f "$confirm" ] || exit 1
     pid= tok=
     read -r pid tok < "$confirm" 2>/dev/null || exit 1
     case $tok in ''|*[!0-9a-f]*) exit 1;; esac
     [ "${#tok}" -eq 64 ] || exit 1
     cancel_pending
+    rm -f "$rolledback"
     echo KEPT
 }
 kick_client() {
@@ -409,12 +453,13 @@ rollback_wifi() {
     h=$(sha256sum "$tmp" | awk '{print $1}')
     case $h in ''|*[!0-9a-f]*) exit 1;; esac
     if [ ! -f "$allow" ] || [ -L "$allow" ] || ! grep -Fxq "$h" "$allow"; then exit 1; fi
-    cancel_pending
     cp "$wifi" "$work/prev" || exit 1
     if ! install_config "$tmp"; then
         install_config "$work/prev" || :
         exit 1
     fi
+    cancel_pending
+    rm -f "$rolledback"
     echo OK
 }
 case ${SSH_ORIGINAL_COMMAND-} in
@@ -435,7 +480,7 @@ esac
 CTL
     mv "$tmp" /etc/dropbear/easywrt-ctl-@ID@
 else
-    rm -f /etc/dropbear/easywrt-ctl-@ID@ /etc/dropbear/easywrt-ctl-@ID@.backups /etc/dropbear/easywrt-ctl-@ID@.owned /tmp/easywrt-ctl-@ID@.confirm /tmp/easywrt-ctl-@ID@.prev-wifi /tmp/easywrt-ctl-@ID@.prev-owned
+    rm -f /etc/dropbear/easywrt-ctl-@ID@ /etc/dropbear/easywrt-ctl-@ID@.backups /etc/dropbear/easywrt-ctl-@ID@.owned /tmp/easywrt-ctl-@ID@.confirm /tmp/easywrt-ctl-@ID@.prev-wifi /tmp/easywrt-ctl-@ID@.prev-owned /tmp/easywrt-ctl-@ID@.rolledback
 fi
 if [ "$chanai" = 1 ]; then
     report='case ${SSH_ORIGINAL_COMMAND-} in easywrt-ai:*) exec /bin/sh /etc/dropbear/easywrt-ai-@ID@;; esac; '"$report"

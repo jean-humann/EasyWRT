@@ -30,13 +30,16 @@ function makeDom(url = 'https://router.test/admin/devices') {
   return { window, document, E };
 }
 
-async function loadDevices({ withAp = true, writable = true, ap = null } = {}) {
+async function loadDevices({ withAp = true, writable = true, ap = null, deployApply = null, deployConfirm = null } = {}) {
   const { window, document, E } = makeDom();
   const kicked = [];
+  let snapshots = 0;
   let modal = null;
   const apMod = withAp ? {
-    snapshot: async () => ({ aps: ap ? [ap] : [], ready: true, inventory: true }),
-    kickClient: async (apMac, clientMac) => { kicked.push([apMac, clientMac]); return { ok: true, kicked: true }; }
+    snapshot: async () => { snapshots++; return { aps: ap ? [ap] : [], ready: true, inventory: true }; },
+    kickClient: async (apMac, clientMac) => { kicked.push([apMac, clientMac]); return { ok: true, kicked: true }; },
+    ...(deployApply ? { deployApply } : {}),
+    ...(deployConfirm ? { deployConfirm } : {})
   } : null;
   const ui = {
     menu: { load: async () => ({ children: { admin: { children: { settings: { children:
@@ -66,22 +69,30 @@ async function loadDevices({ withAp = true, writable = true, ap = null } = {}) {
     data, cui, {}, {}, {}, {}, s => s, L, E, window, document);
   const snap = await view.load();
   view.snap = snap;
-  return { view, snap, kicked, getModal: () => modal };
+  return { view, snap, kicked, getSnapshots: () => snapshots, getModal: () => modal };
 }
 
-test('devices.js enables Disconnect on CTL 2 AP and calls kickClient on confirm', async () => {
+test('devices.js enables Disconnect on CTL 2 AP, calls kickClient and refreshes view', async () => {
   const ap = {
     id: '02aabbccddee', mac: '02:AA:BB:CC:DD:EE', name: 'Office AP', address: '192.168.1.5', port: 22,
     source: 'native', online: true, manage: true, ctl: 2, radios: [], ports: [],
     clients: [{ mac: '02:11:22:33:44:55', name: 'Phone', ssid: 'Office', channel: 6, signal: -55 }]
   };
-  const { view, kicked, getModal } = await loadDevices({ withAp: true, writable: true, ap });
+  const { view, kicked, getSnapshots, getModal } = await loadDevices({ withAp: true, writable: true, ap });
+  let drawn = 0;
+  const reopened = [];
+  view.table = { selected: 'ap:' + ap.id };
+  view.panel = { isOpen: true };
+  view.draw = () => { drawn++; };
+  view.open = (id, refresh) => { reopened.push([id, refresh]); };
+  const beforeSnapshots = getSnapshots();
+
   const sections = view.apOverview({ id: 'ap:' + ap.id, ap, online: true, name: ap.name, ip: ap.address });
   const clientsSection = sections[2];
   const btn = [...clientsSection.querySelectorAll('button')].find(b => b.textContent === 'Disconnect');
   assert.ok(btn, 'Disconnect button missing on CTL 2 AP');
   assert.equal(btn.disabled, false);
-  assert.equal(clientsSection.textContent.includes('helper (v2)'), false);
+  assert.equal(clientsSection.textContent.includes('Update device management'), false);
 
   btn.click();
   const modal = getModal();
@@ -89,11 +100,15 @@ test('devices.js enables Disconnect on CTL 2 AP and calls kickClient on confirm'
   assert.match(modal.getAttribute('data-title'), /Disconnect Phone/);
   const confirmBtn = [...modal.querySelectorAll('button')].find(b => b.textContent === 'Disconnect');
   confirmBtn.click();
-  await new Promise(r => setImmediate(r));
+  await new Promise(r => setTimeout(r, 20));
   assert.deepEqual(kicked, [['02:AA:BB:CC:DD:EE', '02:11:22:33:44:55']]);
+  assert.equal(ap.clients.length, 0);
+  assert.ok(drawn >= 1, 'devices table should refresh after client disconnect');
+  assert.ok(reopened.some(([id, r]) => id === 'ap:' + ap.id && r === true), 'open AP panel should refresh after client disconnect');
+  assert.equal(getSnapshots(), beforeSnapshots + 1);
 });
 
-test('devices.js disables Disconnect with helper v2 prompt on CTL 1 AP', async () => {
+test('devices.js disables Disconnect on CTL 1 AP with single user-facing prompt', async () => {
   const ap = {
     id: '02aabbccddee', mac: '02:AA:BB:CC:DD:EE', name: 'Legacy AP', address: '192.168.1.6', port: 22,
     source: 'native', online: true, manage: true, ctl: 1, radios: [], ports: [],
@@ -105,10 +120,73 @@ test('devices.js disables Disconnect with helper v2 prompt on CTL 1 AP', async (
   const btn = [...clientsSection.querySelectorAll('button')].find(b => b.textContent === 'Disconnect');
   assert.ok(btn, 'Disabled Disconnect button missing on CTL 1 AP');
   assert.equal(btn.disabled, true);
-  assert.match(btn.getAttribute('title'), /helper \(v2\)/i);
-  assert.match(clientsSection.textContent, /helper \(v2\)/i);
+  assert.equal(btn.getAttribute('title'), null, 'must not duplicate prompt in button tooltip and paragraph');
+  assert.match(clientsSection.textContent, /Update device management on this AP/);
+  assert.doesNotMatch(clientsSection.textContent, /helper \(v2\)|Helper v2/i);
   btn.click();
   assert.deepEqual(kicked, []);
+});
+
+test('devices.js reviewDeploy waits settle, retries deployConfirm on recovery, and handles failure and CTL 1', async () => {
+  const ap = { id: '02aabbccddee', mac: '02:AA:BB:CC:DD:EE', name: 'Mesh AP', address: '192.168.1.5', port: 22, source: 'native', online: true, manage: true, ctl: 2 };
+  const confirmCalls = [];
+  let applyAt = 0;
+  const ctx = await loadDevices({
+    withAp: true, writable: true, ap,
+    deployApply: async () => {
+      applyAt = Date.now();
+      return { ok: true, results: [{ id: ap.id, mac: ap.mac, name: ap.name, ok: true, pending_confirm: true, ctl: 2, settle: 0.04, backup: 123 }] };
+    },
+    deployConfirm: async (mac) => {
+      confirmCalls.push({ mac, elapsed: Date.now() - applyAt });
+      if (confirmCalls.length === 1) return { ok: false, error: 'keep' };
+      return { ok: true, confirmed: true };
+    }
+  });
+  ctx.view.deployConfirmRetryMs = 15;
+  ctx.view.deployConfirmWindowMs = 200;
+  let reloaded = 0;
+  ctx.view.reviewDeploy({ ap }, { plan: { definitions: [{}], targets: [{ name: ap.name, address: ap.address, eligible: true, sections: [{}] }] } }, [['wifi1'], [], [ap.mac]], () => { reloaded++; });
+  const modal = ctx.getModal();
+  const deployBtn = [...modal.querySelectorAll('button')].find(b => /Deploy/.test(b.textContent));
+  deployBtn.click();
+  await new Promise(r => setTimeout(r, 120));
+  assert.equal(confirmCalls.length, 2);
+  assert.ok(confirmCalls[0].elapsed >= 30, `expected settle wait before first confirm, got ${confirmCalls[0].elapsed}ms`);
+  assert.match(modal.textContent, /Applied and confirmed/);
+  assert.equal(reloaded, 1);
+  const closeBtn = [...modal.querySelectorAll('button')].find(b => b.textContent === 'Close');
+  assert.ok(closeBtn && !closeBtn.disabled);
+
+  // Unreachable AP reports rollback error after bounded retry window.
+  let failCalls = 0;
+  const ctxFail = await loadDevices({
+    withAp: true, writable: true, ap,
+    deployApply: async () => ({ ok: true, results: [{ id: ap.id, mac: ap.mac, name: ap.name, ok: true, pending_confirm: true, ctl: 2, settle: 0.01, backup: 123 }] }),
+    deployConfirm: async () => { failCalls++; return { ok: false, error: 'keep' }; }
+  });
+  ctxFail.view.deployConfirmRetryMs = 15;
+  ctxFail.view.deployConfirmWindowMs = 50;
+  ctxFail.view.reviewDeploy({ ap }, { plan: { definitions: [{}], targets: [{ name: ap.name, address: ap.address, eligible: true, sections: [{}] }] } }, [['wifi1'], [], [ap.mac]], () => {});
+  const failModal = ctxFail.getModal();
+  [...failModal.querySelectorAll('button')].find(b => /Deploy/.test(b.textContent)).click();
+  await new Promise(r => setTimeout(r, 100));
+  assert.ok(failCalls >= 2, 'should retry deployConfirm over bounded window');
+  assert.match(failModal.textContent, /roll back automatically/);
+
+  // CTL 1 AP completes immediately without calling deployConfirm.
+  let v1ConfirmCalls = 0;
+  const ctxV1 = await loadDevices({
+    withAp: true, writable: true, ap: { ...ap, ctl: 1 },
+    deployApply: async () => ({ ok: true, results: [{ id: ap.id, mac: ap.mac, name: ap.name, ok: true, ctl: 1, backup: 123 }] }),
+    deployConfirm: async () => { v1ConfirmCalls++; return { ok: true, confirmed: true }; }
+  });
+  ctxV1.view.reviewDeploy({ ap: { ...ap, ctl: 1 } }, { plan: { definitions: [{}], targets: [{ name: ap.name, address: ap.address, eligible: true, sections: [{}] }] } }, [['wifi1'], [], [ap.mac]], () => {});
+  const v1Modal = ctxV1.getModal();
+  [...v1Modal.querySelectorAll('button')].find(b => /Deploy/.test(b.textContent)).click();
+  await new Promise(r => setTimeout(r, 20));
+  assert.equal(v1ConfirmCalls, 0);
+  assert.match(v1Modal.textContent, /Applied · backup saved/);
 });
 
 test('devices.js has zero bleed when easywrt-multiap is absent', async () => {
@@ -190,7 +268,8 @@ test('clients.js enables remote Disconnect for CTL 2 AP clients and prompts help
   ctx = await loadClientsActions({ withAp: true, apWritable: true, ap: apV1 });
   ctx.view.actions(ctx.snap.clients[0]);
   assert.equal(ctx.quickCalls[0].disabled, true);
-  assert.match(ctx.quickCalls[0].why, /helper \(v2\)/i);
+  assert.match(ctx.quickCalls[0].why, /Update device management on this AP/);
+  assert.doesNotMatch(ctx.quickCalls[0].why, /helper \(v2\)|Helper v2/i);
 });
 
 test('clients.js keeps local Disconnect working with zero AP bleed when easywrt-multiap is absent', async () => {
@@ -226,6 +305,7 @@ test('set/accesspoints.js prompts helper v2 upgrade only for CTL 1 managed APs',
     return JSON.stringify(modal);
   };
   const base = { mac: '02:11:22:33:44:55', name: 'Office', address: '192.168.1.2', source: 'native', online: true, manage: true };
-  assert.match(runManage({ ...base, ctl: 1 }), /Helper v2 is available/);
-  assert.doesNotMatch(runManage({ ...base, ctl: 2 }), /Helper v2 is available/);
+  assert.match(runManage({ ...base, ctl: 1 }), /Update device management on this AP/);
+  assert.doesNotMatch(runManage({ ...base, ctl: 1 }), /helper \(v2\)|Helper v2/i);
+  assert.doesNotMatch(runManage({ ...base, ctl: 2 }), /Update device management on this AP/);
 });

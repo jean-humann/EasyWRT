@@ -71,7 +71,7 @@ function apError(code) {
 		too_large: _('The Wi-Fi configuration is too large.'), backup: _('Could not back up the AP first. Nothing was changed.'),
 		apply: _('The AP did not confirm the change. Use Rollback if needed.'), no_bands: _('No matching radio band on this AP.'),
 		keep: _('The AP did not confirm the new Wi-Fi settings and will roll back automatically.'),
-		helper_upgrade: _('Update the AP helper (v2) in Settings › Access Points to disconnect clients.'),
+		helper_upgrade: _('Update device management on this AP in Settings › Access Points to disconnect clients.'),
 		ssh: _('The AP did not answer over SSH.'), pending: _('This access point is still pending adoption.'),
 		offline: _('The access point is offline.'), permission: _('Allow device management for this AP first.'),
 		not_adopted: _('This is not a paired OpenWrt access point.')
@@ -597,7 +597,7 @@ return view.extend({
 			rate(c),
 			...(showKick ? [ ctl >= 2
 				? E('button', { type: 'button', class: 'u-link', click: () => this.kickAPClient(d, c) }, [ _('Disconnect') ])
-				: E('button', { type: 'button', class: 'u-link', disabled: '', title: _('Update the AP helper (v2) in Settings › Access Points to disconnect clients.') }, [ _('Disconnect') ]) ] : [])
+				: E('button', { type: 'button', class: 'u-link', disabled: '' }, [ _('Disconnect') ]) ] : [])
 		]);
 		const portRows = ports.map((p) => [
 			p.label || p.device,
@@ -655,7 +655,7 @@ return view.extend({
 					: [ _('Client'), _('Band'), _('SSID'), _('Signal'), _('Link speed') ], clientRows) :
 					cui.note(d.online ? _('No clients connected.') : _('The access point is offline.')),
 				showKick && ctl < 2 && clientRows.length ? E('p', { class: 'u-muted' }, [
-					_('Update the AP helper (v2) in '),
+					_('Update device management on this AP in '),
 					E('a', { href: L.url('admin/settings/accesspoints') }, [ _('Settings › Access Points') ]),
 					_(' to disconnect clients.')
 				]) : ''
@@ -733,6 +733,17 @@ return view.extend({
 				const r = await apModule.kickClient(ap.mac, client.mac);
 				if (r?.error) throw new Error(apError(r.error));
 				ui.hideModal();
+				if (Array.isArray(ap.clients)) {
+					const target = String(client.mac || '').toUpperCase();
+					ap.clients = ap.clients.filter((c) => String(c.mac || '').toUpperCase() !== target);
+				}
+				if (this.table) this.draw();
+				if (this.panel?.isOpen && this.table?.selected === d.id) this.open(d.id, true);
+				try {
+					this.snap = await snapshot(true);
+					if (this.table) this.draw();
+					if (this.panel?.isOpen && this.table?.selected === d.id) this.open(d.id, true);
+				} catch {}
 			} catch (e) {
 				error.textContent = e.message || String(e);
 				error.style.display = 'block';
@@ -957,11 +968,54 @@ return view.extend({
 			try {
 				const r = await apModule.deployApply(args[0], args[1], args[2], true);
 				if (r?.error) throw new Error(apError(r.error));
-				dom.content(results, (r.results || []).map((x) => E('p', { class: x.ok ? '' : 'u-bad' }, [
-					x.name + ': ' + (x.ok ? (x.confirmed ? _('Applied and confirmed') : _('Applied')) + (x.backup ? ' · ' + _('backup saved') : '') : apError(x.error))
-				])));
+				const items = (r.results || []).map((x) => {
+					const backupNote = x.backup ? ' · ' + _('backup saved') : '';
+					const text = x.ok
+						? x.name + ': ' + (x.pending_confirm ? _('Applied · confirming…') : x.confirmed ? _('Applied and confirmed') : _('Applied')) + backupNote
+						: x.name + ': ' + apError(x.error);
+					return { x, row: E('p', { class: x.ok ? '' : 'u-bad' }, [ text ]) };
+				});
+				dom.content(results, items.map((it) => it.row));
 				deploy.remove();
+				const pending = items.filter((it) => it.x.ok && it.x.pending_confirm);
+				if (pending.length) {
+					cancel.textContent = _('Confirming…');
+					const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+					await Promise.all(pending.map(async ({ x, row }) => {
+						const settleMs = this.deployConfirmSettleMs != null
+							? this.deployConfirmSettleMs
+							: (x.settle != null ? Math.max(0, Number(x.settle) * 1000) : 6000);
+						const retryMs = this.deployConfirmRetryMs ?? 4000;
+						const windowMs = this.deployConfirmWindowMs ?? 55000;
+						const deadline = Date.now() + Math.max(settleMs, windowMs);
+						if (settleMs > 0) await wait(settleMs);
+						let confirmed = false;
+						let lastErr = 'keep';
+						while (!confirmed) {
+							if (!apModule?.deployConfirm) { lastErr = 'keep'; break; }
+							try {
+								const c = await apModule.deployConfirm(x.mac);
+								if (c?.ok && c.confirmed) { confirmed = true; break; }
+								if (c?.error && c.error !== 'keep') { lastErr = c.error; break; }
+								lastErr = c?.error || 'keep';
+							} catch {
+								lastErr = 'keep';
+							}
+							const remaining = deadline - Date.now();
+							if (remaining <= 0) break;
+							await wait(Math.min(retryMs, remaining));
+						}
+						if (confirmed) {
+							row.className = '';
+							row.textContent = x.name + ': ' + _('Applied and confirmed') + (x.backup ? ' · ' + _('backup saved') : '');
+						} else {
+							row.className = 'u-bad';
+							row.textContent = x.name + ': ' + apError(lastErr);
+						}
+					}));
+				}
 				cancel.textContent = _('Close');
+				cancel.disabled = false;
 				reload();
 			} catch (e) {
 				error.textContent = e.message || String(e); error.style.display = 'block';

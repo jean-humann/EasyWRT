@@ -37,7 +37,8 @@
 					"wifi_remove",
 					"group_save",
 					"group_remove",
-					"deploy_apply"
+					"deploy_apply",
+					"deploy_confirm"
 				]
 			}
 		}

@@ -2,7 +2,7 @@
 import * as fs from 'fs';
 
 const base = '/etc/easywrt-aps', cache = '/tmp/easywrt-aps';
-const files = ['enabled', 'proof', 'known_hosts', 'host.pub', 'address', 'port', 'name', 'key.pub', 'key', 'deployed', 'deployed.json'];
+const files = ['enabled', 'proof', 'known_hosts', 'host.pub', 'address', 'port', 'name', 'key.pub', 'key', 'deployed', 'deployed.json', 'pending-deploy.json'];
 const wifiFile = base + '/wifi.json', groupsFile = base + '/groups.json', backupRoot = base + '/backups';
 const ENC = [ 'none', 'owe', 'psk2', 'sae', 'sae-mixed', 'psk-mixed' ];
 function idof(mac) {
@@ -468,6 +468,7 @@ function rollback(req) {
 	if (!ap || !ap.online || !ap.manage) return { error: 'unavailable' };
 	let raw = pollRead('manage ' + id + ' rollback ' + file, 64);
 	if (!raw || trim(raw) != 'OK') return { error: 'ssh' };
+	fs.unlink(base + '/' + id + '/pending-deploy.json');
 	return { ok: true };
 }
 function kickClient(req) {
@@ -481,7 +482,16 @@ function kickClient(req) {
 	let raw = pollRead('manage ' + id + ' kick ' + lc(client), 64);
 	if (!raw) return { error: 'ssh' };
 	let res = trim(raw);
-	if (res == 'KICKED') return { ok: true, kicked: true };
+	if (res == 'KICKED') {
+		let cachePath = cache + '/' + id + '.json';
+		let cached = readJson(cachePath, null);
+		if (cached && type(cached.clients) == 'array') {
+			let target = lc(client);
+			cached.clients = filter(cached.clients, c => type(c) != 'object' || lc(c.mac || '') != target);
+			writeJson(cachePath, cached);
+		}
+		return { ok: true, kicked: true };
+	}
 	if (res == 'NOT_FOUND') return { ok: false, error: 'not_found' };
 	return { error: 'ssh' };
 }
@@ -560,6 +570,29 @@ function deployPreview(req) {
 	return { ok: true, plan: { definitions: map(r.defs, publicWifi), targets: r.targets },
 		eligible: length(filter(r.targets, t => t.eligible)), total: length(r.targets) };
 }
+function nowMs() {
+	let c = clock();
+	return c[0] * 1000 + int(c[1] / 1000000);
+}
+function keepSettleMs() {
+	let raw = getenv('EASYWRT_AP_KEEP_SETTLE');
+	if (type(raw) == 'string' && match(raw, /^[0-9]{1,2}(\.[0-9]{1,3})?$/)) {
+		let ms = int(+raw * 1000);
+		if (ms >= 0 && ms <= 12000) return ms;
+	}
+	return 6000;
+}
+function recordDeployed(id, sections) {
+	let previous = readJson(base + '/' + id + '/deployed.json', null);
+	let merged = {};
+	if (previous && type(previous.sections) == 'array')
+		for (let s in previous.sections) if (type(s.section) == 'string') merged[s.section] = s;
+	for (let s in sections) merged[s.section] = { section: s.section, def: s.def, band: s.band,
+		ssid: s.ssid, encryption: s.encryption, network: s.network };
+	let kept = [];
+	for (let key in merged) push(kept, merged[key]);
+	return writeJson(base + '/' + id + '/deployed.json', { ts: time(), sections: kept });
+}
 function deployApply(req) {
 	let a = req.args || {};
 	if (a.confirm !== true) return { error: 'confirm' };
@@ -567,6 +600,7 @@ function deployApply(req) {
 	if (r.error) return r;
 	let keys = {};
 	for (let d in r.defs) keys[d.id] = d;
+	let settleMs = keepSettleMs();
 	let results = [];
 	for (let t in r.targets) {
 		if (!t.eligible) {
@@ -616,30 +650,59 @@ function deployApply(req) {
 			push(results, { id: t.id, mac: t.mac, name: t.name, ok: false, error: 'apply', backup: ts });
 			continue;
 		}
-		let confirmed = false;
-		if ((t.ctl || 1) >= 2) {
-			let keepOut = pollRead('manage ' + t.id + ' keep', 64);
-			if (!keepOut || trim(keepOut) != 'KEPT') {
-				push(results, { id: t.id, mac: t.mac, name: t.name, ok: false, error: 'keep', backup: ts });
-				continue;
-			}
-			confirmed = true;
+		let ctl = t.ctl || 1;
+		if (ctl >= 2) {
+			let staged = map(t.sections, s => ({ section: s.section, def: s.def, band: s.band,
+				ssid: s.ssid, encryption: s.encryption, network: s.network }));
+			writeJson(base + '/' + t.id + '/pending-deploy.json', {
+				ts: time(),
+				applied_ms: nowMs(),
+				backup: ts,
+				sections: staged
+			});
+			push(results, { id: t.id, mac: t.mac, name: t.name, ok: true, pending_confirm: true,
+				ctl, settle: settleMs / 1000, backup: ts, result: trim(out) });
+			continue;
 		}
-		let previous = readJson(base + '/' + t.id + '/deployed.json', null);
-		let merged = {};
-		if (previous && type(previous.sections) == 'array')
-			for (let s in previous.sections) if (type(s.section) == 'string') merged[s.section] = s;
-		for (let s in t.sections) merged[s.section] = { section: s.section, def: s.def, band: s.band,
-			ssid: s.ssid, encryption: s.encryption, network: s.network };
-		let kept = [];
-		for (let key in merged) push(kept, merged[key]);
-		writeJson(base + '/' + t.id + '/deployed.json', { ts: time(), sections: kept });
-		let res = { id: t.id, mac: t.mac, name: t.name, ok: true, backup: ts, result: trim(out) };
-		if (confirmed) res.confirmed = true;
-		push(results, res);
+		recordDeployed(t.id, t.sections);
+		fs.unlink(base + '/' + t.id + '/pending-deploy.json');
+		push(results, { id: t.id, mac: t.mac, name: t.name, ok: true, ctl, backup: ts, result: trim(out) });
 	}
 	let failed = length(filter(results, x => !x.ok));
 	return { ok: failed == 0, results, failed };
+}
+function deployConfirm(req) {
+	let id = idof((req.args || {}).mac);
+	if (!id) return { error: 'invalid' };
+	let ap = findAp(id).ap;
+	if (!ap || ap.pending) return { error: 'unavailable' };
+	let pendingPath = base + '/' + id + '/pending-deploy.json';
+	let pending = readJson(pendingPath, null);
+	if (ap.online && (!ap.manage || (ap.ctl || 1) < 2)) return { error: 'unavailable' };
+	if (!ap.online && !pending) return { error: 'unavailable' };
+	let settleMs = keepSettleMs();
+	if (pending) {
+		let appliedMs = type(pending.applied_ms) == 'int' ? pending.applied_ms
+			: (type(pending.ts) == 'int' ? pending.ts * 1000 : null);
+		if (appliedMs != null) {
+			let elapsed = nowMs() - appliedMs;
+			if (elapsed >= 95000) {
+				fs.unlink(pendingPath);
+				return { ok: false, error: 'keep' };
+			}
+			if (elapsed >= 0 && elapsed < settleMs) {
+				sleep(settleMs - elapsed);
+			}
+		}
+	}
+	let keepOut = pollRead('manage ' + id + ' keep', 64);
+	if (!keepOut || trim(keepOut) != 'KEPT')
+		return { ok: false, error: 'keep' };
+	if (pending && type(pending.sections) == 'array') {
+		recordDeployed(id, pending.sections);
+		fs.unlink(pendingPath);
+	}
+	return { ok: true, confirmed: true };
 }
 function remove(req) {
 	let id = idof(req.args.mac);
@@ -674,5 +737,6 @@ return { 'easywrt.aps': {
 	group_save: { args: { id: '', name: '', members: [] }, call: groupSave },
 	group_remove: { args: { id: '' }, call: groupRemove },
 	deploy_preview: { args: { defs: [], groups: [], aps: [] }, call: deployPreview },
-	deploy_apply: { args: { defs: [], groups: [], aps: [], confirm: false }, call: deployApply }
+	deploy_apply: { args: { defs: [], groups: [], aps: [], confirm: false }, call: deployApply },
+	deploy_confirm: { args: { mac: '' }, call: deployConfirm }
 } };
