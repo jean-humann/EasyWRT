@@ -212,6 +212,17 @@ test('a block action clears the table; an untouched block rule keeps its own', a
 	assert.deepEqual(options(t.rules()[1]), { in: 'iot', action: 'blackhole', lookup: '100', name: 'Kept' });
 });
 
+test('clearing priority checks the enabled position within the IP family', async () => {
+	for (const target of [ '2', '4' ]) {
+		const t = setup([ { '.type': 'rule6', lookup: 'main' }, { '.type': 'rule', disabled: '1', lookup: 'main' },
+			{ '.type': 'rule', priority: '10', lookup: 'main' }, { '.type': 'rule', priority: '11', lookup: 'main' },
+			{ '.type': 'rule', priority: '1', goto: target } ]);
+		t.open(t.cells().findIndex((cells) => cells.join().includes('Go to rule')));
+		t.fill({ Priority: '' });
+		assert.equal((await t.apply()).length, target === '2' ? 1 : 0);
+	}
+});
+
 test('a goto rule only jumps forward', async () => {
 	const t = setup([ { '.type': 'rule', in: 'lan', goto: '500', priority: '1' } ]);
 	t.open();
@@ -274,6 +285,20 @@ test('refuses values the router would drop or misread', async () => {
 			t.fill({ 'Routing table': 'main', [label]: value });
 			assert.deepEqual(await t.apply(), [], `${family} ${label} "${value}"`);
 		}
+	}
+});
+
+test('unrestricted prefixes and zero masks cannot qualify a block on their own', async () => {
+	for (const fields of [ { Source: '0.0.0.0/0' }, { Destination: '192.168.1.1/0.0.0.0' }, { Source: '::/0' },
+		{ 'Firewall mark': '0/0' }, { 'Firewall mark': '0x1/0x0' } ]) {
+		const t = setup();
+		t.create();
+		if (fields.Source === '::/0') t.choose('rule6');
+		t.choose('blackhole');
+		t.fill(fields);
+		assert.match((await t.apply()).join(), /Add a condition/);
+		t.fill({ 'Incoming interface': 'lan' });
+		assert.deepEqual(await t.apply(), []);
 	}
 });
 

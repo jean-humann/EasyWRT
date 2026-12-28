@@ -330,6 +330,10 @@ return view.extend({
 		const actions = PBR_ACTIONS.some(([ k ]) => k == act0) ? PBR_ACTIONS : PBR_ACTIONS.concat([ [ act0,
 			act0 == 'goto' ? _('Go to rule %s').format(s.goto) : act0 == 'none' ? _('Unspecified') : act0 ] ]);
 		const has = (o, keys) => keys.some((k) => o?.[k]);
+		const restricted = (o) => o?.in || o?.out || [ o?.src, o?.dest ].some((p) => p && !/\/(0|0\.0\.0\.0)$/.test(p)) ||
+			o?.mark && Number(o.mark.split('/')[1]) !== 0;
+		const autoPriority = () => uci.sections('network', s['.type'])
+			.filter((r) => r.disabled != '1' || r['.name'] == s['.name']).findIndex((r) => r['.name'] == s['.name']) + 1;
 		const kept = Object.keys(s || {}).filter((k) => k[0] != '.' && !PBR_EDITED.includes(k));
 		/* netifd reads a prefix length with a leading 0 as octal, and widens a netmask with gaps */
 		const vBits = (bits, v6) => /^(0|[1-9]\d{0,2})$/.test(bits) ? +bits <= (v6 ? 128 : 32) :
@@ -359,8 +363,8 @@ return view.extend({
 		f.head(_('Action'));
 		f.radios('action', '', act0, actions, { help: _('Blackhole drops traffic silently. Unreachable and Prohibit answer with an error.'),
 			/* an unchanged catch-all block stays editable: earlier rules may make it safe */
-			validate: (v, all) => [ 'blackhole', 'unreachable', 'prohibit' ].includes(v) && !has(all, PBR_MATCH) && !has(s, PBR_KEPT_MATCH) &&
-				(v != act0 || has(s, PBR_MATCH)) ? _('Add a condition to match. Blocking all traffic would cut off the router.') : null });
+			validate: (v, all) => [ 'blackhole', 'unreachable', 'prohibit' ].includes(v) && !restricted(all) && !has(s, PBR_KEPT_MATCH) &&
+				(v != act0 || restricted(s) || s?.disabled == '1' && all.enabled) ? _('Add a condition to match. Blocking all traffic would cut off the router.') : null });
 		f.select('lookup', _('Routing table'), s?.lookup || '', [ [ '', _('Select a table') ], [ 'main', _('Main') ] ]
 			.concat([ ...new Set(tables.concat(s?.lookup || [])) ].filter((t) => t != 'main').map((t) => [ t, t ]), [ [ '+', _('Other') ] ]), {
 			show: (v) => v.action == 'unicast', validate: (v) => v ? null : _('Select a routing table.'),
@@ -370,7 +374,7 @@ return view.extend({
 			help: _('A name must already be listed in /etc/iproute2/rt_tables.') });
 		f.input('priority', _('Priority'), s?.priority || '', { placeholder: _('Auto'),
 			/* the kernel refuses a goto that does not jump forward */
-			validate: (v, all) => v && s?.goto != null && all.action == act0 && +v >= +s.goto ? _('Enter a number lower than %s, the rule this one goes to.').format(s.goto) :
+			validate: (v, all) => s?.goto != null && all.action == act0 && (v ? +v : autoPriority()) >= +s.goto ? _('Enter a number lower than %s, the rule this one goes to.').format(s.goto) :
 				!v || v === s?.priority || /^(0|[1-9]\d{0,4})$/.test(v) && +v <= 32765 ? null : _('Enter a number from 0 to 32765.'),
 			help: _('Lower numbers run first. Auto uses the position in the list (1, 2, ...), usually ahead of numbered rules.') });
 
