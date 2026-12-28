@@ -19,6 +19,7 @@ HOOKS = {
     'cloud': PILOT / 'cloud-hook.sh',
     'storage': PILOT / 'storage-hook.sh',
     'sqm': PILOT / 'sqm-hook.sh',
+    'notify': PILOT / 'notify-hook.sh',
 }
 
 
@@ -470,6 +471,56 @@ class AnalyticsHookTest(ModuleHookBase):
         result = self.run_hook('analytics', 'install', env)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertFalse((log / 'init.log').exists())
+
+
+class NotifyHookTest(ModuleHookBase):
+    def make_notify(self, enabled):
+        root, log, env, _ = self.make_root('notify', init_names=('easywrt-notify',))
+        config = root / 'etc/config/easywrt-notify'
+        config.write_text(f"config notify 'main'\n\toption enabled '{enabled}'\n"
+                          "\toption url 'https://hooks.example/key'\n")
+        config.chmod(0o600)
+        secret = root / 'etc/easywrt-notify.secret'
+        secret.write_text('token')
+        secret.chmod(0o600)
+        names = ('etc/config/easywrt-notify', 'etc/easywrt-notify.secret')
+        return root, log, env, config, names
+
+    def test_disabled_config_never_enables_or_starts(self):
+        root, log, env, _, names = self.make_notify(0)
+        before = self.snapshot(root, names)
+        for action in ('install', 'upgrade', 'pre-upgrade'):
+            result = self.run_hook('notify', action, env)
+            self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.read_log(log, 'init.log'), '')
+        self.assertIn('reload', self.read_log(log, 'rpcd.log'))
+        self.assertEqual(self.snapshot(root, names), before)
+
+    def test_enabled_config_resumes_and_removal_keeps_private_settings(self):
+        root, log, env, config, names = self.make_notify(1)
+        before = self.snapshot(root, names)
+        state = root / 'var/run/easywrt-notify'
+        state.mkdir(parents=True)
+        (state / 'state.json').write_text('{}')
+        for action in ('install', 'upgrade'):
+            result = self.run_hook('notify', action, env)
+            self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.read_log(log, 'init.log').count('enable'), 2)
+        self.assertEqual(self.read_log(log, 'init.log').count('restart'), 2)
+
+        result = self.run_hook('notify', 'remove', env)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('easywrt-notify stop', self.read_log(log, 'init.log'))
+        self.assertIn('easywrt-notify disable', self.read_log(log, 'init.log'))
+        self.assertFalse(state.exists())
+        backup = root / 'var/run/easywrt/.easywrt-notify-config'
+        self.assertEqual(backup.stat().st_mode & 0o777, 0o600)
+
+        config.unlink()
+        result = self.run_hook('notify', 'post-remove', env)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.snapshot(root, names), before)
+        self.assertFalse(backup.exists())
 
 
 class CommonHookContractTest(ModuleHookBase):

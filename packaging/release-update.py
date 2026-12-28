@@ -34,7 +34,10 @@ SPLIT_MODULES = {
     'cloud': ('easywrt-addon-cloud', [NAME, 'easywrt-addon-storage']),
     'storage': ('easywrt-addon-storage', [NAME]),
     'sqm': ('easywrt-addon-sqm', [NAME]),
+    'notify': ('easywrt-addon-notify', [NAME]),
 }
+# First release whose updater and package set include Notifications.
+NOTIFY_SINCE = '1.1.0-r28'
 
 
 def version_key(v):
@@ -87,6 +90,9 @@ def split_set(version, folder):
     for key, (pkg, depends) in SPLIT_MODULES.items():
         # An r24 transition feed uses only the 16 packages known to r24.
         if key == 'analytics' and version_key(version) < version_key('1.1.0-r25') and not any(
+                (folder / module_package_name(pkg, version, kind)).exists() for kind in ('apk', 'ipk')):
+            continue
+        if key == 'notify' and version_key(version) < version_key(NOTIFY_SINCE) and not any(
                 (folder / module_package_name(pkg, version, kind)).exists() for kind in ('apk', 'ipk')):
             continue
         entry = {'package': pkg, 'version': version, 'depends': list(depends)}
@@ -147,6 +153,10 @@ def build_metadata(version, apk, ipk, changelog, existing=None, rollbacks=(), pa
     if '1.1.0-r23' in sets_doc or '1.1.0-r24' in sets_doc:
         for entry in sets_doc.values():
             entry.pop('analytics', None)
+    # Updaters before NOTIFY_SINCE reject its ID in the same way.
+    if any(version_key(v) < version_key(NOTIFY_SINCE) for v in sets_doc):
+        for entry in sets_doc.values():
+            entry.pop('notify', None)
     if len(releases) > 8:
         keep = sorted(releases, key=version_key, reverse=True)[:8]
         releases = {k: releases[k] for k in keep}

@@ -171,6 +171,16 @@ SQM = frozenset({
     'www/luci-static/resources/cortex/sqm.js',
     'usr/share/rpcd/acl.d/easywrt-sqm.json',
 })
+NOTIFY = frozenset({
+    'etc/config/easywrt-notify',
+    'etc/init.d/easywrt-notify',
+    'usr/sbin/easywrt-notify',
+    'usr/share/luci/menu.d/easywrt-notify.json',
+    'usr/share/rpcd/acl.d/easywrt-notify.json',
+    'usr/share/rpcd/ucode/easywrt-notify.uc',
+    'usr/share/ucode/cortex/notify.uc',
+    'www/luci-static/resources/view/cortex/set/notify.js',
+})
 CORE_NAME = 'luci-theme-easywrt'
 ADDON_NAME = 'easywrt-addon-speedtest'
 MULTIAP_NAME = 'easywrt-multiap'
@@ -187,6 +197,7 @@ ANALYTICS_NAME = 'easywrt-addon-analytics'
 CLOUD_NAME = 'easywrt-addon-cloud'
 STORAGE_NAME = 'easywrt-addon-storage'
 SQM_NAME = 'easywrt-addon-sqm'
+NOTIFY_NAME = 'easywrt-addon-notify'
 CATALOG_NAME = 'easywrt-pilot-catalog'
 DESCRIPTION = ('EasyWRT for LuCI; recognition based on lookout by Rohit Meshram '
                '(https://github.com/TheRohit/lookout)')
@@ -205,6 +216,7 @@ ANALYTICS_DESCRIPTION = 'EasyWRT Network Analytics add-on'
 CLOUD_DESCRIPTION = 'EasyWRT Cloudflare History add-on'
 STORAGE_DESCRIPTION = 'EasyWRT Log Storage add-on'
 SQM_DESCRIPTION = 'EasyWRT Smart Queue add-on'
+NOTIFY_DESCRIPTION = 'EasyWRT Notifications add-on'
 CATALOG_DESCRIPTION = 'EasyWRT pilot signed add-on catalog'
 APK_DEPENDS = ('luci-base luci-mod-status luci-theme-bootstrap '
                'luci-app-package-manager rpcd-mod-ucode uhttpd-mod-ubus usign')
@@ -225,6 +237,7 @@ ANALYTICS_HOOK = ROOT / 'packaging/pilot/analytics-hook.sh'
 CLOUD_HOOK = ROOT / 'packaging/pilot/cloud-hook.sh'
 STORAGE_HOOK = ROOT / 'packaging/pilot/storage-hook.sh'
 SQM_HOOK = ROOT / 'packaging/pilot/sqm-hook.sh'
+NOTIFY_HOOK = ROOT / 'packaging/pilot/notify-hook.sh'
 HOOK_LIB = ROOT / 'packaging/pilot/hook-lib.sh'
 PILOT_ACTIVATE = ROOT / 'packaging/pilot/activate.sh'
 PILOT_PREINSTALL = ROOT / 'packaging/pilot/preinstall.sh'
@@ -543,7 +556,7 @@ def main():
                            if name.startswith(CLIENTID_DIR + '/') and name.endswith('.uc'))
     fixed_optional = (PILOT | MULTIAP | WIFI | ADGUARD | USTEER | TRAFFIC | LATENCY |
                       CLIENTID_FIXED | CHANAI | DNS_ACTIVITY | HISTORY | ANALYTICS |
-                      CLOUD | STORAGE | SQM)
+                      CLOUD | STORAGE | SQM | NOTIFY)
     missing = sorted(fixed_optional - files.keys())
     if not clientid_glob:
         missing.append(CLIENTID_DIR + '/*.uc')
@@ -578,6 +591,8 @@ def main():
          (CORE_NAME,), STORAGE_DESCRIPTION, STORAGE_HOOK),
         ('sqm', SQM_NAME, {name: files[name] for name in SQM},
          (CORE_NAME,), SQM_DESCRIPTION, SQM_HOOK),
+        ('notify', NOTIFY_NAME, {name: files[name] for name in NOTIFY},
+         (CORE_NAME,), NOTIFY_DESCRIPTION, NOTIFY_HOOK),
     ]
     core['usr/libexec/easywrt-services'] = pilot_services(core['usr/libexec/easywrt-services'])
 

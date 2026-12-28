@@ -35,6 +35,7 @@ NEW_MODULES = {
     'cloud': ('easywrt-addon-cloud', [CORE, 'easywrt-addon-storage']),
     'storage': ('easywrt-addon-storage', [CORE]),
     'sqm': ('easywrt-addon-sqm', [CORE]),
+    'notify': ('easywrt-addon-notify', [CORE]),
 }
 ALL_MODULES = {**MODULES, **NEW_MODULES}
 V19 = '1.1.0-r19'
@@ -1424,7 +1425,7 @@ fi
             changelog.write_text(f'## {new}\n')
             for version in (old, new):
                 for pkg in [CORE, *(pkg for pkg, _ in ALL_MODULES.values())]:
-                    if version == old and pkg == 'easywrt-addon-analytics':
+                    if version == old and pkg in ('easywrt-addon-analytics', 'easywrt-addon-notify'):
                         continue
                     for kind in ('apk', 'ipk'):
                         write_pkg(base / pkg_name(pkg, version, kind), pkg, version)
@@ -1435,9 +1436,43 @@ fi
                                              sets=[(old, base), (new, base)])
             self.assertEqual(set(feed['releases']), {old, new})
             for version in (old, new):
-                self.assertEqual(set(feed['sets'][version]), set(ALL_MODULES) - {'analytics'})
+                self.assertEqual(set(feed['sets'][version]), set(ALL_MODULES) - {'analytics', 'notify'})
             full = release['build_metadata'](*args, sets=[(new, base)])
             self.assertIn('analytics', full['sets'][new])
+
+    def test_notify_joins_the_feed_only_when_every_updater_knows_it(self):
+        import runpy
+        release = runpy.run_path(str(ROOT / 'packaging/release-update.py'))
+        r23, r27, r28, r29 = ('1.1.0-r23', '1.1.0-r27', '1.1.0-r28', '1.1.0-r29')
+        self.assertEqual(release['NOTIFY_SINCE'], r28)
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            changelog = base / 'CHANGELOG.md'
+            changelog.write_text(f'## {r28}\n\n## {r29}\n')
+            for version in (r23, r27, r28, r29):
+                for pkg in [CORE, *(pkg for pkg, _ in ALL_MODULES.values())]:
+                    if (pkg == 'easywrt-addon-notify' and version in (r23, r27)) or (
+                            pkg == 'easywrt-addon-analytics' and version == r23):
+                        continue
+                    for kind in ('apk', 'ipk'):
+                        write_pkg(base / pkg_name(pkg, version, kind), pkg, version)
+            self.assertEqual(set(release['split_set'](r27, base)), set(ALL_MODULES) - {'notify'})
+            self.assertEqual(set(release['split_set'](r28, base)), set(ALL_MODULES))
+
+            def feed(new, old):
+                return release['build_metadata'](
+                    new, base / pkg_name(CORE, new, 'apk'), base / pkg_name(CORE, new, 'ipk'), changelog,
+                    rollbacks=[old], packages_dir=base, sets=[(old, base), (new, base)])['sets']
+            for old, absent in ((r23, {'analytics', 'notify'}), (r27, {'notify'})):
+                sets = feed(r28, old)
+                for version in (old, r28):
+                    self.assertEqual(set(sets[version]), set(ALL_MODULES) - absent, (old, version))
+            for entry in feed(r29, r28).values():
+                self.assertEqual(set(entry), set(ALL_MODULES))
+
+            (base / pkg_name('easywrt-addon-notify', r28, 'ipk')).unlink()
+            with self.assertRaisesRegex(ValueError, 'Missing split package'):
+                release['split_set'](r28, base)
 
     def test_release_tool_adds_and_preserves_split_sets(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -1457,7 +1492,7 @@ fi
                 folder.mkdir()
                 for kind in ('apk', 'ipk'):
                     for key_id, (pkg, _) in ALL_MODULES.items():
-                        if version == V19 and key_id == 'analytics':
+                        if version == V19 and key_id in ('analytics', 'notify'):
                             continue
                         write_pkg(folder / pkg_name(pkg, version, kind), pkg, version)
                 write_pkg(pkgdir / pkg_name(CORE, version, 'apk'), CORE, version)
@@ -1483,7 +1518,7 @@ fi
             self.assertEqual(wifi['ipk']['sha256'],
                              hashlib.sha256((base / f'split-{V20}' /
                                              pkg_name('easywrt-wifi', V20, 'ipk')).read_bytes()).hexdigest())
-            self.assertEqual(set(doc['sets'][V20]), set(ALL_MODULES))
+            self.assertEqual(set(doc['sets'][V20]), set(ALL_MODULES) - {'notify'})
             self.assertEqual(doc['sets'][V20]['chanai']['depends'], [CORE, 'easywrt-wifi'])
             self.assertEqual(doc['sets'][V20]['cloud']['depends'], [CORE, 'easywrt-addon-storage'])
             # A later release without new split artifacts preserves prior sets.

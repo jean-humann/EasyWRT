@@ -92,8 +92,8 @@ function parse(line) {
 	if (tag == 'netifd') {
 		if ((m = match(msg, /^Network device '([A-Za-z0-9_.-]{1,32})' link is (up|down)/)))
 			return ev(t, 'port', m[1], m[2] == 'up' ? 'Link up' : 'Link down', '', null, 'netifd');
-		if ((m = match(msg, /^Interface '([A-Za-z0-9_.-]{1,32})' is (now )?(up|down)/))) {
-			const cat = iface_category(m[1]), up = m[3] == 'up';
+		if ((m = match(msg, /^Interface '([A-Za-z0-9_.-]{1,32})' (is (now )?(up|down)|has lost the connection)/))) {
+			const cat = iface_category(m[1]), up = m[4] == 'up';
 			const action = cat == 'internet' ? (up ? 'WAN up' : 'WAN down') :
 				cat == 'vpn' ? (up ? 'VPN up' : 'VPN down') : (up ? 'Interface up' : 'Interface down');
 			return ev(t, cat, m[1], action, '', null, 'netifd');

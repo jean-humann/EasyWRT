@@ -18,6 +18,7 @@ are unchanged. Every overlay file has one package owner.
 | `cloud` | `easywrt-addon-cloud` | core, `easywrt-addon-storage` | Optional Cloudflare history upload and credentials |
 | `storage` | `easywrt-addon-storage` | core | Log storage destination, USB preparation and mount guards |
 | `sqm` | `easywrt-addon-sqm` | core | Smart Queue settings and dashboard/Internet integration |
+| `notify` | `easywrt-addon-notify` | core | Opt-in webhook notifications for router events |
 
 Existing packages remain: core `luci-theme-easywrt`, `easywrt-wifi`,
 `easywrt-multiap`, `easywrt-addon-speedtest`, `easywrt-addon-adguard`,
@@ -119,6 +120,16 @@ independent; neither requires the other.
   dashboard widget helper)
 - new ACL `usr/share/rpcd/acl.d/easywrt-sqm.json`; `sqm` UCI grants leave the
   core ACL and are granted through the module ACL.
+
+### notify
+- `etc/config/easywrt-notify`
+- `etc/init.d/easywrt-notify`
+- `usr/sbin/easywrt-notify`
+- `usr/share/luci/menu.d/easywrt-notify.json`
+- `usr/share/rpcd/acl.d/easywrt-notify.json`
+- `usr/share/rpcd/ucode/easywrt-notify.uc`
+- `usr/share/ucode/cortex/notify.uc`
+- `www/luci-static/resources/view/cortex/set/notify.js`
 
 ## Explicit deferrals
 

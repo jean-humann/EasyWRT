@@ -51,6 +51,7 @@ Grant `easywrt-activity` read access only to users trusted with aggregate domain
 
 - [DNS protection](adguard.md): AdGuard Home can use a router-managed account. Confirmed changes take effect directly.
 - [Wi-Fi Optimization](profiles.md): set up band steering, check roaming across access points and review Channel AI recommendations.
+- [Notifications](notifications.md): send selected router events to a webhook.
 - [Log Storage](storage.md): keep hourly copies on flash or USB, or set up [Cloudflare](../cloudflare/README.md) with explicit consent. Upload totals only or include domain names.
 - [Latency and DNS](latency.md): how router probes affect counts.
 - [Device recognition](identity.md) and [updates](device-updates.md).

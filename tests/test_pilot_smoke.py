@@ -26,6 +26,7 @@ APK_PACKAGES = (
     'easywrt-addon-cloud',
     'easywrt-addon-storage',
     'easywrt-addon-sqm',
+    'easywrt-addon-notify',
     'easywrt-pilot-catalog',
 )
 
