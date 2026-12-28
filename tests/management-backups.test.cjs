@@ -236,6 +236,21 @@ test('create errors display an alert without losing the entered note', async () 
 	assert.equal(sec.querySelector('.u-snap-form input').value, 'Keep this note');
 });
 
+test('download too_large error displays an alert without creating a Blob', async () => {
+	const h = setup({
+		snapshots: [ { id: '20261228-200000', created: 1798488000, size: 786432, note: 'Oversized' } ],
+		handlers: {
+			download: () => ({ ok: false, error: 'too_large', max_bytes: 716800 })
+		}
+	});
+	await flush();
+	const sec = h.document.querySelector('[data-sec="backups"]');
+	sec.querySelector('[data-snap-action="download"][data-snapshot-id="20261228-200000"]').click();
+	await flush();
+	assert.match(sec.querySelector('[role="alert"]').textContent, /too large to download/i);
+	assert.equal(h.createdBlobs.length, 0);
+});
+
 test('read-only session shows snapshot metadata list without create, download, or delete controls', async () => {
 	const h = setup({
 		writable: false,

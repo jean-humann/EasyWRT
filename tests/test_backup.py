@@ -88,7 +88,21 @@ class BackupUcodeTest(unittest.TestCase):
         self.fake_sysupgrade = self.base / 'fake-sysupgrade'
         self.make_sysupgrade(self.fake_sysupgrade, payload_hex='1f8b08000000000002ff68656c6c6f00776f726c64')
 
-    def make_sysupgrade(self, path, payload_hex='', exit_code=0, mode='0644'):
+    def make_sysupgrade(self, path, payload_hex='', payload_size=None, exit_code=0, mode='0644'):
+        if payload_size is not None:
+            write_cmd = (
+                '        python3 -c \'import sys; n = int(sys.argv[2]); '
+                'open(sys.argv[1], "wb").write((b"\\x1f\\x8b" + b"\\x00" * max(0, n - 2))[:n])\' '
+                f'"$2" "{payload_size}"\n'
+                f'        chmod {mode} "$2"\n'
+            )
+        elif payload_hex:
+            write_cmd = (
+                f'        python3 -c \'import sys; open(sys.argv[1], "wb").write(bytes.fromhex(sys.argv[2]))\' "$2" "{payload_hex}"\n'
+                f'        chmod {mode} "$2"\n'
+            )
+        else:
+            write_cmd = '        : > "$2"\n'
         body = (
             '#!/bin/sh\n'
             f'printf \'%s\\n\' "$@" >> "{self.argv_log}"\n'
@@ -97,12 +111,7 @@ class BackupUcodeTest(unittest.TestCase):
             '        printf "partial" > "$2"\n'
             f'        exit {exit_code}\n'
             '    fi\n'
-            f'    if [ -n "{payload_hex}" ]; then\n'
-            f'        python3 -c \'import sys; open(sys.argv[1], "wb").write(bytes.fromhex(sys.argv[2]))\' "$2" "{payload_hex}"\n'
-            f'        chmod {mode} "$2"\n'
-            '    else\n'
-            '        : > "$2"\n'
-            '    fi\n'
+            f'{write_cmd}'
             'fi\n'
             f'exit {exit_code}\n'
         )
@@ -314,10 +323,19 @@ return {{
                 )
                 self.assertEqual(low, {'ok': False, 'error': 'low_space', 'free_kb': 511, 'min_free_kb': 512})
 
+                # 512 KiB free before writing a 1 KiB archive would dip below the 512 KiB reserve
+                edge_low = self.run_uc(
+                    exe,
+                    'return backup.create(DATA.args, DATA.opts);',
+                    {'args': {'note': 'edge-low'}, 'opts': self.base_opts(dir=str(bdir), free_kb=512)},
+                )
+                self.assertEqual(edge_low, {'ok': False, 'error': 'low_space', 'free_kb': 511, 'min_free_kb': 512})
+                self.assertEqual(list(bdir.iterdir()), [])
+
                 ok = self.run_uc(
                     exe,
                     'return backup.create(DATA.args, DATA.opts);',
-                    {'args': {'note': 'enough'}, 'opts': self.base_opts(dir=str(bdir), free_kb=512)},
+                    {'args': {'note': 'enough'}, 'opts': self.base_opts(dir=str(bdir), free_kb=513)},
                 )
                 self.assertTrue(ok['ok'], ok)
 
@@ -329,6 +347,147 @@ return {{
                 )
                 self.assertIsInstance(real_free, int)
                 self.assertGreater(real_free, 0)
+
+    def test_post_write_free_space_check_discards_oversized_snapshot(self):
+        big_size = 550 * 1024
+        big_sysupgrade = self.make_sysupgrade(self.base / 'big-sysupgrade', payload_size=big_size)
+        for idx, exe in enumerate(BUILDS):
+            with self.subTest(ucode=exe.parent.name):
+                bdir = self.base / f'post-space-{idx}'
+                opts = self.base_opts(dir=str(bdir), sysupgrade=str(big_sysupgrade))
+
+                # 600 KiB free before, 550 KiB archive written -> 50 KiB left (< 512 KiB reserve)
+                dyn_low = self.run_uc(
+                    exe,
+                    """
+let readings = [600, 50];
+let calls = 0;
+let o = { ...DATA.opts, free_kb: () => readings[calls++] };
+let res = backup.create(DATA.args, o);
+return { res, calls };
+""",
+                    {'args': {'note': 'too-tight-dyn'}, 'opts': opts},
+                )
+                self.assertEqual(dyn_low['calls'], 2)
+                self.assertEqual(
+                    dyn_low['res'],
+                    {'ok': False, 'error': 'low_space', 'free_kb': 50, 'min_free_kb': 512},
+                )
+                self.assertEqual(list(bdir.iterdir()), [])
+
+                # Static free_kb=600 (simulating delayed flash accounting) also rejects 550 KiB archive
+                static_low = self.run_uc(
+                    exe,
+                    'return backup.create(DATA.args, DATA.opts);',
+                    {'args': {'note': 'too-tight-static'}, 'opts': {**opts, 'free_kb': 600}},
+                )
+                self.assertEqual(
+                    static_low,
+                    {'ok': False, 'error': 'low_space', 'free_kb': 50, 'min_free_kb': 512},
+                )
+                self.assertEqual(list(bdir.iterdir()), [])
+
+                # Concurrent writer consumes space during sysupgrade (1200 -> 400 KiB) -> rejected
+                concurrent_low = self.run_uc(
+                    exe,
+                    """
+let readings = [1200, 400];
+let calls = 0;
+let o = { ...DATA.opts, free_kb: () => readings[calls++] };
+let res = backup.create(DATA.args, o);
+return { res, calls };
+""",
+                    {'args': {'note': 'concurrent-writer'}, 'opts': opts},
+                )
+                self.assertEqual(concurrent_low['calls'], 2)
+                self.assertEqual(
+                    concurrent_low['res'],
+                    {'ok': False, 'error': 'low_space', 'free_kb': 400, 'min_free_kb': 512},
+                )
+                self.assertEqual(list(bdir.iterdir()), [])
+
+                # 1200 KiB free before, 550 KiB archive written -> 650 KiB left (>= 512 KiB reserve) succeeds
+                ok = self.run_uc(
+                    exe,
+                    """
+let readings = [1200, 650];
+let calls = 0;
+let o = { ...DATA.opts, free_kb: () => readings[calls++] };
+let res = backup.create(DATA.args, o);
+return { res, calls };
+""",
+                    {'args': {'note': 'fits'}, 'opts': opts},
+                )
+                self.assertEqual(ok['calls'], 2)
+                self.assertTrue(ok['res']['ok'], ok)
+                self.assertEqual(ok['res']['snapshot']['size'], big_size)
+                snap_id = ok['res']['snapshot']['id']
+                self.assertEqual([p.name for p in bdir.glob('.tmp-*')], [])
+
+                # Subsequent post-write low_space rejection preserves existing snapshot and leaves no temp files
+                second_low = self.run_uc(
+                    exe,
+                    """
+let readings = [600, 50];
+let calls = 0;
+let o = { ...DATA.opts, now: 1798480010, free_kb: () => readings[calls++] };
+return backup.create(DATA.args, o);
+""",
+                    {'args': {'note': 'second-low'}, 'opts': opts},
+                )
+                self.assertEqual(
+                    second_low,
+                    {'ok': False, 'error': 'low_space', 'free_kb': 50, 'min_free_kb': 512},
+                )
+                self.assertEqual([p.name for p in bdir.glob('.tmp-*')], [])
+                listed = self.run_uc(exe, 'return backup.list(DATA.opts);', {'opts': opts})
+                self.assertEqual([s['id'] for s in listed['snapshots']], [snap_id])
+
+    def test_default_download_size_cap_fits_ubus_limit(self):
+        cap = 700 * 1024
+        for idx, exe in enumerate(BUILDS):
+            with self.subTest(ucode=exe.parent.name):
+                bdir = self.base / f'dlcap-{idx}'
+                bdir.mkdir(mode=0o700)
+                bdir.chmod(0o700)
+                opts = self.base_opts(dir=str(bdir))
+
+                exported_cap = self.run_uc(exe, 'return backup.MAX_DOWNLOAD_BYTES;')
+                self.assertEqual(exported_cap, cap)
+
+                # Archive at exact 700 KiB cap succeeds and stays well below ubus's 1 MiB message limit
+                ok_id = '20261228-130000'
+                ok_payload = b'\x1f\x8b\x08\x00' + (b'\x5a' * (cap - 4))
+                ok_path = bdir / f'{ok_id}.tar.gz'
+                ok_path.write_bytes(ok_payload)
+                ok_path.chmod(0o600)
+                dl_ok = self.run_uc(
+                    exe,
+                    'return backup.download(DATA.args, DATA.opts);',
+                    {'args': {'id': ok_id}, 'opts': opts},
+                )
+                self.assertTrue(dl_ok['ok'], dl_ok)
+                self.assertLess(len(dl_ok['data_b64']), 1024 * 1024)
+                self.assertEqual(base64.b64decode(dl_ok['data_b64']), ok_payload)
+
+                # Archive over 700 KiB (including 768 KiB) returns too_large instead of blowing ubus limit
+                for over_id, size in (
+                    ('20261228-130001', cap + 1),
+                    ('20261228-130002', 768 * 1024),
+                ):
+                    over_path = bdir / f'{over_id}.tar.gz'
+                    over_path.write_bytes(b'x' * size)
+                    over_path.chmod(0o600)
+                    dl_err = self.run_uc(
+                        exe,
+                        'return backup.download(DATA.args, DATA.opts);',
+                        {'args': {'id': over_id}, 'opts': opts},
+                    )
+                    self.assertEqual(
+                        dl_err,
+                        {'ok': False, 'error': 'too_large', 'max_bytes': cap},
+                        f'size={size}',
+                    )
 
     def test_anti_recursion_guard(self):
         for idx, exe in enumerate(BUILDS):

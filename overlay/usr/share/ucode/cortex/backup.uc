@@ -14,7 +14,8 @@ export const DEFAULT_SYSUPGRADE_CONF = '/etc/sysupgrade.conf';
 export const DEFAULT_KEEP_DIR = '/lib/upgrade/keep.d';
 export const MAX_SNAPSHOTS = 5;
 export const MIN_FREE_KB = 512;
-export const MAX_DOWNLOAD_BYTES = 2 * 1024 * 1024;
+// Conservative raw cap so base64 (~4/3x) plus JSON/ubus framing fits under ubus's 1 MiB message limit.
+export const MAX_DOWNLOAD_BYTES = 700 * 1024;
 export const MAX_NOTE_LEN = 80;
 export const MAX_META_BYTES = 4096;
 
@@ -500,6 +501,20 @@ export function create(args, opts) {
 		fs.unlink(tmp_archive);
 		unlock();
 		return { ok: false, error: 'chmod_failed' };
+	}
+
+	// Recheck free space with the temporary archive on disk so keeping it cannot
+	// consume the min_free_kb reserve. Take the stricter of the live post-write
+	// probe and (free_kb - ceil(st.size / 1024)) in case delayed flash accounting
+	// or a static free_kb override has not yet reflected the write.
+	let free_after_kb = free_space_kb(dir, opts);
+	let archive_kb = int((st.size + 1023) / 1024);
+	let est_after_kb = free_kb > archive_kb ? free_kb - archive_kb : 0;
+	let remaining_kb = free_after_kb == null ? null : (free_after_kb < est_after_kb ? free_after_kb : est_after_kb);
+	if (remaining_kb == null || remaining_kb < min_free_kb) {
+		fs.unlink(tmp_archive);
+		unlock();
+		return { ok: false, error: 'low_space', free_kb: remaining_kb, min_free_kb };
 	}
 
 	let meta_body = sprintf('%J', { created: now, note });
