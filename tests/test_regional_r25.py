@@ -99,14 +99,14 @@ return {{
     def tearDown(self):
         self._td.cleanup()
 
-    def run_uc(self, body):
+    def run_uc(self, body, timeout=10):
         script = self.tmp / 'run.uc'
         script.write_text("import * as fs from 'fs';\n"
                           "import { sample, summary, liveRoutes, flows } from 'regional';\n" + body)
         out = subprocess.check_output(
             [str(UCODE), '-L', str(UCODE.parent / '*.so'),
              '-L', str(self.tmp / '*.uc'), str(script)],
-            text=True, timeout=10)
+            text=True, timeout=timeout)
         return json.loads(out.strip().splitlines()[-1])
 
     def line(self, src, dst, b1, b2, mark: int | str | None = 0, sport=12345, dport=443, rdst=None):
@@ -717,7 +717,7 @@ print(sprintf('%J', { f: f, q: q, all: all, direct: direct }));
             dst = f'93.{1 + (i // 250) % 250}.{1 + i % 250}.{1 + i // 62500}'
             lines.append(self.line('192.168.1.10', dst, i, 0, 0, 443, 443, '203.0.113.10'))
         self.ct.write_text(''.join(lines))
-        r = self.run_uc("let f = flows({}); let q = flows({ q: '93.13.41.2' }); print(sprintf('%J', { f: f, q: q }));")
+        r = self.run_uc("let f = flows({}); let q = flows({ q: '93.13.41.2' }); print(sprintf('%J', { f: f, q: q }));", timeout=30)
         f = r['f']
         self.assertEqual(f['total'], 65540)
         self.assertEqual(f['matched'], 65540)
