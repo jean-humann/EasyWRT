@@ -39,8 +39,8 @@ WireGuard server parts of luci-app-cortex (Apache-2.0) at commit
 380e4cf3d90f5f99cc245714e3a757414c0d3e60. EasyWRT adds the firewall zone
 choice, stops storing client private keys and leaves out AmneziaWG, Tailscale,
 outgoing tunnels and IPv6 sharing.
-cortex-common, cortex-clientid, cortex-speedtest, cortex-latency and
-cortex-chanai: GPL-2.0-only (overlay/usr/share/easywrt/GPL-2.0.txt).
+cortex-common, cortex-clientid, cortex-speedtest, cortex-latency,
+cortex-chanai and cortex-multiwan: GPL-2.0-only (overlay/usr/share/easywrt/GPL-2.0.txt).
 Modified source is included in overlay/ and distributed as source in the
 packages. No upstream Nokia firmware or IEEE OUI database is bundled.
 See the respective file headers and overlay/www/luci-static/easywrt-license.txt.

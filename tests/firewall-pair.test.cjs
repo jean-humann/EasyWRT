@@ -28,8 +28,8 @@ function firewall(forward, forwardings = []) {
 	} };
 	const E = (tag, attrs, children) => ({ tag, attrs, children });
 	const extend = (o) => Object.assign(function () { this.ifaces = []; }, o, { prototype: o });
-	const fw = new Function('baseclass', 'dom', 'uci', 'ui', 'data', 'set', 'cui', 'E', '_', 'L', 'location', source)(
-		{ extend }, {}, uci, { changes: { init() {} } }, { splitList: () => [], netLabel: (n) => n }, set, {}, E, (s) => s, {}, { hostname: '' });
+	const fw = new Function('baseclass', 'dom', 'uci', 'ui', 'data', 'set', 'cui', 'E', '_', 'L', 'location', 'rpc', source)(
+		{ extend }, {}, uci, { changes: { init() {} } }, { splitList: () => [], netLabel: (n) => n }, set, {}, E, (s) => s, {}, { hostname: '' }, { declare: () => async () => ({}) });
 	const find = (n, tag) => !n || typeof n != 'object' ? null : n.tag == tag ? n : (n.children || []).map((c) => find(c, tag)).find(Boolean);
 	return { open(src, dest) {
 		form = null;

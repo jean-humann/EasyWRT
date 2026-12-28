@@ -238,6 +238,7 @@ for item in \
     "storage:easywrt-addon-storage" \
     "sqm:easywrt-addon-sqm" \
     "vpn:easywrt-addon-vpn" \
+    "multiwan:easywrt-addon-multiwan" \
     "catalog:easywrt-pilot-catalog"; do
     short=${item%%:*}
     pkg=${item#*:}

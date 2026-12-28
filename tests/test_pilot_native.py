@@ -166,6 +166,15 @@ VPN = {
     'www/luci-static/resources/cortex/wg.js',
     'www/luci-static/resources/view/cortex/set/vpn.js',
 }
+MULTIWAN = {
+    'etc/config/cortex-multiwan',
+    'etc/init.d/cortex-multiwan',
+    'usr/sbin/cortex-multiwan',
+    'usr/share/rpcd/acl.d/cortex-multiwan.json',
+    'usr/share/rpcd/ucode/cortex-multiwan.uc',
+    'usr/share/ucode/cortex/multiwan.uc',
+    'www/luci-static/resources/cortex/multiwan.js',
+}
 NEW_PACKAGES = {
     'traffic': ('easywrt-addon-traffic', ['luci-theme-easywrt'], [], TRAFFIC),
     'latency': ('easywrt-addon-latency', ['luci-theme-easywrt'],
@@ -180,6 +189,8 @@ NEW_PACKAGES = {
     'storage': ('easywrt-addon-storage', ['luci-theme-easywrt'], [], STORAGE),
     'sqm': ('easywrt-addon-sqm', ['luci-theme-easywrt'], [], SQM),
     'vpn': ('easywrt-addon-vpn', ['luci-theme-easywrt'], [], VPN),
+    'multiwan': ('easywrt-addon-multiwan', ['luci-theme-easywrt'],
+                 ['/etc/config/cortex-multiwan'], MULTIWAN),
 }
 
 
@@ -536,7 +547,7 @@ esac
         result, exists, apks = self.run_with_fake_apk('root')
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertTrue(exists)
-        self.assertEqual(len(apks), 18 if self.catalog_signed else 17)
+        self.assertEqual(len(apks), 19 if self.catalog_signed else 18)
 
     def test_simulated_apk_rejects_unsafe_or_failed_inspection(self):
         for mode in ('nonroot', 'nonroot-group', 'xattrs', 'fail', 'empty'):

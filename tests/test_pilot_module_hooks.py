@@ -20,6 +20,7 @@ HOOKS = {
     'storage': PILOT / 'storage-hook.sh',
     'sqm': PILOT / 'sqm-hook.sh',
     'vpn': PILOT / 'vpn-hook.sh',
+    'multiwan': PILOT / 'multiwan-hook.sh',
 }
 
 

@@ -155,12 +155,13 @@ test('dashboard works with all optional modules absent, hides their UI and makes
     assert.equal(root.textContent.includes('Not installed'), false);
     assert.equal(root.textContent.includes('Traffic Prioritization'), false);
     assert.equal(root.textContent.includes('Internet Latency'), false);
+    assert.equal(root.textContent.includes('WAN Failover'), false);
     assert.equal(calls.some(c => c[0] === 'loadOpt' && c.includes('sqm')), false);
     assert.equal(calls.some(c => c[0] === 'loadOpt' && c.includes('nlbwmon')), false);
     assert.equal(calls.some(c => c[0] === 'chart.rrd'), false);
     for (const fn of timers) fn();
     for (const [ fn ] of pollers) await fn();
-    assert.equal(calls.some(c => c[0] === 'rpc' && ['cortex.latency', 'cortex.nlbw', 'cortex.clientid', 'easywrt.activity', 'easywrt.storage', 'cortex.chanai', 'easywrt.aps'].includes(c[1])), false);
+    assert.equal(calls.some(c => c[0] === 'rpc' && ['cortex.latency', 'cortex.multiwan', 'cortex.nlbw', 'cortex.clientid', 'easywrt.activity', 'easywrt.storage', 'cortex.chanai', 'easywrt.aps'].includes(c[1])), false);
     assert.equal(calls.some(c => c[0] === 'uci.sections' && c[1] === 'sqm'), false);
   } finally { cleanup(); }
 });
