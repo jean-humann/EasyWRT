@@ -148,9 +148,13 @@ function rssi(msg) {
 
 function iface_category(iface) {
 	const l = lc(iface);
-	if (match(l, /^(wan|wwan|pppoe-wan)[0-9_]*$/)) return 'internet';
+	if (l == 'wan' || l == 'wan6' || match(l, /^wan[0-9_]*$/) || match(l, /^pppoe-wan/) || match(l, /^wwan/)) return 'internet';
 	if (match(l, /^(wg|tun|tap|ovpn|vpn|wireguard|openvpn)[0-9_.-]*$/)) return 'vpn';
 	return 'system';
+};
+
+function wan_lease_iface(iface) {
+	return match(lc(iface), /^(wan|wwan|pppoe-wan)[0-9_]*$/) != null;
 };
 
 function parse(line) {
@@ -181,13 +185,13 @@ function parse(line) {
 				cat == 'vpn' ? (up ? 'VPN link up' : 'VPN link down') : (up ? 'Link connected' : 'Link disconnected');
 			return ev(t, cat, m[1], action, '', null, 'netifd');
 		}
-		if ((m = match(msg, /^Interface '([^']+)'[ \t]+(.*)$/)) && label(m[1]) && iface_category(m[1]) == 'internet') {
+		if ((m = match(msg, /^Interface '([^']+)'[ \t]+(.*)$/)) && label(m[1]) && wan_lease_iface(m[1])) {
 			const e6 = parse_ipv6_wan(t, m[1], m[2], 'netifd');
 			if (e6) return e6;
 		}
 		if ((m = match(msg, /^([^ (]+) \([0-9]+\):[ \t]*(.*)$/)) && label(m[1])) {
 			const iface = m[1], rest = m[2];
-			if (iface_category(iface) != 'internet') return null;
+			if (!wan_lease_iface(iface)) return null;
 			let sm;
 			if ((sm = match(rest, /^udhcpc:[ \t]*(.*)$/i)))
 				return parse_udhcpc(t, iface, sm[1]);
@@ -300,32 +304,41 @@ function parse(line) {
 		}
 	}
 
-	// WAN DHCPv4, DHCPv6/PD, and PPPoE notices.
+	// WAN DHCPv4, DHCPv6/PD, and PPP/PPPoE notices.
 	if (tag == 'udhcpc') {
 		const p = wan_prefix_iface(msg, 'wan');
-		if (iface_category(p.iface) != 'internet') return null;
+		if (!wan_lease_iface(p.iface)) return null;
 		return parse_udhcpc(t, p.iface, p.msg);
 	}
 	if (tag == 'odhcp6c') {
 		const p = wan_prefix_iface(msg, 'wan6');
-		if (iface_category(p.iface) != 'internet') return null;
+		if (!wan_lease_iface(p.iface)) return null;
 		return parse_ipv6_wan(t, p.iface, p.msg, 'odhcp6c');
 	}
 	if (tag == 'pppd') {
+		const low = lc(msg);
+		const pppoe = (index(low, 'pppoe') >= 0 && match(low, /(^|[ \t-])pppoe([0-9]*([ \t:\/.-]|$))/) != null) ||
+			(index(low, 'pad') >= 0 && match(low, /(^|[^a-z0-9_])(pado|pads|padt)([^a-z0-9_]|$)/) != null);
+		const dev = pppoe ? 'pppoe' : 'ppp';
+		const proto = pppoe ? 'PPPoE' : 'PPP';
 		if (index(msg, 'IP address') >= 0 &&
 		    (m = match(msg, /(^|[ \t])local[ \t]+IP address[ \t]+([0-9.]+)([ \t]|$)/))) {
 			const addr = ipv4(m[2]);
-			if (addr) return ev(t, 'internet', 'pppoe', 'WAN IP assigned', addr, null, 'pppd');
+			if (addr) return ev(t, 'internet', dev, 'WAN IP assigned', addr, null, 'pppd');
 		}
-		const low = lc(msg);
 		if (index(low, 'authentication failed') >= 0 &&
-		    match(low, /(^|[^a-z0-9_])(pap|chap)[ \t]+authentication failed([^a-z0-9_]|$)/))
-			return ev(t, 'internet', 'pppoe', 'PPPoE authentication failed', '', null, 'pppd');
+		    match(low, /(^|[^a-z0-9_])(pap|chap|pppoe)[ \t]+authentication failed([^a-z0-9_]|$)/))
+			return ev(t, 'internet', dev, `${proto} authentication failed`, '', null, 'pppd');
+		if ((index(low, 'pado') >= 0 && match(low, /timeout waiting for pado packets/)) ||
+		    (index(low, 'pppoe discovery') >= 0 && match(low, /unable to complete pppoe discovery/)))
+			return ev(t, 'internet', 'pppoe', 'PPPoE discovery failed', '', null, 'pppd');
 		if (index(low, 'connection terminated') >= 0 || index(low, 'lcp terminated by peer') >= 0 ||
 		    index(low, 'link terminated') >= 0 ||
+		    (index(low, 'padt') >= 0 && match(low, /(^|[^a-z0-9_])((received|sent)[ \t]+padt|padt[ \t]+(received|sent))([^a-z0-9_]|$)/)) ||
+		    (pppoe && index(low, 'disconnect') >= 0 && match(low, /(^|[^a-z0-9_])disconnect(ed|ing)?([^a-z0-9_]|$)/)) ||
 		    (index(low, 'echo-requests') >= 0 && match(low, /no response to [0-9]+ echo-requests/)) ||
 		    (index(low, 'peer') >= 0 && index(low, 'disconnect') >= 0 && match(low, /peer.*disconnect/)))
-			return ev(t, 'internet', 'pppoe', 'PPPoE disconnected', '', null, 'pppd');
+			return ev(t, 'internet', dev, `${proto} disconnected`, '', null, 'pppd');
 	}
 
 	return null;

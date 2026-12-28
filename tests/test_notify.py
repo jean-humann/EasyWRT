@@ -306,6 +306,15 @@ exec "{CURL}" "$@"''')
         self.tick(NOW + 60)
         self.assertEqual(self.hook.events, ['wan_restored'])
 
+    def test_wwan_backup_outage_triggers_wan_restored(self):
+        self.enable()
+        self.tick()
+        self.set_log(wan(NOW + 10, 'is now down', 'wwan_backup'), wan(NOW + 40, 'is now up', 'wwan_backup'))
+        self.tick(NOW + 50)
+        self.assertEqual(self.hook.events, ['wan_restored'])
+        doc = json.loads(self.hook.requests[0][2])
+        self.assertEqual(doc['details'], {'interface': 'wwan_backup', 'outage_seconds': 30})
+
     def test_access_point_needs_two_fresh_failures(self):
         self.enable()
         self.set_ap(True, NOW)

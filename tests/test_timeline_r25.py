@@ -211,11 +211,11 @@ class TimelineTest(unittest.TestCase):
                 doc, _ = self.run_case(binary, lines)
                 internet = [e for e in doc['events'] if e['category'] == 'internet']
                 assigned = [e for e in internet if e['action'] == 'WAN IP assigned']
-                disconnected = [e for e in internet if e['action'] == 'PPPoE disconnected']
+                disconnected = [e for e in internet if e['action'] == 'PPP disconnected']
                 self.assertEqual([(e['device'], e['detail'], e['time']) for e in assigned],
-                                 [('pppoe', '100.64.0.5', ts(2026, 1, 5, 8, 0, 0))])
+                                 [('ppp', '100.64.0.5', ts(2026, 1, 5, 8, 0, 0))])
                 self.assertEqual([(e['device'], e['detail'], e['time']) for e in disconnected],
-                                 [('pppoe', '', ts(2026, 1, 5, 8, 5, 0))])
+                                 [('ppp', '', ts(2026, 1, 5, 8, 5, 0))])
 
     def test_logread_over_cap_keeps_newest_events(self):
         for binary in BINS:

@@ -813,21 +813,22 @@ test('WAN DHCP lease, IPv6-PD, and PPPoE events render cleanly under Internet fi
 		{ time: at(10, 3), category: 'internet', device: 'wan6', action: 'IPv6 prefix delegated', detail: '2001:db8:1::/56', signal: '', source: 'odhcp6c' },
 		{ time: at(10, 2), category: 'internet', device: 'wan6', action: 'IPv6 prefix lost', detail: '2001:db8:1::/56', signal: '', source: 'odhcp6c' },
 		{ time: at(10, 1), category: 'internet', device: 'wan6', action: 'WAN IPv6 assigned', detail: '2001:db8::1/128', signal: '', source: 'odhcp6c' },
-		{ time: at(9, 59), category: 'internet', device: 'pppoe', action: 'WAN IP assigned', detail: '198.51.100.7', signal: '', source: 'pppd' },
-		{ time: at(9, 58), category: 'internet', device: 'pppoe', action: 'PPPoE disconnected', detail: '', signal: '', source: 'pppd' },
-		{ time: at(9, 57), category: 'internet', device: 'pppoe', action: 'PPPoE authentication failed', detail: '', signal: '', source: 'pppd' },
-		{ time: at(9, 56), category: 'port', device: 'wan', action: 'Link up', detail: '1 Gbps', signal: '', source: 'netifd' }
+		{ time: at(9, 59), category: 'internet', device: 'ppp', action: 'WAN IP assigned', detail: '198.51.100.7', signal: '', source: 'pppd' },
+		{ time: at(9, 58), category: 'internet', device: 'ppp', action: 'PPP disconnected', detail: '', signal: '', source: 'pppd' },
+		{ time: at(9, 57), category: 'internet', device: 'ppp', action: 'PPP authentication failed', detail: '', signal: '', source: 'pppd' },
+		{ time: at(9, 56), category: 'internet', device: 'pppoe', action: 'PPPoE discovery failed', detail: '', signal: '', source: 'pppd' },
+		{ time: at(9, 55), category: 'port', device: 'wan', action: 'Link up', detail: '1 Gbps', signal: '', source: 'netifd' }
 	];
 	const ctx = await setup({ snap, events: { events, persistent: true, truncated: false } });
 	const { root, view } = ctx;
 
 	const inet = Array.from(root.querySelectorAll('.ew-tl-filter')).find((b) => b.textContent.includes('Internet'));
-	assert.equal(inet.textContent.trim(), 'Internet8');
+	assert.equal(inet.textContent.trim(), 'Internet9');
 	inet.click();
 	assert.equal(view.category, 'internet');
 
 	const list = rows(root);
-	assert.equal(list.length, 8);
+	assert.equal(list.length, 9);
 	const summary = list.map((r) => [
 		r.querySelector('.ew-tl-dev').textContent,
 		r.querySelector('.ew-tl-act').textContent,
@@ -841,9 +842,10 @@ test('WAN DHCP lease, IPv6-PD, and PPPoE events render cleanly under Internet fi
 		[ 'wan6', 'IPv6 prefix delegated', 'ew-tl-act ok', '2001:db8:1::/56', 'odhcp6c' ],
 		[ 'wan6', 'IPv6 prefix lost', 'ew-tl-act warn', '2001:db8:1::/56', 'odhcp6c' ],
 		[ 'wan6', 'WAN IPv6 assigned', 'ew-tl-act ok', '2001:db8::1/128', 'odhcp6c' ],
-		[ 'pppoe', 'WAN IP assigned', 'ew-tl-act ok', '198.51.100.7', 'pppd' ],
-		[ 'pppoe', 'PPPoE disconnected', 'ew-tl-act warn', '', 'pppd' ],
-		[ 'pppoe', 'PPPoE authentication failed', 'ew-tl-act warn', '', 'pppd' ]
+		[ 'ppp', 'WAN IP assigned', 'ew-tl-act ok', '198.51.100.7', 'pppd' ],
+		[ 'ppp', 'PPP disconnected', 'ew-tl-act warn', '', 'pppd' ],
+		[ 'ppp', 'PPP authentication failed', 'ew-tl-act warn', '', 'pppd' ],
+		[ 'pppoe', 'PPPoE discovery failed', 'ew-tl-act warn', '', 'pppd' ]
 	]);
 	assert.ok(list[0].querySelector('.ew-tl-icon i.icon.globe'));
 

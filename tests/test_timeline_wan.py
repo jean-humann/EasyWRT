@@ -177,29 +177,51 @@ class TimelineWanTest(unittest.TestCase):
     def test_iface_category_wan_variants(self):
         for binary in BINS:
             with self.subTest(binary=binary):
-                ifaces = ['wan', 'wan6', 'wan_6', 'wan2', 'wwan', 'pppoe-wan', 'pppoe-wan2', 'lan', 'pppoe-wan-secret', 'wwan-secret']
+                # netifd interface up/down preserves the broader WAN classification
+                # (including wwan_backup and pppoe-wan* variants used by WAN alerts).
+                ifaces = ['wan', 'wan6', 'wan_6', 'wan2', 'wwan', 'wwan_backup', 'pppoe-wan', 'pppoe-wan2', 'pppoe-wan_alt', 'lan']
                 lines = [
                     f"Mon Jan  2 12:00:{i:02d} 2026 daemon.notice netifd: Interface '{iface}' is now up"
                     for i, iface in enumerate(ifaces)
+                ] + [
+                    "Mon Jan  2 12:00:20 2026 daemon.notice netifd: Interface 'wwan_backup' is now down",
+                    # Lease/prefix parsing keeps the tighter name filter so arbitrary suffixes are ignored.
+                    "Mon Jan  2 12:00:21 2026 daemon.notice netifd: wwan_backup (1234): udhcpc: lease of 203.0.113.50 obtained, lease time 3600",
+                    "Mon Jan  2 12:00:22 2026 daemon.notice netifd: Interface 'wwan_backup' updated prefix 2001:db8:7::/56",
                 ]
                 doc = self.run_case(binary, lines)
-                by_dev = {e['device']: (e['category'], e['action']) for e in doc['events']}
-                for iface in ['wan', 'wan6', 'wan_6', 'wan2', 'wwan', 'pppoe-wan', 'pppoe-wan2']:
-                    self.assertEqual(by_dev[iface], ('internet', 'WAN up'))
-                for iface in ['lan', 'pppoe-wan-secret', 'wwan-secret']:
-                    self.assertEqual(by_dev[iface], ('system', 'Interface up'))
+                up_by_dev = {e['device']: (e['category'], e['action']) for e in doc['events'] if e['action'] != 'WAN down'}
+                for iface in ['wan', 'wan6', 'wan_6', 'wan2', 'wwan', 'wwan_backup', 'pppoe-wan', 'pppoe-wan2', 'pppoe-wan_alt']:
+                    self.assertEqual(up_by_dev[iface], ('internet', 'WAN up'))
+                self.assertEqual(up_by_dev['lan'], ('system', 'Interface up'))
+                down = [e for e in doc['events'] if e['device'] == 'wwan_backup' and e['action'] == 'WAN down']
+                self.assertEqual(len(down), 1)
+                self.assertEqual(down[0]['category'], 'internet')
+                self.assertFalse(any(e['action'] in ('WAN lease obtained', 'IPv6 prefix delegated') for e in doc['events']))
 
-    def test_pppoe_events_and_validation(self):
+    def test_ppp_and_pppoe_events_and_validation(self):
         for binary in BINS:
             with self.subTest(binary=binary):
                 lines = [
+                    # Generic pppd lines (could be PPPoE, PPPoA, PPTP, etc.) use generic PPP labels
                     'Mon Jan  2 13:00:01 2026 daemon.info pppd[700]: local  IP address 198.51.100.7',
                     'Mon Jan  2 13:00:02 2026 daemon.info pppd[700]: remote IP address 198.51.100.1',
-                    'Mon Jan  2 13:00:03 2026 daemon.info pppd[700]: Connection terminated.',
+                    'Mon Jan  2 13:00:03 2026 daemon.info pppd[14]: Connection terminated.',
                     'Mon Jan  2 13:00:04 2026 daemon.info pppd[700]: LCP terminated by peer (User Request: secretreason)',
                     'Mon Jan  2 13:00:05 2026 daemon.info pppd[700]: No response to 5 echo-requests',
                     'Mon Jan  2 13:00:06 2026 daemon.err pppd[700]: PAP authentication failed password=secretpw',
                     'Mon Jan  2 13:00:07 2026 daemon.err pppd[700]: CHAP authentication failed user=secretuser',
+                    # Explicit PPPoE lines report PPPoE
+                    'Mon Jan  2 13:00:11 2026 daemon.warn pppd[700]: Timeout waiting for PADO packets',
+                    'Mon Jan  2 13:00:12 2026 daemon.err pppd[700]: Unable to complete PPPoE Discovery',
+                    'Mon Jan  2 13:00:13 2026 daemon.info pppd[700]: Session 42 terminated -- received PADT from peer',
+                    'Mon Jan  2 13:00:14 2026 daemon.info pppd[700]: pppoe-wan: Connection terminated.',
+                    'Mon Jan  2 13:00:15 2026 daemon.err pppd[700]: pppoe-wan: CHAP authentication failed user=secretuser2',
+                    'Mon Jan  2 13:00:16 2026 daemon.info pppd[700]: pppoe-wan: local  IP address 198.51.100.8',
+                    'Mon Jan  2 13:00:17 2026 daemon.info pppd[700]: PPPoE disconnected',
+                    # Startup/negotiation noise must be suppressed
+                    'Mon Jan  2 13:00:18 2026 daemon.info pppd[700]: Plugin rp-pppoe.so loaded.',
+                    'Mon Jan  2 13:00:19 2026 daemon.info pppd[700]: PPP session is 42',
                     # Invalid or unspecified IPv4 rejected
                     'Mon Jan  2 13:00:08 2026 daemon.info pppd[700]: local  IP address 300.1.2.3',
                     'Mon Jan  2 13:00:09 2026 daemon.info pppd[700]: local  IP address 0.0.0.0',
@@ -214,12 +236,19 @@ class TimelineWanTest(unittest.TestCase):
                 got = [(e['time'] - ts(2026, 1, 2, 13, 0, 0), e['category'], e['device'], e['action'], e['detail'], e['source'])
                        for e in reversed(doc['events'])]
                 self.assertEqual(got, [
-                    (1, 'internet', 'pppoe', 'WAN IP assigned', '198.51.100.7', 'pppd'),
-                    (3, 'internet', 'pppoe', 'PPPoE disconnected', '', 'pppd'),
-                    (4, 'internet', 'pppoe', 'PPPoE disconnected', '', 'pppd'),
-                    (5, 'internet', 'pppoe', 'PPPoE disconnected', '', 'pppd'),
-                    (6, 'internet', 'pppoe', 'PPPoE authentication failed', '', 'pppd'),
-                    (7, 'internet', 'pppoe', 'PPPoE authentication failed', '', 'pppd'),
+                    (1, 'internet', 'ppp', 'WAN IP assigned', '198.51.100.7', 'pppd'),
+                    (3, 'internet', 'ppp', 'PPP disconnected', '', 'pppd'),
+                    (4, 'internet', 'ppp', 'PPP disconnected', '', 'pppd'),
+                    (5, 'internet', 'ppp', 'PPP disconnected', '', 'pppd'),
+                    (6, 'internet', 'ppp', 'PPP authentication failed', '', 'pppd'),
+                    (7, 'internet', 'ppp', 'PPP authentication failed', '', 'pppd'),
+                    (11, 'internet', 'pppoe', 'PPPoE discovery failed', '', 'pppd'),
+                    (12, 'internet', 'pppoe', 'PPPoE discovery failed', '', 'pppd'),
+                    (13, 'internet', 'pppoe', 'PPPoE disconnected', '', 'pppd'),
+                    (14, 'internet', 'pppoe', 'PPPoE disconnected', '', 'pppd'),
+                    (15, 'internet', 'pppoe', 'PPPoE authentication failed', '', 'pppd'),
+                    (16, 'internet', 'pppoe', 'WAN IP assigned', '198.51.100.8', 'pppd'),
+                    (17, 'internet', 'pppoe', 'PPPoE disconnected', '', 'pppd'),
                 ])
 
 
