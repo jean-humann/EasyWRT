@@ -17,6 +17,8 @@
 
 	if (blank_page || length(ctx.path) < 2 || p1 == 'dashboard' || (p1 == 'status' && p2 == 'logs' && ctx.path[3] != 'events'))
 		kind = 'app';
+	else if (p1 == 'settings' && p2 == 'onboarding')
+		kind = 'wiz';
 	else if (SIDE_VIEWS[p1] || (p1 == 'status' && p2 == 'logs'))
 		kind = 'side';
 
@@ -119,10 +121,12 @@
 			</div>
 		</header>
 
+		{% if (kind != 'wiz'): %}
 		<nav id="u-rail" aria-label="{{ _('Main menu') }}">
 			<ul id="u-railtop"></ul>
 			<ul id="u-railbot"></ul>
 		</nav>
+		{% endif %}
 
 		{% if (kind == 'set'): %}
 		<aside id="u-side" class="u-snav" aria-label="{{ _('Settings') }}">
@@ -139,7 +143,9 @@
 		{% elif (kind == 'side'): %}
 		<aside id="u-side" class="u-sidep" aria-label="{{ _('Filters') }}"></aside>
 		{% endif %}
+		{% if (kind != 'wiz'): %}
 		<div id="u-scrim"></div>
+		{% endif %}
 
 		<main id="u-main">
 			<div id="maincontent" class="container">
