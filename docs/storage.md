@@ -24,7 +24,7 @@ Choose an upload interval of 1, 5, 15, 30 or 60 minutes (default 30). A separate
 
 ### Cloudflare
 
-Follow the [Worker, D1 and R2 setup guide](../cloudflare/README.md). Update the Worker before using totals-only uploads. Disconnecting or changing storage removes credentials but does not delete D1 or R2 data.
+Follow the [Worker, D1 and R2 setup guide](../cloudflare/README.md). Update the Worker before using totals-only uploads. The 90-day and 1-year history views and the 365-day retention need the updated Worker (redeploy `worker.mjs`); an old Worker answers only 1, 7 and 30 days. Disconnecting or changing storage removes credentials but does not delete D1 or R2 data.
 
 ### Turso
 

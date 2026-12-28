@@ -243,6 +243,13 @@ class StorageWithoutCloudTest(unittest.TestCase):
                 self.assertFalse(checkpoint.exists())
                 self.assertEqual(run('export')['counts']['domains'], data['domains'])
 
+                # Invalid hosts are skipped and their queries counted as dropped.
+                state.write_text(json.dumps(dict(data, domains={'example.org': 3, '-bad.example': 2})))
+                exported = run('export')['counts']
+                self.assertEqual(exported['domains'], {'example.org': 3})
+                self.assertEqual(exported['total'], 3)
+                self.assertEqual(exported['dropped'], 2)
+
                 # A retained Cloudflare preference stays inert without the optional module.
                 (conf / 'storage.json').write_text(json.dumps(dict(mode='cloud', key=str(uuid.uuid4()), scope='domains')))
                 self.assertEqual(run('status')['mode'], 'cloud')

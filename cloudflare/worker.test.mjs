@@ -84,6 +84,20 @@ test('latest cumulative snapshot replaces hosts; retry and stale arrival do not 
   assert.equal(result.total, 1836);
 });
 
+test('equal timestamp replaces only when total increases', async () => {
+  const { put, call } = setup();
+  const id = crypto.randomUUID();
+  const snap = { id, since: at - day, at, domains: { 'a.example': 3 } };
+  await put(snap);
+  await put({ ...snap, domains: { 'a.example': 5 } });
+  assert.equal((await (await call('history')).json()).total, 5);
+  await put({ ...snap, domains: { 'a.example': 1 } });
+  await put({ ...snap, domains: { 'a.example': 5 } });
+  assert.deepEqual(await (await call('history')).json(), {
+    days: 7, windows: 1, total: 5, dropped: 1, domains: [{ name: 'a.example', queries: 5 }],
+  });
+});
+
 test('scope changes replace names and totals only on newer timestamps', async () => {
   const { put, call } = setup();
   await put({ at: at - 2 });

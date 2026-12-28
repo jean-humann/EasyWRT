@@ -103,6 +103,11 @@ print(Path('code').read_text(), end='')
                 self.assertEqual(run('disconnect'), {'ok': True})
                 self.assertFalse(conf.exists())
                 self.assertIn('error', run('history', days=7))
+                response.write_text('{"ok":true}')
+                self.assertEqual(run('connect', origin=origin, token=token, interval=None), {'ok': True})
+                self.assertEqual(run('status')['interval'], 30)
+                self.assertEqual(run('disconnect'), {'ok': True})
+                response.write_text('not JSON')
 
                 # Exercise the actual storage state machine and RAM outbox with the
                 # same fake curl. No router, resolver or Cloudflare is contacted.
@@ -318,6 +323,7 @@ print(Path('code').read_text(), end='')
                 reqs = body['requests']
                 self.assertEqual(len(reqs), 3)
                 self.assertIn('INSERT INTO snapshots', reqs[0]['stmt']['sql'])
+                self.assertIn('excluded.total > snapshots.total', reqs[0]['stmt']['sql'])
                 args = reqs[0]['stmt']['args']
                 self.assertEqual([a['type'] for a in args],
                                  ['text', 'integer', 'integer', 'text', 'integer', 'integer'])
@@ -443,6 +449,11 @@ print(Path('code').read_text(), end='')
                         return []
                     return [json.loads(line) for line in uploads.read_text().splitlines()]
 
+                def pending():
+                    if not (ram / 'pending.json').exists():
+                        return []
+                    return json.loads((ram / 'pending.json').read_text())['queue']
+
                 now = int(time.time())
                 counts = dict(since=now - 100, ts=now, domains={'example.org': 3},
                               dropped=0, total=3)
@@ -452,6 +463,17 @@ print(Path('code').read_text(), end='')
                 self.assertEqual(len(uploaded()), 1)
                 self.assertEqual(uploaded()[-1]['domains'], counts['domains'])
                 self.assertTrue(run('sync', counts)['idle'])
+                self.assertEqual(len(uploaded()), 1)
+
+                # A queue from another connection or a legacy bare array is discarded.
+                foreign = dict(id=str(uuid.uuid4()), since=now - 100, at=now, dropped=0,
+                               domains={'stale.example': 1})
+                (ram / 'pending.json').write_text(json.dumps({'key': 'otherkey', 'queue': [foreign]}))
+                self.assertTrue(run('sync', counts)['idle'])
+                self.assertFalse((ram / 'pending.json').exists())
+                (ram / 'pending.json').write_text(json.dumps([foreign]))
+                self.assertTrue(run('sync', counts)['idle'])
+                self.assertFalse((ram / 'pending.json').exists())
                 self.assertEqual(len(uploaded()), 1)
 
                 counts.update(total=2003, domains={'example.org': 2003})
@@ -470,9 +492,17 @@ print(Path('code').read_text(), end='')
                 self.assertTrue(run('sync', counts)['ok'])
                 self.assertEqual(len(uploaded()), 3)
 
-                counts.update(since=now, domains={'next.example': 1}, total=1)
+                # A lastUpload in the future must not suppress uploads.
+                status = json.loads((ram / 'sync.json').read_text())
+                status['lastUpload'] = now + 3600
+                (ram / 'sync.json').write_text(json.dumps(status))
+                counts.update(total=2005, domains={'example.org': 2005})
                 self.assertTrue(run('sync', counts)['ok'])
                 self.assertEqual(len(uploaded()), 4)
+
+                counts.update(since=now, domains={'next.example': 1}, total=1)
+                self.assertTrue(run('sync', counts)['ok'])
+                self.assertEqual(len(uploaded()), 5)
                 self.assertEqual(uploaded()[-1]['domains'], {'next.example': 1})
 
                 # Three queued snapshots upload one per sync call.
@@ -481,7 +511,7 @@ print(Path('code').read_text(), end='')
                     counts['since'] = now + 10 + i
                     self.assertTrue(run('seal', counts)['ok'])
                 code.write_text('200')
-                queue = json.loads((ram / 'pending.json').read_text())
+                queue = pending()
                 self.assertEqual(len(queue), 3)
                 uploads.unlink()
                 first = run('sync', counts)
@@ -497,6 +527,35 @@ print(Path('code').read_text(), end='')
                 self.assertFalse(third['pending'])
                 self.assertEqual([s['id'] for s in uploaded()], [s['id'] for s in queue])
                 self.assertFalse((ram / 'pending.json').exists())
+
+                # A permanent rejection drops the queued snapshot; the next one uploads.
+                code.write_text('503')
+                counts['since'] = now + 20
+                self.assertTrue(run('seal', counts)['ok'])
+                kept = pending()
+                self.assertEqual(len(kept), 1)
+                failed = run('sync', counts)
+                self.assertFalse(failed['ok'])
+                self.assertTrue(failed['pending'])
+                self.assertEqual(pending(), kept)
+                code.write_text('400')
+                counts['since'] = now + 21
+                self.assertTrue(run('seal', counts)['ok'])
+                queued = pending()
+                self.assertEqual(len(queued), 2)
+                rejected = run('sync', counts)
+                self.assertFalse(rejected['ok'])
+                self.assertEqual(rejected['error'], 'rejected')
+                self.assertTrue(rejected['pending'])
+                self.assertEqual(pending(), [queued[1]])
+                self.assertEqual(json.loads((ram / 'sync.json').read_text())['lastError'], 'rejected')
+                code.write_text('200')
+                uploads.unlink()
+                next_upload = run('sync', counts)
+                self.assertTrue(next_upload['ok'])
+                self.assertFalse(next_upload['pending'])
+                self.assertEqual([s['id'] for s in uploaded()], [queued[1]['id']])
+                self.assertFalse((ram / 'pending.json').exists())
                 counts['since'] = now - 100
 
                 # Nine ~490 KB sealed windows exceed the 4 MB RAM queue cap.
@@ -509,12 +568,12 @@ print(Path('code').read_text(), end='')
                     self.assertTrue(run('seal', counts)['ok'])
                     window = json.loads((ram / 'window.json').read_text())
                     sealed.append(window['id'])
-                pending = json.loads((ram / 'pending.json').read_text())
-                self.assertLess(len(pending), len(sealed))
-                self.assertGreater(len(pending), 0)
+                pending_list = pending()
+                self.assertLess(len(pending_list), len(sealed))
+                self.assertGreater(len(pending_list), 0)
                 self.assertLessEqual((ram / 'pending.json').stat().st_size, 4194304)
-                self.assertNotIn(sealed[0], [s['id'] for s in pending])
-                self.assertEqual([s['id'] for s in pending], sealed[-len(pending):])
+                self.assertNotIn(sealed[0], [s['id'] for s in pending_list])
+                self.assertEqual([s['id'] for s in pending_list], sealed[-len(pending_list):])
 
                 calls_before = len(calls.read_text().splitlines())
                 code.write_text('503')
@@ -522,14 +581,14 @@ print(Path('code').read_text(), end='')
                 self.assertFalse(failed['ok'])
                 self.assertTrue(failed['pending'])
                 self.assertEqual(len(calls.read_text().splitlines()), calls_before + 1)
-                self.assertEqual([s['id'] for s in json.loads((ram / 'pending.json').read_text())],
-                                 [s['id'] for s in pending])
+                self.assertEqual([s['id'] for s in pending()],
+                                 [s['id'] for s in pending_list])
 
                 code.write_text('200')
                 uploads.unlink()
-                for i in range(len(pending)):
+                for i in range(len(pending_list)):
                     result = run('sync', counts)
                     self.assertTrue(result['ok'])
-                    self.assertEqual(result['pending'], i < len(pending) - 1)
-                    self.assertEqual([s['id'] for s in uploaded()], [s['id'] for s in pending[:i + 1]])
+                    self.assertEqual(result['pending'], i < len(pending_list) - 1)
+                    self.assertEqual([s['id'] for s in uploaded()], [s['id'] for s in pending_list[:i + 1]])
                 self.assertFalse((ram / 'pending.json').exists())

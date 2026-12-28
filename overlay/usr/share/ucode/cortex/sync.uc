@@ -48,20 +48,19 @@ function totalsOnly(s) {
 	return { id: s.id, since: s.since, at: s.at, dropped: s.dropped,
 		total: snapshotTotal(s), scope: 'totals', domains: {} };
 }
-function queueSize(list) {
-	if (!length(list)) return 2;
-	let size = 1;
-	for (let s in list) size += length(sprintf('%J', s)) + 1;
-	return size;
+function queueSize(list, key) {
+	return length(sprintf('%J', { key, queue: list }));
 }
 // Oldest entries are dropped first so the outbox stays within 4 MB of RAM.
 function prepareQueue(raw, scope, now, key) {
 	let list = [];
 	let changed = false;
-	if (type(raw) == 'object' && raw.key != null && raw.key != key) { raw = null; changed = true; }
-	if (type(raw) == 'array') list = raw;
-	else if (type(raw) == 'object' && type(raw.snapshot) == 'object') { list = [raw.snapshot]; changed = true; }
-	else if (raw != null) changed = true;
+	if (type(raw) == 'array') changed = true;
+	else if (type(raw) == 'object' && raw.key == key) {
+		if (type(raw.queue) == 'array') list = raw.queue;
+		else if (type(raw.snapshot) == 'object') { list = [raw.snapshot]; changed = true; }
+		else changed = true;
+	} else if (raw != null) changed = true;
 	let out = [];
 	for (let s in list) {
 		if (type(s) != 'object' || type(s.at) != 'int' || now - s.at > 30 * DAY) { changed = true; continue; }
@@ -69,21 +68,18 @@ function prepareQueue(raw, scope, now, key) {
 		if (next !== s) changed = true;
 		push(out, next);
 	}
-	let size = queueSize(out);
-	while (length(out) && size > queueMax) {
-		let removed = shift(out);
-		size -= length(sprintf('%J', removed)) + 1;
-		if (!length(out)) size = 2;
+	while (length(out) && queueSize(out, key) > queueMax) {
+		shift(out);
 		changed = true;
 	}
 	return { list: out, changed };
 }
-function saveQueue(list) {
+function saveQueue(list, key) {
 	if (!length(list)) {
 		if (fs.lstat(pending)) fs.unlink(pending);
 		return true;
 	}
-	return write(pending, list);
+	return write(pending, { key, queue: list });
 }
 
 // Serialized by the preference lock, so an old destination cannot receive a
@@ -106,25 +102,27 @@ export function sync(action, counts, key, scope) {
 	if (action == 'seal') {
 		let final = packet(counts, now, scope);
 		if (!final) {
-			if (queued.changed) saveQueue(list);
+			if (queued.changed) saveQueue(list, key);
 			return { ok: true };
 		}
 		let kept = [];
 		for (let s in list) if (s.id != final.id) push(kept, s);
 		push(kept, final);
-		let size = queueSize(kept);
-		while (length(kept) && size > queueMax) {
-			let removed = shift(kept);
-			size -= length(sprintf('%J', removed)) + 1;
-			if (!length(kept)) size = 2;
-		}
-		return { ok: saveQueue(kept) };
+		while (length(kept) && queueSize(kept, key) > queueMax) shift(kept);
+		return { ok: saveQueue(kept, key) };
 	}
 	if (action != 'sync') return { error: 'invalid' };
 	if (length(list)) {
 		let snapshot = list[0];
 		let result = cloud('upload', { snapshot });
 		let failed = false;
+		if (!result.ok && (result.error == 'rejected' || result.error == 'too_large' || result.error == 'invalid_snapshot')) {
+			status.lastError = result.error;
+			shift(list);
+			saveQueue(list, key);
+			write(statusFile, status);
+			return { ok: false, pending: length(list) > 0, error: status.lastError };
+		}
 		if (!result.ok) {
 			status.lastError = result.error || 'upload';
 			failed = true;
@@ -137,17 +135,17 @@ export function sync(action, counts, key, scope) {
 			status.dropped = snapshot.dropped;
 			shift(list);
 		}
-		if (queued.changed || result.ok) saveQueue(list);
+		if (queued.changed || result.ok) saveQueue(list, key);
 		write(statusFile, status);
 		return { ok: !failed, pending: length(list) > 0, error: status.lastError };
 	}
-	if (queued.changed) saveQueue(list);
+	if (queued.changed) saveQueue(list, key);
 	let snapshot = packet(counts, now, scope);
 	if (!snapshot) return { ok: true, idle: true };
 	if (status.scope === scope && status.id == snapshot.id && status.total == counts.total && status.dropped == counts.dropped && !status.lastError)
 		return { ok: true, idle: true };
 	let interval = cloud('status')?.interval || 30;
-	let intervalDue = !status.lastUpload || now - status.lastUpload >= interval * 60;
+	let intervalDue = !status.lastUpload || now < status.lastUpload || now - status.lastUpload >= interval * 60;
 	let early = status.id == snapshot.id && counts.total - (status.total || 0) >= 2000;
 	let windowChanged = status.id != snapshot.id || status.scope != scope;
 	if (!intervalDue && !early && !windowChanged) return { ok: true, idle: true };

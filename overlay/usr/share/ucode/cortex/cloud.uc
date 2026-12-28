@@ -10,7 +10,7 @@ const SCHEMA = [
 	"CREATE INDEX IF NOT EXISTS snapshots_at ON snapshots(at)",
 	"CREATE INDEX IF NOT EXISTS pending ON snapshots(at) WHERE archived = 0"
 ];
-const UPSERT = "INSERT INTO snapshots(id, since, at, domains, total, dropped) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET since=excluded.since, at=excluded.at, domains=excluded.domains, total=excluded.total, dropped=excluded.dropped, archived=0 WHERE excluded.at > snapshots.at";
+const UPSERT = "INSERT INTO snapshots(id, since, at, domains, total, dropped) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET since=excluded.since, at=excluded.at, domains=excluded.domains, total=excluded.total, dropped=excluded.dropped, archived=0 WHERE excluded.at > snapshots.at OR (excluded.at = snapshots.at AND excluded.total > snapshots.total)";
 
 function interval_ok(n) {
 	return type(n) == 'int' && (n == 1 || n == 5 || n == 15 || n == 30 || n == 60);
@@ -32,7 +32,7 @@ function turso_url(u) {
 
 function credentials(c) {
 	if (type(c) != 'object') return false;
-	if (exists(c, 'interval') && !interval_ok(c.interval)) return false;
+	if (c.interval != null && !interval_ok(c.interval)) return false;
 	let p = provider(c);
 	if (p == 'cloudflare') {
 		return type(c.origin) == 'string' &&
@@ -256,6 +256,7 @@ function request(tmp, c, method, path, body) {
 	let status = p.read(4);
 	if (p.close() != 0) return { error: 'transport' };
 	if (status == '401' || status == '403') return { error: 'unauthorized' };
+	if (status == '400' || status == '413') return { error: 'rejected' };
 	if (!match(status, /^2[0-9]{2}$/)) return { error: 'http' };
 	return { ok: true };
 }
