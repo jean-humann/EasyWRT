@@ -59,6 +59,7 @@ return view.extend({
 			name: p.name, enabled: p.enabled !== false, action: fw.ACTION[p.action] || p.action, proto: p.protoText,
 			srcZone: m.label(p.src), src: p.srcAddr, dstZone: m.label(p.dest), dst: p.destAddr, dport: p.destPort,
 			iface: p.kind == 'redirect' ? nets(p.src) : p.s?.device || '',
+			counterKey: p.counterKey || null, counterOn: !!p.counterOn,
 			open: p.kind == 'rule' ? () => fw.editRule(this.root, m, p.s, null, back) : p.kind == 'redirect' ? () => this.editFwd(p.s)
 				: () => location.href = L.url('admin/settings/policy/zones') + fw.pairHash(p.src, p.dest)
 		}));
@@ -67,13 +68,18 @@ return view.extend({
 			name: _('Masquerade to %s').format(m.label(z.name)), action: fw.ACTION.SNAT, proto: _('All'), srcZone: '', src: list(z.masq_src),
 			dstZone: m.label(z.name), dst: list(z.masq_dest), dport: [], iface: nets(z.name), open: go('admin/settings/policy/zones') }));
 
-		uci.sections('firewall', 'nat').concat(uci.sections('firewall', 'redirect').filter((s) => (s.target || '').toUpperCase() == 'SNAT')).forEach((s) => {
+		const natSections = uci.sections('firewall', 'nat').map((s, i) => [ s, 'nat', i ]);
+		const snatRedirects = uci.sections('firewall', 'redirect').map((s, i) => [ s, 'redirect', i ]).filter(([ s ]) => (s.target || '').toUpperCase() == 'SNAT');
+
+		natSections.concat(snatRedirects).forEach(([ s, kind, idx ]) => {
 			const t = (s.target || (s['.type'] == 'nat' ? 'SNAT' : 'DNAT')).toUpperCase();
 
 			out.push({ type: 'nat', sub: t == 'MASQUERADE' ? _('Masquerade NAT') : _('Source NAT'), name: s.name || s['.name'], enabled: on(s),
 				action: fw.ACTION[t == 'MASQUERADE' ? 'SNAT' : t] || t, proto: s.proto ? m.protoText(s) : _('All'), srcZone: s.src ? m.label(s.src) : '',
 				src: list(s.src_ip), dstZone: s.dest ? m.label(s.dest) : '', dst: list(s.dest_ip), dport: list(s.dest_port),
-				iface: s.device || (s.src ? nets(s.src) : ''), open: go(s['.type'] == 'nat' ? 'admin/network/firewall/snats' : 'admin/network/firewall/forwards') });
+				iface: s.device || (s.src ? nets(s.src) : ''),
+				counterKey: s.name || `@${kind}[${idx}]`, counterOn: s.counter == '1',
+				open: go(s['.type'] == 'nat' ? 'admin/network/firewall/snats' : 'admin/network/firewall/forwards') });
 		});
 
 		uci.sections('dhcp', 'domain').concat(uci.sections('dhcp', 'cname')).forEach((s) => {
@@ -165,6 +171,7 @@ return view.extend({
 		};
 		const [ shown, foot ] = fw.pager(rows, this.pg, () => this.list(), 25);
 		const many = (a) => a.length ? a.join(', ') : _('Any');
+		const counts = this.m?.counterNameCounts ? this.m.counterNameCounts() : null;
 
 		dom.content(this.root, [
 			E('div', { 'class': 'u-pt-side' }, [
@@ -196,7 +203,8 @@ return view.extend({
 					[ _('Dst. Zone'), (r) => r.dstZone || '-' ],
 					[ _('Destination'), (r) => many(r.dst) ],
 					[ _('Dst. Port'), (r) => r.type == 'dns' ? '-' : many(r.dport) ],
-					[ _('Interface'), (r) => r.iface || '-' ]
+					[ _('Interface'), (r) => r.iface || '-' ],
+					[ fw.hitsHead ? fw.hitsHead() : _('Hits'), (r) => fw.hitsCell ? fw.hitsCell(this.m, r, counts) : '—', 'u-fw-hits-col' ]
 				], shown, (r) => r.open(), _('No matching policies.')),
 				foot,
 				routing ? set.links([ [ _('Routing table'), L.url('admin/settings/policy/routing') ], [ _('Internet connections'), L.url('admin/settings/internet') ] ]) :
