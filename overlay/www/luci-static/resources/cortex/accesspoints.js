@@ -123,7 +123,7 @@ return baseclass.extend({
 	rollback: call('easywrt.aps', 'rollback', ['mac', 'ts', 'confirm']),
 	kickClient: call('easywrt.aps', 'kick_client', ['mac', 'client']),
 	wifiList: call('easywrt.aps', 'wifi_list'),
-	wifiSave: call('easywrt.aps', 'wifi_save', ['id', 'name', 'ssid', 'encryption', 'key', 'network', 'bands']),
+	wifiSave: call('easywrt.aps', 'wifi_save', ['id', 'name', 'ssid', 'encryption', 'key', 'network', 'bands', 'isolate', 'ieee80211k', 'bss_transition']),
 	wifiRemove: call('easywrt.aps', 'wifi_remove', ['id']),
 	groupsList: call('easywrt.aps', 'groups_list'),
 	groupSave: call('easywrt.aps', 'group_save', ['id', 'name', 'members']),
