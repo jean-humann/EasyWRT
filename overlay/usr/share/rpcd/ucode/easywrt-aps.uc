@@ -582,7 +582,7 @@ function keepSettleMs() {
 	}
 	return 6000;
 }
-function recordDeployed(id, sections) {
+function recordDeployed(id, sections, deployment) {
 	let previous = readJson(base + '/' + id + '/deployed.json', null);
 	let merged = {};
 	if (previous && type(previous.sections) == 'array')
@@ -591,13 +591,15 @@ function recordDeployed(id, sections) {
 		ssid: s.ssid, encryption: s.encryption, network: s.network };
 	let kept = [];
 	for (let key in merged) push(kept, merged[key]);
-	return writeJson(base + '/' + id + '/deployed.json', { ts: time(), sections: kept });
+	return writeJson(base + '/' + id + '/deployed.json', { ts: time(), sections: kept, deployment });
 }
 function deployApply(req) {
 	let a = req.args || {};
 	if (a.confirm !== true) return { error: 'confirm' };
 	let r = resolveTargets(a);
 	if (r.error) return r;
+	// Timed deployments must return to the caller before starting another AP.
+	if (length(r.targets) > 1 && length(filter(r.targets, t => t.eligible && t.ctl >= 2))) return { error: 'limit' };
 	let keys = {};
 	for (let d in r.defs) keys[d.id] = d;
 	let settleMs = keepSettleMs();
@@ -646,7 +648,8 @@ function deployApply(req) {
 		}
 		let out = pollRead('manage ' + t.id + ' apply ' + tmp, 1024);
 		fs.unlink(tmp);
-		if (!out || !match(trim(out), /^OK [0-9]+ [0-9]+$/)) {
+		let reply = out && match(trim(out), /^OK [0-9]+ [0-9]+( ([a-f0-9]{64}))?$/);
+		if (!reply || (t.ctl >= 2 && !reply[2])) {
 			push(results, { id: t.id, mac: t.mac, name: t.name, ok: false, error: 'apply', backup: ts });
 			continue;
 		}
@@ -654,13 +657,17 @@ function deployApply(req) {
 		if (ctl >= 2) {
 			let staged = map(t.sections, s => ({ section: s.section, def: s.def, band: s.band,
 				ssid: s.ssid, encryption: s.encryption, network: s.network }));
-			writeJson(base + '/' + t.id + '/pending-deploy.json', {
-				ts: time(),
+			let deployment = reply[2];
+			if (!writeJson(base + '/' + t.id + '/pending-deploy.json', {
+				deployment, ts: time(),
 				applied_ms: nowMs(),
 				backup: ts,
 				sections: staged
-			});
-			push(results, { id: t.id, mac: t.mac, name: t.name, ok: true, pending_confirm: true,
+			})) {
+				push(results, { id: t.id, mac: t.mac, name: t.name, ok: false, error: 'save', backup: ts });
+				continue;
+			}
+			push(results, { id: t.id, mac: t.mac, name: t.name, ok: true, pending_confirm: true, deployment,
 				ctl, settle: settleMs / 1000, backup: ts, result: trim(out) });
 			continue;
 		}
@@ -679,7 +686,11 @@ function deployConfirm(req) {
 	let pendingPath = base + '/' + id + '/pending-deploy.json';
 	let pending = readJson(pendingPath, null);
 	if (ap.online && (!ap.manage || (ap.ctl || 1) < 2)) return { error: 'unavailable' };
-	if (!ap.online && !pending) return { error: 'unavailable' };
+	let deployment = req.args.deployment;
+	if (type(deployment) != 'string' || !match(deployment, /^[a-f0-9]{64}$/)) return { error: 'unavailable' };
+	if (!pending && readJson(base + '/' + id + '/deployed.json', null)?.deployment === deployment)
+		return { ok: true, confirmed: true };
+	if (pending?.deployment !== deployment || type(pending.sections) != 'array') return { error: 'unavailable' };
 	let settleMs = keepSettleMs();
 	if (pending) {
 		let appliedMs = type(pending.applied_ms) == 'int' ? pending.applied_ms
@@ -695,13 +706,12 @@ function deployConfirm(req) {
 			}
 		}
 	}
-	let keepOut = pollRead('manage ' + id + ' keep', 64);
+	let keepOut = pollRead('manage ' + id + ' keep ' + deployment, 64);
 	if (!keepOut || trim(keepOut) != 'KEPT')
 		return { ok: false, error: 'keep' };
-	if (pending && type(pending.sections) == 'array') {
-		recordDeployed(id, pending.sections);
-		fs.unlink(pendingPath);
-	}
+	if (readJson(pendingPath, null)?.deployment !== deployment) return { error: 'unavailable' };
+	if (!recordDeployed(id, pending.sections, deployment)) return { error: 'save' };
+	fs.unlink(pendingPath);
 	return { ok: true, confirmed: true };
 }
 function remove(req) {
@@ -738,5 +748,5 @@ return { 'easywrt.aps': {
 	group_remove: { args: { id: '' }, call: groupRemove },
 	deploy_preview: { args: { defs: [], groups: [], aps: [] }, call: deployPreview },
 	deploy_apply: { args: { defs: [], groups: [], aps: [], confirm: false }, call: deployApply },
-	deploy_confirm: { args: { mac: '' }, call: deployConfirm }
+	deploy_confirm: { args: { mac: '', deployment: '' }, call: deployConfirm }
 } };

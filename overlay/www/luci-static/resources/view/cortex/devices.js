@@ -966,22 +966,20 @@ return view.extend({
 		const deploy = E('button', { type: 'button', class: 'btn cbi-button-action', disabled: eligible.length ? null : '', click: async () => {
 			cancel.disabled = deploy.disabled = true; error.style.display = 'none';
 			try {
-				const r = await apModule.deployApply(args[0], args[1], args[2], true);
-				if (r?.error) throw new Error(apError(r.error));
-				const items = (r.results || []).map((x) => {
+				deploy.remove();
+				const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+				for (const target of eligible) {
+					const r = await apModule.deployApply(args[0], [], [target.mac || target.id], true)
+						.catch(() => ({ error: 'apply' }));
+					const x = r.results?.[0] || { name: target.name, error: r.error || 'apply' };
 					const backupNote = x.backup ? ' · ' + _('backup saved') : '';
 					const text = x.ok
 						? x.name + ': ' + (x.pending_confirm ? _('Applied · confirming…') : x.confirmed ? _('Applied and confirmed') : _('Applied')) + backupNote
 						: x.name + ': ' + apError(x.error);
-					return { x, row: E('p', { class: x.ok ? '' : 'u-bad' }, [ text ]) };
-				});
-				dom.content(results, items.map((it) => it.row));
-				deploy.remove();
-				const pending = items.filter((it) => it.x.ok && it.x.pending_confirm);
-				if (pending.length) {
-					cancel.textContent = _('Confirming…');
-					const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
-					await Promise.all(pending.map(async ({ x, row }) => {
+					const row = E('p', { class: x.ok ? '' : 'u-bad' }, [ text ]);
+					results.appendChild(row);
+					if (x.ok && x.pending_confirm) {
+						cancel.textContent = _('Confirming…');
 						const settleMs = this.deployConfirmSettleMs != null
 							? this.deployConfirmSettleMs
 							: (x.settle != null ? Math.max(0, Number(x.settle) * 1000) : 6000);
@@ -994,7 +992,7 @@ return view.extend({
 						while (!confirmed) {
 							if (!apModule?.deployConfirm) { lastErr = 'keep'; break; }
 							try {
-								const c = await apModule.deployConfirm(x.mac);
+								const c = await apModule.deployConfirm(x.mac, x.deployment);
 								if (c?.ok && c.confirmed) { confirmed = true; break; }
 								if (c?.error && c.error !== 'keep') { lastErr = c.error; break; }
 								lastErr = c?.error || 'keep';
@@ -1012,7 +1010,7 @@ return view.extend({
 							row.className = 'u-bad';
 							row.textContent = x.name + ': ' + apError(lastErr);
 						}
-					}));
+					}
 				}
 				cancel.textContent = _('Close');
 				cancel.disabled = false;

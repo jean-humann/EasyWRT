@@ -89,7 +89,7 @@ return baseclass.extend({
 	groupRemove: call('easywrt.aps', 'group_remove', ['id']),
 	deployPreview: call('easywrt.aps', 'deploy_preview', ['defs', 'groups', 'aps']),
 	deployApply: call('easywrt.aps', 'deploy_apply', ['defs', 'groups', 'aps', 'confirm']),
-	deployConfirm: call('easywrt.aps', 'deploy_confirm', ['mac'], { nobatch: true }),
+	deployConfirm: call('easywrt.aps', 'deploy_confirm', ['mac', 'deployment'], { nobatch: true }),
 	async snapshot() {
 		const optional = fn => L.resolveDefault(fn(), null);
 		const [saved, hosts] = await Promise.all([inventory, hints].map(optional));

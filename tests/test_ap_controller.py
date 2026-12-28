@@ -466,7 +466,7 @@ class ManageHelperTest(unittest.TestCase):
             wireless.write_text(before)
             result = run('easywrt-ctl:apply', good)
             self.assertEqual(result.returncode, 0, result.stderr)
-            self.assertEqual(result.stdout.strip(), 'OK 1 0')
+            self.assertRegex(result.stdout.strip(), r'^OK 1 0 [0-9a-f]{64}$')
             after_first = wireless.read_text()
             self.assertIn("config wifi-iface 'ew_wifi1_2g'", after_first)
             self.assertIn("option ssid 'Office'", after_first)

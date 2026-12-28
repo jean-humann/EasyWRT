@@ -255,7 +255,7 @@ exit 1
             payload = 'EASYWRT-WIFI 1\nD\twifi1\t2g\tlan\tpsk2\tNewSSID\tpassword1\n'
             res = self.run_ctl(ctx, 'easywrt-ctl:apply', payload)
             self.assertEqual(res.returncode, 0, res.stderr)
-            self.assertEqual(res.stdout.strip(), 'OK 1 0')
+            self.assertRegex(res.stdout.strip(), r'^OK 1 0 [0-9a-f]{64}$')
             self.assertIn("option ssid 'NewSSID'", ctx['wireless'].read_text())
             self.assertTrue(ctx['confirm'].is_file())
             self.assertTrue(ctx['owned'].is_file())
@@ -283,7 +283,13 @@ exit 1
             self.assertEqual(res.returncode, 0, res.stderr)
             self.assertTrue(ctx['confirm'].is_file())
 
-            kept = self.run_ctl(ctx, 'easywrt-ctl:keep')
+            keep = 'easywrt-ctl:keep:' + res.stdout.split()[-1]
+            lock = Path(str(ctx['confirm']) + '.lock')
+            lock.mkdir()
+            self.assertNotEqual(self.run_ctl(ctx, keep).returncode, 0)
+            self.assertTrue(ctx['confirm'].exists())
+            lock.rmdir()
+            kept = self.run_ctl(ctx, keep)
             self.assertEqual(kept.returncode, 0, kept.stderr)
             self.assertEqual(kept.stdout.strip(), 'KEPT')
             self.assertFalse(ctx['confirm'].exists())
@@ -291,7 +297,7 @@ exit 1
             self.assertFalse(ctx['prev_owned'].exists())
 
             # Duplicate keep must be idempotent so a lost KEPT reply can be retried.
-            kept2 = self.run_ctl(ctx, 'easywrt-ctl:keep')
+            kept2 = self.run_ctl(ctx, keep)
             self.assertEqual(kept2.returncode, 0, kept2.stderr)
             self.assertEqual(kept2.stdout.strip(), 'KEPT')
 
@@ -302,7 +308,8 @@ exit 1
             bystander = subprocess.Popen(['sleep', '30'])
             try:
                 ctx['confirm'].write_text(f'{bystander.pid} ' + 'a' * 64 + '\n')
-                res = self.run_ctl(ctx, 'easywrt-ctl:keep')
+                Path(str(ctx['confirm']) + '.kept').unlink()
+                res = self.run_ctl(ctx, 'easywrt-ctl:keep:' + 'a' * 64)
                 self.assertEqual(res.returncode, 0, res.stderr)
                 self.assertEqual(res.stdout.strip(), 'KEPT')
                 self.assertFalse(ctx['confirm'].exists())
@@ -340,6 +347,7 @@ exit 1
             self.assertEqual(r1.returncode, 0, r1.stderr)
             self.assertTrue(ctx['confirm'].is_file())
             r2 = self.run_ctl(ctx, 'easywrt-ctl:apply', p2)
+            self.assertNotEqual(self.run_ctl(ctx, 'easywrt-ctl:keep:' + r1.stdout.split()[-1]).returncode, 0)
             self.assertEqual(r2.returncode, 0, r2.stderr)
             self.assertIn("option ssid 'SSIDOne'", ctx['wireless'].read_text())
             self.assertIn("option ssid 'SSIDTwo'", ctx['wireless'].read_text())
@@ -360,8 +368,8 @@ exit 1
             ctx = self.setup_helper(Path(folder), timeout=4)
             # Case 2: pre-existing confirmed deployment + .owned preserved across double apply.
             p0 = 'EASYWRT-WIFI 1\nD\twifi0\t2g\tlan\tpsk2\tBaseSSID\tpassword0\n'
-            self.assertEqual(self.run_ctl(ctx, 'easywrt-ctl:apply', p0).returncode, 0)
-            self.assertEqual(self.run_ctl(ctx, 'easywrt-ctl:keep').returncode, 0)
+            first = self.run_ctl(ctx, 'easywrt-ctl:apply', p0)
+            self.assertEqual(self.run_ctl(ctx, 'easywrt-ctl:keep:' + first.stdout.split()[-1]).returncode, 0)
             baseline_wifi = ctx['wireless'].read_text()
             self.assertEqual(ctx['owned'].read_text().splitlines(), ['ew_wifi0_2g'])
 
@@ -457,7 +465,7 @@ echo "$@" >> "{ctx['wifi_log']}"
             ctx = self.setup_helper(Path(folder), timeout=30)
             ctx['confirm'].write_text('999999 ' + 'a' * 64 + '\n')
             ctx['rolledback'].write_text('')
-            res = self.run_ctl(ctx, 'easywrt-ctl:keep')
+            res = self.run_ctl(ctx, 'easywrt-ctl:keep:' + 'a' * 64)
             self.assertNotEqual(res.returncode, 0)
             self.assertNotIn('KEPT', res.stdout)
             self.assertTrue(ctx['rolledback'].is_file())
@@ -548,7 +556,7 @@ class HelperV2ControllerAndPollTest(unittest.TestCase):
             ssh.write_text('''#!/bin/sh
 echo "$@" >> "$BASE/ssh.log"
 case "$*" in
-    *easywrt-ctl:keep)
+    *easywrt-ctl:keep:*)
         [ ! -f "$BASE/keep-fail" ] || exit 1
         echo KEPT;;
     *easywrt-ctl:kick:02:11:22:33:44:55) echo KICKED;;
@@ -573,12 +581,12 @@ esac
                 self.assertNotEqual(run('manage', ID, 'kick', bad).returncode, 0, bad)
             self.assertFalse((base / 'ssh.log').exists())
 
-            out = run('manage', ID, 'keep')
+            out = run('manage', ID, 'keep', 'a' * 64)
             self.assertEqual(out.returncode, 0, out.stderr)
             self.assertEqual(out.stdout.strip(), 'KEPT')
 
             (base / 'keep-fail').write_text('1')
-            self.assertNotEqual(run('manage', ID, 'keep').returncode, 0)
+            self.assertNotEqual(run('manage', ID, 'keep', 'a' * 64).returncode, 0)
 
             out = run('manage', ID, 'kick', CLIENT_MAC.upper())
             self.assertEqual(out.returncode, 0, out.stderr)
@@ -616,7 +624,7 @@ esac
 echo "$@" >> "{calls}"
 case "$3" in
   backup) cat "{wireless}";;
-  apply) echo 'OK 1 0';;
+  apply) echo 'OK 1 0 {'a' * 64}';;
   keep) [ ! -f "{keep_fail}" ] || exit 1; echo KEPT;;
   kick)
     if [ "$4" = "{CLIENT_MAC}" ]; then echo KICKED
@@ -647,6 +655,12 @@ esac
             # CTL 2: deploy_apply does NOT call keep immediately and stages pending-deploy.json instead of deployed.json.
             (cache / (ID + '.json')).write_text(json.dumps(make_report(ctl=2)))
             self.assertEqual(rpc('list')['aps'][0]['ctl'], 2)
+            pending = ap / 'pending-deploy.json'
+            pending.mkdir()
+            failed = rpc('deploy_apply', defs=['wifi1'], aps=[MAC], confirm=True)
+            self.assertEqual(failed['results'][0]['error'], 'save')
+            pending.rmdir()
+            self.assertIn('error', rpc('deploy_confirm', mac=MAC, deployment='a' * 64))
             res = rpc('deploy_apply', defs=['wifi1'], aps=[MAC], confirm=True)
             self.assertTrue(res['ok'])
             self.assertTrue(res['results'][0]['pending_confirm'])
@@ -660,20 +674,22 @@ esac
             # Briefly restarting wireless-uplink AP: first confirm fails (even while poll cache says offline), retry succeeds.
             keep_fail.write_text('1')
             (cache / (ID + '.json')).write_text(json.dumps(make_report(online=False, ctl=2)))
-            retry1 = rpc('deploy_confirm', mac=MAC)
+            deployment = res['results'][0]['deployment']
+            self.assertIn('error', rpc('deploy_confirm', mac=MAC, deployment='b' * 64))
+            retry1 = rpc('deploy_confirm', mac=MAC, deployment=deployment)
             self.assertEqual(retry1, {'ok': False, 'error': 'keep'})
             self.assertFalse((ap / 'deployed.json').exists())
             self.assertTrue((ap / 'pending-deploy.json').is_file())
 
             keep_fail.unlink()
-            retry2 = rpc('deploy_confirm', mac=MAC)
+            retry2 = rpc('deploy_confirm', mac=MAC, deployment=deployment)
             self.assertEqual(retry2, {'ok': True, 'confirmed': True})
             self.assertTrue((ap / 'deployed.json').is_file())
             self.assertFalse((ap / 'pending-deploy.json').exists())
 
             # Duplicate deploy_confirm succeeds idempotently.
             (cache / (ID + '.json')).write_text(json.dumps(make_report(ctl=2)))
-            self.assertEqual(rpc('deploy_confirm', mac=MAC), {'ok': True, 'confirmed': True})
+            self.assertEqual(rpc('deploy_confirm', mac=MAC, deployment=deployment), {'ok': True, 'confirmed': True})
 
             # Dying link after apply: settle wait delays keep so link drop is caught and deployed.json stays untouched.
             (ap / 'deployed.json').unlink()
@@ -684,7 +700,7 @@ esac
             self.assertEqual(res2['results'][0]['settle'], 1)
             self.assertFalse(any(l.endswith(' keep') for l in calls.read_text().splitlines()))
             keep_fail.write_text('1')
-            failed = rpc('deploy_confirm', env_extra={'EASYWRT_AP_KEEP_SETTLE': '1'}, mac=MAC)
+            failed = rpc('deploy_confirm', env_extra={'EASYWRT_AP_KEEP_SETTLE': '1'}, mac=MAC, deployment=res2['results'][0]['deployment'])
             elapsed = time.monotonic() - t_apply
             self.assertGreaterEqual(elapsed, 0.9, 'deploy_confirm did not honor settle wait')
             self.assertEqual(failed, {'ok': False, 'error': 'keep'})

@@ -129,15 +129,19 @@ test('devices.js disables Disconnect on CTL 1 AP with single user-facing prompt'
 
 test('devices.js reviewDeploy waits settle, retries deployConfirm on recovery, and handles failure and CTL 1', async () => {
   const ap = { id: '02aabbccddee', mac: '02:AA:BB:CC:DD:EE', name: 'Mesh AP', address: '192.168.1.5', port: 22, source: 'native', online: true, manage: true, ctl: 2 };
+  const order = [];
   const confirmCalls = [];
   let applyAt = 0;
   const ctx = await loadDevices({
     withAp: true, writable: true, ap,
-    deployApply: async () => {
+    deployApply: async (_, groups, [mac]) => {
+      order.push(mac);
+      if (mac === 'second') return { results: [] };
       applyAt = Date.now();
-      return { ok: true, results: [{ id: ap.id, mac: ap.mac, name: ap.name, ok: true, pending_confirm: true, ctl: 2, settle: 0.04, backup: 123 }] };
+      return { ok: true, results: [{ id: ap.id, mac: ap.mac, name: ap.name, ok: true, pending_confirm: true, deployment: 'A', ctl: 2, settle: 0.04, backup: 123 }] };
     },
-    deployConfirm: async (mac) => {
+    deployConfirm: async (mac, deployment) => {
+      order.push(deployment);
       confirmCalls.push({ mac, elapsed: Date.now() - applyAt });
       if (confirmCalls.length === 1) return { ok: false, error: 'keep' };
       return { ok: true, confirmed: true };
@@ -146,12 +150,13 @@ test('devices.js reviewDeploy waits settle, retries deployConfirm on recovery, a
   ctx.view.deployConfirmRetryMs = 15;
   ctx.view.deployConfirmWindowMs = 200;
   let reloaded = 0;
-  ctx.view.reviewDeploy({ ap }, { plan: { definitions: [{}], targets: [{ name: ap.name, address: ap.address, eligible: true, sections: [{}] }] } }, [['wifi1'], [], [ap.mac]], () => { reloaded++; });
+  ctx.view.reviewDeploy({ ap }, { plan: { definitions: [{}], targets: [{ ...ap, eligible: true, sections: [{}] }, { mac: 'second', eligible: true }] } }, [['wifi1'], [], [ap.mac]], () => { reloaded++; });
   const modal = ctx.getModal();
   const deployBtn = [...modal.querySelectorAll('button')].find(b => /Deploy/.test(b.textContent));
   deployBtn.click();
   await new Promise(r => setTimeout(r, 120));
   assert.equal(confirmCalls.length, 2);
+  assert.deepEqual(order, [ap.mac, 'A', 'A', 'second']);
   assert.ok(confirmCalls[0].elapsed >= 30, `expected settle wait before first confirm, got ${confirmCalls[0].elapsed}ms`);
   assert.match(modal.textContent, /Applied and confirmed/);
   assert.equal(reloaded, 1);

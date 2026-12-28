@@ -162,6 +162,8 @@ prev_wifi=/tmp/easywrt-ctl-@ID@.prev-wifi
 prev_owned=/tmp/easywrt-ctl-@ID@.prev-owned
 rolledback=/tmp/easywrt-ctl-@ID@.rolledback
 confirm_timeout=90
+lock=$confirm.lock
+kept=$confirm.kept
 write_tmp() {
     src=$1 dst=$2
     [ ! -L "$dst" ] || return 1
@@ -215,6 +217,11 @@ arm_rollback() {
         spid=$!
         trap 'kill "$spid" 2>/dev/null; exit 0' TERM
         wait "$spid" || exit 0
+        while ! mkdir "$lock" 2>/dev/null; do
+            [ -f "$confirm" ] || exit 0
+            sleep 1
+        done
+        trap 'rmdir "$lock"' EXIT
         [ -f "$confirm" ] && [ ! -L "$confirm" ] || exit 0
         cur_pid= cur_tok=
         read -r cur_pid cur_tok < "$confirm" 2>/dev/null || exit 0
@@ -358,6 +365,9 @@ apply_wifi() {
     [ -s "$work/wireless" ] || exit 1
     cp "$wifi" "$work/prev" || exit 1
     if [ -f "$owned" ] && [ ! -L "$owned" ]; then cp "$owned" "$work/prev-owned" || exit 1; else : > "$work/prev-owned"; fi
+    mkdir "$lock" || exit 1
+    trap 'rmdir "$lock"; rm -rf "$work"' EXIT
+    rm -f "$kept"
     old_pid=
     had_pending=0
     if is_pending; then
@@ -389,19 +399,29 @@ apply_wifi() {
     if [ "$had_pending" = 1 ] && is_timer_pid "$old_pid"; then
         kill "$old_pid" 2>/dev/null || :
     fi
+    # A hung or killed reload must not hold the rollback lock.
+    rmdir "$lock"
+    trap 'rm -rf "$work"' EXIT
     if ! wifi reload >/dev/null 2>&1; then
+        mkdir "$lock" || exit 1
+        trap 'rmdir "$lock"; rm -rf "$work"' EXIT
+        is_pending && [ "$p_tok" = "$token" ] || exit 1
         set_owned "$work/prev-owned" || :
         install_config "$work/prev" || :
         [ "$had_pending" = 1 ] || cancel_pending
         exit 1
     fi
-    echo "OK $applied $skipped"
+    echo "OK $applied $skipped $token"
 }
 keep_wifi() {
+    case $1 in ''|*[!0-9a-f]*) exit 1;; esac
+    [ "${#1}" -eq 64 ] || exit 1
+    mkdir "$lock" || exit 1
+    trap 'rmdir "$lock"' EXIT
     [ ! -L "$confirm" ] && [ ! -L "$rolledback" ] && [ ! -L "$prev_wifi" ] || exit 1
     [ ! -e "$rolledback" ] || exit 1
     if [ ! -e "$confirm" ]; then
-        [ ! -e "$prev_wifi" ] || exit 1
+        [ ! -e "$prev_wifi" ] && [ "$(cat "$kept" 2>/dev/null)" = "$1" ] || exit 1
         echo KEPT
         return 0
     fi
@@ -409,7 +429,8 @@ keep_wifi() {
     pid= tok=
     read -r pid tok < "$confirm" 2>/dev/null || exit 1
     case $tok in ''|*[!0-9a-f]*) exit 1;; esac
-    [ "${#tok}" -eq 64 ] || exit 1
+    [ "$tok" = "$1" ] || exit 1
+    (set -C; printf '%s\n' "$tok" > "$kept") || exit 1
     cancel_timer_only
     [ ! -e "$rolledback" ] || exit 1
     rm -f "$prev_wifi" "$prev_owned"
@@ -456,13 +477,15 @@ rollback_wifi() {
     h=$(sha256sum "$tmp" | awk '{print $1}')
     case $h in ''|*[!0-9a-f]*) exit 1;; esac
     if [ ! -f "$allow" ] || [ -L "$allow" ] || ! grep -Fxq "$h" "$allow"; then exit 1; fi
+    mkdir "$lock" || exit 1
+    trap 'rmdir "$lock"; rm -rf "$work"' EXIT
     cp "$wifi" "$work/prev" || exit 1
     if ! install_config "$tmp"; then
         install_config "$work/prev" || :
         exit 1
     fi
     cancel_pending
-    rm -f "$rolledback"
+    rm -f "$rolledback" "$kept"
     echo OK
 }
 case ${SSH_ORIGINAL_COMMAND-} in
@@ -475,7 +498,7 @@ case ${SSH_ORIGINAL_COMMAND-} in
         exit 0;;
     easywrt-ctl:backup) backup_wifi; exit 0;;
     easywrt-ctl:apply) apply_wifi; exit 0;;
-    easywrt-ctl:keep) keep_wifi; exit 0;;
+    easywrt-ctl:keep:*) keep_wifi "${SSH_ORIGINAL_COMMAND#easywrt-ctl:keep:}"; exit 0;;
     easywrt-ctl:rollback) rollback_wifi; exit 0;;
     easywrt-ctl:kick:*) kick_client "${SSH_ORIGINAL_COMMAND#easywrt-ctl:kick:}"; exit 0;;
     *) exit 1;;
@@ -483,7 +506,7 @@ esac
 CTL
     mv "$tmp" /etc/dropbear/easywrt-ctl-@ID@
 else
-    rm -f /etc/dropbear/easywrt-ctl-@ID@ /etc/dropbear/easywrt-ctl-@ID@.backups /etc/dropbear/easywrt-ctl-@ID@.owned /tmp/easywrt-ctl-@ID@.confirm /tmp/easywrt-ctl-@ID@.prev-wifi /tmp/easywrt-ctl-@ID@.prev-owned /tmp/easywrt-ctl-@ID@.rolledback
+    rm -f /etc/dropbear/easywrt-ctl-@ID@ /etc/dropbear/easywrt-ctl-@ID@.backups /etc/dropbear/easywrt-ctl-@ID@.owned /tmp/easywrt-ctl-@ID@.confirm /tmp/easywrt-ctl-@ID@.confirm.kept /tmp/easywrt-ctl-@ID@.prev-wifi /tmp/easywrt-ctl-@ID@.prev-owned /tmp/easywrt-ctl-@ID@.rolledback
 fi
 if [ "$chanai" = 1 ]; then
     report='case ${SSH_ORIGINAL_COMMAND-} in easywrt-ai:*) exec /bin/sh /etc/dropbear/easywrt-ai-@ID@;; esac; '"$report"

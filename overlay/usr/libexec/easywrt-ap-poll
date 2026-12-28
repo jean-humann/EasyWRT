@@ -137,11 +137,13 @@ if [ "$1" = manage ]; then
             size=$(wc -c < "$file")
             [ "$size" -gt 0 ] && [ "$size" -le 8192 ] || exit 1
             connect --input "$file" 'easywrt-ctl:apply' || exit 1
-            grep -Eq '^OK [0-9]+ [0-9]+$' "$work/raw" || exit 1
+            grep -Eq '^OK [0-9]+ [0-9]+( [a-f0-9]{64})?$' "$work/raw" || exit 1
             cat "$work/raw"
             exit 0;;
         keep)
-            pinned 'easywrt-ctl:keep' && [ "$(tr -d '\r\n' < "$work/raw")" = KEPT ] && echo KEPT && exit 0
+            case $file in ''|*[!0-9a-f]*) exit 1;; esac
+            [ "${#file}" -eq 64 ] || exit 1
+            pinned "easywrt-ctl:keep:$file" && [ "$(tr -d '\r\n' < "$work/raw")" = KEPT ] && echo KEPT && exit 0
             exit 1;;
         rollback)
             case $file in "$root"/backups/"$id"/*.conf) ;; *) exit 1;; esac
