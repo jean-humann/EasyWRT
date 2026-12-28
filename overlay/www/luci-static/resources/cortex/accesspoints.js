@@ -11,16 +11,25 @@ const BAND = { '2g': '2.4 GHz', '5g': '5 GHz', '6g': '6 GHz' };
 // The channel ranges match devicestate.uc, for reports without a frequency.
 const bandOf = (freq, ch) => freq > 0 ? (freq < 3000 ? '2g' : freq < 5930 ? '5g' : '6g')
 	: ch >= 1 && ch <= 14 ? '2g' : ch >= 32 && ch <= 177 ? '5g' : null;
+const inBand = (band, ch) => ch == null || (band === '2g' ? ch >= 1 && ch <= 14
+	: band === '5g' ? ch >= 32 && ch <= 177
+	: band === '6g' ? ch >= 1 && ch <= 233 : false);
 const hasSsid = (r, ssid) => !ssid || (r.ssids || []).some(w => !w.disabled && w.ssid === ssid);
 
-// Prefer an unambiguous active radio match before guessing by channel number,
-// so legacy 6 GHz reports (channels 1-233) are not misread as 2.4 or 5 GHz.
+// Prefer an unambiguous active radio match and keep the band unknown when
+// several candidate bands can use that channel (e.g. 2.4 GHz + 6 GHz ch 5,
+// or a 6 GHz radio on Auto with no live channel).
 function clientBand(radios, c) {
 	if (c.band) return c.band;
 	const active = (radios || []).filter(r => !r.disabled && r.band && hasSsid(r, c.ssid));
-	const byCh = c.channel != null ? active.filter(r => r.channel != null && +r.channel === +c.channel) : [];
-	const bands = [...new Set((byCh.length ? byCh : active).map(r => r.band))];
-	return bands.length === 1 ? bands[0] : bandOf(null, c.channel);
+	const ch = c.channel != null ? +c.channel : null;
+	if (!active.length) return bandOf(null, ch);
+	const match = ch != null ? active.filter(r => r.channel != null ? +r.channel === ch : inBand(r.band, ch)) : active;
+	const bands = [...new Set(match.map(r => r.band))];
+	if (bands.length === 1) return bands[0];
+	if (bands.length > 1) return null;
+	const possible = [...new Set(active.filter(r => inBand(r.band, ch)).map(r => r.band))];
+	return possible.length === 1 ? possible[0] : possible.length > 1 ? null : bandOf(null, ch);
 }
 
 // A radio on Auto has no configured channel. Use the live one, unless the

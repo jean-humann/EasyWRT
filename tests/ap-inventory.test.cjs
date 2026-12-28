@@ -157,6 +157,21 @@ test('Auto radios use the live channel, and their clients keep their own band', 
 			{ mac: '02:00:00:00:00:06', name: 'Deck', ssid: 'Home', channel: 149, signal: -52 } ] };
 	assert.deepEqual(merge({ aps: [only6] }).aps[0].clients.map(c => c.band), ['6g', '6g']);
 
+	// Shared SSID on 2.4 and 6 GHz with overlapping channel (fixed or 6 GHz Auto): keep band unknown rather than guessing 2g.
+	const sharedFixed = { id: '37', mac: '02:00:00:00:00:37', name: 'Loft', source: 'native', online: true, ports: [],
+		radios: [radio('radio0', '2g', 5), radio('radio1', '6g', 5)],
+		clients: [
+			{ mac: '02:00:00:00:00:08', name: 'Ambiguous', ssid: 'Home', channel: 5, signal: -55 },
+			{ mac: '02:00:00:00:00:09', name: 'Known6', ssid: 'Home', channel: 5, band: '6g', signal: -50 } ] };
+	assert.deepEqual(merge({ aps: [sharedFixed] }).aps[0].clients.map(c => c.band), [null, '6g']);
+
+	const sharedAuto6 = { id: '38', mac: '02:00:00:00:00:38', name: 'Study', source: 'native', online: true, ports: [],
+		radios: [radio('radio0', '2g', 5), radio('radio1', '6g', null)],
+		clients: [
+			{ mac: '02:00:00:00:00:0a', name: 'AmbiguousAuto', ssid: 'Home', channel: 5, signal: -58 },
+			{ mac: '02:00:00:00:00:0b', name: 'Only6Ch', ssid: 'Home', channel: 37, signal: -54 } ] };
+	assert.deepEqual(merge({ aps: [sharedAuto6] }).aps[0].clients.map(c => c.band), [null, '6g']);
+
 	// Disabled radios and disabled SSIDs never steal clients from an active radio.
 	const withOff = { id: '36', mac: '02:00:00:00:00:36', name: 'Den', source: 'native', online: true, ports: [],
 		radios: [
