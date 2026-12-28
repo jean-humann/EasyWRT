@@ -1021,7 +1021,8 @@ return baseclass.extend({
 
 			return Promise.all([
 				Promise.all(wifaces.map((w) => w.up ? quiet(callAssoc(w.ifname), []) : [])),
-				Promise.all(wifaces.map((w, i) => w.up ? (iwinfo[i] != null ? Promise.resolve(iwinfo[i]) : quiet(callIwinfo(w.ifname), {})) : {}))
+				/* a Wi-Fi uplink's signal and bitrate change all the time: ask for them every tick */
+				Promise.all(wifaces.map((w, i) => w.up ? (iwinfo[i] != null && !w.sta ? Promise.resolve(iwinfo[i]) : quiet(callIwinfo(w.ifname), {})) : {}))
 			]).then(([ assocs, iw ]) => {
 				/* a station (WiFi uplink) lists the access point it joined:
 				   that is its link, not a client of this router */
