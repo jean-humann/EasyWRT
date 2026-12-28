@@ -121,17 +121,14 @@ export function sync(action, counts, key, scope) {
 		return { ok: saveQueue(kept) };
 	}
 	if (action != 'sync') return { error: 'invalid' };
-	if (queued.changed) saveQueue(list);
 	if (length(list)) {
+		let snapshot = list[0];
+		let result = cloud('upload', { snapshot });
 		let failed = false;
-		while (length(list)) {
-			let snapshot = list[0];
-			let result = cloud('upload', { snapshot });
-			if (!result.ok) {
-				status.lastError = result.error || 'upload';
-				failed = true;
-				break;
-			}
+		if (!result.ok) {
+			status.lastError = result.error || 'upload';
+			failed = true;
+		} else {
 			status.lastUpload = now;
 			status.lastError = null;
 			status.scope = snapshot.scope === 'totals' ? 'totals' : 'domains';
@@ -139,11 +136,12 @@ export function sync(action, counts, key, scope) {
 			status.total = snapshotTotal(snapshot);
 			status.dropped = snapshot.dropped;
 			shift(list);
-			saveQueue(list);
 		}
+		if (queued.changed || result.ok) saveQueue(list);
 		write(statusFile, status);
-		return { ok: !failed, pending: true, error: status.lastError };
+		return { ok: !failed, pending: length(list) > 0, error: status.lastError };
 	}
+	if (queued.changed) saveQueue(list);
 	let snapshot = packet(counts, now, scope);
 	if (!snapshot) return { ok: true, idle: true };
 	if (status.scope === scope && status.id == snapshot.id && status.total == counts.total && status.dropped == counts.dropped && !status.lastError)

@@ -6,7 +6,7 @@
 const status = rpc.declare({ object: 'easywrt.cloud', method: 'status' });
 const connect = rpc.declare({ object: 'easywrt.cloud', method: 'connect', params: ['provider', 'origin', 'url', 'token', 'interval', 'scope'], nobatch: true });
 const scope = rpc.declare({ object: 'easywrt.cloud', method: 'scope', params: ['scope'], nobatch: true });
-const setInterval = rpc.declare({ object: 'easywrt.cloud', method: 'interval', params: ['interval'], nobatch: true });
+const callInterval = rpc.declare({ object: 'easywrt.cloud', method: 'interval', params: ['interval'], nobatch: true });
 const disconnect = rpc.declare({ object: 'easywrt.cloud', method: 'disconnect', nobatch: true });
 const history = rpc.declare({ object: 'easywrt.cloud', method: 'history', params: ['days'], nobatch: true });
 
@@ -94,7 +94,7 @@ function cloud(state, info, commit, retry, h) {
 			const select = E('select', { change: async () => {
 				const next = Number(select.value);
 				if (!validInterval(next)) return;
-				commit(() => setInterval(next), _('Saving the upload interval…'), _('Could not confirm the upload interval. Check the current setting.'));
+				commit(() => callInterval(next), _('Saving the upload interval…'), _('Could not confirm the upload interval. Check the current setting.'));
 			} }, intervalOptions);
 			select.value = String(currentInterval);
 			root.append(el('label', 'ew-field', [_('Upload every'), select]));
@@ -200,4 +200,4 @@ function render(state, info, commit, retry, h) {
 	return cloud(state, info, commit, retry, h);
 }
 
-return baseclass.extend({ status, connect, scope, interval: setInterval, disconnect, history, render });
+return baseclass.extend({ status, connect, scope, interval: callInterval, disconnect, history, render });

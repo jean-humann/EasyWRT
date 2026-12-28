@@ -92,6 +92,7 @@ test('storage and cloud own separate files, RPCs and ACL grants', () => {
   assert.doesNotMatch(storage, /^import .*cortex\.(cloud|sync)/m);
   assert.doesNotMatch(storage, /\/etc\/easywrt-cloud/);
   const cloud = read('usr/share/ucode/cortex/cloud.uc');
+  assert.doesNotMatch(cloudSrc, /\bsetInterval\b/);
   for (const line of cloud.split('\n'))
     if (line.includes('https://') && !line.includes('workers.dev') && !line.includes("'https://'")) assert.fail(line);
   assert.doesNotMatch(cloud, /fetch\(/);

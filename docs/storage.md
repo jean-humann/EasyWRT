@@ -28,6 +28,6 @@ Follow the [Worker, D1 and R2 setup guide](../cloudflare/README.md). Update the 
 
 ### Turso
 
-Sign up at [turso.tech](https://turso.tech), create a database, copy its URL (starts with `libsql://` or `https://`), create a database token, and paste both into **Settings → Log Storage → Cloud**. The router stores the URL with `https://`. Turso keeps rows for 365 days; no separate archive is created.
+Sign up at [turso.tech](https://turso.tech), create a database, copy its URL (starts with `libsql://` or `https://`), create a database token, and paste both into **Settings → Log Storage → Cloud**. The router stores the URL with `https://`. Turso keeps rows for 365 days; no separate archive is created. Expired rows (older than 365 days) are deleted only when the router uploads again. History queries skip them, so if uploads stop EasyWRT does not delete old data. Delete the database in Turso to erase it.
 
 Run `python3 -m unittest discover -s tests -p test_storage.py` with local `.work/ctest*/ucode` builds and `fs.so`. Tests use temporary fixtures, not real disks or router configuration.

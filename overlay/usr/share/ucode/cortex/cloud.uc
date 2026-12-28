@@ -50,7 +50,7 @@ function credentials(c) {
 
 function normalized(c) {
 	let p = provider(c);
-	let out = { provider: p, token: c.token, interval: interval_ok(c.interval) ? c.interval : 30 };
+	let out = { provider: p, token: c.token, interval: exists(c, 'interval') ? c.interval : 5 };
 	if (p == 'turso') out.url = turso_url(c.url);
 	else out.origin = c.origin;
 	return out;
@@ -281,7 +281,7 @@ export function cloud(action, args) {
 	if (action == 'connect') {
 		if (args?.interval != null && !interval_ok(args.interval)) return { error: 'invalid_interval' };
 		if (!credentials(args)) return { error: 'invalid_credentials' };
-		c = normalized(args);
+		c = normalized({ ...args, interval: args?.interval == null ? 30 : args.interval });
 		if (c.provider == 'turso') {
 			path = '/v2/pipeline';
 			body = turso_connect_body();
