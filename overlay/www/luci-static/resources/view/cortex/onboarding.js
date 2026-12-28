@@ -54,6 +54,10 @@ function sections(config, type) {
 	catch (e) { return []; }
 }
 
+function isSessionError(e) {
+	return /session|expired|denied|permission|-32002/i.test(String(e?.message ?? e ?? ''));
+}
+
 function text(v, fallback) {
 	return v == null || v === '' ? (fallback || '') : String(v);
 }
@@ -575,7 +579,15 @@ return view.extend({
 		}
 	},
 
-	persistProgress(step) {
+	async persistProgress(step) {
+		if (this.state !== 'complete' && this.state !== 'skipped') {
+			const now = await Promise.resolve(callOnboarding()).catch(() => null);
+			if (now && (now.state === 'complete' || now.state === 'skipped')) {
+				this.message = _('Setup was finished in another tab or window. Reload this page to start it again.');
+				this.messageBad = true;
+				return false;
+			}
+		}
 		return this.saveOnboarding({ state: 'in_progress', step: step || this.step, mode: this.mode,
 			addons: this.addons.slice() });
 	},
@@ -939,7 +951,9 @@ return view.extend({
 					await new Promise((resolve) => setTimeout(resolve, this.jobPollMs ?? 1000));
 					continue;
 				}
-				return { ok: false, error: 'status', reason: _('Could not check the installation progress. Check the router connection.') };
+				return { ok: false, error: 'status', reason: isSessionError(e)
+					? _('Your login expired. Reload the page and sign in again to see the result.')
+					: _('Could not check the installation progress. Check the router connection.') };
 			}
 			finally { if (timer) clearTimeout(timer); }
 			this.statusFailures = 0;
@@ -1021,10 +1035,18 @@ return view.extend({
 			this.draw();
 			let r;
 			try {
-				if (item.kind === 'mode') r = await callModeApply(item.mode || this.mode, true);
-				else if (item.kind === 'addon') r = await callApply([ item.id ], 'install', true);
-				else if (item.kind === 'feature') r = await callFeatureApply(item.id, true);
-				else r = { ok: false, reason: _('Unknown installation step.') };
+				const start = () => item.kind === 'mode' ? callModeApply(item.mode || this.mode, true)
+					: item.kind === 'addon' ? callApply([ item.id ], 'install', true)
+						: item.kind === 'feature' ? callFeatureApply(item.id, true)
+							: { ok: false, reason: _('Unknown installation step.') };
+				/* the previous job reloads rpcd when it ends, so the next call can briefly fail */
+				for (let tries = 0; ; tries++) {
+					try { r = await start(); break; }
+					catch (e) {
+						if (tries >= 5 || isSessionError(e)) throw e;
+						await new Promise((resolve) => setTimeout(resolve, this.jobPollMs ?? 1000));
+					}
+				}
 				if (isAcceptedJob(r)) {
 					item.progress = jobProgress(r.job);
 					this.jobProgress = item.progress;
@@ -1036,11 +1058,15 @@ return view.extend({
 					});
 				}
 			} catch (e) {
-				r = { ok: false, error: 'failed', reason: e?.message || _('The change did not start.') };
+				r = { ok: false, error: 'failed', reason: isSessionError(e)
+					? _('Your login expired. Reload the page and sign in again; anything already started keeps running.')
+					: _('The router did not answer. Check the connection, then retry.') };
 			}
 			if (!r || typeof r !== 'object') r = { ok: false, reason: _('The change did not start.') };
 			if (item.kind === 'mode') {
 				await this.refreshInventory();
+				if (typeof ui?.menu?.flushCache === 'function') ui.menu.flushCache();
+				await this.refreshPermissions();
 				if (r.ok === true && this.installedMode() && this.installedMode() !== (item.mode || this.mode)) {
 					r = { ok: false, error: 'postcondition_failed',
 						reason: _('The router did not switch to %s.').format(MODE_TITLE[item.mode || this.mode] || _('the selected mode')) };

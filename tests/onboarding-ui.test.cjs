@@ -1160,3 +1160,60 @@ test('no missing-packages section when every installed plugin has its packages, 
 	assert.match(off.document.body.textContent, /can be installed when the router is online/);
 	assert.equal(off.document.querySelector('input[data-feature="measurements"]').disabled, true);
 });
+
+test('QA2 fixes: retry through the rpcd reload, plain session message, Wi-Fi step after a mode install, stale tab', async () => {
+	/* BUG-A2-3: the add-on call right after the mode job fails while rpcd reloads, then works */
+	const inv = defaultInventory();
+	let applyCalls = 0;
+	const menu = { children: { admin: { children: { settings: { children: {
+		onboarding: { satisfied: true }, internet: { satisfied: true }, management: { satisfied: true }, addons: { satisfied: true } } } } } } };
+	const h = makeHarness({ inventory: inv, menuTree: menu, jobPollMs: 1, onboarding: { state: 'in_progress', step: 3, mode: 'single', addons: [] },
+		modeReviewFn: (mode) => ({ ok: true, current: 'core', target: mode, can_apply: true,
+			items: [ { id: 'wifi', name: 'Wi-Fi', action: 'install', reason: null } ], install_ids: [ 'wifi' ], remove_ids: [], blockers: [], warnings: [], reason: null }),
+		modeApplyFn: (mode) => {
+			inv.mode = mode;
+			const p = inv.packages.find((x) => x.id === 'wifi');
+			p.installed = true; p.action = 'open'; p.state = 'installed';
+			menu.children.admin.children.settings.children.wifi = { satisfied: true };
+			return { ok: true };
+		},
+		applyFn: (args) => {
+			if (++applyCalls <= 2) throw new Error('Object not found');
+			const p = inv.packages.find((x) => x.id === args.ids[0]);
+			p.installed = true; p.action = 'open'; p.state = 'installed';
+			return { ok: true, operation: 'install', ids: args.ids };
+		} });
+	await h.run();
+	await h.toggle('Speed Test', true);
+	await h.click('Continue');
+	await h.click('Install 2 items');
+	for (let i = 0; i < 20 && !/Installation finished/.test(h.document.body.textContent); i++) await flush();
+	assert.equal(applyCalls, 3);
+	assert.match(h.document.body.textContent, /Installation finished/);
+	assert.doesNotMatch(h.document.body.textContent, /Object not found/);
+	/* BUG-A2-2: the Wi-Fi page became reachable, so Configure Wi-Fi is the next step without a reload */
+	assert.ok(h.stepLabels().includes('Configure Wi-Fi'), h.stepLabels().join());
+
+	/* BUG-A2-1: a session error is explained in plain words, never as a raw error */
+	const s = makeHarness({ inventory: installedInventory([ 'wifi' ], 'single'), onboarding: { state: 'in_progress', step: 3, mode: 'single', addons: [] },
+		applyFn: () => { throw new Error('Login session is expired\n    at RPC.handleCallReply (rpc.js:1:1)'); } });
+	await s.run();
+	await s.toggle('Speed Test', true);
+	await s.click('Continue');
+	await s.click('Install 1 item');
+	assert.match(s.document.body.textContent, /Your login expired\. Reload the page and sign in again/);
+	assert.doesNotMatch(s.document.body.textContent, /handleCallReply/);
+
+	/* BUG-A2-4: setup finished in another tab is not reopened by this one */
+	const t = makeHarness({ inventory: installedInventory([ 'wifi' ], 'single'), onboarding: { state: 'in_progress', step: 2, mode: 'single', addons: [] } });
+	await t.run();
+	t.calls.saves.length = 0;
+	t.env.rpc; /* the other tab completes setup */
+	await t.view.saveOnboarding({ state: 'complete' });
+	t.view.state = 'in_progress';
+	t.calls.saves.length = 0;
+	await t.click('Continue');
+	assert.equal(t.calls.saves.length, 0);
+	assert.equal(t.onboarding.state, 'complete');
+	assert.match(t.document.body.textContent, /Setup was finished in another tab or window/);
+});
