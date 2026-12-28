@@ -14,8 +14,9 @@ function select(action, args) {
 }
 return { 'easywrt.cloud': {
 	status: { call: () => storage('cloudStatus') },
-	connect: { args: { origin: '', token: '', scope: '' }, call: req => select('connect', req.args) },
+	connect: { args: { provider: 'cloudflare', origin: '', url: '', token: '', interval: 30, scope: '' }, call: req => select('connect', req.args) },
 	disconnect: { call: () => select('cloudDisconnect') },
 	scope: { args: { scope: '' }, call: req => storage('cloudScope', req.args.scope) },
+	interval: { args: { interval: 0 }, call: req => storage('cloudInterval', req.args) },
 	history: { args: { days: 0 }, call: req => storage('history', { days: req.args.days }) }
 } };
