@@ -11,6 +11,12 @@ fi
 
 fail() { echo "EasyWRT: $*" >&2; exit 1; }
 
+release_lock() {
+    if [ "$(cat "$lock/pid" 2>/dev/null || :)" = "$$" ]; then
+        rm -rf "$lock"
+    fi
+}
+
 installed() {
     if [ "$pm" = apk ]; then
         apk info -e "$1" >/dev/null 2>&1
@@ -888,7 +894,7 @@ fetch_release() {
     [ -z "$free" ] || [ "$free" -ge 16384 ] ||
         fail "Not enough free space in /tmp (${free} KB free, 16 MB needed). Free some space or restart the router, then try again."
     dir=$(mktemp -d /tmp/easywrt.XXXXXX) || fail 'Cannot create temporary directory.'
-    trap 'rm -rf "$dir" "$lock"' EXIT
+    trap 'rm -rf "$dir"; release_lock' EXIT
     download "$file" "$version" "$digest"
     tar -xzf "$dir/$file" -C "$dir"
     (cd "$dir" && sha256sum -c SHA256SUMS) || fail 'Package checksum mismatch.'
@@ -896,15 +902,22 @@ fetch_release() {
 }
 
 install_easywrt() {
-    if ! mkdir "$lock" 2>/dev/null; then
-        # A lock left by an interrupted run does not block the next one.
-        kill -0 "$(cat "$lock/pid" 2>/dev/null)" 2>/dev/null &&
+    while ! mkdir "$lock" 2>/dev/null; do
+        pid=
+        [ -r "$lock/pid" ] && pid=$(cat "$lock/pid" 2>/dev/null) || :
+        case "$pid" in
+            ''|*[!0-9]*)
+                fail 'Another EasyWRT installation is running. Wait for it to finish, then try again.' ;;
+        esac
+        kill -0 "$pid" 2>/dev/null &&
             fail 'Another EasyWRT installation is running. Wait for it to finish, then try again.'
-        rm -rf "$lock"
-        mkdir "$lock" || fail 'Cannot create the installer lock.'
-    fi
+        # The recorded owner is gone; move its lock aside before taking over.
+        if mv "$lock" "$lock.dead.$$" 2>/dev/null; then
+            rm -rf "$lock.dead.$$"
+        fi
+    done
     echo $$ > "$lock/pid"
-    trap 'rm -rf "$lock"' EXIT
+    trap 'release_lock' EXIT
     trap 'exit 130' INT
     trap 'exit 143' TERM
     preflight
@@ -954,7 +967,7 @@ install_easywrt() {
     helper=$dir/stage-install.sh
     sh "$helper" stage --artifacts "$dir" --stage "$dir/stage" --mode "$mode" --pm "$pm" "$@"
     if [ "$bundled" = true ]; then
-        trap 'rm -rf "$lock"' EXIT
+        trap 'release_lock' EXIT
         echo "Before reboot, roll back to r19 with: sh $helper rollback-bundled --stage $dir/stage --pm $pm --confirm"
     fi
     sh "$helper" apply --stage "$dir/stage" --pm "$pm" --confirm

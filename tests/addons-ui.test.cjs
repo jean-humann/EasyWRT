@@ -1034,3 +1034,43 @@ test('installing an add-on also installs the OpenWrt packages it needs, and a pa
 	assert.equal(offline.calls.some((c) => c[0] === 'feature_apply'), false);
 	assert.match(offline.document.body.textContent, /Its OpenWrt packages were not installed: Router is offline\. Install them later in Settings → Management\./);
 });
+
+
+test('add-on install reports when its OpenWrt packages could not be checked', async () => {
+	const inv = () => fixture([ { id: 'traffic', name: 'Traffic Analytics', summary: 'Usage by device.', installed: false, available: true,
+		state: 'available', version: '1.1.0-r27', action: 'install' } ]);
+	const review = async () => ({ ok: true, ids: ['traffic'], items: [{ id: 'traffic', name: 'Traffic Analytics', action: 'install' }],
+		blockers: [], warnings: [], can_apply: true, reason: '' });
+	const apply = async () => ({ ok: true, operation: 'install', ids: ['traffic'], applied: true });
+	for (const featureReview of [ async () => { throw new Error('rpc failed'); }, async () => null ]) {
+		const m = await mount({ review, apply, feature_review: featureReview }, inv());
+		filter(m.root, 'available').click();
+		button(m.root.querySelector('[data-addon="traffic"]'), 'Install').click();
+		await tick();
+		button(m.document.getElementById('test-modal'), 'Install Traffic Analytics').click();
+		for (let i = 0; i < 20; i++) await tick();
+		assert.match(m.root.textContent, /Traffic Analytics installed/);
+		assert.match(m.root.textContent, /Its OpenWrt packages were not installed: They could not be checked\./);
+	}
+});
+
+test('add-on install keeps warnings from a successful OpenWrt package job', async () => {
+	const inv = () => fixture([ { id: 'history', name: 'History', summary: 'Long-term history.', installed: false, available: true,
+		state: 'available', version: '1.1.0-r27', action: 'install' } ]);
+	const m = await mount({
+		review: async () => ({ ok: true, ids: ['history'], items: [{ id: 'history', name: 'History', action: 'install' }],
+			blockers: [], warnings: [], can_apply: true, reason: '' }),
+		apply: async () => ({ ok: true, operation: 'install', ids: ['history'], applied: true }),
+		feature_review: async (f) => ({ ok: true, feature: f, can_apply: true, missing: [] }),
+		feature_apply: async () => ({ ok: true, accepted: true, job: { id: 'f1' } }),
+		job_status: async (id) => ({ id, done: true, ok: true, warnings: ['History setup could not be verified.'] })
+	}, inv());
+	filter(m.root, 'available').click();
+	button(m.root.querySelector('[data-addon="history"]'), 'Install').click();
+	await tick();
+	button(m.document.getElementById('test-modal'), 'Install History').click();
+	for (let i = 0; i < 20; i++) await tick();
+	assert.match(m.root.textContent, /History installed/);
+	assert.match(m.root.textContent, /History setup could not be verified\./);
+	assert.doesNotMatch(m.root.textContent, /OpenWrt packages were not installed/);
+});

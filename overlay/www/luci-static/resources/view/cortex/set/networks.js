@@ -83,8 +83,11 @@ return view.extend({
 		const m = /^([\d.]+)\/(\d+)$/.exec(v || '');
 		if (!m) return null;
 		const wans = set.wans().map((w) => w['.name']);
+		const configured = uci.sections('network', 'interface').map((s) => s['.name']);
 		for (const i of Object.values(this.live || {})) {
-			if (!wans.includes(i.interface.replace(/_6$/, ''))) continue;
+			const name = i.interface;
+			const companion = /_6$/.test(name) && !configured.includes(name) && wans.includes(name.replace(/_6$/, ''));
+			if (!wans.includes(name) && !companion) continue;
 			for (const a of i['ipv4-address'] || []) {
 				const bits = Math.min(+m[2], +a.mask);
 				if (data.netOf(m[1], bits) == data.netOf(a.address, bits))

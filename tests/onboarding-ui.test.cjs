@@ -124,7 +124,7 @@ function makeHarness(opts = {}) {
 	};
 
 	const rpc = {
-		declare: ({ object, method, params }) => {
+		declare: ({ object, method, params, reject }) => {
 			if (method === 'inventory') return async () => {
 				calls.inventory++;
 				const raw = opts.inventoryFn ? opts.inventoryFn(inventory) : inventory;
@@ -145,6 +145,7 @@ function makeHarness(opts = {}) {
 				};
 			}
 			if (method === 'mode_apply') {
+				assert.equal(reject, true);
 				assert.equal(JSON.stringify(params), JSON.stringify([ 'mode', 'confirm' ]));
 				return async (mode, confirm) => {
 					calls.mode_apply.push({ mode, confirm });
@@ -165,6 +166,7 @@ function makeHarness(opts = {}) {
 				};
 			}
 			if (method === 'apply') {
+				assert.equal(reject, true);
 				assert.equal(JSON.stringify(params), JSON.stringify([ 'ids', 'operation', 'confirm' ]));
 				return async (ids, operation, confirm) => {
 					const args = { ids };
@@ -184,6 +186,7 @@ function makeHarness(opts = {}) {
 				};
 			}
 			if (method === 'feature_apply') {
+				assert.equal(reject, true);
 				assert.equal(JSON.stringify(params), JSON.stringify([ 'feature', 'confirm' ]));
 				return async (feature, confirm) => {
 					calls.feature_apply.push({ feature, confirm });
@@ -192,6 +195,7 @@ function makeHarness(opts = {}) {
 				};
 			}
 			if (method === 'job_status') {
+				assert.equal(reject, true);
 				assert.equal(JSON.stringify(params), JSON.stringify([ 'id' ]));
 				return async (id) => {
 					calls.job_status.push(id);
@@ -428,6 +432,7 @@ test('fresh pending flow saves non-secret progress, reviews, installs in order, 
 	assert.deepEqual(h.calls.feature_apply, [ { feature: 'measurements', confirm: true } ]);
 	assert.ok(h.calls.job_status.includes('mode-1'));
 	assert.match(h.document.body.textContent, /Installation finished/);
+	assert.doesNotMatch(h.document.body.textContent, /Nothing is installed or changed until you confirm/);
 	await h.click('Continue');
 	assert.match(h.document.body.textContent, /Configure Wi-Fi/);
 	await h.click('Keep current Wi-Fi');
@@ -1163,6 +1168,7 @@ test('no missing-packages section when every installed plugin has its packages, 
 	await off.run();
 	assert.match(off.document.body.textContent, /can be installed when the router is online/);
 	assert.equal(off.document.querySelector('input[data-feature="measurements"]').disabled, true);
+	assert.equal(off.view.featureIds().length, 0);
 });
 
 test('Configure Wi-Fi shows after a mode install even when the menu lags behind the rpcd reload', async () => {
@@ -1250,4 +1256,206 @@ test('QA2 fixes: retry through the rpcd reload, plain session message, Wi-Fi ste
 	assert.equal(t.calls.saves.length, 0);
 	assert.equal(t.onboarding.state, 'complete');
 	assert.match(t.document.body.textContent, /Setup was finished in another tab or window/);
+});
+
+
+test('blocked review reason survives the Wi-Fi step and shows on Done', async () => {
+	const inv = installedInventory([ 'wifi' ], 'single');
+	const h = makeHarness({
+		inventory: inv,
+		onboarding: { state: 'in_progress', step: 3, mode: 'single', addons: [ 'speedtest' ] },
+		reviewFn: (args) => ({ ok: false, ids: args.ids, operation: 'install',
+			items: args.ids.map((id) => ({ id, name: id, action: 'unavailable', reason: 'Blocked by policy.' })),
+			blockers: [ 'Blocked by policy.' ], warnings: [], can_apply: false, reason: 'Blocked by policy.' })
+	});
+	await h.run();
+	await h.click('Continue');
+	await h.click('Continue');
+	assert.ok(h.stepLabels().includes('Configure Wi-Fi'));
+	await h.click('Keep current Wi-Fi');
+	assert.match(h.document.body.textContent, /Nothing was installed: Blocked by policy/);
+});
+
+test('a failed review check explains why nothing was installed on Done', async () => {
+	const inv = installedInventory([ 'wifi' ], 'single');
+	const h = makeHarness({
+		inventory: inv,
+		onboarding: { state: 'in_progress', step: 3, mode: 'single', addons: [ 'speedtest' ] },
+		reviewFn: () => { throw new Error('Object not found'); }
+	});
+	await h.run();
+	await h.click('Continue');
+	assert.match(h.document.body.textContent, /Could not check what will be installed/);
+	await h.click('Continue');
+	await h.click('Keep current Wi-Fi');
+	assert.match(h.document.body.textContent, /Nothing was installed: Could not check what will be installed/);
+});
+
+test('a failed progress save still applies staged router basics on retry', async () => {
+	let failSave = true;
+	const h = makeHarness({
+		saveFn: (args, save) => {
+			if (failSave) { failSave = false; return { ok: false, error: 'save' }; }
+			return save();
+		}
+	});
+	await h.run();
+	setField(h, 'Router name', 'HomeRouter');
+	await h.click('Get started');
+	assert.equal(h.calls.uciSaves.length, 1);
+	assert.equal(h.calls.changesInit, 0);
+	assert.equal(h.calls.changesApply.length, 0);
+	assert.equal(h.view.step, 1);
+	await h.click('Get started');
+	assert.equal(h.calls.uciSaves.length, 1);
+	assert.equal(h.calls.changesInit, 1);
+	assert.deepEqual(h.calls.changesApply, [ true ]);
+	assert.equal(h.calls.saves.at(-1).step, 2);
+	assert.equal(h.view.step, 2);
+});
+
+test('a transient menu miss after install does not make setup read-only, and a later check clears it', async () => {
+	const inv = installedInventory([ 'wifi' ], 'single');
+	let installed = false, misses = 0;
+	const opts = {
+		inventory: inv,
+		jobPollMs: 1,
+		onboarding: { state: 'in_progress', step: 3, mode: 'single', addons: [ 'speedtest' ] },
+		applyFn: (args) => {
+			const p = inv.packages.find((x) => x.id === args.ids[0]);
+			p.installed = true; p.action = 'open'; p.state = 'installed';
+			installed = true;
+			return { ok: true, operation: 'install', ids: args.ids };
+		}
+	};
+	Object.defineProperty(opts, 'menuTree', { get() {
+		const satisfied = !installed || ++misses > 2;
+		return { children: { admin: { children: { settings: { children: {
+			onboarding: { satisfied }, wifi: { satisfied: true }, internet: { satisfied: true },
+			management: { satisfied: true }, addons: { satisfied: true }
+		} } } } } };
+	} });
+	const h = makeHarness(opts);
+	await h.run();
+	await h.click('Continue');
+	await h.click('Install 1 item');
+	for (let i = 0; i < 40 && !/Installation finished/.test(h.document.body.textContent); i++) await flush();
+	assert.match(h.document.body.textContent, /Installation finished/);
+	assert.doesNotMatch(h.document.body.textContent, /Changing setup requires administrator write access/);
+	assert.equal(h.view.readOnly, false);
+	assert.ok(h.stepLabels().includes('Configure Wi-Fi'));
+
+	let writable = false;
+	const menu = { children: { admin: { children: { settings: { children: {
+		onboarding: { get satisfied() { return writable; } },
+		wifi: { satisfied: true }, internet: { satisfied: true }, management: { satisfied: true }, addons: { satisfied: true }
+	} } } } } };
+	const g = makeHarness({ menuTree: menu, jobPollMs: 1 });
+	await g.run();
+	assert.equal(g.view.readOnly, true);
+	writable = true;
+	await g.view.refreshPermissions(2);
+	assert.equal(g.view.readOnly, false);
+	g.view.draw();
+	assert.doesNotMatch(g.document.body.textContent, /Changing setup requires administrator write access/);
+});
+
+test('a mode install retries inventory refresh before showing Configure Wi-Fi and reports a lasting failure', async () => {
+	const inv = defaultInventory();
+	let installed = false, fails = 0;
+	const h = makeHarness({
+		inventory: inv,
+		jobPollMs: 1,
+		onboarding: { state: 'in_progress', step: 3, mode: 'single', addons: [] },
+		modeReviewFn: (mode) => ({ ok: true, current: 'core', target: mode, can_apply: true,
+			items: [ { id: 'wifi', name: 'Wi-Fi', action: 'install', reason: null } ],
+			install_ids: [ 'wifi' ], remove_ids: [], blockers: [], warnings: [], reason: null }),
+		inventoryFn: (current) => {
+			if (installed && ++fails <= 2) throw new Error('Object not found');
+			return current;
+		},
+		modeApplyFn: (mode) => {
+			inv.mode = mode;
+			const p = inv.packages.find((x) => x.id === 'wifi');
+			p.installed = true; p.action = 'open'; p.state = 'installed';
+			installed = true;
+			return { ok: true };
+		}
+	});
+	await h.run();
+	await h.click('Continue');
+	await h.click('Install 1 item');
+	for (let i = 0; i < 40 && !/Installation finished/.test(h.document.body.textContent); i++) await flush();
+	assert.match(h.document.body.textContent, /Installation finished/);
+	assert.ok(h.stepLabels().includes('Configure Wi-Fi'), h.stepLabels().join());
+
+	const inv2 = defaultInventory();
+	let installed2 = false;
+	const bad = makeHarness({
+		inventory: inv2,
+		jobPollMs: 1,
+		onboarding: { state: 'in_progress', step: 3, mode: 'single', addons: [] },
+		modeReviewFn: (mode) => ({ ok: true, current: 'core', target: mode, can_apply: true,
+			items: [ { id: 'wifi', name: 'Wi-Fi', action: 'install', reason: null } ],
+			install_ids: [ 'wifi' ], remove_ids: [], blockers: [], warnings: [], reason: null }),
+		inventoryFn: (current) => {
+			if (installed2) throw new Error('Object not found');
+			return current;
+		},
+		modeApplyFn: (mode) => {
+			inv2.mode = mode;
+			const p = inv2.packages.find((x) => x.id === 'wifi');
+			p.installed = true; p.action = 'open'; p.state = 'installed';
+			installed2 = true;
+			return { ok: true };
+		}
+	});
+	await bad.run();
+	await bad.click('Continue');
+	await bad.click('Install 1 item');
+	for (let i = 0; i < 40 && !/Installation failed/.test(bad.document.body.textContent); i++) await flush();
+	assert.match(bad.document.body.textContent, /did not report the new setup state/);
+});
+
+test('retry after a timeout refreshes inventory and treats a mode no_change as finished', async () => {
+	const inv = installedInventory([], 'core');
+	const h = makeHarness({
+		inventory: inv,
+		jobPollMs: 1,
+		jobTimeoutMs: 10,
+		onboarding: { state: 'in_progress', step: 3, mode: 'single', addons: [ 'speedtest' ] },
+		modeReviewFn: (mode) => ({ ok: true, current: 'core', target: mode, can_apply: true,
+			items: [ { id: 'wifi', name: 'Wi-Fi', action: 'install', reason: null } ],
+			install_ids: [ 'wifi' ], remove_ids: [], blockers: [], warnings: [], reason: null }),
+		modeApplyFn: () => {
+			return h.calls.mode_apply.length === 1
+				? { ok: true, accepted: true, job: { id: 'mode-1' } }
+				: { ok: false, error: 'no_change', reason: 'Already in single mode.' };
+		},
+		applyFn: (args) => {
+			if (h.calls.apply.length === 1) return { ok: true, accepted: true, job: { id: 'addon-1' } };
+			const p = inv.packages.find((x) => x.id === args.ids[0]);
+			p.installed = true; p.action = 'open'; p.state = 'installed';
+			return { ok: true, operation: 'install', ids: args.ids };
+		},
+		jobStatusFn: () => ({ ok: true, done: false, job: { id: 'pending' } })
+	});
+	await h.run();
+	await h.click('Continue');
+	await h.click('Install 2 items');
+	for (let i = 0; i < 60 && !/Installation failed/.test(h.document.body.textContent); i++) await flush();
+	assert.equal(h.calls.mode_apply.length, 1);
+	assert.equal(h.calls.apply.length, 1);
+	/* the router jobs finish after the poll timed out */
+	const wifi = inv.packages.find((x) => x.id === 'wifi');
+	wifi.installed = true; wifi.action = 'open'; wifi.state = 'installed';
+	const speed = inv.packages.find((x) => x.id === 'speedtest');
+	speed.installed = true; speed.action = 'open'; speed.state = 'installed';
+	inv.mode = 'single';
+	await h.click('Retry');
+	for (let i = 0; i < 60 && !/Installation finished/.test(h.document.body.textContent); i++) await flush();
+	assert.equal(h.calls.mode_apply.length, 2);
+	assert.equal(h.calls.apply.length, 1);
+	assert.match(h.document.body.textContent, /Installation finished/);
+	assert.equal(h.view.applyResult.ok, true);
 });

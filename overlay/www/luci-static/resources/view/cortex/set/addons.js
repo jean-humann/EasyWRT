@@ -752,18 +752,23 @@ return view.extend({
 			}
 			/* then the OpenWrt packages it needs; a failure here leaves the add-on installed */
 			let packagesNote = '';
+			let packageWarnings = [];
 			const feature = operation === 'install' ? FEATURE_BY_ADDON[pkg.id] : null;
 			if (feature) {
 				const fr = await callFeatureReview(feature).catch(() => null);
-				if (fr && fr.ok === false)
+				if (!fr || typeof fr !== 'object')
+					packagesNote = _('They could not be checked.');
+				else if (fr.ok === false)
 					packagesNote = str(fr.reason) || _('Its OpenWrt packages could not be checked.');
-				else if (fr && fr.can_apply === true) {
+				else if (fr.can_apply === true) {
 					const pkgBusy = _('Installing OpenWrt packages for %s…').format(pkg.name);
 					status.textContent = pkgBusy;
 					const fa = await callFeatureApply(feature, true).catch(() => null);
 					const fj = fa && fa.accepted === true && str(fa.job?.id) ? await waitForJob(fa.job.id, (j) => {
 						if (status.isConnected) status.textContent = jobProgressText(j, pkgBusy);
 					}) : fa;
+					if (fj && Array.isArray(fj.warnings))
+						packageWarnings = fj.warnings.map(str).filter(Boolean);
 					if (!fj || fj.ok !== true)
 						packagesNote = jobFailureText(fj, _('Its OpenWrt packages could not be installed.'));
 				}
@@ -784,7 +789,8 @@ return view.extend({
 					: (adguard
 						? _('The add-on files were installed. Open %s to install or set up the service.').format(pkg.name)
 						: _('The add-on was installed on the router.')) +
-					(packagesNote ? ' ' + _('Its OpenWrt packages were not installed: %s Install them later in Settings → Management.').format(packagesNote) : '')
+					(packagesNote ? ' ' + _('Its OpenWrt packages were not installed: %s Install them later in Settings → Management.').format(packagesNote) : '') +
+					(packageWarnings.length ? ' ' + packageWarnings.join(' ') : '')
 			};
 			this.actionOutcome = outcome;
 			this.applying = false;

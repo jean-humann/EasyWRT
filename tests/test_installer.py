@@ -1009,6 +1009,28 @@ install_easywrt
                 self.assertEqual(result.returncode, 0 if ':' in preflight else 1, result.stderr)
                 self.assertFalse(lock2.exists())
 
+    def test_installer_lock_requires_owner_pid_and_only_removes_own_lock(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            lock = Path(tmp) / 'lock'
+            lock.mkdir()
+            script = f'''lock='{lock}'
+preflight() {{ echo PREFLIGHT; }}
+installed_at() {{ return 0; }}
+extras() {{ :; }}
+install_easywrt
+'''
+            result = run_sh(SOURCE + script)
+            self.assertEqual(result.returncode, 1)
+            self.assertIn('Another EasyWRT installation is running.', result.stderr)
+            self.assertNotIn('PREFLIGHT', result.stdout)
+            self.assertTrue(lock.exists())
+            (lock / 'pid').write_text('12345')
+            result = run_sh(SOURCE + f'''lock='{lock}'
+release_lock
+''')
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertTrue(lock.exists())
+
     def test_fresh_install_uses_core_then_installs_catalog(self):
         with tempfile.TemporaryDirectory() as tmp:
             work = Path(tmp) / 'work'

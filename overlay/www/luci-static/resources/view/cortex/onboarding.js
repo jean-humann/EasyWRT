@@ -15,15 +15,15 @@
 
 const callInventory = rpc.declare({ object: 'easywrt.addons', method: 'inventory' });
 const callReview = rpc.declare({ object: 'easywrt.addons', method: 'review', params: [ 'ids', 'operation' ] });
-const callApply = rpc.declare({ object: 'easywrt.addons', method: 'apply', params: [ 'ids', 'operation', 'confirm' ] });
+const callApply = rpc.declare({ object: 'easywrt.addons', method: 'apply', params: [ 'ids', 'operation', 'confirm' ], reject: true });
 const callModeReview = rpc.declare({ object: 'easywrt.addons', method: 'mode_review', params: [ 'mode' ] });
-const callModeApply = rpc.declare({ object: 'easywrt.addons', method: 'mode_apply', params: [ 'mode', 'confirm' ] });
+const callModeApply = rpc.declare({ object: 'easywrt.addons', method: 'mode_apply', params: [ 'mode', 'confirm' ], reject: true });
 const callOnboarding = rpc.declare({ object: 'easywrt.addons', method: 'onboarding' });
 const callOnboardingSave = rpc.declare({ object: 'easywrt.addons', method: 'onboarding_save',
 	params: [ 'state', 'step', 'mode', 'addons' ] });
-const callJobStatus = rpc.declare({ object: 'easywrt.addons', method: 'job_status', params: [ 'id' ] });
+const callJobStatus = rpc.declare({ object: 'easywrt.addons', method: 'job_status', params: [ 'id' ], reject: true });
 const callFeatureReview = rpc.declare({ object: 'easywrt.addons', method: 'feature_review', params: [ 'feature' ] });
-const callFeatureApply = rpc.declare({ object: 'easywrt.addons', method: 'feature_apply', params: [ 'feature', 'confirm' ] });
+const callFeatureApply = rpc.declare({ object: 'easywrt.addons', method: 'feature_apply', params: [ 'feature', 'confirm' ], reject: true });
 const callDependencies = rpc.declare({ object: 'easywrt', method: 'dependencies' });
 const SNAPSHOT_FAILED = {};
 
@@ -186,6 +186,7 @@ return view.extend({
 		this.snap = this.snapUnknown ? null : (snapshot || null);
 		const sys = sections('system', 'system')[0] || {};
 		this.basicsOriginal = { hostname: sys.hostname || '', zonename: sys.zonename || 'UTC' };
+		this.basicsApplyPending = false;
 		this.deps = dependencies || null;
 		this.confirmedInstalled = new Set();
 		this.onboarding = onboarding && onboarding.state ? onboarding : { state: 'none', step: null, mode: null, addons: [] };
@@ -519,8 +520,10 @@ return view.extend({
 			if (f && !out.includes(f)) out.push(f);
 		}
 		/* missing packages of installed plugins, unless the user unticked them */
-		for (const d of this.missingDeps())
-			if (!this.skipDeps.has(d.feature) && !out.includes(d.feature)) out.push(d.feature);
+		if (!this.isOffline()) {
+			for (const d of this.missingDeps())
+				if (!this.skipDeps.has(d.feature) && !out.includes(d.feature)) out.push(d.feature);
+		}
 		return out;
 	},
 
@@ -608,7 +611,7 @@ return view.extend({
 		const seq = ++this.stepSeq;
 		this.message = '';
 		this.messageBad = false;
-		this.blockedReason = '';
+		if (step <= 4) this.blockedReason = '';
 		if (step !== 4) {
 			this.reviewSeq = (this.reviewSeq || 0) + 1;
 			this.reviewLoading = false;
@@ -643,7 +646,7 @@ return view.extend({
 		if (this.step === 4) {
 			if (this.plan.length && !this.applyResult && !this.reviewLoading && !this.reviewError && this.review?.can_apply)
 				return this.install();
-			const blocked = this.plan.length && !this.applyResult && !this.review?.can_apply
+			const blocked = (this.reviewError || this.plan.length) && !this.applyResult && !this.review?.can_apply
 				? text(this.reviewError, text(this.review?.reason, _('Installation is unavailable right now.'))) : '';
 			const next = this.nextStep(4);
 			if (!(await this.persistProgress(next))) { this.draw(); return; }
@@ -700,6 +703,7 @@ return view.extend({
 					set.put('system', sid, 'timezone', this.zones[v.zonename]?.tzstring || 'UTC0');
 				}
 				await uci.save();
+				this.basicsApplyPending = true;
 				this.basicsOriginal = { hostname: v.hostname, zonename: v.zonename };
 			}
 			this.basicsDraft = null;
@@ -708,9 +712,10 @@ return view.extend({
 			this.busy = false;
 			await this.showStep(2);
 			/* last: LuCI reloads the page once the change is applied, which resumes at step 2 */
-			if (hostChanged || zoneChanged) {
+			if (this.basicsApplyPending) {
 				await ui.changes.init();
 				ui.changes.apply(true);
+				this.basicsApplyPending = false;
 			}
 		} catch {
 			this.basicsDraft = { hostname: v.hostname, zonename: v.zonename };
@@ -918,12 +923,18 @@ return view.extend({
 		this.reviewLoading = false;
 	},
 
-	async refreshInventory() {
+	async refreshInventory(retries = 0) {
 		const seq = (this.invSeq = (this.invSeq || 0) + 1);
-		try {
-			const inv = await callInventory();
-			if (seq === this.invSeq && inv) this.inv = inv;
-		} catch (e) {}
+		for (let attempt = 0; ; attempt++) {
+			try {
+				const inv = await callInventory();
+				if (seq === this.invSeq && inv) { this.inv = inv; return true; }
+				if (seq !== this.invSeq) return false;
+			} catch (e) {}
+			if (attempt >= retries) return false;
+			await new Promise((resolve) => setTimeout(resolve, this.jobPollMs ?? 1000));
+			if (seq !== this.invSeq) return false;
+		}
 	},
 
 	async pollJob(id, onProgress) {
@@ -992,10 +1003,13 @@ return view.extend({
 		const nodeAt = (path) => path.reduce((n, k) => n?.children?.[k], tree);
 		const onboarding = nodeAt([ 'admin', 'settings', 'onboarding' ]);
 		if (!onboarding || onboarding.satisfied === false || onboarding.readonly === true) {
+			if (retries > 0 && !onboarding?.readonly) return again();
 			this.readOnly = true;
 			this.permissionNotice = _('Changing setup requires administrator write access. Ask an administrator to finish or skip setup.');
 			return false;
 		}
+		this.readOnly = false;
+		this.permissionNotice = '';
 		const unavailable = new Set();
 		for (const p of (this.inv?.packages || [])) {
 			if (!p || !this.isInstalled(p.id) || !p.route) continue;
@@ -1071,10 +1085,16 @@ return view.extend({
 			}
 			if (!r || typeof r !== 'object') r = { ok: false, reason: _('The change did not start.') };
 			if (item.kind === 'mode') {
-				await this.refreshInventory();
+				const refreshed = await this.refreshInventory(5);
 				if (typeof ui?.menu?.flushCache === 'function') ui.menu.flushCache();
-				await this.refreshPermissions();
-				if (r.ok === true && this.installedMode() && this.installedMode() !== (item.mode || this.mode)) {
+				await this.refreshPermissions(8);
+				if (r.ok !== true && r.error === 'no_change') {
+					r = { ok: true, reason: text(r.reason, _('Already in the requested mode.')), warnings: r.warnings };
+				}
+				if (r.ok === true && !refreshed) {
+					r = { ok: false, error: 'refresh_failed',
+						reason: _('The change finished, but the router did not report the new setup state. Reload the page to see it.') };
+				} else if (r.ok === true && this.installedMode() && this.installedMode() !== (item.mode || this.mode)) {
 					r = { ok: false, error: 'postcondition_failed',
 						reason: _('The router did not switch to %s.').format(MODE_TITLE[item.mode || this.mode] || _('the selected mode')) };
 				}
@@ -1217,6 +1237,7 @@ return view.extend({
 			it.progress = null;
 		}
 		this.draw();
+		await this.refreshInventory();
 		await this.executePlan(items);
 		await this.refreshPermissions(8);
 		this.applying = false;
@@ -1705,7 +1726,8 @@ return view.extend({
 			title,
 			subtitle: applied && !applied.ok
 				? _('Some items were not installed. Retry them or continue.')
-				: _('Check what will change. Nothing is installed or changed until you confirm.'),
+				: applied || this.applying ? ''
+					: _('Check what will change. Nothing is installed or changed until you confirm.'),
 			body,
 			actions: this.actionBar(actions)
 		};
