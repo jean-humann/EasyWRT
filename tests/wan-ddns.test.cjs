@@ -216,7 +216,7 @@ function makeHarness({
         dns6a: '', dns6b: '', metric: ''
       };
     },
-    companion: () => null,
+    companion: n => configs.network[n + '6'] ? { ours: configs.network[n + '6'].device === configs.network[n].device } : null,
     wans: () => uci.sections('network', 'interface'),
     shared: () => false,
     freeName: () => 'wan2',
@@ -651,6 +651,16 @@ test('Validation rejects invalid hostnames, Cloudflare wildcards, mismatched zon
   assert.equal(h.calls.uciSet.length, 0);
 });
 
+test('removeExtras leaves a separately configured wan6 alone', async () => {
+  const h = makeHarness({ networkSections: [
+    { '.name': 'wan', '.type': 'interface', device: 'eth0' },
+    { '.name': 'wan6', '.type': 'interface', device: 'eth1' }
+  ], ddnsSections: [{ '.name': 'other', enabled: '1', interface: 'wan6', ip_network: 'wan6' }] });
+  await h.wanform.load();
+  h.wanform.removeExtras('wan');
+  assert.equal(h.configs.ddns.other.enabled, '1');
+});
+
 test('removeExtras disables active DDNS services bound to removed WAN', async () => {
   const h = makeHarness({
     ddnsSections: [
@@ -923,6 +933,8 @@ test('Switching a custom update_script/update_url service to a named provider cl
       {
         '.name': 'custom_svc',
         enabled: '1',
+        password: 'previous-secret',
+        username: 'previous-user',
         update_url: 'https://ddns.example/update?ip=[IP]',
         update_script: '/usr/local/bin/my-ddns.sh',
         domain: 'home.example.com',
@@ -938,6 +950,9 @@ test('Switching a custom update_script/update_url service to a named provider cl
   form.node.querySelector('.u-wddns tbody tr').click();
   const modal = h.getModal();
   setFieldValue(modal, 'Service', 'duckdns.org');
+  clickButton(modal, 'Done');
+  assert.ok(h.getModal());
+  assert.equal(modal.querySelector('[aria-label="Username"]').value, '');
   setFieldValue(modal, 'Password / Token', 'duck-tok');
   clickButton(modal, 'Done');
   assert.equal(h.getModal(), null);

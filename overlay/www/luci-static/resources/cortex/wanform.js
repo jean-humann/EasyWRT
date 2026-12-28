@@ -79,7 +79,9 @@ function parseProviderList(text) {
 }
 
 function ddnsNamesOf(n) {
-	return n ? [ n, `${n}6`, `${n}_6` ] : [];
+	if (!n) return [];
+	const comp = wan.companion(n);
+	return comp && !comp.ours ? [ n, `${n}_6` ] : [ n, `${n}6`, `${n}_6` ];
 }
 
 function ddnsBelongsTo(d, n) {
@@ -288,7 +290,7 @@ return baseclass.extend({
 			const cf = (v) => v.service == CF;
 			const ipvs = [ [ '4', 'IPv4' ], [ '6', 'IPv6' ], ...(!it ? [ [ 'both', _('IPv4 + IPv6') ] ] : []) ];
 
-			m.select('service', _('Service'), it ? it.service : (provs[0] || ''), choices, {
+			const provider = m.select('service', _('Service'), it ? it.service : (provs[0] || ''), choices, {
 				validate: (v) => (v && provSet.has(v)) || (!v && isCustom) ? null : _('Select a valid provider.')
 			});
 			m.input('host', _('Hostname'), it?.host || '', {
@@ -311,20 +313,23 @@ return baseclass.extend({
 				placeholder: _('Same as Hostname'),
 				validate: (v, all) => cf(all) || !v || kept('lookup', v, all) || DNS_HOST.test(v) ? null : _('Enter a valid lookup hostname, such as home.example.com.')
 			});
-			m.input('token', _('API Token'), it?.token || '', {
+			const token = m.input('token', _('API Token'), it?.token || '', {
 				show: cf,
 				password: true,
 				trim: true,
 				help: _('Cloudflare Zone › DNS › Edit token. Stored in /etc/config/ddns (standard OpenWrt UCI config).'),
 				validate: (v, all) => !cf(all) || v || kept('token', v, all) ? null : _('Enter the API token.')
 			});
-			m.input('user', _('Username'), it?.user || '', { show: (v) => !cf(v) });
-			m.input('pass', _('Password / Token'), it?.pass || '', {
+			const user = m.input('user', _('Username'), it?.user || '', { show: (v) => !cf(v) });
+			const pass = m.input('pass', _('Password / Token'), it?.pass || '', {
 				show: (v) => !cf(v),
 				password: true,
 				trim: false,
 				help: _('Stored in /etc/config/ddns (standard OpenWrt UCI config).'),
 				validate: (v, all) => cf(all) || v || kept('pass', v, all) ? null : _('Enter the password or token.')
+			});
+			provider.ctl.addEventListener('change', () => {
+				for (const field of [ user, pass, token ]) field.set('');
 			});
 			m.radios('ipv', _('Address'), it?.ipv || '4', ipvs, {
 				help: _('Which record it keeps up to date: A (IPv4) or AAAA (IPv6).')
@@ -378,7 +383,7 @@ return baseclass.extend({
 		const clean = String(name || 'wan').replace(/[^A-Za-z0-9_]/g, '_') || 'wan';
 		const iface = uci.get('network', name);
 		const inline6 = iface?.proto == 'static' && (Array.isArray(iface.ip6addr) ? iface.ip6addr.length > 0 : !!iface.ip6addr);
-		const six = uci.get('network', `${name}6`) ? `${name}6` : (inline6 ? name : `${name}_6`);
+		const six = wan.companion(name)?.ours ? `${name}6` : (inline6 ? name : `${name}_6`);
 
 		list.forEach((d) => {
 			let sid = d.sid;
