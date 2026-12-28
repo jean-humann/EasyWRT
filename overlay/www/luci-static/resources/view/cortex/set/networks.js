@@ -37,6 +37,74 @@ const vJumboMtu = (v) => {
 		_('Enter an integer from %d to %d.').format(JUMBO_MTU_MIN, JUMBO_MTU_MAX);
 };
 
+/*
+ * Resolve a device name to a `config device` section of type `bridge`:
+ * directly, through `8021q`/`8021ad` device sections (`ifname`), or via
+ * dotted VLAN notation (`<base>.<vid>`). Never falls back to `br-lan`.
+ */
+function resolveBridgeDevice(devs, devName) {
+	const vidMin = vlan.VID_MIN ?? 1;
+	const vidMax = vlan.VID_MAX ?? 4094;
+	const seen = new Set();
+	let cur = String(devName ?? '').trim();
+
+	while (cur && !seen.has(cur)) {
+		seen.add(cur);
+
+		const br = devs.find((d) => d.name == cur && d.type == 'bridge');
+		if (br)
+			return br;
+
+		const vd = devs.find((d) => d.name == cur && (d.type == '8021q' || d.type == '8021ad'));
+		if (vd) {
+			cur = String(vd.ifname ?? '').trim();
+			continue;
+		}
+
+		if (devs.some((d) => d.name == cur && d.type))
+			return null;
+
+		const m = /^(.+)\.([1-9][0-9]*)$/.exec(cur);
+		if (m) {
+			const vid = Number(m[2]);
+			if (vid >= vidMin && vid <= vidMax) {
+				cur = m[1];
+				continue;
+			}
+		}
+
+		return null;
+	}
+
+	return null;
+}
+
+/*
+ * The bridge device section serving `network.lan` for Global Switch Settings.
+ * Unlike `vlan.lanBridge()`, this does not fall back to `br-lan` when
+ * `network.lan` explicitly points elsewhere (via `device` or legacy non-bridge
+ * `ifname`).
+ */
+function lanSwitchBridge(io) {
+	const devs = io.sections('network', 'device');
+	const lan = io.sections('network', 'interface').find((s) => s['.name'] == 'lan');
+	const dev = String(lan?.device ?? '').trim();
+
+	if (dev)
+		return resolveBridgeDevice(devs, dev);
+
+	if (lan && lan.type != 'bridge') {
+		const ifnames = L.toArray(lan.ifname)
+			.flatMap((x) => String(x ?? '').trim().split(/\s+/))
+			.filter(Boolean);
+
+		if (ifnames.length)
+			return ifnames.length == 1 ? resolveBridgeDevice(devs, ifnames[0]) : null;
+	}
+
+	return vlan.lanBridge(io);
+}
+
 async function routeWritable(path) {
 	if (typeof L != 'undefined' && typeof L.hasViewPermission == 'function' && L.hasViewPermission() === false)
 		return false;
@@ -210,7 +278,7 @@ return view.extend({
 	globals() {
 		const lanz = uci.sections('firewall', 'zone').filter((z) => z.name == 'lan')[0];
 		const posture = lanz ? (lanz.forward == 'ACCEPT' && lanz.input == 'ACCEPT' ? 'allow' : 'block') : 'allow';
-		const br = vlan.lanBridge(vui.io);
+		const br = lanSwitchBridge(vui.io);
 		const hasBridge = !!(br && br['.name']);
 		const canWrite = this.writable !== false && !(typeof L != 'undefined' && typeof L.hasViewPermission == 'function' && L.hasViewPermission() === false);
 		const editable = hasBridge && canWrite;

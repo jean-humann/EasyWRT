@@ -107,6 +107,8 @@ function evalModule(relPath, env) {
 
 async function makeHarness({
   bridge = { '.type': 'device', '.name': 'br_lan_dev', name: 'br-lan', type: 'bridge', ports: ['lan1', 'lan2'], igmp_snooping: '1', macaddr: '02:00:00:00:00:01' },
+  extraDevices = [],
+  lan = null,
   readOnly = false,
   hasViewPermission = null,
   menuLoad = null,
@@ -117,10 +119,14 @@ async function makeHarness({
 } = {}) {
   const { window, document, E, dom } = makeDom();
   const baseclass = makeBaseclass();
+  const lanSec = lan
+    ? { '.type': 'interface', '.name': 'lan', proto: 'static', ipaddr: '192.168.1.1', netmask: '255.255.255.0', ...lan }
+    : { '.type': 'interface', '.name': 'lan', device: bridge ? bridge.name : 'eth1', proto: 'static', ipaddr: '192.168.1.1', netmask: '255.255.255.0' };
   const network = [
     { '.type': 'interface', '.name': 'loopback', device: 'lo', proto: 'static', ipaddr: '127.0.0.1', netmask: '255.0.0.0' },
     ...(bridge ? [bridge] : []),
-    { '.type': 'interface', '.name': 'lan', device: bridge ? bridge.name : 'eth1', proto: 'static', ipaddr: '192.168.1.1', netmask: '255.255.255.0' },
+    ...extraDevices,
+    lanSec,
     { '.type': 'interface', '.name': 'wan', device: 'eth0', proto: 'dhcp' },
   ];
   const uci = makeUci({
@@ -751,4 +757,188 @@ test('routeWritable fails closed on menu errors, missing node, or satisfied=fals
   const hNoMenuRo = await makeHarness({ omitMenu: true, hasViewPermission: () => false });
   assert.equal(hNoMenuRo.stpRadio('stp').disabled, true);
   assert.equal(hNoMenuRo.saveBtn(), undefined);
+});
+
+test('keeps STP and Jumbo Frames read-only when network.lan.device points to a non-bridge device despite an unrelated br-lan section', async () => {
+  const h = await makeHarness({
+    bridge: { '.type': 'device', '.name': 'br_lan_dev', name: 'br-lan', type: 'bridge', ports: ['lan1'], stp: '1', mtu: '4088', igmp_snooping: '1' },
+    lan: { device: 'eth1' },
+  });
+
+  assert.equal(h.stpRadio('stp').disabled, true);
+  assert.equal(h.stpRadio('rstp').disabled, true);
+  assert.equal(h.stpRadio('off').disabled, true);
+  assert.equal(h.stpRadio('off').checked, true);
+  assert.equal(h.jumboCheck().disabled, true);
+  assert.equal(h.jumboCheck().checked, false);
+  assert.match(h.jumboRow().textContent, /MTU 1500/);
+  assert.equal(h.mtuInput(), null);
+  assert.equal(h.saveBtn(), undefined);
+  assert.equal(h.uci.ops.length, 0);
+  assert.equal(h.uci.saves, 0);
+
+  // Dotted VLAN on non-bridge device also stays read-only
+  const hVlan = await makeHarness({
+    bridge: { '.type': 'device', '.name': 'br_lan_dev', name: 'br-lan', type: 'bridge', ports: ['lan1'] },
+    lan: { device: 'eth0.10' },
+  });
+  assert.equal(hVlan.stpRadio('stp').disabled, true);
+  assert.equal(hVlan.jumboCheck().disabled, true);
+  assert.equal(hVlan.saveBtn(), undefined);
+  assert.equal(hVlan.uci.ops.length, 0);
+
+  // Invalid dotted VLAN ID on br-lan stays read-only
+  for (const badDev of ['br-lan.0', 'br-lan.4095', 'br-lan.abc']) {
+    const hBad = await makeHarness({
+      bridge: { '.type': 'device', '.name': 'br_lan_dev', name: 'br-lan', type: 'bridge', ports: ['lan1'] },
+      lan: { device: badDev },
+    });
+    assert.equal(hBad.stpRadio('stp').disabled, true, `expected read-only for ${badDev}`);
+    assert.equal(hBad.saveBtn(), undefined, `expected no Save button for ${badDev}`);
+  }
+});
+
+test('allows editing when network.lan.device points to br-lan directly or via dotted VLAN br-lan.10', async () => {
+  const hDirect = await makeHarness({
+    lan: { device: 'br-lan' },
+  });
+  assert.equal(hDirect.stpRadio('stp').disabled, false);
+  assert.equal(hDirect.jumboCheck().disabled, false);
+  selectRadio(hDirect.stpRadio('stp'), hDirect.window);
+  hDirect.saveBtn().click();
+  await tick();
+  assert.equal(hDirect.uci.get('network', 'br_lan_dev', 'stp'), '1');
+  assert.equal(hDirect.uci.saves, 1);
+
+  const hDotVlan = await makeHarness({
+    lan: { device: 'br-lan.10' },
+  });
+  assert.equal(hDotVlan.stpRadio('stp').disabled, false);
+  assert.equal(hDotVlan.jumboCheck().disabled, false);
+  selectRadio(hDotVlan.stpRadio('stp'), hDotVlan.window);
+  toggleCheck(hDotVlan.jumboCheck(), true, hDotVlan.window);
+  hDotVlan.saveBtn().click();
+  await tick();
+  assert.equal(hDotVlan.uci.get('network', 'br_lan_dev', 'stp'), '1');
+  assert.equal(hDotVlan.uci.get('network', 'br_lan_dev', 'mtu'), '9000');
+  assert.equal(hDotVlan.uci.saves, 1);
+});
+
+test('resolves 8021q and 8021ad VLAN devices to their underlying bridge and blocks non-bridge VLAN parents', async () => {
+  // 8021q device on br-lan -> editable, writes to br-lan
+  const h8021q = await makeHarness({
+    extraDevices: [
+      { '.type': 'device', '.name': 'lan_vlan_dev', name: 'lan_vlan', type: '8021q', ifname: 'br-lan', vid: '10' },
+    ],
+    lan: { device: 'lan_vlan' },
+  });
+  assert.equal(h8021q.stpRadio('stp').disabled, false);
+  selectRadio(h8021q.stpRadio('stp'), h8021q.window);
+  h8021q.saveBtn().click();
+  await tick();
+  assert.equal(h8021q.uci.get('network', 'br_lan_dev', 'stp'), '1');
+  assert.equal(h8021q.uci.saves, 1);
+
+  // 8021ad device on br-other while br-lan also exists -> writes to br-other only
+  const h8021ad = await makeHarness({
+    extraDevices: [
+      { '.type': 'device', '.name': 'br_other_dev', name: 'br-other', type: 'bridge', ports: ['lan3'] },
+      { '.type': 'device', '.name': 'lan_qinq_dev', name: 'lan_qinq', type: '8021ad', ifname: 'br-other', vid: '20' },
+    ],
+    lan: { device: 'lan_qinq' },
+  });
+  assert.equal(h8021ad.stpRadio('stp').disabled, false);
+  selectRadio(h8021ad.stpRadio('stp'), h8021ad.window);
+  h8021ad.saveBtn().click();
+  await tick();
+  assert.equal(h8021ad.uci.get('network', 'br_other_dev', 'stp'), '1');
+  assert.equal(h8021ad.uci.get('network', 'br_lan_dev', 'stp'), null);
+  assert.equal(h8021ad.uci.saves, 1);
+
+  // 8021q device whose ifname is eth1 (even if named br-lan.10) -> read-only, never writes br-lan
+  for (const vName of ['lan_vlan', 'br-lan.10']) {
+    const hNonBr = await makeHarness({
+      extraDevices: [
+        { '.type': 'device', '.name': 'v_dev', name: vName, type: '8021q', ifname: 'eth1', vid: '10' },
+      ],
+      lan: { device: vName },
+    });
+    assert.equal(hNonBr.stpRadio('stp').disabled, true, `expected read-only for 8021q ${vName} on eth1`);
+    assert.equal(hNonBr.saveBtn(), undefined);
+    assert.equal(hNonBr.uci.ops.length, 0);
+  }
+});
+
+test('targets br-other when network.lan.device = br-other (bridge) and stays read-only if br-other is not a bridge', async () => {
+  // br-other is a bridge while br-lan also exists -> writes ONLY to br-other
+  const hOtherBr = await makeHarness({
+    extraDevices: [
+      { '.type': 'device', '.name': 'br_other_dev', name: 'br-other', type: 'bridge', ports: ['lan3'], stp: '0', mtu: '1500' },
+    ],
+    lan: { device: 'br-other' },
+  });
+  assert.equal(hOtherBr.stpRadio('stp').disabled, false);
+  selectRadio(hOtherBr.stpRadio('stp'), hOtherBr.window);
+  toggleCheck(hOtherBr.jumboCheck(), true, hOtherBr.window);
+  hOtherBr.saveBtn().click();
+  await tick();
+  assert.equal(hOtherBr.uci.get('network', 'br_other_dev', 'stp'), '1');
+  assert.equal(hOtherBr.uci.get('network', 'br_other_dev', 'mtu'), '9000');
+  assert.equal(hOtherBr.uci.get('network', 'br_lan_dev', 'stp'), null);
+  assert.equal(hOtherBr.uci.get('network', 'br_lan_dev', 'mtu'), null);
+  assert.equal(hOtherBr.uci.saves, 1);
+
+  // br-other is missing while br-lan exists -> read-only, never writes to br-lan
+  const hMissingOther = await makeHarness({
+    lan: { device: 'br-other' },
+  });
+  assert.equal(hMissingOther.stpRadio('stp').disabled, true);
+  assert.equal(hMissingOther.jumboCheck().disabled, true);
+  assert.equal(hMissingOther.saveBtn(), undefined);
+  assert.equal(hMissingOther.uci.ops.length, 0);
+
+  // br-other exists as non-bridge (macvlan) while br-lan exists -> read-only, never writes to br-lan
+  const hNonBridgeOther = await makeHarness({
+    extraDevices: [
+      { '.type': 'device', '.name': 'br_other_dev', name: 'br-other', type: 'macvlan', ifname: 'eth1' },
+    ],
+    lan: { device: 'br-other' },
+  });
+  assert.equal(hNonBridgeOther.stpRadio('stp').disabled, true);
+  assert.equal(hNonBridgeOther.jumboCheck().disabled, true);
+  assert.equal(hNonBridgeOther.saveBtn(), undefined);
+  assert.equal(hNonBridgeOther.uci.ops.length, 0);
+});
+
+test('handles legacy network.lan configs (ifname, inline type=bridge, and omitted device)', async () => {
+  // Legacy ifname='eth1' without device -> read-only despite unrelated br-lan
+  const hLegacyEth = await makeHarness({
+    lan: { ifname: 'eth1' },
+  });
+  assert.equal(hLegacyEth.stpRadio('stp').disabled, true);
+  assert.equal(hLegacyEth.saveBtn(), undefined);
+  assert.equal(hLegacyEth.uci.ops.length, 0);
+
+  // Legacy ifname='br-lan' without device -> editable, writes to br-lan
+  const hLegacyBr = await makeHarness({
+    lan: { ifname: 'br-lan' },
+  });
+  assert.equal(hLegacyBr.stpRadio('stp').disabled, false);
+  selectRadio(hLegacyBr.stpRadio('stp'), hLegacyBr.window);
+  hLegacyBr.saveBtn().click();
+  await tick();
+  assert.equal(hLegacyBr.uci.get('network', 'br_lan_dev', 'stp'), '1');
+  assert.equal(hLegacyBr.uci.saves, 1);
+
+  // Legacy inline bridge (type='bridge', ifname='lan1 lan2') with br-lan device present -> editable
+  const hInline = await makeHarness({
+    lan: { type: 'bridge', ifname: 'lan1 lan2' },
+  });
+  assert.equal(hInline.stpRadio('stp').disabled, false);
+
+  // Omitted device and ifname with br-lan device present -> falls back to br-lan
+  const hOmitted = await makeHarness({
+    lan: {},
+  });
+  assert.equal(hOmitted.stpRadio('stp').disabled, false);
 });
