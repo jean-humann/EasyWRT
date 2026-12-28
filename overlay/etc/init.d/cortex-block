@@ -22,7 +22,7 @@ blocked() {
 	[ "$enabled" != 0 ] && [ "$src" = '*' ] && [ "$dest" = '*' ] || return 0
 	case "$target" in REJECT|DROP) ;; *) return 0 ;; esac
 	case "$family" in ''|any) ;; *) return 0 ;; esac
-	case "$proto" in ''|0|all|any|'*'|'tcp udp'|tcpudp) ;; *) return 0 ;; esac
+	case "$proto" in 0|all|any|'*') ;; *) return 0 ;; esac
 	for o in src_ip src_port dest_ip dest_port device ipset mark start_date stop_date start_time stop_time weekdays monthdays; do
 		config_get v "$1" "$o"
 		[ -z "$v" ] || return 0

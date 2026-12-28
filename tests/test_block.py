@@ -67,7 +67,7 @@ class Block(unittest.TestCase):
 
     def test_ends_ipv4_and_ipv6_of_the_blocked_device_only(self):
         self.assertEqual(self.run_init('end_open'), '\n?192.0.2.10\n?2001:db8::10')
-        for change in ({'target': 'DROP'}, {'proto': ''}, {'proto': '0'}, {'family': 'any'}):
+        for change in ({'target': 'DROP'}, {'proto': '0'}, {'family': 'any'}):
             with self.subTest(change):
                 chain = ACTIVE.replace('jump handle_reject', 'drop') if 'target' in change else ACTIVE
                 self.assertEqual(self.run_init('end_open', rules=[{**RULE, **change}], chain=chain),
@@ -75,7 +75,8 @@ class Block(unittest.TestCase):
 
     def test_rules_that_do_not_block_the_whole_device(self):
         for change in ({'enabled': '0'}, {'src': 'lan'}, {'dest': 'wan'}, {'target': 'ACCEPT'},
-                       {'proto': 'udp'}, {'dest_port': '80'}, {'device': 'br-lan'}, {'start_time': '21:00:00'},
+                       {'proto': ''}, {'proto': 'tcp udp'}, {'proto': 'tcpudp'}, {'proto': 'udp'},
+                       {'dest_port': '80'}, {'device': 'br-lan'}, {'start_time': '21:00:00'},
                        {'family': 'ipv4'}, {'src_mac': ''}, {'src_mac': '!' + MAC}):
             with self.subTest(change):
                 self.assertEqual(self.run_init('end_open', rules=[{**RULE, **change}]), '')
