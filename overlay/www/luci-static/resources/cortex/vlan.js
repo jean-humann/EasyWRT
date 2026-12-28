@@ -356,7 +356,8 @@ function summary(m, port, label) {
  * forwarding to or from lan.
  */
 function zoneName(io, net, vid) {
-	const taken = io.sections('firewall', 'zone').map((z) => z.name);
+	/* Reusing a deleted zone's name can reactivate old forwarding rules. */
+	const taken = io.sections('firewall').flatMap((s) => [ s.name, s.src, s.dest ]);
 	const base = vid ? `net_${vid}` : `net_${net}`.slice(0, ZONE_MAX);
 	let n = base;
 

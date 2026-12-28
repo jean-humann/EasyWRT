@@ -20,6 +20,8 @@ const APK = '/usr/bin/apk';
 const OPKG = '/bin/opkg';
 const DF = '/bin/df';
 const FEED_APK = '/etc/apk/repositories';
+// OpenWrt 25.x keeps APK feeds here instead.
+const FEED_APK_DIR = '/etc/apk/repositories.d';
 const FEED_OPKG = '/etc/opkg/distfeeds.conf';
 const OFFLINE = '/etc/easywrt/offline';
 const LOCK = '/var/lock/easywrt-adguard.lock';
@@ -301,11 +303,19 @@ function package_installed() {
 }
 
 function feeds_ready() {
-	for (let p in [ FEED_APK, FEED_OPKG ]) {
+	let paths = [ FEED_APK, FEED_OPKG ];
+	let names = null;
+	try { names = fs.lsdir(FEED_APK_DIR); } catch (e) { names = null; }
+	for (let name in (names ?? []))
+		if (match(name, /\.list$/)) push(paths, FEED_APK_DIR + '/' + name);
+	for (let p in paths) {
 		let st = fs.lstat(p);
 		if (!st || st.type != 'file' || !fs.access(p, 'r')) continue;
 		let text = read_text(p, 65536);
-		if (text != null && length(trim(text))) return true;
+		for (let line in split(text ?? '', '\n')) {
+			line = trim(line);
+			if (length(line) && substr(line, 0, 1) != '#') return true;
+		}
 	}
 	return false;
 }

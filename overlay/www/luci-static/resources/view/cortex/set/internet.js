@@ -386,6 +386,7 @@ return view.extend({
 
 		const { form: f, before } = wanform.build(s, {
 			ports, br: br.length > 0,
+			live: this.live,
 			/* the newest speed test, for the Smart Queues rates */
 			speed: (this.hist || []).filter((r) => r.down > 0 && r.up > 0).sort((a, b) => b.time - a.time)[0],
 			up: (p) => this.snap?.ports?.find((x) => x.device === p)?.up,

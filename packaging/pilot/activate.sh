@@ -30,6 +30,9 @@ rm -f "$defaults" "$ROOT"/tmp/luci-indexcache* "$ROOT"/tmp/luci-modulecache/*
 if [ -x "$ROOT/etc/init.d/rpcd" ]; then
     "$ROOT/etc/init.d/rpcd" reload
 fi
+if [ -x "$ROOT/etc/init.d/ucitrack" ]; then
+    "$ROOT/etc/init.d/ucitrack" reload 2>/dev/null || :
+fi
 
 config="$ROOT/etc/config/easywrt"
 

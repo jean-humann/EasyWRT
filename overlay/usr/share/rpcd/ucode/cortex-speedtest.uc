@@ -119,10 +119,13 @@ const methods = {
 	get_schedule: {
 		call: function() {
 			const c = cursor();
+			/* a settings file that does not parse would otherwise look like the defaults */
+			const damaged = !c.load(CONF) && access('/etc/config/' + CONF);
 			const s = schedule(c);
 			const e = st.cron_entry({ ...s, enabled: true }, st.router_seed());
 
 			return { ...s, minute: e?.minute, hour: e?.hour, cron: s.enabled ? e?.line : null,
+				damaged: !!damaged,
 				choices: { intervals: st.INTERVALS, hours: st.HOURS, defaults: st.SCHEDULE_DEFAULTS } };
 		}
 	},

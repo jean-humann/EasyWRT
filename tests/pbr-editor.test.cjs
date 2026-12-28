@@ -68,7 +68,7 @@ function setup(sections = []) {
 	env.set = load('cortex/set');
 
 	const page = load('view/cortex/set/policytable');
-	document.body.append(page.render({ policies: () => [], zones: () => [] }));
+	document.body.append(page.render({ policies: () => [], zones: () => [], counterNameCounts: () => ({}) }));
 
 	const rules = () => store.filter((s) => /^rule6?$/.test(s['.type']));
 	const button = (root, text) => [ ...root.querySelectorAll('button') ].find((b) => b.textContent === text);

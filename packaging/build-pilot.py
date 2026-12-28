@@ -517,7 +517,7 @@ def pilot_services(raw):
                   'easywrt-nlbwmon-watchdog', 'clientid', 'latency', 'chanai'):
         if token in text:
             raise SystemExit(f'pilot core service helper still references {token}')
-    for token in ('easywrt-update', 'start_one live'):
+    for token in ('easywrt-update', 'start_one live', 'start_one block'):
         if token not in text:
             raise SystemExit(f'pilot core service helper lost core service {token}')
     return text.encode()
