@@ -486,7 +486,8 @@ export function usage_sync(now) {
 	let period = u ? usage_period(u.interval, now) : null;
 	let cur = period ? usage_totals() : null;
 	if (!cur) return { idle: true };
-	let ram = !!match(u.dir, /^\/(var|tmp)\//);
+	/* only the stock RAM paths; a USB drive can be mounted under /tmp */
+	let ram = !!match(u.dir, /^\/(var|tmp)\/lib\/nlbwmon\/?$/);
 	let st = usage_state();
 	let fresh = !st, changed = false;
 	/* new boot or first upload, new period, or counters that went back (a reset) */

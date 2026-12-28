@@ -715,6 +715,12 @@ class CloudUsageTest(unittest.TestCase):
         # earlier boots are already in the stored database: nothing extra
         (self.base / 'get.json').write_text(json.dumps(dict(period='2026-12-15', segments=1, rx=4000, tx=400)))
         self.assertEqual(self.call('usage_extra', 0)['extra'], 0)
+        # a database on a USB drive mounted under /tmp is stored, not RAM
+        (self.base / 'usage.json').unlink()
+        (self.base / 'uci.database_directory').write_text('/tmp/easywrt-log-drive/volume/nlbwmon\n')
+        self.counts(7000, 700)
+        self.call('usage_sync', now + 600)
+        self.assertEqual(self.puts()[0]['rx'], 0)
         later = int(t.mktime((2027, 1, 15, 0, 10, 0, 0, 0, -1)))
         self.call('usage_sync', later)
         nxt = self.puts()[0]
