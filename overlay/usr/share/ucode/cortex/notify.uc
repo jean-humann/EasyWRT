@@ -106,6 +106,11 @@ function url_error(url) {
 	return m[1] == 'https' || local_host(m[2]) ? null : 'insecure';
 }
 
+function origin(url) {
+	let m = match(url, /^(https?):\/\/(\[[^\]]+\]|[^:\/?]+)(:([0-9]+))?/);
+	return m ? lc(m[1] + '://' + m[2]) + ':' + (m[4] ? +m[4] : m[1] == 'https' ? 443 : 80) : '';
+}
+
 function secret() {
 	let st = fs.lstat(SECRET);
 	if (st?.type != 'file' || st.uid != 0 || (st.mode & 0o777) != 0o600) return '';
@@ -131,6 +136,7 @@ function post(url, item, owner) {
 	if (!fs.access(CURL, 'x')) return { ok: false, error: 'curl_missing' };
 	if (!run_dir()) return { ok: false, error: 'storage' };
 	let dir = `${RUN}/req-${owner}`, token = secret();
+	if (config().url !== url) return { ok: false, error: 'url' };
 	let cleanup = () => {
 		for (let f in fs.lsdir(dir) ?? []) fs.unlink(`${dir}/${f}`);
 		fs.rmdir(dir);
@@ -277,7 +283,7 @@ function collect(st, cfg, now, mono) {
 		while (length(st.queue) > MAX_QUEUE) shift(st.queue);
 	}
 
-	st.queue = filter(st.queue, (item) => mono - item.queued < TTL);
+	st.queue = filter(st.queue, (item) => cfg.events[item.event] && mono - item.queued < TTL);
 
 	// Entries dated in the future predate a clock correction.
 	let events = filter(recent(), (e) => e.time <= now + 5), names = leases();
@@ -357,8 +363,8 @@ export function tick(now, mono) {
 	now ??= time();
 	mono ??= uptime();
 	let st = load_state();
-	if (!st) {
-		save_state(seed(filter(recent(), (e) => e.time <= now + 5), now));
+	if (!st || st.url !== cfg.url) {
+		save_state({ ...seed(filter(recent(), (e) => e.time <= now + 5), now), url: cfg.url });
 		return true;
 	}
 	collect(st, cfg, now, mono);
@@ -382,20 +388,24 @@ export function save(args) {
 	if (bad) return { ok: false, error: bad };
 	if (token !== '' && !printable(token, 512)) return { ok: false, error: 'secret' };
 
-	let was = config().enabled, c = cursor();
+	let was = config(), c = cursor();
 	c.set(CONF, 'main', 'notify');
 	c.set(CONF, 'main', 'enabled', enabled ? '1' : '0');
 	c.set(CONF, 'main', 'url', url);
 	for (let name in EVENTS) c.set(CONF, 'main', name, args[name] === true ? '1' : '0');
-	if (token !== '' ? !write_private(SECRET, token) : args.clear_secret === true && fs.lstat(SECRET) && !fs.unlink(SECRET))
+	let clear = args.clear_secret === true || origin(was.url) != origin(url);
+	if (clear && fs.lstat(SECRET) && !fs.unlink(SECRET))
 		return { ok: false, error: 'storage' };
 	// Webhook paths often contain a key of their own.
 	fs.chmod(CONFIG, 0o600);
 	if (!c.commit(CONF)) return { ok: false, error: 'storage' };
 	fs.chmod(CONFIG, 0o600);
 
+	// Never expose a replacement token to the old URL on commit failure.
+	if (token !== '' && !write_private(SECRET, token)) return { ok: false, error: 'storage' };
+
 	// Turning notifications on starts from now, not from an old cursor.
-	if (!enabled || !was) fs.unlink(STATE);
+	if (!enabled || !was.enabled || was.url != url) fs.unlink(STATE);
 	for (let action in enabled ? [ 'enable', 'restart' ] : [ 'stop', 'disable' ])
 		if (system([ INIT, action ]) != 0) return { ok: false, error: 'service' };
 	return { ok: true, ...status() };

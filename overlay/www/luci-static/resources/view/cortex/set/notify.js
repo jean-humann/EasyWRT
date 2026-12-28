@@ -84,7 +84,7 @@ return view.extend({
 		f.input('url', _('Webhook URL'), state.url, { type: 'url', placeholder: 'https://',
 			validate: (v, all) => !v ? (all.enabled ? ERRORS.url_required : null) : /^https?:\/\/[^\s\/]/.test(v) ? null : ERRORS.url });
 		f.input('secret', _('Access token'), '', { password: true,
-			placeholder: state.has_secret ? _('Saved. Leave blank to keep it.') : _('Optional'),
+			placeholder: state.has_secret ? _('Saved. Leave blank to keep it for the same protocol, host and port.') : _('Optional'),
 			help: _('Sent as a Bearer token.'), show: (v) => !v.clear_secret,
 			validate: (v) => /^[!#-\[\]-~]{0,512}$/.test(v) ? null : ERRORS.secret });
 		if (state.has_secret)

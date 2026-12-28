@@ -412,6 +412,22 @@ exec "{CURL}" "$@"''')
         self.tick(NOW + 700)
         self.assertEqual(len(self.hook.requests), 3)
 
+    def test_retries_respect_event_and_destination_changes(self):
+        self.enable(secret=TOKEN)
+        self.hook.status = 500
+        self.tick()
+        self.set_log(lease(NOW + 1, PHONE))
+        self.tick(NOW + 30)
+        self.assertTrue(self.queue())
+        self.enable(new_device=False)
+        self.tick(NOW + 330)
+        self.assertFalse(self.queue())
+        self.assertEqual(len(self.hook.requests), 1)
+        self.assertTrue(self.enable(self.hook.url + '/next')['has_secret'])
+        self.assertFalse(self.state.exists())
+        self.assertFalse(self.enable('https://example.org/hook')['has_secret'])
+        self.assertTrue(self.enable(secret=TOKEN)['has_secret'])
+
     def test_queue_attempts_and_age_are_bounded(self):
         self.enable()
         self.hook.status = 500
