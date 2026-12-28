@@ -538,13 +538,15 @@ return view.extend({
 		};
 		const weak = clients.filter((c) => c.signal != null && (data.signalLevel
 			? data.signalLevel(c.signal)?.tone !== 'ok' : c.signal < -70)).length;
+		const inBand = (band, ch) => ch == null || (band === '2g' ? ch >= 1 && ch <= 14 : band === '5g' ? ch >= 32 && ch <= 177 : band === '6g' ? ch >= 1 && ch <= 233 : false);
 		const radioOf = (c) => {
 			const active = radios.filter((x) => !x.disabled && (!c.band || !x.band || x.band === c.band));
 			const hasSsid = (x) => (x.ssids || []).some((w) => !w.disabled && w.ssid === c.ssid);
 			const one = (list) => list.length === 1 ? list[0] : null;
-			return one(active.filter((x) => x.channel != null && x.channel === c.channel && hasSsid(x))) ||
+			const onChannel = (x) => c.channel != null && (x.channel != null ? +x.channel === +c.channel : inBand(x.band, +c.channel));
+			return one(active.filter((x) => onChannel(x) && hasSsid(x))) ||
 				one(active.filter((x) => hasSsid(x))) ||
-				one(active.filter((x) => x.channel != null && x.channel === c.channel));
+				one(active.filter((x) => onChannel(x)));
 		};
 		const radioClients = (r) => clients.filter((c) => radioOf(c) === r).length;
 		const rate = (c) => {
