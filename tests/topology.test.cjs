@@ -336,3 +336,38 @@ test('multi-hop 802.11s mesh chains via mesh_macs, shows mesh signal, and hides 
 	view.opts.signal = false;
 	assert.equal(branches(view)['port:lan1'].children.find((c) => c.id === 'ap:g1').children[0].link, 'Mesh');
 });
+
+test('batman-adv next hops chain through APs and end at a wired gateway AP or the controller', async () => {
+	const GATE = '02:00:00:00:00:D0', GATE_MESH = '02:00:00:00:00:D1';
+	const HOP1 = '02:00:00:00:00:E0', HOP1_MESH = '02:00:00:00:00:E1', HOP2 = '02:00:00:00:00:F0', CONTROLLER = '02:00:00:00:00:C1';
+	const snapshot = (first) => () => ({ aps: [
+		{ id: 'gate', mac: GATE, mesh_macs: [ GATE_MESH ], name: 'Gateway AP', online: true, clients: [],
+			uplink: { device: 'eth0', kind: 'ethernet', peer: '02:00:00:00:00:01', confirmed: true } },
+		{ id: 'h1', mac: HOP1, mesh_macs: [ HOP1_MESH ], name: 'Hop-1', online: true, clients: [], uplink: { confirmed: true, ...first } },
+		{ id: 'h2', mac: HOP2, name: 'Hop-2', online: true, clients: [],
+			hardware: { mesh: [ { device: 'phy2-mesh0', peer: HOP1_MESH, signal: -54 } ] },
+			uplink: { device: 'phy2-mesh0', kind: 'mesh', peer: HOP1_MESH, confirmed: true } }
+	] });
+	const port = [ { mac: GATE, port: 'lan1', online: true } ];
+
+	let tree = branches(await topology(snapshot({ device: 'phy2-mesh0', kind: 'mesh', peer: GATE_MESH }), undefined, port));
+	const gate = tree['port:lan1'].children.find((n) => n.id === 'ap:gate');
+	assert.deepEqual(ids(gate), [ 'ap:h1' ]);
+	assert.equal(gate.children[0].mesh, true);
+	assert.deepEqual(ids(gate.children[0]), [ 'ap:h2' ]);
+	assert.equal(gate.children[0].children[0].link, 'Mesh · -54 dBm');
+
+	// A wired batman-adv hop is a bridge path, not a wireless mesh link.
+	tree = branches(await topology(snapshot({ device: 'eth0', kind: 'ethernet', peer: GATE_MESH }), undefined, port));
+	const wired = tree['port:lan1'].children.find((n) => n.id === 'ap:gate').children[0];
+	assert.equal(wired.mesh, false);
+	assert.equal(wired.link, 'Bridge path');
+
+	const view = await topology(snapshot({ device: 'phy2-mesh0', kind: 'mesh', peer: CONTROLLER }), undefined, port);
+	assert.deepEqual(ids(branches(view)['ap:h1']), [ 'ap:h2' ]);
+	view.snap.wifaces = [ { mode: 'mesh', up: true, ifname: 'phy2-mesh0', radio: view.snap.radios[0] } ];
+	view.snap.devices = { 'phy2-mesh0': { mac: CONTROLLER } };
+	const direct = branches(view)['radio:local'].children.find((n) => n.id === 'ap:h1');
+	assert.equal(direct.link, 'Mesh · phy2-mesh0');
+	assert.deepEqual(ids(direct), [ 'ap:h2' ]);
+});
