@@ -1475,11 +1475,11 @@ return view.extend({
 				: info.broken ? E('span', { class: 'u-wiz-pstate' }, [ _('Needs repair') ]) : '';
 			return E('label', { class: `u-wiz-plugin${info.disabled || info.locked || info.broken ? ' is-off' : ''}` }, [
 				input || E('span', { class: 'u-wiz-pdot', 'aria-hidden': 'true' }, [ '·' ]),
+				/* LuCI's E() does not flatten nested arrays */
 				E('div', {}, [
 					E('div', { class: 'u-wiz-phead' }, [ E('strong', {}, [ info.name ]), state ]),
-					E('p', {}, [ info.summary ]),
-					notes.filter(Boolean).map((n) => E('p', { class: 'u-wiz-pnote' }, [ n ]))
-				])
+					E('p', {}, [ info.summary ])
+				].concat(notes.filter(Boolean).map((n) => E('p', { class: 'u-wiz-pnote' }, [ n ]))))
 			]);
 		}).filter(Boolean);
 		const list = rows.length ? E('div', { class: 'u-wiz-plugins' }, rows)

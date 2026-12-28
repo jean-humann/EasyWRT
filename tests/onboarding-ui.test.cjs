@@ -53,13 +53,13 @@ function makeHarness(opts = {}) {
 				if (key === 'checked' || key === 'disabled' || key === 'selected') el[key] = val !== false && val != null;
 			}
 		}
+		/* like LuCI's dom.append: one level of array, nested arrays become text */
 		const add = (item) => {
 			if (item == null || item === false) return;
-			if (Array.isArray(item)) return item.forEach(add);
 			if (item instanceof window.Node) return el.appendChild(item);
 			el.appendChild(document.createTextNode(String(item)));
 		};
-		add(children);
+		if (Array.isArray(children)) children.forEach(add); else add(children);
 		return el;
 	}
 
@@ -1090,4 +1090,12 @@ test('dead body.u-wizard CSS rules are removed', () => {
 	const cascadeCss = fs.readFileSync(require.resolve('../overlay/www/luci-static/easywrt/cascade.css'), 'utf8');
 	assert.doesNotMatch(setCss, /body\.u-wizard\b/);
 	assert.doesNotMatch(cascadeCss, /body\.u-wizard\b/);
+});
+
+test('plugin rows render their notes as text, never as [object ...]', async () => {
+	const h = makeHarness({ onboarding: { state: 'in_progress', step: 3, mode: 'router', addons: [] },
+		dependencies: { modules: { measurements: { missing: [ 'curl' ] } } } });
+	await h.run();
+	assert.match(h.plugin('Speed Test').textContent, /OpenWrt packages will be downloaded: curl\./);
+	assert.doesNotMatch(h.document.body.textContent, /\[object /);
 });

@@ -1906,7 +1906,16 @@ function launch_job(id) {
 	return rc == 0;
 }
 
+/* Package hooks ask for an rpcd reload by leaving this marker; the watcher they
+ * start is killed with the job's procd instance, so the job does the reload. */
+const RPCD_RELOAD_MARKER = '/var/run/easywrt/.easywrt-rpcd-reload';
+
 function finish_job(job, result, token) {
+	if (lstat(RPCD_RELOAD_MARKER)) {
+		unlink(RPCD_RELOAD_MARKER);
+		sh('rm -rf ' + shq(RPCD_RELOAD_MARKER + '.worker') + ' ' + shq(TMP_PATH) + '/luci-indexcache* ' +
+			shq(TMP_PATH) + '/luci-modulecache/* 2>/dev/null; ' + shq(RPCD_INIT) + ' reload >/dev/null 2>&1');
+	}
 	job.done = true;
 	job.ok = result?.ok === true;
 	job.error = result?.error ?? null;
@@ -2368,23 +2377,16 @@ function run_feature_job(job) {
 		feed_step.status = 'running';
 		write_job_record(job.id, job);
 		let refresh = sh(shq(mgr.path) + ' update 2>&1');
-		if (refresh.rc != 0) {
-			let why = 'The package feeds could not be refreshed for ' + def.name + '.';
-			feed_step.status = 'failed';
-			feed_step.detail = why;
-			install_step.status = 'pending';
-			reload_step.status = 'pending';
-			feature_fail(job, 'feed_refresh_failed', why, [], []);
-			return;
-		}
+		/* One bad or untrusted feed fails the whole refresh; the others may still have the packages. */
 		feed_step.status = 'ok';
-		feed_step.detail = null;
+		feed_step.detail = refresh.rc != 0 ? 'Some package feeds could not be refreshed.' : null;
 		install_step.status = 'running';
 		write_job_record(job.id, job);
 		let cmd = shq(mgr.path) + (mgr.kind == 'apk' ? ' add ' : ' install ') + join(' ', missing) + ' 2>&1';
 		let r = sh(cmd);
 		if (r.rc != 0) {
-			let why = 'The package manager could not install the missing packages for ' + def.name + '.';
+			let why = 'The package manager could not install the missing packages for ' + def.name + '.' +
+				(feed_step.detail ? ' ' + feed_step.detail : '');
 			for (let pkg in missing)
 				push(results, { id: pkg, package: pkg, action: 'install', ok: false, error: why });
 			install_step.status = 'failed';
@@ -2438,7 +2440,7 @@ function run_feature_job(job) {
 	reload_step.status = 'ok';
 	reload_step.detail = null;
 	feature_set_reload_pending(feature, false);
-	let warnings = [];
+	let warnings = feed_step.detail ? [ feed_step.detail ] : [];
 	if (feature == 'history' && access(HISTORY_HOOK, 'r')) {
 		let hr = sh('ACTION=install /bin/sh ' + shq(HISTORY_HOOK) + ' 2>&1');
 		if (hr.rc != 0) {
