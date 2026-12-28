@@ -984,6 +984,13 @@ return view.extend({
 		});
 	},
 
+	/* the dashboard can stay open across a period rollover: use the later start */
+	currentPeriod() {
+		const stored = this.periodStart ? new Date(this.periodStart).getTime() : 0;
+		const derived = this.interval ? dashw.period(null, this.interval) || 0 : 0;
+		return Math.max(stored, derived) || this.periodStart;
+	},
+
 	activitySnapshot() {
 		const m = this.dnsActivityMod;
 		return typeof m.withUploaded == 'function' ? m.withUploaded() : m.snapshot();
@@ -1423,7 +1430,7 @@ return view.extend({
 						ui ? this.ispEl : E('span', { 'class': 'u-bad' }, [ _('Offline') ]) ],
 					[ _('IPv4 Address'), this.addr(ip4, 4) ],
 					[ _('IPv6 Address'), this.addr(ip6, 6, true) ],
-					...(this.trafficAvailable ? [ [ usageLabel(s, this.periodStart, this.nlbwDir, this.snapAt, this.monthly), this.usageEl = this.usageNode() ] ] : []),
+					...(this.trafficAvailable ? [ [ usageLabel(s, this.currentPeriod(), this.nlbwDir, this.snapAt, this.monthly), this.usageEl = this.usageNode() ] ] : []),
 					this.testing && this.speed ? [ _('Speed Test'), this.speed.values ] :
 						[ _('Throughput'), E('span', { 'data-tip': this.dev ? _('Current traffic on %s (%s), not your connection speed.').format(this.dev.name, this.dev.label) : null }, [ this.liveEl ]) ]
 				])),
