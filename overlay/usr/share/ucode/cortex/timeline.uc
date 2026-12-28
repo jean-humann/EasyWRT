@@ -37,6 +37,67 @@ function ip(s) {
 	return a ? arrtoip(a) : null;
 };
 
+function ipv4(s) {
+	const a = ip(s);
+	return a && index(a, ':') < 0 ? a : null;
+};
+
+function ip6_cidr(addr, plen) {
+	const a = ip(addr);
+	if (!a || index(a, ':') < 0 || type(plen) != 'string' || length(plen) > 3 || !match(plen, /^[0-9]+$/)) return null;
+	const n = +plen;
+	return n >= 1 && n <= 128 ? `${a}/${n}` : null;
+};
+
+function parse_udhcpc(t, iface, msg) {
+	let m;
+	if ((m = match(msg, /lease of ([0-9.]+) obtained([ \t]+from[ \t]+[^, \t]+)?(,[ \t]*lease time[ \t]+([0-9]+))?/i))) {
+		const addr = ipv4(m[1]);
+		if (!addr) return null;
+		const sec = m[4] && +m[4] > 0 && +m[4] <= 315360000 ? +m[4] : null;
+		const detail = sec ? `${addr} (${sec}s)` : addr;
+		return ev(t, 'internet', iface, 'WAN lease obtained', detail, null, 'udhcpc');
+	}
+	if (match(msg, /deconfiguring|lease lost|no lease,[ \t]*failing/i))
+		return ev(t, 'internet', iface, 'WAN lease lost', '', null, 'udhcpc');
+	if (match(msg, /entering released state/i))
+		return ev(t, 'internet', iface, 'WAN lease released', '', null, 'udhcpc');
+	return null;
+};
+
+function parse_ipv6_wan(t, iface, msg, source) {
+	let m;
+	if (match(msg, /(^|[^A-Za-z0-9_])(lost (ipv6 )?prefix|dhcpv6:? lease lost|no usable ipv6 prefix)([^A-Za-z0-9_]|$)/i) ||
+	    match(msg, /(^|[^A-Za-z0-9_])prefix[ \t]+.*expired([^A-Za-z0-9_]|$)/i)) {
+		const cm = match(msg, /([0-9a-fA-F:]+)\/([0-9]+)([ \t,;)]|$)/);
+		const cidr = cm ? ip6_cidr(cm[1], cm[2]) : null;
+		return ev(t, 'internet', iface, 'IPv6 prefix lost', cidr || '', null, source);
+	}
+	if ((m = match(msg, /(^|[ \t])((got|assigning|assigned|delegated|delegating|adding|added|updating|updated|received|new)[ \t]+)?prefix:?[ \t]+([0-9a-fA-F:]+)\/([0-9]+)([ \t,;)]|$)/i)) &&
+	    (m[1] == '' || m[3] != null)) {
+		const cidr = ip6_cidr(m[4], m[5]);
+		return cidr ? ev(t, 'internet', iface, 'IPv6 prefix delegated', cidr, null, source) : null;
+	}
+	if ((m = match(msg, /(^|[ \t])((got|assigning|assigned|bound|adding|added|acquired)[ \t]+)?address:?[ \t]+([0-9a-fA-F:]+)\/([0-9]+)([ \t,;)]|$)/i)) &&
+	    (m[1] == '' || m[3] != null)) {
+		const cidr = ip6_cidr(m[4], m[5]);
+		return cidr ? ev(t, 'internet', iface, 'WAN IPv6 assigned', cidr, null, source) : null;
+	}
+	return null;
+};
+
+const WAN_NON_IFACE = { udhcpc: true, odhcp6c: true, prefix: true, address: true,
+	dhcpv6: true, ipv6: true, ra: true, error: true, warning: true, notice: true, info: true };
+
+function wan_prefix_iface(msg, fallback) {
+	const m = match(msg, /^([^ :]+):[ \t]+(.*)$/);
+	if (!m || !label(m[1])) return { iface: fallback, msg };
+	const k = lc(m[1]);
+	if (k == 'udhcpc' || k == 'odhcp6c') return { iface: fallback, msg: m[2] };
+	if (WAN_NON_IFACE[k]) return { iface: fallback, msg };
+	return { iface: m[1], msg: m[2] };
+};
+
 function clean(s, max) {
 	if (type(s) != 'string') return '';
 	s = trim(replace(s, /[[:cntrl:]]/g, ' '));
@@ -103,6 +164,22 @@ function parse(line) {
 			const action = cat == 'internet' ? (up ? 'WAN link up' : 'WAN link down') :
 				cat == 'vpn' ? (up ? 'VPN link up' : 'VPN link down') : (up ? 'Link connected' : 'Link disconnected');
 			return ev(t, cat, m[1], action, '', null, 'netifd');
+		}
+		if ((m = match(msg, /^Interface '([^']+)'[ \t]+(.*)$/)) && label(m[1]) && iface_category(m[1]) == 'internet') {
+			const e6 = parse_ipv6_wan(t, m[1], m[2], 'netifd');
+			if (e6) return e6;
+		}
+		if ((m = match(msg, /^([^ (]+) \([0-9]+\):[ \t]*(.*)$/)) && label(m[1])) {
+			const iface = m[1], rest = m[2];
+			if (iface_category(iface) != 'internet') return null;
+			let sm;
+			if ((sm = match(rest, /^udhcpc:[ \t]*(.*)$/i)))
+				return parse_udhcpc(t, iface, sm[1]);
+			if ((sm = match(rest, /^odhcp6c:[ \t]*(.*)$/i)))
+				return parse_ipv6_wan(t, iface, sm[1], 'odhcp6c');
+			const e6 = parse_ipv6_wan(t, iface, rest, 'netifd');
+			if (e6) return e6;
+			return parse_udhcpc(t, iface, rest);
 		}
 	}
 
@@ -207,22 +284,26 @@ function parse(line) {
 		}
 	}
 
-	// WAN DHCP client notices.
+	// WAN DHCPv4, DHCPv6/PD, and PPPoE notices.
 	if (tag == 'udhcpc') {
-		if ((m = match(msg, /lease of ([0-9.]+) obtained/))) {
-			const addr = ip(m[1]);
-			if (addr) return ev(t, 'internet', addr, 'WAN lease obtained', '', null, 'udhcpc');
-		}
-		if (match(msg, /entering released state/i))
-			return ev(t, 'internet', 'wan', 'WAN lease released', '', null, 'udhcpc');
+		const p = wan_prefix_iface(msg, 'wan');
+		if (iface_category(p.iface) != 'internet') return null;
+		return parse_udhcpc(t, p.iface, p.msg);
+	}
+	if (tag == 'odhcp6c') {
+		const p = wan_prefix_iface(msg, 'wan6');
+		if (iface_category(p.iface) != 'internet') return null;
+		return parse_ipv6_wan(t, p.iface, p.msg, 'odhcp6c');
 	}
 	if (tag == 'pppd') {
-		if ((m = match(msg, /local[ \t]+IP address[ \t]+([0-9.]+)/))) {
-			const addr = ip(m[1]);
-			if (addr) return ev(t, 'internet', addr, 'WAN connected', '', null, 'pppd');
+		if ((m = match(msg, /(^|[ \t])local[ \t]+IP address[ \t]+([0-9.]+)([ \t]|$)/))) {
+			const addr = ipv4(m[2]);
+			if (addr) return ev(t, 'internet', 'pppoe', 'WAN IP assigned', addr, null, 'pppd');
 		}
-		if (match(msg, /peer.*disconnect|Link terminated|Connection terminated/i))
-			return ev(t, 'internet', 'wan', 'WAN disconnected', '', null, 'pppd');
+		if (match(msg, /(^|[^A-Za-z0-9_])(PAP|CHAP)[ \t]+authentication failed([^A-Za-z0-9_]|$)/i))
+			return ev(t, 'internet', 'pppoe', 'PPPoE authentication failed', '', null, 'pppd');
+		if (match(msg, /Connection terminated|LCP terminated by peer|No response to [0-9]+ echo-requests|Link terminated|peer.*disconnect/i))
+			return ev(t, 'internet', 'pppoe', 'PPPoE disconnected', '', null, 'pppd');
 	}
 
 	return null;

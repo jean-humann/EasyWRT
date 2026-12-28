@@ -802,3 +802,55 @@ test('day requests stop at the next local midnight across clock changes', async 
 		assert.deepEqual(ctx.changeCalls.at(-1), [ start / 1000, end / 1000 - 1 ]);
 	}
 });
+
+
+test('WAN DHCP lease, IPv6-PD, and PPPoE events render cleanly under Internet filter', async () => {
+	const snap = sampleSnap();
+	snap.ports.push({ device: 'wan', label: 'WAN', up: true, speed: 1000, role: 'wan' });
+	const events = [
+		{ time: at(10, 5), category: 'internet', device: 'wan', action: 'WAN lease obtained', detail: '203.0.113.10 (3600s)', signal: '', source: 'udhcpc' },
+		{ time: at(10, 4), category: 'internet', device: 'wan', action: 'WAN lease lost', detail: '', signal: '', source: 'udhcpc' },
+		{ time: at(10, 3), category: 'internet', device: 'wan6', action: 'IPv6 prefix delegated', detail: '2001:db8:1::/56', signal: '', source: 'odhcp6c' },
+		{ time: at(10, 2), category: 'internet', device: 'wan6', action: 'IPv6 prefix lost', detail: '2001:db8:1::/56', signal: '', source: 'odhcp6c' },
+		{ time: at(10, 1), category: 'internet', device: 'wan6', action: 'WAN IPv6 assigned', detail: '2001:db8::1/128', signal: '', source: 'odhcp6c' },
+		{ time: at(9, 59), category: 'internet', device: 'pppoe', action: 'WAN IP assigned', detail: '198.51.100.7', signal: '', source: 'pppd' },
+		{ time: at(9, 58), category: 'internet', device: 'pppoe', action: 'PPPoE disconnected', detail: '', signal: '', source: 'pppd' },
+		{ time: at(9, 57), category: 'internet', device: 'pppoe', action: 'PPPoE authentication failed', detail: '', signal: '', source: 'pppd' },
+		{ time: at(9, 56), category: 'port', device: 'wan', action: 'Link up', detail: '1 Gbps', signal: '', source: 'netifd' }
+	];
+	const ctx = await setup({ snap, events: { events, persistent: true, truncated: false } });
+	const { root, view } = ctx;
+
+	const inet = Array.from(root.querySelectorAll('.ew-tl-filter')).find((b) => b.textContent.includes('Internet'));
+	assert.equal(inet.textContent.trim(), 'Internet8');
+	inet.click();
+	assert.equal(view.category, 'internet');
+
+	const list = rows(root);
+	assert.equal(list.length, 8);
+	const summary = list.map((r) => [
+		r.querySelector('.ew-tl-dev').textContent,
+		r.querySelector('.ew-tl-act').textContent,
+		r.querySelector('.ew-tl-act').className,
+		r.querySelector('.ew-tl-detail').textContent,
+		r.querySelector('.ew-tl-signal').textContent
+	]);
+	assert.deepEqual(summary, [
+		[ 'wan', 'WAN lease obtained', 'ew-tl-act ok', '203.0.113.10 (3600s)', 'udhcpc' ],
+		[ 'wan', 'WAN lease lost', 'ew-tl-act warn', '', 'udhcpc' ],
+		[ 'wan6', 'IPv6 prefix delegated', 'ew-tl-act ok', '2001:db8:1::/56', 'odhcp6c' ],
+		[ 'wan6', 'IPv6 prefix lost', 'ew-tl-act warn', '2001:db8:1::/56', 'odhcp6c' ],
+		[ 'wan6', 'WAN IPv6 assigned', 'ew-tl-act ok', '2001:db8::1/128', 'odhcp6c' ],
+		[ 'pppoe', 'WAN IP assigned', 'ew-tl-act ok', '198.51.100.7', 'pppd' ],
+		[ 'pppoe', 'PPPoE disconnected', 'ew-tl-act warn', '', 'pppd' ],
+		[ 'pppoe', 'PPPoE authentication failed', 'ew-tl-act warn', '', 'pppd' ]
+	]);
+	assert.ok(list[0].querySelector('.ew-tl-icon i.icon.globe'));
+
+	// Clicking wan in the Internet device filter stays on Internet and shows only wan lease events.
+	const wanDev = Array.from(root.querySelectorAll('.ew-tl-device')).find((b) => b.textContent.trim() === 'wan');
+	assert.ok(wanDev);
+	wanDev.click();
+	assert.equal(view.category, 'internet');
+	assert.equal(rows(root).length, 2);
+});

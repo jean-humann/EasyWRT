@@ -165,7 +165,7 @@ function toneOf(event) {
 	const action = String(event.action || '').toLowerCase();
 	if (/disconnect|\bdown\b|no response|fail|lost|error|offline|unreachable|unavailable/.test(action)) return 'warn';
 	if (/roam|switch|handover|moved/.test(action)) return 'info';
-	if (/connect|link up|joined|restored|recovered|online|started|assigned/.test(action)) return 'ok';
+	if (/connect|link up|joined|restored|recovered|online|started|assigned|obtained|delegated/.test(action)) return 'ok';
 	return 'muted';
 }
 
@@ -475,7 +475,7 @@ return view.extend({
 	keyOf(raw, category) {
 		const s = cleanText(raw);
 		if (!s) return '';
-		const port = this.findPort(s);
+		const port = category !== 'internet' ? this.findPort(s) : null;
 		if (port) return 'port:' + port.device;
 		if (category === 'port') return 'port:' + s;
 		const client = this.findClient(s);
@@ -491,7 +491,7 @@ return view.extend({
 
 	infoForRaw(raw, category) {
 		const s = cleanText(raw);
-		const port = this.findPort(s);
+		const port = category !== 'internet' ? this.findPort(s) : null;
 		if (port) {
 			return {
 				key: 'port:' + port.device,
@@ -525,7 +525,7 @@ return view.extend({
 			};
 		}
 		return {
-			key: this.keyOf(s),
+			key: this.keyOf(s, category),
 			label: s,
 			href: null,
 			icon: CAT_ICON[category] || 'monitor-smartphone',

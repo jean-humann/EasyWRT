@@ -104,7 +104,7 @@ class TimelineTest(unittest.TestCase):
                 self.assertTrue(any(e['device'] == 'aa:bb:cc:dd:ee:ff' and e['action'] == 'Address assigned' and '192.168.1.5' in e['detail'] for e in device))
                 internet = by_cat['internet']
                 self.assertTrue(any(e['device'] == 'wan' and e['action'] == 'WAN up' for e in internet))
-                self.assertTrue(any(e['device'] == '203.0.113.4' and e['action'] == 'WAN lease obtained' for e in internet))
+                self.assertTrue(any(e['device'] == 'wan' and e['action'] == 'WAN lease obtained' and e['detail'] == '203.0.113.4' for e in internet))
                 vpn = by_cat['vpn']
                 self.assertTrue(any(e['device'] == 'wg0' and e['action'] == 'VPN up' for e in vpn))
                 self.assertTrue(any(e['device'] == 'wg0' and e['action'] == 'VPN down' and e['source'] == 'wg-check' for e in vpn))
@@ -210,12 +210,12 @@ class TimelineTest(unittest.TestCase):
                 ]
                 doc, _ = self.run_case(binary, lines)
                 internet = [e for e in doc['events'] if e['category'] == 'internet']
-                connected = [e for e in internet if e['action'] == 'WAN connected']
-                disconnected = [e for e in internet if e['action'] == 'WAN disconnected']
-                self.assertEqual([(e['device'], e['time']) for e in connected],
-                                 [('100.64.0.5', ts(2026, 1, 5, 8, 0, 0))])
-                self.assertEqual([(e['device'], e['time']) for e in disconnected],
-                                 [('wan', ts(2026, 1, 5, 8, 5, 0))])
+                assigned = [e for e in internet if e['action'] == 'WAN IP assigned']
+                disconnected = [e for e in internet if e['action'] == 'PPPoE disconnected']
+                self.assertEqual([(e['device'], e['detail'], e['time']) for e in assigned],
+                                 [('pppoe', '100.64.0.5', ts(2026, 1, 5, 8, 0, 0))])
+                self.assertEqual([(e['device'], e['detail'], e['time']) for e in disconnected],
+                                 [('pppoe', '', ts(2026, 1, 5, 8, 5, 0))])
 
     def test_logread_over_cap_keeps_newest_events(self):
         for binary in BINS:
