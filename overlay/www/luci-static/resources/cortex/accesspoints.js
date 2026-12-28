@@ -25,13 +25,15 @@ function clientBand(radios, c) {
 	const bySsid = enabled.filter(r => hasSsid(r, c.ssid));
 	const active = bySsid.length ? bySsid : enabled.filter(r => !r.ssids?.length && c.channel != null);
 	const ch = c.channel != null ? +c.channel : null;
-	if (!active.length) return bandOf(null, ch);
+	if (!enabled.length) return bandOf(null, ch);
+	if (!active.length && ch == null) return null;
 	const match = ch != null ? active.filter(r => r.channel != null ? +r.channel === ch : inBand(r.band, ch)) : active;
 	const bands = [...new Set(match.map(r => r.band))];
 	if (bands.length === 1) return bands[0];
 	if (bands.length > 1) return null;
-	const possible = [...new Set(active.filter(r => inBand(r.band, ch)).map(r => r.band))];
-	return possible.length === 1 ? possible[0] : possible.length > 1 ? null : bandOf(null, ch);
+	const candidates = active.length ? active : enabled;
+	const possible = [...new Set(candidates.filter(r => inBand(r.band, ch)).map(r => r.band))];
+	return possible.length === 1 ? possible[0] : null;
 }
 
 // A radio on Auto has no configured channel. Use the live one, unless the

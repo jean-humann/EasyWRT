@@ -223,12 +223,13 @@ test('Auto radios use the live channel, and their clients keep their own band', 
 	for (const [ssids, count] of [[[], '1'], [[{ ssid: 'Home', disabled: true }], '0']]) {
 		const result = overview({ ...legacy, radios: [{ ...only6.radios[0], ssids }] });
 		assert.equal(result.find(r => r[1] === 'radio0')[5], count);
-		if (!ssids.length) assert.equal(result.find(r => r[0] === 'VR')[1], '6 GHz');
+		assert.equal(result.find(r => r[0] === 'VR')[1], '6 GHz');
 	}
 
 	const unrelated = { ...legacy, radios: [
 		{ ...radio('radio0', '2g', 5), ssids: [{ ssid: 'Home', disabled: true }] },
 		{ ...radio('radio1', '6g', null), ssids: [{ ssid: 'Guest' }] }] };
+	assert.equal(merge({ aps: [unrelated] }).aps[0].clients[0].band, null);
 	assert.deepEqual(overview(unrelated).filter(r => /^radio/.test(r[1])).map(r => r[5]), ['0', '0']);
 	const noChannel = { ...unrelated, clients: [{ ...legacy.clients[0], channel: null }] };
 	assert.equal(merge({ aps: [noChannel] }).aps[0].clients[0].band, null);
