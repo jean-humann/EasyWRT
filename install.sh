@@ -328,6 +328,7 @@ setup_history() (
     [ -n "$devices" ] || { echo 'EasyWRT: History not verified: no Internet route yet.'; exit 0; }
     route_first=${devices%% *}
     dashboard_device() {
+        case "$1" in ''|*[!a-zA-Z0-9_.-]*) printf '%s' "$1"; return ;; esac
         dd=$(ubus call network.interface dump 2>/dev/null |
             jsonfilter -e "@.interface[@.l3_device='$1'].device" 2>/dev/null | head -n 1) || dd=
         case "$dd" in ''|@*|*[!a-zA-Z0-9_.-]*) dd= ;; esac
