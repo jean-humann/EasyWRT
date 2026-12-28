@@ -317,7 +317,13 @@ function makeHarness(opts = {}) {
 			apply: async (rollback) => { calls.changesApply.push(rollback); }
 		},
 		menu: {
-			load: async () => opts.menuTree || ({ children: { admin: { children: { settings: { children: {
+			/* like LuCI, the loaded menu is kept until ui.menu.menu is cleared */
+			async load() { if (this.menu == null) this.menu = menuTree(); return this.menu; },
+			flushCache: () => menuFlushes.push(1)
+		}
+	};
+	function menuTree() {
+		return opts.menuTree || ({ children: { admin: { children: { settings: { children: {
 				onboarding: { satisfied: true, readonly: opts.readOnly === true },
 				wifi: { satisfied: true, readonly: false },
 				accesspoints: { satisfied: true, readonly: false },
@@ -326,10 +332,8 @@ function makeHarness(opts = {}) {
 				internet: { satisfied: true, readonly: false },
 				management: { satisfied: true, readonly: false },
 				addons: { satisfied: true, readonly: false }
-			} } } } } }),
-			flushCache: () => menuFlushes.push(1)
-		}
-	};
+			} } } } } });
+	}
 	const env = {
 		E, _: (s) => s, view: { extend: (x) => x }, rpc, uci, data, set, location, ui,
 		L,

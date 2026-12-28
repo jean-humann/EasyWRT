@@ -979,7 +979,8 @@ return view.extend({
 
 	/* after an install the router reloads rpcd, so new pages can be missing from the menu for a few seconds */
 	async refreshPermissions(retries = 0) {
-		try { if (typeof ui != 'undefined' && ui.menu && typeof ui.menu.flushCache === 'function') ui.menu.flushCache(); } catch (e) {}
+		/* flushCache only clears the stored copy; LuCI also keeps the loaded menu in ui.menu.menu */
+		try { if (typeof ui != 'undefined' && ui.menu && typeof ui.menu.flushCache === 'function') { ui.menu.flushCache(); ui.menu.menu = null; } } catch (e) {}
 		if (typeof ui == 'undefined' || !ui.menu || typeof ui.menu.load != 'function') return true;
 		let tree = null;
 		try { tree = await ui.menu.load(); } catch (e) { tree = null; }
