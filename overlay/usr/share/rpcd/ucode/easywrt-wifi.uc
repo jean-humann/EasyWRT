@@ -223,27 +223,25 @@ const methods = {
 					push(matches, s['.name']);
 			});
 
-			let resumed = false;
-
 			if (length(matches)) {
 				for (let sid in matches)
 					c.delete(CONF, sid);
 
 				if (!c.commit(CONF))
 					return { ok: false, error: 'could not remove Wi-Fi schedule' };
-
-				const synced = run_cli('sync', 'could not update root crontab');
-
-				if (!synced.ok)
-					return { ok: false, error: synced.error };
-
-				const applied = run_resume_if_paused(c);
-
-				if (!applied.ok)
-					return { ok: false, error: applied.error };
-
-				resumed = (applied.changed ?? 0) > 0;
 			}
+
+			const synced = run_cli('sync', 'could not update root crontab');
+
+			if (!synced.ok)
+				return { ok: false, error: synced.error };
+
+			const applied = run_resume_if_paused(c);
+
+			if (!applied.ok)
+				return { ok: false, error: applied.error };
+
+			const resumed = (applied.changed ?? 0) > 0;
 
 			const c2 = cursor();
 			const list = list_schedules(c2);

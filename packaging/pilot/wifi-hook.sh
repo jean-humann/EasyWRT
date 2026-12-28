@@ -4,6 +4,7 @@
 # Actions: install, upgrade, pre-upgrade, remove, post-remove.
 # EASYWRT_ROOT is only for host tests; on a router it is empty.
 # Never modify router wireless settings.
+# Removal is refused while a Wi-Fi pause schedule still holds paused interfaces.
 
 # EASYWRT_PILOT_EMBED_LIB
 if [ -z "${EASYWRT_PILOT_HOOK_LIB:-}" ]; then
@@ -20,7 +21,55 @@ say() { echo "EasyWRT: $*" >&2; }
 
 init="$ROOT/etc/init.d/easywrt-wifi-schedule"
 sched="$ROOT/usr/sbin/easywrt-wifi-schedule"
+config="$ROOT/etc/config/easywrt-wifi"
 crontab_file="$ROOT/etc/crontabs/root"
+
+paused_ifaces() {
+    if [ -z "$ROOT" ] && command -v uci >/dev/null 2>&1; then
+        uci -q get easywrt-wifi.state.paused_ifaces 2>/dev/null || :
+        return 0
+    fi
+    [ -f "$config" ] || return 0
+    command -v awk >/dev/null 2>&1 || return 1
+    awk -v sq="'" '
+        /^[[:space:]]*(#|$)/ { next }
+        /^[[:space:]]*config[[:space:]]+/ {
+            in_state = ($2 == "state" && ($3 == "state" || $3 == sq "state" sq || $3 == "\"state\""))
+            next
+        }
+        in_state && /^[[:space:]]*(option|list)[[:space:]]+paused_ifaces[[:space:]]+/ {
+            line = $0
+            sub(/^[[:space:]]*(option|list)[[:space:]]+paused_ifaces[[:space:]]+/, "", line)
+            sub(/[[:space:]]*$/, "", line)
+            if ((substr(line, 1, 1) == sq && substr(line, length(line), 1) == sq) ||
+                (substr(line, 1, 1) == "\"" && substr(line, length(line), 1) == "\"")) {
+                line = substr(line, 2, length(line) - 2)
+            }
+            gsub(/^[[:space:]]+|[[:space:]]+$/, "", line)
+            if (line != "") print line
+        }
+    ' "$config" 2>/dev/null
+}
+
+check_removal() {
+    if [ -e "$config" ] || [ -L "$config" ]; then
+        if [ ! -f "$config" ] || [ ! -r "$config" ]; then
+            say 'cannot remove the Wi-Fi add-on: Wi-Fi schedule state could not be checked.'
+            return 1
+        fi
+    fi
+    if ! _raw_paused=$(paused_ifaces); then
+        say 'cannot remove the Wi-Fi add-on: Wi-Fi schedule state could not be checked.'
+        return 1
+    fi
+    _paused=$(printf '%s' "$_raw_paused" | tr -d ' \t\r\n')
+    if [ -n "$_paused" ]; then
+        say 'cannot remove the Wi-Fi add-on while a Wi-Fi schedule pause is active.'
+        say 'Turn off or delete the Wi-Fi pause schedule first so paused Wi-Fi networks resume, then remove this add-on again.'
+        return 1
+    fi
+    return 0
+}
 
 remove_cron_tag() {
     if [ -z "$ROOT" ]; then
@@ -94,6 +143,7 @@ activate() {
 }
 
 remove_addon() {
+    check_removal || return 1
     status=0
     if [ -x "$init" ]; then
         "$init" stop >/dev/null 2>&1 || :
@@ -109,6 +159,6 @@ case "$action" in
     upgrade) activate upgrade ;;
     pre-upgrade) : ;;
     remove) remove_addon ;;
-    post-remove) remove_cron_tag || :; reload_luci ;;
+    post-remove) check_removal || exit 1; remove_cron_tag || :; reload_luci ;;
     *) say "unknown action: $action"; exit 2 ;;
 esac

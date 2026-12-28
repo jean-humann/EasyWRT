@@ -15,6 +15,12 @@ export const CRONTAB = common.CRONTAB;
 export const CRONTAB_LOCK = common.CRONTAB_LOCK;
 export const CMD = '/usr/sbin/easywrt-wifi-schedule apply >/dev/null 2>&1';
 export const MAX_SCHEDULES = 32;
+export const MIN_VALID_TIME = 1577836800; /* 2020-01-01T00:00:00Z */
+
+/* True when Unix timestamp `ts` looks like a valid wall-clock time (>= 2020) */
+export function clock_valid(ts) {
+	return type(ts) == 'int' && ts >= MIN_VALID_TIME;
+};
 
 /* Strict 24-hour HH:MM -> [ hour, minute ], else null */
 export function parse_time(t) {
@@ -152,9 +158,13 @@ export function is_paused(schedule, now_tm) {
 	if (type(tm) != 'object')
 		return false;
 
-	const wday = tm.wday;
+	let wday = tm.wday;
 	const hour = tm.hour;
 	const min = tm.min;
+
+	/* ucode localtime() reports Sunday as 7 (ISO weekday); normalize to 0 */
+	if (type(wday) == 'int' && wday == 7)
+		wday = 0;
 
 	if (type(wday) != 'int' || wday < 0 || wday > 6 ||
 	    type(hour) != 'int' || hour < 0 || hour > 23 ||

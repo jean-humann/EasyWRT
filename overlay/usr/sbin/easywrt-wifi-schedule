@@ -116,7 +116,14 @@ function cmd_apply(o) {
 		});
 	});
 
-	const now_tm = o.time != null && match('' + o.time, /^[0-9]+$/) ? localtime(+o.time) : localtime();
+	const epoch = o.time != null && match('' + o.time, /^[0-9]+$/) ? +o.time : time();
+
+	if (!o['resume-only'] && !ws.clock_valid(epoch)) {
+		print(sprintf('%J\n', { ok: true, skipped: 'clock_unset', changed: 0, reloaded: false, changes: [] }));
+		return 0;
+	}
+
+	const now_tm = localtime(epoch);
 	const plan = ws.plan_apply(ifaces, schedules, now_tm, prev_paused, !!o['resume-only']);
 	const changes = plan.changes;
 	const paused_changed = join(' ', prev_paused) != join(' ', plan.paused);
