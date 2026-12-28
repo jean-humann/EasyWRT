@@ -27,11 +27,43 @@ const label = (n) => data.netLabel(n);
 /* the network device tailscaled creates (cortex-tailscale: tailscale0) */
 const TAILSCALE_DEV = 'tailscale';
 
+function getLoader() {
+	if (typeof L != 'undefined' && L && typeof L.require == 'function') return L;
+	if (typeof window != 'undefined' && window.L && typeof window.L.require == 'function') return window.L;
+	return null;
+}
+
+/* optional Smart Queue helper: absent package files leave Settings > Networks core-only */
+function loadSqm() {
+	const loader = getLoader();
+	if (!loader) return Promise.resolve(null);
+	let pending;
+	try { pending = loader.require('cortex.sqm'); } catch (e) { return Promise.resolve(null); }
+	return Promise.resolve(pending).catch(() => null).then((mod) => mod &&
+		typeof mod.load == 'function' && typeof mod.netIface == 'function' &&
+		typeof mod.netExtras == 'function' && typeof mod.netFields == 'function' &&
+		typeof mod.netSave == 'function' && typeof mod.netRemove == 'function' ? mod : null);
+}
+
 return view.extend({
+	sqm: null,
+	haveSqm: false,
+
 	load() {
+		this.sqm = null;
+		this.haveSqm = false;
+		const sqmP = loadSqm().then((mod) => {
+			if (!mod) return false;
+			return Promise.resolve().then(() => mod.load()).then((have) => !!have, () => false).then((have) => {
+				this.haveSqm = have;
+				this.sqm = have ? mod : null;
+				return have;
+			});
+		});
+
 		return Promise.all([ set.useStyles(), uci.load([ 'network', 'dhcp', 'firewall', 'system' ]), set.ifaces(), set.leases(),
 			/* addresses of every device: netifd does not know the ones tailscaled sets */
-			data.netDevices() ]);
+			data.netDevices(), sqmP ]);
 	},
 
 	/* uplinks with a delegated prefix: [ { name, label, prefix, len } ] (netifd's
@@ -390,6 +422,12 @@ return view.extend({
 				helpPopover: true, help: _('Needed when nothing else on this network sends IGMP/MLD queries. Another querier (e.g. an upstream router) takes over automatically.') });
 		}
 
+		const canSqm = !!(this.haveSqm && this.sqm && (!n || this.sqm.netIface(s, n)));
+		const bwBefore = canSqm ? this.sqm.netExtras(s, n) : null;
+
+		if (canSqm)
+			this.sqm.netFields(f, bwBefore);
+
 		/* 10.6: the editor is the right-hand drawer over the list; only a removal changes the list */
 		let gone = false;
 
@@ -400,7 +438,7 @@ return view.extend({
 				back: () => { close(); gone ? this.list() : history.replaceState(null, '', location.pathname); },
 				saved: () => { close(); this.list(); },
 				applyLabel: n ? null : _('Create'),
-				save: (v) => this.save(n, v),
+				save: (v) => this.save(n, v, bwBefore),
 				note: n && n == sess ? _('This browser reaches the router through this network.') : null,
 				remove: n && n != 'lan' && n != sess ? () => { gone = true; return this.remove(n); } : null,
 				removeLabel: _('Remove Network'),
@@ -413,7 +451,7 @@ return view.extend({
 		});
 	},
 
-	save(n, v) {
+	save(n, v, bwBefore) {
 		const name = n || v.name;
 		const m = /^([\d.]+)\/(\d+)$/.exec(v.cidr);
 		const bits = +m[2], net = data.netOf(m[1], bits);
@@ -422,6 +460,9 @@ return view.extend({
 		const br = vm?.bridge.name || vlan.LAN_BRIDGE;
 		const oldVid = vm?.nets.filter((x) => x.name == n && !x.def)[0]?.vid ?? null;
 		const newVid = v.vlan ? +v.vlan : null;
+
+		if (bwBefore === undefined && this.haveSqm && this.sqm && n)
+			bwBefore = this.sqm.netExtras(uci.get('network', n), n);
 
 		if (!n) {
 			uci.add('network', 'interface', name);
@@ -475,6 +516,12 @@ return view.extend({
 
 			if (v.mcsnoop)
 				put('network', brd['.name'], 'multicast_querier', v.mcquerier ? '1' : '0');
+		}
+
+		if (this.haveSqm && this.sqm && v.bwLimit !== undefined) {
+			const dev = this.sqm.netIface(uci.get('network', name), name);
+
+			this.sqm.netSave(name, dev, v, bwBefore);
 		}
 
 		let d = set.dhcpOf(name);
@@ -540,6 +587,10 @@ return view.extend({
 	remove(n) {
 		const vm = vlan.model(vui.io);
 		const vid = vm?.nets.filter((x) => x.name == n && !x.def)[0]?.vid;
+		const dev = this.haveSqm && this.sqm ? this.sqm.netIface(uci.get('network', n), n) : null;
+
+		if (dev && !uci.sections('network', 'interface').some((x) => x['.name'] != n && this.sqm.netIface(x, x['.name']) == dev))
+			this.sqm.netRemove(dev);
 
 		vlan.unisolate(vui.io, n);
 		uci.remove('network', n);
