@@ -547,6 +547,11 @@ return baseclass.extend({
 		const b = m.base(s, d);
 		const two = s != d && s != GW && d != GW;
 		const gdef = m.defaultForward();
+
+		/* removing a forwarding blocks nothing when the default is to allow */
+		if (two && gdef == 'ACCEPT')
+			return E('p', { 'class': 'u-muted' }, [ _('This router allows traffic between zones by default. To block %s → %s, create a policy below.').format(m.label(s), m.label(d)) ]);
+
 		const where = s == GW ? _('Outgoing policy of zone %s (output)').format(d) : d == GW ? _('Incoming policy of zone %s (input)').format(s)
 			: s == d ? _('Policy within zone %s (forward)').format(s) : _('Forwarding from %s to %s; without it the global default applies (%s).').format(s, d, ACTION[gdef] || gdef);
 
