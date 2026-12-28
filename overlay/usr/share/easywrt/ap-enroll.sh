@@ -57,6 +57,8 @@ for d do n=${d##*/}; case $n in *[!a-zA-Z0-9_.-]*) continue;; esac;
    printf ' %s' $(cat $d/$f || echo -); done; echo;
   crc=; if [ -r "$d/statistics/rx_crc_errors" ]; then read -r crc < "$d/statistics/rx_crc_errors" || :; fi;
   case $crc in ''|*[!0-9]*) ;; *) echo "HCRC $n $crc";; esac;
+ elif [ ! -d $d/bridge ] && [ x$(cat $d/type) = x1 ] && command -v batctl >/dev/null; then
+  bi=$(batctl meshif $n if) && printf '%s\n' "$bi" | sed -n 's/: active$//p' | while read -r h; do case $h in ''|*[!a-zA-Z0-9_.-]*) continue;; esac; read -r hm < /sys/class/net/$h/address && echo ML $h $hm; done;
  fi;
 done | awk '$1!="HR" {print; next} {
  k=$2; if(!(k in row)) order[++count]=k;
@@ -83,6 +85,22 @@ if [ $# = 1 ] && [ -d "/sys/class/net/$1/phy80211" ]; then
  [ -n "$mp" ] || mp=$g;
  nh=$(iw dev "$1" mpath dump 2>/dev/null | awk -v d=$mp 'tolower($1)==tolower(d) && $2!="00:00:00:00:00:00"{for(i=4;i<=NF;i++) if($i~/^0x[0-9a-fA-F]*[13579bBdDfF]$/){print $2; exit}}');
  [ -n "$nh" ] && echo MH $1 $nh;
+elif [ $# = 1 ] && command -v batctl >/dev/null; then
+ b=$1; bv=;
+ if [ -f "/proc/net/vlan/$1" ]; then
+  bv=$(awk '/VID:/{for(i=1;i<NF;i++) if($i~/^VID:$/)print $(i+1)}' "/proc/net/vlan/$1");
+  b=$(awk '/^Device:/{print $2}' "/proc/net/vlan/$1");
+ else
+  case $1 in *.*) b=${1%%.*}; case ${1#*.} in ''|*[!0-9]*) b=;; *) bv=${1#*.};; esac;; esac;
+ fi;
+ if [ -n "$b" ] && batctl meshif "$b" if >/dev/null && tg=$(batctl meshif "$b" tg -n) && orig=$(batctl meshif "$b" o -n); then
+  via=$(printf '%s\n' "$tg" | awk -v m=$g -v bv="$bv" -v v="$v" '{gsub(/[][()]/," ")} $1=="*" && tolower($2)==tolower(m){if(bv!=""){if($3!=bv)next}else if(v!=""){if($3!=v && $3!="-1")next}else{if($3!="-1")next} if(bv=="" && v!="" && $3==v){if(ev!="" && tolower(ev)!=tolower($6)){ebad=1} ev=$6} else {if(rv!="" && tolower(rv)!=tolower($6)){rbad=1} rv=$6}} END{if(ev!=""){if(!ebad)print ev} else if(!rbad && rv!="")print rv}');
+  set -- "$1" $(printf '%s\n' "$orig" | awk -v d=$via '{gsub(/[][()]/," ")} d!="" && $1=="*" && tolower($2)==tolower(d){if(nh!="" && (tolower(nh)!=tolower($5) || dev!=$6)){bad=1} dev=$6; nh=$5} END{if(!bad && dev!="" && nh!="")print dev,nh}');
+  if [ $# = 3 ]; then
+   [ ! -d "/sys/class/net/$2/phy80211" ] || echo M $2 $3;
+   echo MH $2 $3; echo BM $1 $2;
+  fi;
+ fi;
 fi;
 exit 0
 REPORT

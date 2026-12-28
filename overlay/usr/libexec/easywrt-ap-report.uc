@@ -104,7 +104,7 @@ function hardwareLine(line, report) {
 // F is a dynamic FDB hit for that exact MAC on that bridge, not a
 // guess based on carrier, traffic or the number of associated peers.
 function network(lines, report) {
-	let gateway, bridge, learned, ambiguous = false, links = {}, legacy = {}, nexthops = {};
+	let gateway, bridge, learned, ambiguous = false, links = {}, legacy = {}, nexthops = {}, batman;
 	for (let line in lines) {
 		if (line == 'AI') { report.chanai = true; continue; }
 		let a = split(line, ' '), tag = a[0], device = a[1];
@@ -143,6 +143,9 @@ function network(lines, report) {
 			let nh = macaddr(a[2]);
 			if (nexthops[device] && nexthops[device] != nh) ambiguous = true;
 			nexthops[device] = nh;
+		} else if (tag == 'BM' && length(a) == 3 && match(a[2], /^[a-zA-Z0-9_.-]{1,15}$/)) {
+			if (batman && (batman.bridged != device || batman.device != a[2])) ambiguous = true;
+			batman = { bridged: device, device: a[2] };
 		} else if ((tag == 'W' || tag == 'M') && macaddr(a[2])) {
 			if (!links[device]) links[device] = { kind: tag == 'W' ? 'wifi' : 'mesh', peers: [] };
 			if (links[device].peers) push(links[device].peers, macaddr(a[2]));
@@ -153,6 +156,16 @@ function network(lines, report) {
 		let mesh = links[dev];
 		if (mesh?.kind == 'mesh' && length(mesh.peers) == 1)
 			hardwareLine('HMS ' + dev + ' ' + mesh.peers[0] + ' ' + signal, report);
+	}
+	// batman-adv hides the outgoing interface behind the bridged one. Only
+	// wireless mesh interfaces or up Ethernet ports count as confirmed uplinks.
+	if (batman && batman.bridged == learned) {
+		let device = batman.device, link = links[device], peer = nexthops[device];
+		if (ambiguous || !gateway || !link || !peer) return;
+		if (link.kind == 'mesh' && index(link.peers, peer) < 0) return;
+		if (link.kind != 'mesh' && link.kind != 'ethernet') return;
+		report.uplink = { device, kind: link.kind, peer, confirmed: true };
+		return;
 	}
 	let device = learned || bridge, link = device && links[device];
 	if (ambiguous || !gateway || !link || (learned && links[bridge])) return;
