@@ -142,7 +142,8 @@ function load_wol() {
     try {
         const load = loadstring("import * as m from 'cortex.wol'; return m;");
         const mod = type(load) == 'function' ? load() : null;
-        if (type(mod) == 'object') wol_mod = mod;
+        if (type(mod) == 'object' && type(mod.status) == 'function' && type(mod.wake) == 'function')
+            wol_mod = mod;
     } catch (e) {}
     return wol_mod;
 }
@@ -161,13 +162,17 @@ return { 'easywrt': {
     roams: { call: roams },
     wol_status: { call: function() {
         const mod = load_wol();
-        return mod ? mod.status() : { available: false };
+        if (!mod) return { available: false };
+        try { return mod.status(); }
+        catch (e) { return { available: false }; }
     } },
     wake: {
         args: { mac: '', iface: '' },
         call: function(req) {
             const mod = load_wol();
-            return mod ? mod.wake(req?.args ?? {}) : { ok: false, error: 'Wake-on-LAN module unavailable.' };
+            if (!mod) return { ok: false, error: 'Wake-on-LAN module unavailable.' };
+            try { return mod.wake(req?.args ?? {}); }
+            catch (e) { return { ok: false, error: 'Failed to send Wake-on-LAN packet.' }; }
         }
     },
     dependencies: { call: function() {

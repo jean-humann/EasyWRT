@@ -20,6 +20,7 @@ def discover_bins():
     found = []
     seen = set()
     candidates = sorted((ROOT / '.work').glob('ctest*/ucode'))
+    candidates.append(ROOT / '.work/ucode-src/build/ucode')
     env_ucode = os.environ.get('UCODE')
     if env_ucode:
         candidates.append(Path(env_ucode))
@@ -69,7 +70,17 @@ class WolUcodeTest(unittest.TestCase):
         self.addCleanup(self.tmp.cleanup)
         self.base = Path(self.tmp.name).resolve()
         self.sys_net = self.base / 'sys/class/net'
-        for iface in ('br-lan', 'br-iot', 'br-home', 'lo', 'wan', 'eth1', 'usb0', 'pppoe-wan'):
+        self.sys_net.mkdir(parents=True)
+        # Mimic Linux /sys/class/net/br-lan being a symlink to a virtual net dir.
+        virtual_br_lan = self.base / 'sys/devices/virtual/net/br-lan'
+        virtual_br_lan.mkdir(parents=True)
+        (self.sys_net / 'br-lan').symlink_to(virtual_br_lan)
+        for iface in (
+            'br-iot', 'br-home', 'br-lan.20', 'br-wan', 'br-unknown',
+            'lo', 'wan', 'wan2', 'eth0', 'eth0.20', 'eth1', 'eth2',
+            'usb0', 'pon0.100', 'pppoe-wan', 'pppoe-isp', 'phy0-sta0',
+            'phy0-ap0', 'ap0-lan', 'wg0', 'tailscale0',
+        ):
             (self.sys_net / iface).mkdir(parents=True)
         self.bin_dir = self.base / 'bin'
         self.bin_dir.mkdir()
@@ -99,7 +110,7 @@ class WolUcodeTest(unittest.TestCase):
         out = subprocess.check_output(cmd, timeout=15)
         return json.loads(out)
 
-    def test_status_missing_and_present_and_non_executable(self):
+    def test_status_missing_present_non_executable_dir_and_symlinks(self):
         for exe in BINS:
             with self.subTest(exe=exe):
                 missing = self.bin_dir / 'absent-etherwake'
@@ -119,17 +130,35 @@ print(sprintf('%J', {{
 
                 non_exec = self.make_etherwake('etherwake-noexec', executable=False)
                 present = self.make_etherwake('etherwake-sbin', executable=True)
+                dir_bin = self.bin_dir / 'etherwake-dir'
+                dir_bin.mkdir()
+                dir_bin.chmod(0o755)
+                sym_dir = self.bin_dir / 'etherwake-symdir'
+                sym_dir.symlink_to(dir_bin)
+                sym_bin = self.bin_dir / 'etherwake-symbin'
+                sym_bin.symlink_to(present)
+                broken_sym = self.bin_dir / 'etherwake-broken'
+                broken_sym.symlink_to(missing)
+
                 res2 = self.run_ucode(exe, f"""
 import * as wol from 'cortex.wol';
 print(sprintf('%J', {{
     non_exec: wol.status({{ bins: [ {json.dumps(str(non_exec))} ] }}),
+    dir_bin: wol.status({{ bins: [ {json.dumps(str(dir_bin))} ] }}),
+    sym_dir: wol.status({{ bins: [ {json.dumps(str(sym_dir))} ] }}),
+    broken_sym: wol.status({{ bins: [ {json.dumps(str(broken_sym))} ] }}),
+    sym_bin: wol.status({{ bins: [ {json.dumps(str(sym_bin))} ] }}),
     fallback_sbin: wol.status({{ bins: [ {json.dumps(str(missing))}, {json.dumps(str(present))} ] }}),
-    found: wol.find_binary({{ bins: [ {json.dumps(str(missing))}, {json.dumps(str(present))} ] }})
+    found: wol.find_binary({{ bins: [ {json.dumps(str(dir_bin))}, {json.dumps(str(sym_bin))} ] }})
 }}));
 """)
                 self.assertEqual(res2['non_exec'], {'available': False})
+                self.assertEqual(res2['dir_bin'], {'available': False})
+                self.assertEqual(res2['sym_dir'], {'available': False})
+                self.assertEqual(res2['broken_sym'], {'available': False})
+                self.assertEqual(res2['sym_bin'], {'available': True})
                 self.assertEqual(res2['fallback_sbin'], {'available': True})
-                self.assertEqual(res2['found'], str(present))
+                self.assertEqual(res2['found'], str(sym_bin))
 
     def test_valid_unicast_mac_and_argv_execution(self):
         for exe in BINS:
@@ -142,7 +171,10 @@ import * as wol from 'cortex.wol';
 const uci = {{
     foreach: function(conf, sec_type, cb) {{
         if (conf == 'network' && sec_type == 'interface') {{
-            cb({{ '.name': 'lan', device: 'br-home' }});
+            cb({{ '.name': 'lan', device: 'br-home', proto: 'static' }});
+            cb({{ '.name': 'lan6', device: '@lan', proto: 'dhcpv6' }});
+            cb({{ '.name': 'iot', device: 'br-iot', proto: 'static' }});
+            cb({{ '.name': 'vlan20', device: 'br-lan.20', proto: 'static' }});
             cb({{ '.name': 'wan', device: 'eth1', proto: 'dhcp' }});
         }}
         if (conf == 'firewall' && sec_type == 'zone') {{
@@ -153,24 +185,32 @@ const uci = {{
 }};
 const opts = {{ bins: [ {json.dumps(str(ew))} ], sys_net: {json.dumps(str(self.sys_net))}, uci }};
 const explicit = wol.wake({{ mac: 'AA:BB:CC:DD:EE:FF', iface: 'br-iot' }}, opts);
-print(sprintf('%J', {{ explicit }}));
+const vlan = wol.wake({{ mac: '02:22:33:44:55:66', iface: 'br-lan.20' }}, opts);
+print(sprintf('%J', {{ explicit, vlan }}));
 """)
                 self.assertEqual(res['explicit'], {
                     'ok': True,
                     'mac': 'aa:bb:cc:dd:ee:ff',
                     'iface': 'br-iot',
                 })
+                self.assertEqual(res['vlan'], {
+                    'ok': True,
+                    'mac': '02:22:33:44:55:66',
+                    'iface': 'br-lan.20',
+                })
                 self.assertEqual(self.argv_log.read_text().splitlines(),
-                                 ['-i', 'br-iot', 'aa:bb:cc:dd:ee:ff'])
+                                 ['-i', 'br-lan.20', '02:22:33:44:55:66'])
 
-                # Default interface from UCI network.lan.device when omitted
+                # Default interface from UCI network.lan.device when omitted (and lan6=@lan doesn't poison it)
                 self.argv_log.unlink()
                 res_default = self.run_ucode(exe, f"""
 import * as wol from 'cortex.wol';
 const uci = {{
     foreach: function(conf, sec_type, cb) {{
-        if (conf == 'network' && sec_type == 'interface')
-            cb({{ '.name': 'lan', device: 'br-home' }});
+        if (conf == 'network' && sec_type == 'interface') {{
+            cb({{ '.name': 'lan', device: 'br-home', proto: 'static' }});
+            cb({{ '.name': 'lan6', device: '@lan', proto: 'dhcpv6' }});
+        }}
     }},
     get_all: function() {{ return null; }}
 }};
@@ -185,7 +225,31 @@ print(sprintf('%J', wol.wake({{ mac: '02:11:22:33:44:55', iface: '' }}, opts)));
                 self.assertEqual(self.argv_log.read_text().splitlines(),
                                  ['-i', 'br-home', '02:11:22:33:44:55'])
 
-                # Fallback to br-lan when UCI has no lan device
+                # Legacy type='bridge' interface resolves to br-lan
+                res_legacy = self.run_ucode(exe, f"""
+import * as wol from 'cortex.wol';
+const uci = {{
+    foreach: function(conf, sec_type, cb) {{
+        if (conf == 'network' && sec_type == 'interface')
+            cb({{ '.name': 'lan', type: 'bridge', ifname: 'eth0.1', proto: 'static' }});
+    }},
+    get_all: function() {{ return null; }}
+}};
+const opts = {{
+    bins: [ {json.dumps(str(ew))} ],
+    sys_net: {json.dumps(str(self.sys_net))},
+    uci,
+    system: function() {{ return 0; }}
+}};
+print(sprintf('%J', wol.wake({{ mac: '02:11:22:33:44:55' }}, opts)));
+""")
+                self.assertEqual(res_legacy, {
+                    'ok': True,
+                    'mac': '02:11:22:33:44:55',
+                    'iface': 'br-lan',
+                })
+
+                # Fallback to br-lan (symlink in /sys/class/net) when UCI has no lan device
                 res_fallback = self.run_ucode(exe, f"""
 import * as wol from 'cortex.wol';
 const uci = {{ foreach: function() {{}}, get_all: function() {{ return null; }} }};
@@ -207,7 +271,7 @@ print(sprintf('%J', {{ out, calls }}));
                 self.assertEqual(res_fallback['calls'],
                                  [[str(ew), '-i', 'br-lan', '02:11:22:33:44:55']])
 
-    def test_rejects_invalid_zero_broadcast_multicast_macs(self):
+    def test_rejects_invalid_zero_broadcast_multicast_and_nul_macs(self):
         bad_macs = [
             '',
             '00:00:00:00:00:00',
@@ -221,6 +285,8 @@ print(sprintf('%J', {{ out, calls }}));
             'aa:bb:cc:dd:ee:gg',
             '02:aa:bb:cc:dd:ee;id',
             ' 02:aa:bb:cc:dd:ee ',
+            '02:aa:bb:cc:dd:ee\n',
+            '02:aa:bb:cc:dd:ee\x00x',
         ]
         for exe in BINS:
             with self.subTest(exe=exe):
@@ -244,13 +310,27 @@ print(sprintf('%J', {{ results, non_str, invoked }}));
                 for mac, r in zip(bad_macs, res['results']):
                     self.assertFalse(r['ok'], f'Expected rejection for MAC {mac!r}')
 
-    def test_rejects_lo_wan_nonexistent_and_injection_interfaces(self):
+    def test_rejects_lo_all_wan_topologies_unconfigured_and_injection_interfaces(self):
         bad_ifaces = [
             'lo',
+            'LO',
             'wan',
+            'wan2',
             'eth1',
+            'eth0.20',
+            'eth0',
+            'eth2',
             'usb0',
+            'pon0.100',
+            'br-wan',
             'pppoe-wan',
+            'pppoe-isp',
+            'phy0-sta0',
+            'phy0-ap0',
+            'ap0-lan',
+            'wg0',
+            'tailscale0',
+            'br-unknown',
             'br-missing',
             'br-lan;id',
             '$(id)',
@@ -258,28 +338,42 @@ print(sprintf('%J', {{ results, non_str, invoked }}));
             '../etc',
             '..',
             '.',
+            '.br-lan',
             '-b',
+            '-i',
             'br..lan',
             'a' * 16,
             'br-lan\nid',
+            'br-lan\n',
+            'br-lan\x00x',
             'br-lan eth0',
         ]
         for exe in BINS:
             with self.subTest(exe=exe):
                 ew = self.make_etherwake('etherwake-if')
+                # Deliberately omit firewall config (throws) to verify network-only
+                # WAN classification + strict LAN allowlist still reject every WAN/non-LAN iface.
                 res = self.run_ucode(exe, f"""
 import * as wol from 'cortex.wol';
 let invoked = 0;
 const uci = {{
     foreach: function(conf, sec_type, cb) {{
-        if (conf == 'network' && sec_type == 'interface') {{
-            cb({{ '.name': 'lan', device: 'br-lan' }});
-            cb({{ '.name': 'wan', device: 'eth1', proto: 'dhcp' }});
-            cb({{ '.name': 'wan6', device: '@wan', proto: 'dhcpv6' }});
-            cb({{ '.name': 'lte_uplink', device: 'usb0', proto: 'dhcp' }});
+        if (conf == 'firewall')
+            die('firewall absent');
+        if (conf == 'network' && sec_type == 'device') {{
+            cb({{ name: 'br-wan', type: 'bridge', ports: [ 'eth1', 'pon0.100' ] }});
+            cb({{ name: 'eth0.20', type: '8021q', ifname: 'eth0', vid: '20' }});
         }}
-        if (conf == 'firewall' && sec_type == 'zone') {{
-            cb({{ name: 'wan', network: [ 'wan', 'wan6', 'lte_uplink' ], masq: '1' }});
+        if (conf == 'network' && sec_type == 'interface') {{
+            cb({{ '.name': 'lan', device: 'br-lan', proto: 'static' }});
+            cb({{ '.name': 'wan', device: 'br-wan', proto: 'none' }});
+            cb({{ '.name': 'wan2', device: 'eth0.20', proto: 'dhcp' }});
+            cb({{ '.name': 'wan6', device: '@wan2', proto: 'dhcpv6' }});
+            cb({{ '.name': 'isp', device: 'eth0.20', proto: 'pppoe' }});
+            cb({{ '.name': 'wwan', proto: 'dhcp' }});
+            cb({{ '.name': 'lte_uplink', device: 'usb0', proto: 'qmi' }});
+            cb({{ '.name': 'static_wan', device: 'eth2', proto: 'static', gateway: '203.0.113.1' }});
+            cb({{ '.name': 'wg_vpn', device: 'wg0', proto: 'wireguard' }});
         }}
     }},
     get_all: function() {{ return null; }}
@@ -292,27 +386,76 @@ const opts = {{
 }};
 const bad = {json.dumps(bad_ifaces)};
 const results = map(bad, (iface) => wol.wake({{ mac: '02:aa:bb:cc:dd:ee', iface }}, opts));
-print(sprintf('%J', {{ results, invoked }}));
+const ok_lan = wol.wake({{ mac: '02:aa:bb:cc:dd:ee', iface: 'br-lan' }}, opts);
+print(sprintf('%J', {{ results, ok_lan, invoked }}));
 """)
-                self.assertEqual(res['invoked'], 0)
+                self.assertEqual(res['invoked'], 1)
+                self.assertTrue(res['ok_lan']['ok'])
                 for iface, r in zip(bad_ifaces, res['results']):
                     self.assertFalse(r['ok'], f'Expected rejection for iface {iface!r}')
 
-    def test_nonzero_exit_reports_failure(self):
+    def test_uci_failure_fails_closed_to_br_lan_only(self):
+        for exe in BINS:
+            with self.subTest(exe=exe):
+                ew = self.make_etherwake('etherwake-nouci')
+                res = self.run_ucode(exe, f"""
+import * as wol from 'cortex.wol';
+let invoked = 0;
+const bad_uci = {{
+    foreach: function() {{ die('uci unavailable'); }},
+    get_all: function() {{ die('uci unavailable'); }}
+}};
+const opts = {{
+    bins: [ {json.dumps(str(ew))} ],
+    sys_net: {json.dumps(str(self.sys_net))},
+    uci: bad_uci,
+    system: function() {{ invoked++; return 0; }}
+}};
+const denied = map([ 'eth1', 'eth0.20', 'phy0-sta0', 'usb0', 'br-wan', 'br-iot', 'wg0' ],
+    (iface) => wol.wake({{ mac: '02:aa:bb:cc:dd:ee', iface }}, opts));
+const allowed_default = wol.wake({{ mac: '02:aa:bb:cc:dd:ee' }}, opts);
+const allowed_explicit = wol.wake({{ mac: '02:aa:bb:cc:dd:ee', iface: 'br-lan' }}, opts);
+print(sprintf('%J', {{ denied, allowed_default, allowed_explicit, invoked }}));
+""")
+                for r in res['denied']:
+                    self.assertFalse(r['ok'])
+                self.assertEqual(res['allowed_default'], {
+                    'ok': True, 'mac': '02:aa:bb:cc:dd:ee', 'iface': 'br-lan',
+                })
+                self.assertEqual(res['allowed_explicit'], {
+                    'ok': True, 'mac': '02:aa:bb:cc:dd:ee', 'iface': 'br-lan',
+                })
+                self.assertEqual(res['invoked'], 2)
+
+    def test_nonzero_exit_and_signal_report_failure(self):
         for exe in BINS:
             with self.subTest(exe=exe):
                 ew = self.make_etherwake('etherwake-fail', exit_code=1)
                 res = self.run_ucode(exe, f"""
 import * as wol from 'cortex.wol';
-const opts = {{
+const uci = {{ foreach: function() {{}}, get_all: function() {{ return null; }} }};
+const r_exit1 = wol.wake({{ mac: '02:aa:bb:cc:dd:ee', iface: 'br-lan' }}, {{
     bins: [ {json.dumps(str(ew))} ],
     sys_net: {json.dumps(str(self.sys_net))},
-    uci: {{ foreach: function() {{}}, get_all: function() {{ return null; }} }}
-}};
-print(sprintf('%J', wol.wake({{ mac: '02:aa:bb:cc:dd:ee', iface: 'br-lan' }}, opts)));
+    uci
+}});
+const r_neg1 = wol.wake({{ mac: '02:aa:bb:cc:dd:ee', iface: 'br-lan' }}, {{
+    bins: [ {json.dumps(str(ew))} ],
+    sys_net: {json.dumps(str(self.sys_net))},
+    uci,
+    system: function() {{ return -1; }}
+}});
+const r_sig = wol.wake({{ mac: '02:aa:bb:cc:dd:ee', iface: 'br-lan' }}, {{
+    bins: [ {json.dumps(str(ew))} ],
+    sys_net: {json.dumps(str(self.sys_net))},
+    uci,
+    system: function() {{ return -9; }}
+}});
+print(sprintf('%J', {{ r_exit1, r_neg1, r_sig }}));
 """)
-                self.assertFalse(res['ok'])
-                self.assertIn('Failed', res['error'])
+                for key in ('r_exit1', 'r_neg1', 'r_sig'):
+                    self.assertFalse(res[key]['ok'], key)
+                    self.assertIn('Failed', res[key]['error'], key)
 
     def test_easywrt_rpcd_exposes_wol_status_and_wake(self):
         for exe in BINS:
@@ -333,8 +476,8 @@ export function cursor() {
     return {
         foreach: function(conf, sec_type, cb) {
             if (conf == 'network' && sec_type == 'interface') {
-                cb({ '.name': 'lan', device: 'br-lan' });
-                cb({ '.name': 'wan', device: 'eth1' });
+                cb({ '.name': 'lan', device: 'br-lan', proto: 'static' });
+                cb({ '.name': 'wan', device: 'eth1', proto: 'dhcp' });
             }
             if (conf == 'firewall' && sec_type == 'zone')
                 cb({ name: 'wan', network: [ 'wan' ], masq: '1' });

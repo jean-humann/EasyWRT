@@ -207,6 +207,8 @@ function clientHistory(mac, range) {
 
 let callWolStatus = null;
 function wolStatus() {
+	if (typeof rpc?.declare !== 'function')
+		return Promise.resolve({ available: false });
 	callWolStatus ??= rpc.declare({ object: 'easywrt', method: 'wol_status' });
 	if (typeof callWolStatus !== 'function')
 		return Promise.resolve({ available: false });
@@ -218,10 +220,12 @@ function wolStatus() {
 
 let callWolWake = null;
 function wolWake(mac, iface) {
+	if (typeof rpc?.declare !== 'function')
+		return Promise.resolve({ ok: false, error: _('Wake-on-LAN is unavailable.') });
 	callWolWake ??= rpc.declare({ object: 'easywrt', method: 'wake', params: [ 'mac', 'iface' ] });
 	if (typeof callWolWake !== 'function')
 		return Promise.resolve({ ok: false, error: _('Wake-on-LAN is unavailable.') });
-	return Promise.resolve().then(() => callWolWake(mac, iface));
+	return Promise.resolve().then(() => callWolWake(mac, iface || undefined));
 }
 
 function validUnicastMac(mac) {
@@ -233,26 +237,75 @@ function validUnicastMac(mac) {
 	return (parseInt(lower.slice(0, 2), 16) & 1) === 0;
 }
 
-function wolIface(c, snap) {
+const WOL_NON_LAN_PROTOS = new Set([
+	'pppoe', 'ppp', 'pppoa', 'l2tp', 'pptp', 'qmi', 'mbim', 'ncm', '3g', '4g',
+	'wwan', 'modemmanager', 'wireguard', 'openvpn', 'gre', 'grev6', 'gretap',
+	'ipip', 'sit', '6in4', '6to4', '6rd', 'dslite', 'xfrm', 'vxlan', 'none', 'relay'
+]);
+
+function wolIface(c, snap, fallbackIp) {
 	const ifaces = Array.isArray(snap?.ifaces) ? snap.ifaces : [];
 	const wans = new Set((snap?.wans || []).map((w) => w?.interface).filter(Boolean));
+	if (snap?.bridge?.iface)
+		wans.add(snap.bridge.iface);
+	const localDevs = snap?.devices && typeof snap.devices === 'object' && Object.keys(snap.devices).length
+		? snap.devices : null;
 	const labelOf = typeof data.netLabel === 'function' ? data.netLabel : (n) => String(n ?? '');
-	const pick = (i) => i && !wans.has(i.interface) && i.interface !== 'loopback'
-		? (i.l3_device || i.device || null) : null;
+	const isLocalLanIface = (i) => {
+		if (!i || !i.interface || i.interface === 'loopback' || wans.has(i.interface))
+			return false;
+		if (/^(wan|wwan|usbwan|pppoe|gpon|modem)/i.test(String(i.interface)))
+			return false;
+		const proto = String(i.proto || '').toLowerCase();
+		if (proto && WOL_NON_LAN_PROTOS.has(proto))
+			return false;
+		if (i.interface !== 'lan' && (proto === 'dhcp' || proto === 'dhcpv6'))
+			return false;
+		return true;
+	};
+	const pick = (i) => {
+		if (!isLocalLanIface(i))
+			return null;
+		const dev = i.l3_device || i.device || null;
+		if (typeof dev !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9_.-]{0,14}$/.test(dev) || dev.includes('..'))
+			return null;
+		if (dev.toLowerCase() === 'lo' || /^(wan|wwan|usbwan|pppoe-|ppp-|br-wan)/i.test(dev))
+			return null;
+		if (localDevs && !Object.prototype.hasOwnProperty.call(localDevs, dev))
+			return null;
+		return dev;
+	};
 	if (c?.network) {
 		const want = String(c.network).toLowerCase();
-		const match = ifaces.find((i) => i && !wans.has(i.interface) && (
+		const match = ifaces.find((i) => isLocalLanIface(i) && (
 			String(i.interface || '').toLowerCase() === want ||
 			String(labelOf(i.interface) || '').toLowerCase() === want
 		));
 		const dev = pick(match);
-		if (dev && dev !== 'lo')
+		if (dev)
 			return dev;
 	}
-	const lanDev = pick(snap?.lan) || pick(ifaces.find((i) => i?.interface === 'lan'));
-	if (lanDev && lanDev !== 'lo')
-		return lanDev;
-	return 'br-lan';
+	const ips = [ ...(Array.isArray(c?.ipaddrs) ? c.ipaddrs : []), c?.ip, fallbackIp ]
+		.filter((a) => typeof a === 'string' && a.length > 0);
+	if (ips.length && typeof data.inCidr === 'function') {
+		let best = null, bestMask = -1;
+		for (const i of ifaces) {
+			const dev = pick(i);
+			if (!dev) continue;
+			for (const a of i['ipv4-address'] || []) {
+				const mask = +a?.mask;
+				if (!a?.address || !(mask > 0 && mask <= 32)) continue;
+				const cidr = `${a.address}/${mask}`;
+				if (mask > bestMask && ips.some((ip) => data.inCidr(ip, cidr))) {
+					best = dev;
+					bestMask = mask;
+				}
+			}
+		}
+		if (best)
+			return best;
+	}
+	return pick(snap?.lan) || pick(ifaces.find((i) => i?.interface === 'lan')) || null;
 }
 
 async function snapshot(refresh) {
@@ -320,7 +373,7 @@ return view.extend({
 			? await nlbwModule.dependencies().catch(() => ({ ok: false, denied: false, missing: {} }))
 			: { ok: true, missing: {} };
 		activityDeps = deps || { ok: true, missing: {} };
-		return Promise.all([ data.useStyles(), snapshot(), wolStatus() ]).then((r) => {
+		return Promise.all([ data.useStyles(), snapshot(), clientWritable ? wolStatus() : Promise.resolve({ available: false }) ]).then((r) => {
 			const snap = r[1];
 			clientidAvailable = snap.clientidAvailable === true || (snap.clientidAvailable === undefined && snap.identify === true);
 			wolAvailable = r[2]?.available === true;
@@ -1023,7 +1076,7 @@ return view.extend({
 		const ipIn = E('input', { 'type': 'text', 'class': 'cbi-input-text', 'value': host?.ip || c.ip || '', 'placeholder': '192.168.1.100', 'aria-label': _('Fixed IP Address') });
 		const dnsIn = E('input', { 'type': 'text', 'class': 'cbi-input-text', 'value': host?.name || '', 'placeholder': String(c.hostname || c.name || '').replace(/[^A-Za-z0-9-]/g, '-'), 'aria-label': _('Local DNS Record') });
 		const msg = this.actMsg || [ '', '' ];
-		const status = E('div', { 'class': `u-acts-msg ${msg[1]}` }, [ msg[0] ]);
+		const status = E('div', { 'class': `u-acts-msg ${msg[1]}`, 'role': 'status' }, [ msg[0] ]);
 		const protectedWhy = c.gateway ? _('This is the upstream gateway.') : synthetic ? _('Not a real device.') : null;
 
 		this.actMsg = null;
@@ -1159,27 +1212,63 @@ return view.extend({
 		};
 
 		const canWake = this.wolAvailable === true && clientWritable && !c.gateway && validUnicastMac(c.mac);
-		const targetIface = canWake ? wolIface(c, this.snap) : null;
-		const wake = () => ui.showModal(_('Wake %s?').format(c.display || c.mac), [
-			E('p', {}, [ _('Send a Wake-on-LAN magic packet to %s on %s.').format(c.mac, targetIface) ]),
-			E('div', { 'class': 'right' }, [
-				E('button', { 'class': 'btn', 'click': ui.hideModal }, [ _('Cancel') ]), ' ',
-				E('button', { 'class': 'btn cbi-button-positive important', 'click': () => {
-					ui.hideModal();
+		const targetIface = canWake ? wolIface(c, this.snap, host?.ip) : null;
+		let waking = false;
+		let wakeTile = null;
+		const wake = (ev) => {
+			if (waking)
+				return;
+			const trigger = ev?.currentTarget || wakeTile;
+			const restoreFocus = () => {
+				if (trigger && typeof trigger.focus === 'function' && trigger.isConnected !== false)
+					trigger.focus();
+			};
+			const close = () => {
+				if (waking)
+					return;
+				ui.hideModal();
+				restoreFocus();
+			};
+			const cancelBtn = E('button', { 'type': 'button', 'class': 'btn', 'click': close }, [ _('Cancel') ]);
+			const confirmBtn = E('button', { 'type': 'button', 'class': 'btn cbi-button-positive important', 'click': () => {
+				if (waking)
+					return;
+				waking = true;
+				confirmBtn.disabled = true;
+				cancelBtn.disabled = true;
+				if (wakeTile)
+					wakeTile.disabled = true;
 
-					return wolWake(c.mac, targetIface).then((r) => {
-						if (!r || r.ok !== true)
-							return bad(r?.error || _('Could not send Wake-on-LAN packet.'));
-						dom.content(status, _('Magic packet sent to %s.').format(c.mac));
-						status.className = 'u-acts-msg u-ok';
-					}, (e) => bad(e.message || String(e)));
-				} }, [ _('Wake') ])
-			])
-		]);
+				return wolWake(c.mac, targetIface).then((r) => {
+					if (!r || r.ok !== true)
+						return bad(r?.error || _('Could not send Wake-on-LAN packet.'));
+					dom.content(status, _('Magic packet sent to %s.').format(c.mac));
+					status.className = 'u-acts-msg u-ok';
+				}, (e) => bad(e?.message || String(e))).finally(() => {
+					waking = false;
+					confirmBtn.disabled = false;
+					cancelBtn.disabled = false;
+					if (wakeTile)
+						wakeTile.disabled = false;
+					ui.hideModal();
+					restoreFocus();
+				});
+			} }, [ _('Wake') ]);
+
+			ui.showModal(_('Wake %s?').format(c.display || c.mac), [
+				E('p', {}, [ targetIface
+					? _('Send a Wake-on-LAN magic packet to %s on %s.').format(c.mac, targetIface)
+					: _('Send a Wake-on-LAN magic packet to %s.').format(c.mac) ]),
+				E('div', { 'class': 'right' }, [ cancelBtn, ' ', confirmBtn ])
+			]);
+		};
+
+		if (canWake)
+			wakeTile = cui.quick('power', _('Wake'), wake);
 
 		const quickActions = [
 			cui.quick('unplug', _('Disconnect'), kick, kickDisabled, kickWhy),
-			canWake ? cui.quick('power', _('Wake'), wake) : null
+			wakeTile
 		].filter(Boolean);
 
 		return [

@@ -16,6 +16,22 @@ function textOf(node) {
 	return [].concat(node.children || []).flat(Infinity).map(textOf).join(' ');
 }
 
+function inCidr4(ip, cidr) {
+	const parse = (s) => {
+		const m = /^(\d+)\.(\d+)\.(\d+)\.(\d+)$/.exec(String(s || ''));
+		if (!m) return null;
+		const parts = m.slice(1).map(Number);
+		if (parts.some((n) => n < 0 || n > 255)) return null;
+		return (((parts[0] << 24) >>> 0) | (parts[1] << 16) | (parts[2] << 8) | parts[3]) >>> 0;
+	};
+	const [ net, bitsStr ] = String(cidr || '').split('/');
+	const bits = Number(bitsStr);
+	const a = parse(ip), b = parse(net);
+	if (a == null || b == null || !(bits >= 0 && bits <= 32)) return false;
+	const mask = bits === 0 ? 0 : (0xffffffff << (32 - bits)) >>> 0;
+	return ((a & mask) >>> 0) === ((b & mask) >>> 0);
+}
+
 async function setupView(opts = {}) {
 	String.prototype.format = function (...a) {
 		let i = 0;
@@ -27,6 +43,7 @@ async function setupView(opts = {}) {
 		tag,
 		attrs: attrs || {},
 		children: children || [],
+		disabled: false,
 		setAttribute(k, v) { this.attrs[k] = v; },
 		classList: { toggle(name, on) { this.attrs = this.attrs || {}; this.attrs.class = on ? name : ''; } }
 	});
@@ -48,6 +65,7 @@ async function setupView(opts = {}) {
 			if (spec.object === 'easywrt' && spec.method === 'wake') {
 				return async (mac, iface) => {
 					rpcCalls.push([ 'wake', mac, iface ]);
+					if (opts.wakeHandler) return opts.wakeHandler(mac, iface);
 					if (opts.wakeError) throw opts.wakeError;
 					return opts.wakeResponse ?? { ok: true, mac: mac.toLowerCase(), iface };
 				};
@@ -78,9 +96,10 @@ async function setupView(opts = {}) {
 		changes: { async init() {} }
 	};
 
+	const dhcpHosts = opts.dhcpHosts || [];
 	const uci = {
 		load: async () => {},
-		sections: () => [],
+		sections: (cfg, type) => (cfg === 'dhcp' && type === 'host' ? dhcpHosts : []),
 		add() { return 's1'; },
 		set() {},
 		remove() {},
@@ -115,7 +134,13 @@ async function setupView(opts = {}) {
 		kv: () => [],
 		cardAction: () => E('button'),
 		quick: (icon, label, fn, disabled, tip) => {
-			const tile = { icon, label, fn, disabled, tip };
+			let focused = 0;
+			const tile = {
+				icon, label, fn, disabled: !!disabled, tip,
+				isConnected: true,
+				focus() { focused++; },
+				getFocused: () => focused
+			};
 			quickTiles.push(tile);
 			return tile;
 		},
@@ -127,12 +152,17 @@ async function setupView(opts = {}) {
 			{ mac: '02:AA:BB:CC:DD:EE', display: 'Workstation', online: false, network: 'LAN' }
 		],
 		llonly: [],
-		lan: { interface: 'lan', l3_device: 'br-lan' },
+		lan: { interface: 'lan', proto: 'static', l3_device: 'br-lan', 'ipv4-address': [ { address: '192.168.1.1', mask: 24 } ] },
 		ifaces: [
-			{ interface: 'lan', l3_device: 'br-lan' },
-			{ interface: 'iot', l3_device: 'br-iot' },
-			{ interface: 'wan', l3_device: 'eth1' }
+			{ interface: 'lan', proto: 'static', l3_device: 'br-lan', 'ipv4-address': [ { address: '192.168.1.1', mask: 24 } ] },
+			{ interface: 'iot', proto: 'static', l3_device: 'br-lan.20', 'ipv4-address': [ { address: '192.168.20.1', mask: 24 } ] },
+			{ interface: 'wan', proto: 'dhcp', l3_device: 'eth1', 'ipv4-address': [ { address: '203.0.113.2', mask: 24 } ] }
 		],
+		devices: {
+			'br-lan': { bridge: true },
+			'br-lan.20': { devtype: 'vlan' },
+			'eth1': { devtype: 'ethernet' }
+		},
 		wans: [ { interface: 'wan' } ]
 	};
 
@@ -141,6 +171,7 @@ async function setupView(opts = {}) {
 		useStyles() {},
 		poll() {},
 		icon() {},
+		inCidr: inCidr4,
 		experience: () => 'Good',
 		fmtBytes: (n) => `${n} B`,
 		signalBars: () => null,
@@ -199,9 +230,10 @@ test('Wake button is omitted cleanly when wol_status RPC fails or is denied', as
 	} finally { ctxMissing.cleanup(); }
 });
 
-test('Wake button and Settings tab are omitted for read-only sessions', async () => {
+test('Wake button, Settings tab, and wol_status RPC are omitted for read-only sessions', async () => {
 	const ctx = await setupView({ wolStatusResponse: { available: true }, readonly: true });
 	try {
+		assert.deepEqual(ctx.rpcCalls, []);
 		ctx.view.open('02:AA:BB:CC:DD:EE');
 		assert.equal(ctx.getOpenedTabs().some((t) => t.id === 'settings'), false);
 		ctx.view.actions({ mac: '02:AA:BB:CC:DD:EE', display: 'Workstation' });
@@ -229,12 +261,13 @@ test('Wake button is hidden for invalid, multicast, broadcast, zero, missing MAC
 	} finally { ctx.cleanup(); }
 });
 
-test('Wake opens confirmation modal, sends easywrt.wake, and shows inline success feedback', async () => {
+test('Wake opens accessible confirmation modal, sends easywrt.wake on VLAN bridge, and shows inline success feedback', async () => {
 	const ctx = await setupView({ wolStatusResponse: { available: true } });
 	try {
 		const client = { mac: '02:AA:BB:CC:DD:EE', display: 'Media PC', network: 'IoT' };
 		const nodes = ctx.view.actions(client);
 		const status = nodes.at(-1);
+		assert.equal(status.attrs.role, 'status');
 		const wakeTile = ctx.quickTiles.find((t) => t.label === 'Wake');
 		assert.ok(wakeTile);
 		assert.equal(wakeTile.icon, 'power');
@@ -244,21 +277,123 @@ test('Wake opens confirmation modal, sends easywrt.wake, and shows inline succes
 		assert.equal(ctx.modals[0].title, 'Wake Media PC?');
 		const bodyText = textOf({ children: ctx.modals[0].body });
 		assert.match(bodyText, /02:AA:BB:CC:DD:EE/);
-		assert.match(bodyText, /br-iot/);
+		assert.match(bodyText, /br-lan\.20/);
 
 		const actionsRow = ctx.modals[0].body.at(-1);
 		const [ cancelBtn, , confirmBtn ] = actionsRow.children;
+		assert.equal(cancelBtn.attrs.type, 'button');
+		assert.equal(confirmBtn.attrs.type, 'button');
 		cancelBtn.attrs.click();
 		assert.equal(ctx.getHiddenModals(), 1);
+		assert.equal(wakeTile.getFocused(), 1);
 		assert.equal(ctx.rpcCalls.filter((c) => c[0] === 'wake').length, 0);
 
 		await confirmBtn.attrs.click();
 		assert.equal(ctx.getHiddenModals(), 2);
+		assert.equal(wakeTile.getFocused(), 2);
 		assert.deepEqual(ctx.rpcCalls.filter((c) => c[0] === 'wake'), [
-			[ 'wake', '02:AA:BB:CC:DD:EE', 'br-iot' ]
+			[ 'wake', '02:AA:BB:CC:DD:EE', 'br-lan.20' ]
 		]);
 		assert.equal(textOf(status), 'Magic packet sent to 02:AA:BB:CC:DD:EE.');
 		assert.equal(status.className, 'u-acts-msg u-ok');
+	} finally { ctx.cleanup(); }
+});
+
+test('Wake disables controls and ignores double-clicks while RPC is in flight', async () => {
+	let resolveWake;
+	const ctx = await setupView({
+		wolStatusResponse: { available: true },
+		wakeHandler: () => new Promise((resolve) => { resolveWake = resolve; })
+	});
+	try {
+		const nodes = ctx.view.actions({ mac: '02:AA:BB:CC:DD:EE', display: 'Workstation', network: 'LAN' });
+		const status = nodes.at(-1);
+		const wakeTile = ctx.quickTiles.find((t) => t.label === 'Wake');
+		wakeTile.fn();
+
+		const [ cancelBtn, , confirmBtn ] = ctx.modals[0].body.at(-1).children;
+		const p1 = confirmBtn.attrs.click();
+		assert.equal(confirmBtn.disabled, true);
+		assert.equal(cancelBtn.disabled, true);
+		assert.equal(wakeTile.disabled, true);
+		assert.equal(ctx.getHiddenModals(), 0);
+
+		// Second click on confirm, cancel, or wake tile while in-flight is ignored.
+		confirmBtn.attrs.click();
+		cancelBtn.attrs.click();
+		wakeTile.fn();
+		await Promise.resolve();
+		confirmBtn.attrs.click();
+		assert.equal(ctx.modals.length, 1);
+		assert.equal(ctx.rpcCalls.filter((c) => c[0] === 'wake').length, 1);
+
+		resolveWake({ ok: true, mac: '02:aa:bb:cc:dd:ee', iface: 'br-lan' });
+		await p1;
+
+		assert.equal(confirmBtn.disabled, false);
+		assert.equal(cancelBtn.disabled, false);
+		assert.equal(wakeTile.disabled, false);
+		assert.equal(ctx.getHiddenModals(), 1);
+		assert.equal(textOf(status), 'Magic packet sent to 02:AA:BB:CC:DD:EE.');
+	} finally { ctx.cleanup(); }
+});
+
+test('Wake resolves VLAN for offline client via static DHCP reservation IP and never sends remote AP ifaces', async () => {
+	const ctx = await setupView({
+		wolStatusResponse: { available: true },
+		dhcpHosts: [ { '.name': 'h1', mac: '02:AA:BB:CC:DD:10', ip: '192.168.20.44' } ]
+	});
+	try {
+		// Offline client with no c.network or live IP, only a DHCP static reservation on VLAN 20
+		ctx.view.actions({ mac: '02:AA:BB:CC:DD:10', display: 'Offline IoT', online: false });
+		ctx.quickTiles.find((t) => t.label === 'Wake').fn();
+		await ctx.modals[0].body.at(-1).children.at(-1).attrs.click();
+		assert.deepEqual(ctx.rpcCalls.filter((c) => c[0] === 'wake'), [
+			[ 'wake', '02:AA:BB:CC:DD:10', 'br-lan.20' ]
+		]);
+
+		// Adopted AP client must use main router's local bridge, NEVER remote AP iface name
+		ctx.quickTiles.length = 0;
+		ctx.modals.length = 0;
+		ctx.view.actions({
+			mac: '02:AA:BB:CC:DD:20',
+			display: 'AP Laptop',
+			ap: 'Office AP',
+			wireless: { iface: { ifname: 'ap0-lan', ssid: 'Corp' } }
+		});
+		ctx.quickTiles.find((t) => t.label === 'Wake').fn();
+		await ctx.modals[0].body.at(-1).children.at(-1).attrs.click();
+		assert.deepEqual(ctx.rpcCalls.filter((c) => c[0] === 'wake').at(-1), [
+			'wake', '02:AA:BB:CC:DD:20', 'br-lan'
+		]);
+	} finally { ctx.cleanup(); }
+});
+
+test('Wake omits iface (undefined) when no local router LAN device is known and ignores bridged WAN / @alias', async () => {
+	const ctx = await setupView({
+		wolStatusResponse: { available: true },
+		snap: {
+			clients: [ { mac: '02:AA:BB:CC:DD:30', display: 'Remote AP Host', ap: 'Hall AP', network: 'WAN_BRIDGE' } ],
+			llonly: [],
+			lan: { interface: 'lan', proto: 'static', device: '@invalid' },
+			bridge: { iface: 'wan_bridge', device: 'br-wan' },
+			ifaces: [
+				{ interface: 'wan_bridge', proto: 'none', l3_device: 'br-wan' },
+				{ interface: 'wan', proto: 'dhcp', l3_device: 'eth1' }
+			],
+			devices: { 'br-wan': { bridge: true }, 'eth1': { devtype: 'ethernet' } },
+			wans: [ { interface: 'wan' } ]
+		}
+	});
+	try {
+		ctx.view.actions({ mac: '02:AA:BB:CC:DD:30', display: 'Remote AP Host', ap: 'Hall AP', network: 'WAN_BRIDGE' });
+		ctx.quickTiles.find((t) => t.label === 'Wake').fn();
+		const bodyText = textOf({ children: ctx.modals[0].body });
+		assert.equal(bodyText, 'Send a Wake-on-LAN magic packet to 02:AA:BB:CC:DD:30. Cancel   Wake');
+		await ctx.modals[0].body.at(-1).children.at(-1).attrs.click();
+		assert.deepEqual(ctx.rpcCalls.filter((c) => c[0] === 'wake'), [
+			[ 'wake', '02:AA:BB:CC:DD:30', undefined ]
+		]);
 	} finally { ctx.cleanup(); }
 });
 
