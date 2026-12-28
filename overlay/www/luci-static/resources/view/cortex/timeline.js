@@ -537,7 +537,10 @@ return view.extend({
 	infoForEvent(event) {
 		const info = this.infoForRaw(event.device, event.category);
 		if (event.name && (event.ap || !info.client && !info.port)) info.label = event.name;
-		if (event.ap) info.kind = 'ap';
+		if (event.ap) {
+			info.kind = 'ap';
+			info.href = null;
+		}
 		return info;
 	},
 

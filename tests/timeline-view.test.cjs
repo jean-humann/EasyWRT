@@ -610,6 +610,8 @@ test('AP availability changes read as reports, filter by AP and keep its own log
 		[ 'ap', '' ], [ 'ap', '' ] ]);
 	const wifiRow = rows(ctx.root).find((r) => r.querySelector('.ew-tl-act').textContent === 'Disconnected');
 	assert.deepEqual([ wifiRow.querySelector('.ew-tl-icon img').getAttribute('data-kind'), wifiRow.querySelector('.ew-tl-icon img').getAttribute('data-dev') ], [ 'router', '1' ]);
+	assert.deepEqual(ap().map((r) => r.querySelector('.ew-tl-dev a')), [ null, null ]);
+	assert.ok(wifiRow.querySelector('.ew-tl-dev a').getAttribute('href').includes('admin/clients'));
 	const pickerBtn = Array.from(ctx.root.querySelectorAll('.ew-tl-device')).find((b) => b.textContent.trim() === 'Garage');
 	assert.deepEqual([ pickerBtn.querySelector('img').getAttribute('data-kind'), pickerBtn.querySelector('img').getAttribute('data-dev') ], [ 'ap', '' ]);
 
