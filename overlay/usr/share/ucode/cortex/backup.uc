@@ -27,7 +27,12 @@ export function valid_id(id) {
 
 export function clean_note(note) {
 	if (type(note) != 'string') return '';
-	return substr(trim(replace(note, /[[:cntrl:]]/g, ' ')), 0, MAX_NOTE_LEN);
+	let s = trim(replace(note, /[[:cntrl:]]/g, ' '));
+	if (length(s) <= MAX_NOTE_LEN) return s;
+	let cut = MAX_NOTE_LEN;
+	// Avoid splitting a multi-byte UTF-8 sequence.
+	while (cut > 0 && (ord(s, cut) & 0xc0) == 0x80) cut--;
+	return trim(substr(s, 0, cut));
 };
 
 function path_segments(p) {
@@ -122,10 +127,8 @@ function glob_match(pat, text) {
 	return pi == plen;
 }
 
-function entry_covers_target(line, target_segs) {
-	let entry = trim(line ?? '');
-	if (entry == '' || substr(entry, 0, 1) == '#') return false;
-	let e_segs = path_segments(entry);
+function entry_token_covers(token, target_segs) {
+	let e_segs = path_segments(token);
 	let n = length(e_segs) < length(target_segs) ? length(e_segs) : length(target_segs);
 	for (let i = 0; i < n; i++) {
 		if (!glob_match(e_segs[i], target_segs[i])) return false;
@@ -133,9 +136,26 @@ function entry_covers_target(line, target_segs) {
 	return true;
 }
 
+function entry_covers_target(line, target_segs) {
+	let entry = trim(line ?? '');
+	if (entry == '' || substr(entry, 0, 1) == '#') return false;
+	// Strip inline comments preceded by whitespace (e.g. "/etc # all etc").
+	entry = trim(replace(entry, /[ \t]+#.*$/, ''));
+	if (entry == '') return false;
+	if (entry_token_covers(entry, target_segs)) return true;
+	// sysupgrade word-splits lines when expanding conffiles, so check each token too.
+	let toks = split(entry, /[ \t]+/);
+	if (length(toks) > 1) {
+		for (let tok in toks) {
+			if (tok != '' && entry_token_covers(tok, target_segs)) return true;
+		}
+	}
+	return false;
+}
+
 function file_covers_targets(path, target_list) {
 	let content = fs.readfile(path, 262144);
-	if (content == null) return true;
+	if (content == null || length(content) >= 262144) return true;
 	for (let line in split(content, '\n')) {
 		for (let segs in target_list) {
 			if (entry_covers_target(line, segs)) return true;
@@ -163,9 +183,11 @@ export function would_recurse(dir, opts) {
 	}
 
 	let keep_dir = opts.keep_dir ?? DEFAULT_KEEP_DIR;
-	let kst = fs.lstat(keep_dir);
+	let kst = fs.stat(keep_dir);
 	if (kst?.type == 'directory') {
-		for (let name in fs.lsdir(keep_dir) ?? []) {
+		let entries = fs.lsdir(keep_dir);
+		if (entries == null) return true;
+		for (let name in entries) {
 			let p = keep_dir + '/' + name;
 			let st = fs.stat(p);
 			if (!st || st.type != 'file') continue;
@@ -175,13 +197,8 @@ export function would_recurse(dir, opts) {
 	return false;
 };
 
-function df_free_kb(path) {
-	if (type(path) != 'string' || !match(path, /^\/[A-Za-z0-9_.\/+-]*$/)) return null;
-	let p = fs.popen('df -k ' + path, 'r');
-	if (!p) return null;
-	let out = p.read('all');
-	let rc = p.close();
-	if (rc != 0 || type(out) != 'string') return null;
+export function parse_df_kb(out) {
+	if (type(out) != 'string') return null;
 	let lines = split(trim(out), '\n');
 	if (length(lines) < 2) return null;
 	shift(lines);
@@ -191,8 +208,45 @@ function df_free_kb(path) {
 			if (tok != '') push(toks, tok);
 		}
 	}
-	if (length(toks) < 4 || !match(toks[3], /^[0-9]+$/)) return null;
-	return +toks[3];
+	// Match "<1K-blocks> <Used> <Available> <Use%>" so wrapped BusyBox 2-line output
+	// and filesystem names containing spaces both parse cleanly.
+	for (let i = 1; i + 3 < length(toks); i++) {
+		if (match(toks[i], /^[0-9]+$/) &&
+		    match(toks[i + 1], /^[0-9]+$/) &&
+		    match(toks[i + 2], /^[0-9]+$/) &&
+		    match(toks[i + 3], /^([0-9]+%|-)$/)) {
+			return +toks[i + 2];
+		}
+	}
+	if (length(toks) >= 4 &&
+	    match(toks[1], /^[0-9]+$/) &&
+	    match(toks[2], /^[0-9]+$/) &&
+	    match(toks[3], /^[0-9]+$/)) {
+		return +toks[3];
+	}
+	return null;
+};
+
+function df_free_kb(path, df_cmd) {
+	let bin = type(df_cmd) == 'string' && length(df_cmd) ? df_cmd : 'df';
+	if (type(path) != 'string' || index(path, '\0') >= 0 || index(path, '\n') >= 0 ||
+	    !match(path, /^\/[A-Za-z0-9_.\/+-]*$/)) {
+		return null;
+	}
+	if (index(bin, '\0') >= 0 || index(bin, '\n') >= 0 ||
+	    !match(bin, /^(\/[A-Za-z0-9_.\/+-]+|df)$/)) {
+		return null;
+	}
+	// Prefer argv popen (no shell; ucode 25.x) and fall back to strictly-validated
+	// string popen for OpenWrt 24.10.5 ucode where fs.popen only accepts a string.
+	let p = null;
+	try { p = fs.popen([ bin, '-k', path ], 'r'); } catch (e) { p = null; }
+	if (!p) p = fs.popen(bin + ' -k ' + path, 'r');
+	if (!p) return null;
+	let out = p.read('all');
+	let rc = p.close();
+	if (rc != 0 || type(out) != 'string') return null;
+	return parse_df_kb(out);
 }
 
 export function free_space_kb(dir, opts) {
@@ -204,16 +258,17 @@ export function free_space_kb(dir, opts) {
 	if (type(opts.free_kb) == 'int') {
 		return opts.free_kb >= 0 ? opts.free_kb : null;
 	}
-	let probe = fs.lstat(dir) ? dir : fs.dirname(dir);
+	let probe = fs.lstat(dir)?.type == 'directory' ? dir : fs.dirname(dir);
 	if (!probe || !fs.lstat(probe)) probe = '/etc';
-	if (type(fs.statvfs) == 'function') {
+	if (opts.use_statvfs !== false && type(fs.statvfs) == 'function') {
 		let sv = fs.statvfs(probe);
 		if (sv) {
-			let bytes = sv.freesize != null ? sv.freesize : (sv.bavail * (sv.frsize || sv.bsize || 0));
+			let unit = sv.frsize || sv.bsize || 0;
+			let bytes = (type(sv.bavail) == 'int' && unit > 0) ? (sv.bavail * unit) : sv.freesize;
 			if (type(bytes) == 'int' && bytes >= 0) return int(bytes / 1024);
 		}
 	}
-	return df_free_kb(probe);
+	return df_free_kb(probe, opts.df_cmd);
 };
 
 function expected_uid(opts) {
@@ -248,7 +303,8 @@ function read_meta(dir, id, uid, fallback_mtime) {
 	let st = fs.lstat(path);
 	let created = fallback_mtime ?? 0;
 	let note = '';
-	if (st && st.type == 'file' && st.nlink == 1 && st.uid == uid && st.size <= MAX_META_BYTES) {
+	if (st && st.type == 'file' && st.nlink == 1 && st.uid == uid &&
+	    (st.mode & 0o077) == 0 && st.size <= MAX_META_BYTES) {
 		try {
 			let data = json(fs.readfile(path, MAX_META_BYTES));
 			if (type(data) == 'object') {
@@ -270,7 +326,10 @@ function scan_snapshots(dir, uid) {
 		let id = m[1];
 		let path = dir + '/' + name;
 		let st = fs.lstat(path);
-		if (!st || st.type != 'file' || st.nlink != 1 || st.uid != uid) continue;
+		if (!st || st.type != 'file' || st.nlink != 1 || st.uid != uid ||
+		    (st.mode & 0o077) != 0 || st.size <= 0) {
+			continue;
+		}
 		let meta = read_meta(dir, id, uid, st.mtime);
 		push(snaps, {
 			id,
@@ -282,12 +341,29 @@ function scan_snapshots(dir, uid) {
 	return snaps;
 }
 
+function random_hex(nbytes) {
+	let f = fs.open('/dev/urandom', 're');
+	if (f) {
+		let raw = f.read(nbytes);
+		f.close();
+		if (type(raw) == 'string' && length(raw) == nbytes) {
+			let out = '';
+			for (let i = 0; i < nbytes; i++)
+				out += sprintf('%02x', ord(raw, i));
+			return out;
+		}
+	}
+	let c = clock(true);
+	return sprintf('%08x%08x', time() & 0xffffffff, (c ? c[1] : 0) & 0xffffffff);
+}
+
 function pick_id(dir, now) {
 	let t = gmtime(now);
 	let base = sprintf('%04d%02d%02d-%02d%02d%02d', t.year, t.mon, t.mday, t.hour, t.min, t.sec);
-	let entries = fs.lsdir(dir) ?? [];
+	let entries = fs.lsdir(dir);
+	if (entries == null) return null;
 	let base_taken = false;
-	let max_seq = 0;
+	let max_seq = -1;
 	for (let name in entries) {
 		let stem = replace(name, /\.(tar\.gz|meta)$/, '');
 		if (stem == base) {
@@ -300,9 +376,10 @@ function pick_id(dir, now) {
 			}
 		}
 	}
-	if (!base_taken && max_seq == 0) return base;
-	if (max_seq >= 0xffff) return null;
-	return sprintf('%s-%04x', base, max_seq + 1);
+	if (!base_taken && max_seq < 0) return base;
+	let next = max_seq < 0 ? 1 : max_seq + 1;
+	if (next > 0xffff) return null;
+	return sprintf('%s-%04x', base, next);
 }
 
 function resolve_now(opts) {
@@ -326,9 +403,9 @@ export function list(opts) {
 	let dir = opts.dir ?? DEFAULT_DIR;
 	let uid = expected_uid(opts);
 	let max_snapshots = type(opts.max_snapshots) == 'int' && opts.max_snapshots > 0 ? opts.max_snapshots : MAX_SNAPSHOTS;
-	let free_kb = free_space_kb(dir, opts);
 	let d = ensure_dir(dir, uid, false);
 	if (!d.ok) return { ok: false, error: d.error };
+	let free_kb = free_space_kb(dir, opts);
 	if (d.missing) {
 		return { ok: true, snapshots: [], max_snapshots, free_kb };
 	}
@@ -353,7 +430,7 @@ export function create(args, opts) {
 	let d = ensure_dir(dir, uid, true);
 	if (!d.ok) return { ok: false, error: d.error };
 
-	let lock = fs.open(dir, 'r');
+	let lock = fs.open(dir, 're');
 	if (!lock || !lock.lock('xn')) {
 		if (lock) lock.close();
 		return { ok: false, error: 'busy' };
@@ -374,11 +451,16 @@ export function create(args, opts) {
 		return { ok: false, error: 'id_exhausted' };
 	}
 
-	let tag = sprintf('%d-%d', time(), clock(true)[1]);
+	let tag = random_hex(6);
 	let tmp_archive = dir + '/.tmp-' + id + '-' + tag + '.tar.gz';
 	let tmp_meta = dir + '/.tmp-' + id + '-' + tag + '.meta';
 	let final_archive = dir + '/' + id + '.tar.gz';
 	let final_meta = dir + '/' + id + '.meta';
+
+	if (fs.lstat(final_archive) || fs.lstat(final_meta)) {
+		unlock();
+		return { ok: false, error: 'id_exhausted' };
+	}
 
 	let argv = build_sysupgrade_argv(opts, tmp_archive);
 	if (!argv || !fs.access(argv[0], 'x')) {
@@ -386,8 +468,9 @@ export function create(args, opts) {
 		return { ok: false, error: 'sysupgrade_missing' };
 	}
 
-	// Pre-create tmp_archive with 0600 so secrets are never world-readable.
-	let pre = fs.open(tmp_archive, 'wx', 0o600);
+	// Pre-create tmp_archive with 0600 + O_EXCL so secrets are never world-readable
+	// and symlinks cannot be clobbered.
+	let pre = fs.open(tmp_archive, 'wxe', 0o600);
 	if (!pre) {
 		unlock();
 		return { ok: false, error: 'create_failed' };
@@ -420,7 +503,7 @@ export function create(args, opts) {
 	}
 
 	let meta_body = sprintf('%J', { created: now, note });
-	let mf = fs.open(tmp_meta, 'wx', 0o600);
+	let mf = fs.open(tmp_meta, 'wxe', 0o600);
 	if (!mf) {
 		fs.unlink(tmp_archive);
 		unlock();
@@ -435,6 +518,12 @@ export function create(args, opts) {
 		return { ok: false, error: 'meta_failed' };
 	}
 
+	if (fs.lstat(final_archive) || fs.lstat(final_meta)) {
+		fs.unlink(tmp_meta);
+		fs.unlink(tmp_archive);
+		unlock();
+		return { ok: false, error: 'rename_failed' };
+	}
 	if (!fs.rename(tmp_archive, final_archive)) {
 		fs.unlink(tmp_meta);
 		fs.unlink(tmp_archive);
@@ -449,13 +538,17 @@ export function create(args, opts) {
 	}
 
 	// Prune oldest snapshots only after the new snapshot is validated and in place.
-	let snaps = scan_snapshots(dir, uid);
-	sort(snaps, (a, b) => a.id == b.id ? 0 : (a.id < b.id ? -1 : 1));
-	while (length(snaps) > max_snapshots) {
-		let old = shift(snaps);
-		if (old.id == id) continue;
-		fs.unlink(dir + '/' + old.id + '.tar.gz');
-		fs.unlink(dir + '/' + old.id + '.meta');
+	// Keep the newly created snapshot even if the router clock jumped backwards.
+	let others = filter(scan_snapshots(dir, uid), (s) => s.id != id);
+	sort(others, (a, b) => a.id == b.id ? 0 : (a.id < b.id ? -1 : 1));
+	while (length(others) >= max_snapshots) {
+		let old = shift(others);
+		let ap = dir + '/' + old.id + '.tar.gz';
+		let ast = fs.lstat(ap);
+		if (ast && ast.type == 'file' && ast.uid == uid) fs.unlink(ap);
+		let mp = dir + '/' + old.id + '.meta';
+		let mst = fs.lstat(mp);
+		if (mst && mst.type == 'file' && mst.uid == uid) fs.unlink(mp);
 	}
 
 	unlock();
@@ -495,14 +588,22 @@ export function download(args, opts) {
 	if (st.size > max_bytes) return { ok: false, error: 'too_large', max_bytes };
 
 	let raw = fs.readfile(path, max_bytes + 1);
-	if (raw == null || length(raw) != st.size || length(raw) > max_bytes) {
+	let st2 = fs.lstat(path);
+	if (raw == null || length(raw) != st.size || length(raw) > max_bytes ||
+	    !st2 || st2.inode != st.inode || st2.type != 'file' || st2.nlink != 1 ||
+	    st2.uid != uid || (st2.mode & 0o077) != 0 || st2.size != length(raw)) {
+		return { ok: false, error: 'read_failed' };
+	}
+
+	let data_b64 = b64enc(raw);
+	if (type(data_b64) != 'string') {
 		return { ok: false, error: 'read_failed' };
 	}
 
 	return {
 		ok: true,
 		filename: 'backup-' + id + '.tar.gz',
-		data_b64: b64enc(raw)
+		data_b64
 	};
 };
 
@@ -518,7 +619,7 @@ export function remove(args, opts) {
 	if (!d.ok) return { ok: false, error: d.error };
 	if (d.missing) return { ok: false, error: 'not_found' };
 
-	let lock = fs.open(dir, 'r');
+	let lock = fs.open(dir, 're');
 	if (!lock || !lock.lock('xn')) {
 		if (lock) lock.close();
 		return { ok: false, error: 'busy' };
@@ -530,7 +631,7 @@ export function remove(args, opts) {
 		lock.close();
 		return { ok: false, error: 'not_found' };
 	}
-	if (st.type != 'file' || st.uid != uid) {
+	if (st.type != 'file' || st.nlink != 1 || st.uid != uid) {
 		lock.close();
 		return { ok: false, error: 'invalid_file' };
 	}
@@ -539,7 +640,8 @@ export function remove(args, opts) {
 		return { ok: false, error: 'delete_failed' };
 	}
 	let meta_path = dir + '/' + id + '.meta';
-	if (fs.lstat(meta_path)?.type == 'file') {
+	let mst = fs.lstat(meta_path);
+	if (mst && mst.type == 'file' && mst.uid == uid) {
 		fs.unlink(meta_path);
 	}
 	lock.close();

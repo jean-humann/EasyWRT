@@ -40,14 +40,31 @@ function setup(opts = {}) {
 	const createdBlobs = [];
 	const revokedUrls = [];
 	const clickedDownloads = [];
+	const scheduledRevokes = [];
 
+	const OrigBlob = window.Blob;
+	window.Blob = class extends OrigBlob {
+		constructor(parts, options) {
+			super(parts, options);
+			this._parts = parts;
+		}
+	};
 	window.URL.createObjectURL = (blob) => {
 		createdBlobs.push(blob);
 		return `blob:test/${createdBlobs.length}`;
 	};
 	window.URL.revokeObjectURL = (url) => { revokedUrls.push(url); };
 	window.HTMLAnchorElement.prototype.click = function () {
+		if (opts.onAnchorClick) opts.onAnchorClick(this);
 		clickedDownloads.push({ href: this.getAttribute('href'), download: this.getAttribute('download') });
+	};
+	const origSetTimeout = window.setTimeout;
+	window.setTimeout = (fn, ms) => {
+		if (opts.captureTimers) {
+			scheduledRevokes.push({ fn, ms });
+			return scheduledRevokes.length;
+		}
+		return origSetTimeout(fn, ms);
 	};
 
 	const rpcDeclare = ({ object, method }) => {
@@ -109,7 +126,7 @@ function setup(opts = {}) {
 		opts.writable !== false
 	];
 	document.body.append(view.render(loaded));
-	return { window, document, view, calls, createdBlobs, revokedUrls, clickedDownloads };
+	return { window, document, view, calls, createdBlobs, revokedUrls, clickedDownloads, scheduledRevokes };
 }
 
 test('keeps existing Download backup and Restore from backup actions intact alongside Saved snapshots', async () => {
@@ -260,4 +277,101 @@ test('hides Saved snapshots UI gracefully when RPC is absent, fails, or returns 
 		assert.ok(sec.querySelector('button'), cfg.name);
 		assert.ok(sec.querySelector('a[href="/admin/system/flash"]'), cfg.name);
 	}
+});
+
+test('download decodes binary gzip NUL bytes accurately and always revokes Blob URL', async () => {
+	const payload = Buffer.from([ 0x1f, 0x8b, 0x08, 0x00, 0x00, 0xff, 0x00, 0x7f, 0x80, 0xfe ]);
+	const h = setup({
+		captureTimers: true,
+		snapshots: [ { id: '20261228-200000', created: 1798488000, size: payload.length, note: 'Binary' } ],
+		handlers: {
+			download: (id) => ({ ok: true, filename: `backup-${id}.tar.gz`, data_b64: payload.toString('base64') })
+		}
+	});
+	await flush();
+
+	const sec = h.document.querySelector('[data-sec="backups"]');
+	sec.querySelector('[data-snap-action="download"]').click();
+	await flush();
+
+	assert.equal(h.createdBlobs.length, 1);
+	const gotBytes = Buffer.concat(h.createdBlobs[0]._parts.map((p) => Buffer.from(p)));
+	assert.deepEqual(gotBytes, payload);
+	assert.equal(h.scheduledRevokes.length, 1);
+	h.scheduledRevokes[0].fn();
+	assert.deepEqual(h.revokedUrls, [ 'blob:test/1' ]);
+
+	// Also revokes Blob URL and removes anchor even if click() throws
+	const hErr = setup({
+		captureTimers: true,
+		snapshots: [ { id: '20261228-200000', created: 1798488000, size: payload.length, note: 'Binary' } ],
+		onAnchorClick: () => { throw new Error('blocked download'); },
+		handlers: {
+			download: (id) => ({ ok: true, filename: `backup-${id}.tar.gz`, data_b64: payload.toString('base64') })
+		}
+	});
+	await flush();
+	const secErr = hErr.document.querySelector('[data-sec="backups"]');
+	secErr.querySelector('[data-snap-action="download"]').click();
+	await flush();
+	assert.match(secErr.querySelector('[role="alert"]').textContent, /Could not download the snapshot\./);
+	assert.equal(hErr.document.querySelector('a[download]'), null);
+	assert.equal(hErr.scheduledRevokes.length, 1);
+	hErr.scheduledRevokes[0].fn();
+	assert.deepEqual(hErr.revokedUrls, [ 'blob:test/1' ]);
+});
+
+test('busy guards block double-clicks and show operation-specific labels during create, download, and delete', async () => {
+	let resolveCreate, resolveDownload, resolveDelete;
+	const snaps = [ { id: '20261228-200000', created: 1798488000, size: 4096, note: 'One' } ];
+	const h = setup({
+		captureTimers: true,
+		snapshots: snaps,
+		handlers: {
+			list: () => ({ ok: true, snapshots: snaps.slice(), max_snapshots: 5, free_kb: 4096 }),
+			create: () => new Promise((r) => { resolveCreate = r; }),
+			download: () => new Promise((r) => { resolveDownload = r; }),
+			delete: () => new Promise((r) => { resolveDelete = r; })
+		}
+	});
+	await flush();
+	const sec = h.document.querySelector('[data-sec="backups"]');
+
+	// During create: Save button says "Saving…", all controls disabled, second call ignored
+	sec.querySelector('[data-snap-action="create"]').click();
+	await flush();
+	assert.equal(sec.querySelector('[data-snap-action="create"]').textContent, 'Saving…');
+	assert.equal(sec.querySelector('[data-snap-action="create"]').disabled, true);
+	assert.equal(sec.querySelector('[data-snap-action="download"]').disabled, true);
+	assert.equal(sec.querySelector('[data-snap-action="delete"]').disabled, true);
+	await h.view.createSnapshot();
+	await h.view.downloadSnapshot('20261228-200000');
+	assert.equal(h.calls.create.length, 1);
+	assert.equal(h.calls.download.length, 0);
+	resolveCreate({ ok: true, snapshot: { id: '20261228-210000', created: 1798491600, size: 100, note: '' } });
+	await flush();
+
+	// During download: Save button stays "Save snapshot" (not "Saving…"), Download says "Downloading…"
+	sec.querySelector('[data-snap-action="download"]').click();
+	await flush();
+	assert.equal(sec.querySelector('[data-snap-action="create"]').textContent, 'Save snapshot');
+	assert.equal(sec.querySelector('[data-snap-action="create"]').disabled, true);
+	assert.equal(sec.querySelector('[data-snap-action="download"]').textContent, 'Downloading…');
+	await h.view.downloadSnapshot('20261228-200000');
+	assert.equal(h.calls.download.length, 1);
+	resolveDownload({ ok: true, filename: 'backup-20261228-200000.tar.gz', data_b64: Buffer.from('ok').toString('base64') });
+	await flush();
+
+	// During delete: Save button stays "Save snapshot", Delete says "Deleting…"
+	sec.querySelector('[data-snap-action="delete"]').click();
+	const dialog = h.document.querySelector('dialog');
+	[...dialog.querySelectorAll('button')].find((b) => b.textContent === 'Delete').click();
+	await flush();
+	assert.equal(sec.querySelector('[data-snap-action="create"]').textContent, 'Save snapshot');
+	assert.equal(sec.querySelector('[data-snap-action="delete"]').textContent, 'Deleting…');
+	await h.view.deleteSnapshot('20261228-200000');
+	assert.equal(h.calls.delete.length, 1);
+	resolveDelete({ ok: true });
+	await flush();
+	assert.equal(sec.querySelector('[data-snap-action="create"]').disabled, false);
 });

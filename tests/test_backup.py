@@ -4,6 +4,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import stat
 import subprocess
 import tempfile
@@ -18,17 +19,23 @@ ACL_JSON = OVERLAY / 'usr/share/rpcd/acl.d/luci-app-cortex.json'
 
 
 def discover_builds():
-    found = [p for p in sorted((ROOT / '.work').glob('ctest*/ucode'))
-             if p.is_file() and (p.parent / 'fs.so').exists()]
-    if found:
-        return found
-    extra = os.environ.get('EASYWRT_UCODE_BINS', '')
+    seen = set()
     out = []
+    candidates = []
+    for pattern in ('ctest*/ucode', 'ucode-src/build*/ucode'):
+        candidates.extend(sorted((ROOT / '.work').glob(pattern)))
+    extra = os.environ.get('EASYWRT_UCODE_BINS', '')
     for item in extra.split(':'):
-        if not item:
+        if item:
+            candidates.append(Path(item))
+    if sys_ucode := shutil.which('ucode'):
+        candidates.append(Path(sys_ucode))
+    for p in candidates:
+        rp = p.resolve()
+        if rp in seen:
             continue
-        p = Path(item)
         if p.is_file() and (p.parent / 'fs.so').exists():
+            seen.add(rp)
             out.append(p)
     return out
 
@@ -458,6 +465,215 @@ return {{
                 )
                 self.assertTrue(res['ok'])
                 self.assertEqual(len(res['snapshot']['note']), 80)
+
+                # Multi-byte UTF-8 note truncation never splits a codepoint
+                utf8_note = 'A' * 79 + 'é' + 'B' * 10
+                res_u = self.run_uc(
+                    exe,
+                    'return backup.create(DATA.args, DATA.opts);',
+                    {'args': {'note': utf8_note}, 'opts': self.base_opts(dir=str(bdir), now=1798480099)},
+                )
+                self.assertTrue(res_u['ok'])
+                self.assertEqual(res_u['snapshot']['note'], 'A' * 79)
+
+    def test_binary_gzip_nul_bytes_base64_roundtrip(self):
+        # Explicit gzip header with NUL bytes + 0xff plus every byte value 0x00..0xff
+        payload = b'\x1f\x8b\x08\x00\x00\xff' + bytes(range(256)) + b'\x00\x00\xff\x00'
+        bin_sysupgrade = self.make_sysupgrade(
+            self.base / 'bin-sysupgrade', payload_hex=payload.hex(), exit_code=0
+        )
+        for idx, exe in enumerate(BUILDS):
+            with self.subTest(ucode=exe.parent.name):
+                bdir = self.base / f'bin-{idx}'
+                opts = self.base_opts(dir=str(bdir), sysupgrade=str(bin_sysupgrade))
+                created = self.run_uc(
+                    exe,
+                    'return backup.create(DATA.args, DATA.opts);',
+                    {'args': {'note': 'binary gzip'}, 'opts': opts},
+                )
+                self.assertTrue(created['ok'], created)
+                snap_id = created['snapshot']['id']
+                self.assertEqual(created['snapshot']['size'], len(payload))
+
+                dl = self.run_uc(
+                    exe,
+                    'return backup.download(DATA.args, DATA.opts);',
+                    {'args': {'id': snap_id}, 'opts': opts},
+                )
+                self.assertTrue(dl['ok'], dl)
+                self.assertEqual(base64.b64decode(dl['data_b64']), payload)
+
+    def test_busybox_wrapped_df_parsing_and_fallback(self):
+        wrapped_df = self.base / 'fake-df-wrapped'
+        wrapped_df.write_text(
+            '#!/bin/sh\n'
+            'printf "Filesystem           1K-blocks      Used Available Use%% Mounted on\n"\n'
+            'printf "/dev/mapper/very-long-openwrt-overlay-device\n"\n'
+            'printf "                         12288      3072      9216  25%% /overlay\n"\n'
+        )
+        wrapped_df.chmod(0o755)
+
+        fail_df = self.base / 'fake-df-fail'
+        fail_df.write_text('#!/bin/sh\nexit 1\n')
+        fail_df.chmod(0o755)
+
+        for idx, exe in enumerate(BUILDS):
+            with self.subTest(ucode=exe.parent.name):
+                bdir = self.base / f'df-{idx}'
+                bdir.mkdir(mode=0o700)
+                bdir.chmod(0o700)
+
+                # Direct parse_df_kb checks across formats
+                cases = [
+                    ('Filesystem 1K-blocks Used Available Use% Mounted on\n'
+                     'overlayfs:/overlay 5120 1024 4096 20% /\n', 4096),
+                    ('Filesystem           1K-blocks      Used Available Use% Mounted on\n'
+                     '/dev/ubi0_1_very_long_name\n'
+                     '                         16384      4096     12288  25% /overlay\n', 12288),
+                    ('Filesystem 1K-blocks Used Available Use% Mounted on\n'
+                     'my fuse fs 8192 2048 6144 25% /mnt/data\n', 6144),
+                    ('Filesystem 1K-blocks Used Available Use% Mounted on\n', None),
+                    ('garbage output\nno numbers here\n', None),
+                ]
+                for out, expected in cases:
+                    got = self.run_uc(exe, 'return backup.parse_df_kb(DATA.out);', {'out': out})
+                    self.assertEqual(got, expected, out)
+
+                # End-to-end df fallback with use_statvfs=False
+                kb = self.run_uc(
+                    exe,
+                    'return backup.free_space_kb(DATA.dir, DATA.opts);',
+                    {'dir': str(bdir), 'opts': {'use_statvfs': False, 'df_cmd': str(wrapped_df)}},
+                )
+                self.assertEqual(kb, 9216)
+
+                # Failing df returns null and refuses create with low_space
+                failed_kb = self.run_uc(
+                    exe,
+                    'return backup.free_space_kb(DATA.dir, DATA.opts);',
+                    {'dir': str(bdir), 'opts': {'use_statvfs': False, 'df_cmd': str(fail_df)}},
+                )
+                self.assertIsNone(failed_kb)
+                low = self.run_uc(
+                    exe,
+                    'return backup.create({}, DATA.opts);',
+                    {'opts': {
+                        **self.base_opts(dir=str(bdir)),
+                        'free_kb': None,
+                        'use_statvfs': False,
+                        'df_cmd': str(fail_df),
+                    }},
+                )
+                self.assertEqual(low, {'ok': False, 'error': 'low_space', 'free_kb': None, 'min_free_kb': 512})
+
+    def test_anti_recursion_etc_and_inline_comments(self):
+        for idx, exe in enumerate(BUILDS):
+            with self.subTest(ucode=exe.parent.name):
+                conf = self.base / f'etc-rec-{idx}.conf'
+                kdir = self.base / f'etc-keep-{idx}.d'
+                kdir.mkdir()
+                opts = {'sysupgrade_conf': str(conf), 'keep_dir': str(kdir)}
+
+                for bad_line in (
+                    '/etc/easywrt-backups',
+                    '/etc/easywrt-backups/',
+                    '/etc/easywrt-backups   ',
+                    '/etc/easywrt-backups # user comment',
+                    '/etc',
+                    '/etc/',
+                    '/etc # keep all etc',
+                    '/',
+                    '/etc/dropbear /etc/easywrt-backups',
+                ):
+                    conf.write_text(f'# header\n{bad_line}\n')
+                    self.assertTrue(
+                        self.run_uc(exe, 'return backup.would_recurse("/etc/easywrt-backups", DATA.opts);', {'opts': opts}),
+                        f'expected recursion for: {bad_line!r}',
+                    )
+
+                for safe_line in (
+                    '# /etc/easywrt-backups',
+                    '   # /etc',
+                    '/etc/easywrt-backups2',
+                    '/etc/dropbear/',
+                    '',
+                ):
+                    conf.write_text(f'{safe_line}\n')
+                    self.assertFalse(
+                        self.run_uc(exe, 'return backup.would_recurse("/etc/easywrt-backups", DATA.opts);', {'opts': opts}),
+                        f'unexpected recursion for: {safe_line!r}',
+                    )
+
+    def test_lock_contention_loose_dir_nul_id_and_backwards_clock_pruning(self):
+        for idx, exe in enumerate(BUILDS):
+            with self.subTest(ucode=exe.parent.name):
+                bdir = self.base / f'edge-{idx}'
+                bdir.mkdir(mode=0o755)
+                bdir.chmod(0o755)
+                opts = self.base_opts(dir=str(bdir))
+
+                # Loose directory permissions (0755) refused by list/download/remove
+                for fn in ('list(DATA.opts)', 'download({id: "20261228-120000"}, DATA.opts)',
+                           'remove({id: "20261228-120000"}, DATA.opts)'):
+                    self.assertEqual(
+                        self.run_uc(exe, f'return backup.{fn};', {'opts': opts}),
+                        {'ok': False, 'error': 'directory'},
+                        fn,
+                    )
+
+                # NUL byte in ID rejected
+                self.assertEqual(
+                    self.run_uc(exe, 'return backup.download({ id: "20261228-120000\\x00../etc/shadow" }, DATA.opts);',
+                                {'opts': opts}),
+                    {'ok': False, 'error': 'invalid_id'},
+                )
+
+                # create tightens 0755 -> 0700 and succeeds
+                first = self.run_uc(
+                    exe,
+                    'return backup.create(DATA.args, DATA.opts);',
+                    {'args': {'note': 'one'}, 'opts': {**opts, 'now': 1798480100, 'max_snapshots': 2}},
+                )
+                self.assertTrue(first['ok'], first)
+                self.assertEqual(stat.S_IMODE(bdir.stat().st_mode), 0o700)
+
+                # Concurrent exclusive directory lock returns busy
+                busy = self.run_uc(
+                    exe,
+                    """
+let fs = require('fs');
+let hold = fs.open(DATA.opts.dir, 're');
+let locked = hold.lock('xn');
+let c = backup.create({ note: 'blocked' }, DATA.opts);
+let r = backup.remove({ id: DATA.id }, DATA.opts);
+hold.close();
+return { locked, c, r };
+""",
+                    {'opts': opts, 'id': first['snapshot']['id']},
+                )
+                self.assertTrue(busy['locked'])
+                self.assertEqual(busy['c'], {'ok': False, 'error': 'busy'})
+                self.assertEqual(busy['r'], {'ok': False, 'error': 'busy'})
+
+                # Backwards clock jump preserves the newly created snapshot AND caps at max_snapshots=2
+                second = self.run_uc(
+                    exe,
+                    'return backup.create(DATA.args, DATA.opts);',
+                    {'args': {'note': 'two'}, 'opts': {**opts, 'now': 1798480200, 'max_snapshots': 2}},
+                )
+                self.assertTrue(second['ok'], second)
+                backwards = self.run_uc(
+                    exe,
+                    'return backup.create(DATA.args, DATA.opts);',
+                    {'args': {'note': 'pre-ntp'}, 'opts': {**opts, 'now': 1000, 'max_snapshots': 2}},
+                )
+                self.assertTrue(backwards['ok'], backwards)
+                listed = self.run_uc(exe, 'return backup.list(DATA.opts);', {'opts': {**opts, 'max_snapshots': 2}})
+                ids = [s['id'] for s in listed['snapshots']]
+                self.assertEqual(len(ids), 2)
+                self.assertIn(backwards['snapshot']['id'], ids)
+                self.assertIn(second['snapshot']['id'], ids)
+                self.assertNotIn(first['snapshot']['id'], ids)
 
 
 if __name__ == '__main__':
