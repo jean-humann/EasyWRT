@@ -283,6 +283,7 @@ print(Path('code').read_text(), end='')
                     {'type': 'ok', 'response': {'type': 'execute', 'result': {'cols': [], 'rows': []}}},
                     {'type': 'ok', 'response': {'type': 'execute', 'result': {'cols': [], 'rows': []}}},
                     {'type': 'ok', 'response': {'type': 'execute', 'result': {'cols': [], 'rows': []}}},
+                    {'type': 'ok', 'response': {'type': 'execute', 'result': {'cols': [], 'rows': []}}},
                     {'type': 'ok', 'response': {'type': 'execute', 'result': {
                         'cols': [{'name': 'windows'}], 'rows': [[{'type': 'integer', 'value': '0'}]]}}},
                     {'type': 'ok', 'response': {'type': 'close'}},
@@ -294,12 +295,13 @@ print(Path('code').read_text(), end='')
                 self.assertEqual(calls.read_text(), 'https://' + host + '/v2/pipeline\n')
                 body = json.loads((base / 'last_body').read_text())
                 reqs = body['requests']
-                self.assertEqual(len(reqs), 5)
+                self.assertEqual(len(reqs), 6)
                 self.assertTrue(reqs[0]['stmt']['sql'].startswith('CREATE TABLE'))
                 self.assertTrue(reqs[1]['stmt']['sql'].startswith('CREATE INDEX'))
                 self.assertTrue(reqs[2]['stmt']['sql'].startswith('CREATE INDEX'))
-                self.assertTrue(reqs[3]['stmt']['sql'].startswith('SELECT count(*)'))
-                self.assertEqual(reqs[4], {'type': 'close'})
+                self.assertTrue(reqs[3]['stmt']['sql'].startswith('CREATE TABLE IF NOT EXISTS usage'))
+                self.assertTrue(reqs[4]['stmt']['sql'].startswith('SELECT count(*)'))
+                self.assertEqual(reqs[5], {'type': 'close'})
                 self.assertEqual(run('status'), {'configured': True, 'provider': 'turso',
                     'interval': 60, 'origin': '', 'url': 'https://' + host, 'curl': True})
                 self.assertIn('error', run('interval', interval=7))
@@ -594,3 +596,213 @@ print(Path('code').read_text(), end='')
                     self.assertEqual(result['pending'], i < len(pending_list) - 1)
                     self.assertEqual([s['id'] for s in uploaded()], [s['id'] for s in pending_list[:i + 1]])
                 self.assertFalse((ram / 'pending.json').exists())
+
+
+@unittest.skipUnless(BUILDS, 'requires local ucode with fs.so')
+class CloudUsageTest(unittest.TestCase):
+    """Data usage segments: RAM database restarts, counter resets, a stored database and period changes."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        base = self.base = Path(self.tmp.name)
+        self.token = secrets.token_hex(32)
+        conf = base / 'conf'
+        conf.mkdir(mode=0o700)
+        (conf / 'config.json').write_text(json.dumps(dict(origin='https://w.a.workers.dev', token=self.token)))
+        (conf / 'config.json').chmod(0o600)
+        (base / 'nlbwmon').write_text('config nlbwmon\n')
+        bin_dir = base / 'bin'
+        bin_dir.mkdir()
+        # fake uci: database_interval and database_directory from files
+        (bin_dir / 'uci').write_text('#!/bin/sh\nk=${3##*.}\n[ -f "$EW/uci.$k" ] && cat "$EW/uci.$k"\n')
+        # fake nlbw: per-MAC rows from a file
+        (base / 'nlbw').write_text('#!/bin/sh\ncat "$EW/nlbw.json"\n')
+        # fake curl: record PUT bodies, answer GETs from a file
+        (base / 'curl').write_text('#!/bin/sh\nout=; body=; while [ $# -gt 0 ]; do case "$1" in -o) out=$2; shift;; '
+                                   '--data-binary) body=${2#@}; shift;; esac; shift; done\n'
+                                   '[ -n "$body" ] && cat "$body" >> "$EW/puts" && echo \'{"ok":true}\' > "$out" '
+                                   '|| cat "$EW/get.json" > "$out"\nprintf 200\n')
+        for f in (bin_dir / 'uci', base / 'nlbw', base / 'curl'):
+            f.chmod(0o755)
+        module = (ROOT / 'overlay/usr/share/ucode/cortex/cloud.uc').read_text()
+        (base / 'cloud.uc').write_text(module.replace('/usr/bin/curl', str(base / 'curl'))
+            .replace('/usr/sbin/nlbw', str(base / 'nlbw'))
+            .replace('/etc/config/nlbwmon', str(base / 'nlbwmon'))
+            .replace('/tmp/easywrt-cloud-usage.json', str(base / 'usage.json'))
+            .replace('/etc/easywrt-cloud', str(conf))
+            .replace('/tmp/easywrt-cloud-', str(base / 'ram-'))
+            .replace('/proc/sys/kernel/random/uuid', str(base / 'id'))
+            .replace('st.uid == 0', f'st.uid == {os.getuid()}')
+            .replace('st.uid != 0', f'st.uid != {os.getuid()}'))
+        self.env = dict(os.environ, EW=str(base), PATH=f'{bin_dir}:/usr/bin:/bin')
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def counts(self, rx, tx):
+        (self.base / 'nlbw.json').write_text(json.dumps(dict(columns=['mac', 'rx_bytes', 'tx_bytes'],
+            data=[['aa', rx - 1, tx - 1], ['bb', 1, 1]])))
+
+    def call(self, fn, now):
+        (self.base / 'id').write_text(str(uuid.uuid4()))
+        out = subprocess.check_output([BUILDS[0], '-L', str(BUILDS[0].parent / '*.so'), '-L', str(self.base / '*.uc'),
+            '-e', f'import {{ {fn} }} from "cloud"; print({fn}({now}));'], cwd=self.base, env=self.env, timeout=5)
+        self.assertNotIn(self.token, out.decode())
+        return json.loads(out)
+
+    def puts(self):
+        f = self.base / 'puts'
+        rows = [json.loads(line) for line in f.read_text().replace('}{', '}\n{').splitlines()] if f.exists() else []
+        f.unlink(missing_ok=True)
+        return rows
+
+    def action(self, name, **args):
+        (self.base / 'id').write_text(str(uuid.uuid4()))
+        (self.base / 'args').write_text(json.dumps(args))
+        expr = ('import { cloud } from "cloud"; import * as fs from "fs"; '
+                f'print(cloud("{name}", json(fs.readfile("args"))));')
+        out = subprocess.check_output([BUILDS[0], '-L', str(BUILDS[0].parent / '*.so'), '-L', str(self.base / '*.uc'),
+            '-e', expr], cwd=self.base, env=self.env, timeout=5)
+        self.assertNotIn(self.token, out.decode())
+        return json.loads(out)
+
+    def test_ram_database_restart_starts_a_new_segment_from_zero(self):
+        import time as t
+        now = int(t.mktime((2026, 12, 20, 12, 0, 0, 0, 0, -1)))
+        self.counts(1000, 100)
+        self.assertEqual(self.call('usage_sync', now), {'ok': True})
+        first = self.puts()[0]
+        self.assertEqual((first['period'], first['rx'], first['tx']), ('2026-12-01', 1000, 100))
+        self.counts(3000, 300)
+        self.call('usage_sync', now + 300)
+        again = self.puts()[0]
+        self.assertEqual((again['segment'], again['rx']), (first['segment'], 3000))
+        # nlbwmon restarted and lost its RAM counts: a new segment, counted from zero
+        self.counts(50, 5)
+        self.call('usage_sync', now + 600)
+        reset = self.puts()[0]
+        self.assertNotEqual(reset['segment'], first['segment'])
+        self.assertEqual((reset['rx'], reset['tx']), (50, 5))
+        # a reboot clears /tmp: also a new segment from zero
+        (self.base / 'usage.json').unlink()
+        self.counts(20, 2)
+        self.call('usage_sync', now + 900)
+        boot = self.puts()[0]
+        self.assertNotIn(boot['segment'], (first['segment'], reset['segment']))
+        self.assertEqual(boot['rx'], 20)
+        # the dashboard adds the other segments, read from the cloud
+        (self.base / 'get.json').write_text(json.dumps(dict(period='2026-12-01', segments=2, rx=3050, tx=305)))
+        self.assertEqual(self.call('usage_extra', 0), {'period': '2026-12-01', 'segments': 2, 'extra': 3355})
+
+    def test_stored_database_starts_from_its_counts_and_a_new_period_starts_over(self):
+        import time as t
+        (self.base / 'conf/config.json').write_text(json.dumps(
+            dict(origin='https://w.a.workers.dev', token=self.token, interval=15)))
+        (self.base / 'conf/config.json').chmod(0o600)
+        (self.base / 'uci.database_directory').write_text('/etc/easywrt/nlbwmon\n')
+        (self.base / 'uci.database_interval').write_text('15\n')
+        now = int(t.mktime((2026, 12, 20, 12, 0, 0, 0, 0, -1)))
+        self.counts(5000, 500)
+        self.call('usage_sync', now)
+        first = self.puts()[0]
+        self.assertEqual((first['period'], first['rx'], first['tx']), ('2026-12-15', 0, 0))
+        self.counts(5600, 560)
+        # the upload interval is respected: no second upload before it is due
+        self.assertEqual(self.call('usage_sync', now + 300), {'idle': True})
+        self.assertEqual(self.puts(), [])
+        self.call('usage_sync', now + 900)
+        self.assertEqual(self.puts()[0]['rx'], 600)
+        # earlier boots are already in the stored database: nothing extra
+        (self.base / 'get.json').write_text(json.dumps(dict(period='2026-12-15', segments=1, rx=4000, tx=400)))
+        self.assertEqual(self.call('usage_extra', 0)['extra'], 0)
+        later = int(t.mktime((2027, 1, 15, 0, 10, 0, 0, 0, -1)))
+        self.call('usage_sync', later)
+        nxt = self.puts()[0]
+        self.assertEqual(nxt['period'], '2027-01-15')
+        self.assertNotEqual(nxt['segment'], first['segment'])
+
+    def test_no_upload_without_cloud_config_or_nlbwmon(self):
+        self.counts(10, 10)
+        (self.base / 'nlbwmon').unlink()
+        self.assertEqual(self.call('usage_sync', 1798000000), {'idle': True})
+        (self.base / 'nlbwmon').write_text('config nlbwmon\n')
+        (self.base / 'conf/config.json').unlink()
+        self.assertEqual(self.call('usage_sync', 1798000000), {'idle': True})
+        self.assertEqual(self.puts(), [])
+
+    def test_cloudflare_usage_request_shape_and_reply_parsing(self):
+        import time as t
+        now = int(t.time())
+        seg = str(uuid.uuid4())
+        (self.base / 'get.json').write_text(json.dumps(dict(period='2026-12-01', segments=2, rx=150, tx=15)))
+        self.assertEqual(self.action('usage_get', period='2026-12-01', exclude=seg),
+                         {'period': '2026-12-01', 'segments': 2, 'rx': 150, 'tx': 15})
+        usage = dict(period='2026-12-01', segment=seg, at=now, rx=100, tx=10)
+        self.assertEqual(self.action('usage_put', usage=usage), {'ok': True})
+        self.assertEqual(self.puts()[0], usage)
+        (self.base / 'get.json').write_text(json.dumps(dict(period='2026-12-01', segments=-1, rx=1, tx=1)))
+        self.assertEqual(self.action('usage_get', period='2026-12-01', exclude=seg), {'error': 'invalid_response'})
+
+    def test_turso_usage_put_and_get_request_shape_and_reply_parsing(self):
+        import time as t
+        base = self.base
+        conf = base / 'conf/config.json'
+        conf.write_text(json.dumps(dict(provider='turso', url='https://my-db.turso.io',
+                                        token='aaa.bbb.ccc', interval=5)))
+        conf.chmod(0o600)
+        (base / 'curl').write_text('''#!/usr/bin/env python3
+import sys
+from pathlib import Path
+a = sys.argv[1:]
+if '--data-binary' in a:
+    Path('last_body').write_bytes(Path(a[a.index('--data-binary')+1][1:]).read_bytes())
+Path(a[a.index('-o')+1]).write_bytes(Path('response').read_bytes())
+print('200', end='')
+''')
+        (base / 'curl').chmod(0o755)
+        reply = base / 'response'
+        now = int(t.time())
+        seg = str(uuid.uuid4())
+
+        reply.write_text(json.dumps({'results': [
+            {'type': 'ok', 'response': {'type': 'execute', 'result': {'cols': [], 'rows': []}}},
+            {'type': 'ok', 'response': {'type': 'execute', 'result': {'cols': [], 'rows': []}}},
+            {'type': 'ok', 'response': {'type': 'execute', 'result': {'cols': [], 'rows': []}}},
+            {'type': 'ok', 'response': {'type': 'close'}},
+        ]}))
+        usage = dict(period='2026-12-01', segment=seg, at=now, rx=100, tx=10)
+        self.assertEqual(self.action('usage_put', usage=usage), {'ok': True})
+        reqs = json.loads((base / 'last_body').read_text())['requests']
+        self.assertEqual(len(reqs), 4)
+        self.assertTrue(reqs[0]['stmt']['sql'].startswith('CREATE TABLE IF NOT EXISTS usage'))
+        self.assertIn('ON CONFLICT(period, segment) DO UPDATE', reqs[1]['stmt']['sql'])
+        self.assertIn('WHERE excluded.at > usage.at', reqs[1]['stmt']['sql'])
+        args = reqs[1]['stmt']['args']
+        self.assertEqual([a['type'] for a in args], ['text', 'text', 'integer', 'integer', 'integer'])
+        self.assertEqual([a['value'] for a in args],
+                         ['2026-12-01', seg, str(now), '100', '10'])
+        self.assertIn('DELETE FROM usage WHERE at < ?', reqs[2]['stmt']['sql'])
+        cutoff = int(reqs[2]['stmt']['args'][0]['value'])
+        self.assertTrue(now - 400 * 86400 - 2 <= cutoff <= now - 400 * 86400 + 2)
+        self.assertEqual(reqs[3], {'type': 'close'})
+        bad = dict(usage, period='2026-12')
+        # invalid input never reaches the network
+        (base / 'last_body').unlink()
+        self.assertEqual(self.action('usage_put', usage=bad), {'error': 'invalid_usage'})
+        self.assertFalse((base / 'last_body').exists())
+
+        reply.write_text(json.dumps({'results': [
+            {'type': 'ok', 'response': {'type': 'execute', 'result': {
+                'cols': [], 'rows': [[{'type': 'integer', 'value': '2'},
+                                      {'type': 'integer', 'value': '150'},
+                                      {'type': 'integer', 'value': '15'}]]}}},
+            {'type': 'ok', 'response': {'type': 'close'}},
+        ]}))
+        self.assertEqual(self.action('usage_get', period='2026-12-01', exclude=seg),
+                         {'period': '2026-12-01', 'segments': 2, 'rx': 150, 'tx': 15})
+        reqs = json.loads((base / 'last_body').read_text())['requests']
+        self.assertEqual(len(reqs), 2)
+        self.assertIn('SELECT count(*), coalesce(sum(rx),0), coalesce(sum(tx),0) FROM usage WHERE period = ? AND segment != ?',
+                      reqs[0]['stmt']['sql'])
+        self.assertEqual([a['value'] for a in reqs[0]['stmt']['args']], ['2026-12-01', seg])
+        self.assertEqual(reqs[1], {'type': 'close'})

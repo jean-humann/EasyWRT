@@ -360,3 +360,15 @@ test('usage label only says since restart for a RAM database and a valid uptime'
   assert.equal(d.usageLabel({ info: { uptime: '60' } }, periodStart, '/var/lib/nlbwmon', snapAt, false), 'Data Usage since Dec 1');
   assert.equal(d.usageLabel(ram, periodStart, '/tmp/easywrt-log-drive/volume', snapAt, true), 'Monthly Data Usage');
 });
+
+test('usage label drops the restart note when cloud data exists for the period', () => {
+  String.prototype.format ||= function (...args) { return this.replace(/%[sd]/g, () => args.shift()); };
+  const d = dashboard(false);
+  const periodStart = new Date(2026, 11, 1).getTime();
+  const snapAt = new Date(2026, 11, 20, 12).getTime();
+  const ram = { info: { uptime: 5 * 86400 } };
+  assert.equal(d.usageLabel(ram, periodStart, '/var/lib/nlbwmon', snapAt, false, 0), 'Data Usage since Dec 1');
+  assert.equal(d.usageLabel(ram, periodStart, '/var/lib/nlbwmon', snapAt, false, 1234), 'Data Usage since Dec 1');
+  assert.match(d.usageLabel(ram, periodStart, '/var/lib/nlbwmon', snapAt, false, null), /since restart/);
+  assert.match(d.usageLabel(ram, periodStart, '/var/lib/nlbwmon', snapAt, false), /since restart/);
+});

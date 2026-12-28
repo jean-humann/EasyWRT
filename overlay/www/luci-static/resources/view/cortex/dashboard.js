@@ -145,6 +145,8 @@ const upName = (u) => u.kind == 'repeater' ? _('WiFi Repeater') : data.netLabel(
 
 const liveHistory = rpc.declare({ object: 'cortex.live', method: 'history', params: [ 'uplink', 'source' ], nobatch: true, reject: true });
 const sampleLive = rpc.declare({ object: 'cortex.live', method: 'sample', reject: true });
+/* cloud add-on: this period's usage from earlier boots */
+const cloudUsage = rpc.declare({ object: 'easywrt.cloud', method: 'usage', reject: true });
 const counter = (v) => (typeof v == 'number' || (typeof v == 'string' && /^\d+$/.test(v))) &&
 	Number.isSafeInteger(+v) && +v >= 0;
 const validPair = (c) => Array.isArray(c) && counter(c[0]) && counter(c[1]);
@@ -186,12 +188,12 @@ function uplinkDev(s) {
 }
 
 /* a database kept in stock RAM paths starts again at every restart */
-function usageLabel(s, periodStart, nlbwDir, snapAt, monthly) {
+function usageLabel(s, periodStart, nlbwDir, snapAt, monthly, cloudExtra) {
 	const since = periodStart ? new Date(periodStart).toLocaleDateString(undefined, { month: 'short', day: 'numeric' }) : null;
 	const up = s.info?.uptime;
 	const bootAt = Number.isFinite(up) && up >= 0 ? snapAt - up * 1000 : null;
 	const ram = !nlbwDir || /^\/(var|tmp)\/lib\/nlbwmon\/?$/.test(nlbwDir);
-	const lostAt = ram && periodStart && bootAt != null && bootAt > new Date(periodStart).getTime() ? bootAt : null;
+	const lostAt = ram && cloudExtra == null && periodStart && bootAt != null && bootAt > new Date(periodStart).getTime() ? bootAt : null;
 	return lostAt ? _('Data Usage since restart %s').format(new Date(lostAt).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }))
 		: monthly ? _('Monthly Data Usage') : since ? _('Data Usage since %s').format(since) : _('Data Usage');
 }
@@ -245,14 +247,15 @@ return view.extend({
 			data.loadCss('dash'),
 			nlbwModule && typeof nlbwModule.dependencies == 'function' ? nlbwModule.dependencies() : Promise.resolve({ ok: true, missing: {} }),
 			/* optional add-on: absent or malformed helper must not break the dashboard */
-			loadSpeedtest() ]);
+			loadSpeedtest(),
+			nlbwModule ? Promise.resolve().then(cloudUsage).catch(() => null) : null ]);
 	},
 
 	addr(text, fam, long) {
 		return text && long ? E('span', { 'class': 'u-ip6', 'data-tip': text }, [ text ]) : text || '-';
 	},
 
-	render([ , snap, periods, interval, channelStatus, protos, sqmHave, isp, , deps, speedtest ]) {
+	render([ , snap, periods, interval, channelStatus, protos, sqmHave, isp, , deps, speedtest, cloudUse ]) {
 		const mods = this._mods || {};
 		this.nlbwMod = mods.nlbw || null;
 		this.latencyMod = mods.latency || null;
@@ -278,6 +281,7 @@ return view.extend({
 		this.installBlocked = false;
 		this.monthly = /^\d+$/.test(String(interval || '')) && +interval > 0;
 		this.periodStart = dashw.period(periods, interval);
+		this.cloudUse = cloudUse;
 		this.dev = uplinkDev(snap);
 		this.names = protos;
 		this.protocolNamesState = protos?.state || 'ok';
@@ -413,7 +417,8 @@ return view.extend({
 		/* data.poll: these were all fetched just now (load(), above) */
 		data.poll(() => this.history(), 60);
 		if (this.trafficAvailable)
-			data.poll(() => this.loadProtocols().then(() => dashw.draw(this)), 120);
+			data.poll(() => Promise.all([ this.loadProtocols(), Promise.resolve().then(cloudUsage).catch(() => null).then((u) => { this.cloudUse = u; }) ])
+				.then(() => dashw.draw(this)), 120);
 		if (this.dnsActivityMod || (this.apRoute && apModule?.snapshot))
 			data.poll(() => Promise.all([
 				this.activityAvailable && this.dnsActivityMod?.snapshot ? this.activitySnapshot().catch(() => null) : null,
@@ -1044,15 +1049,30 @@ return view.extend({
 		});
 	},
 
+	/* bytes uploaded to cloud storage from earlier boots this period, or null */
+	cloudExtra() {
+		const u = this.cloudUse;
+		if (!u || !Number.isSafeInteger(u.extra) || u.extra < 0 || !(u.segments > 0)) return null;
+		const start = this.currentPeriod();
+		if (start) {
+			const d = new Date(start), pad = (n) => String(n).padStart(2, '0');
+			if (u.period !== `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`) return null;
+		}
+		return u.extra;
+	},
+
 	usageNode() {
 		if (!this.trafficAvailable || !this.nlbwMod) return '';
 		const s = this.snap;
-		const usage = s.clients.reduce((n, c) => n + (c.rx_bytes || 0) + (c.tx_bytes || 0), 0);
+		const extra = this.cloudExtra();
+		const usage = s.clients.reduce((n, c) => n + (c.rx_bytes || 0) + (c.tx_bytes || 0), 0) + (extra || 0);
 		const haveNlbw = s.clients.some((c) => c.rx_bytes != null);
 		const missing = this.nlbwMissing || [];
 
 		if (haveNlbw)
-			return E('span', { 'data-tip': _('Traffic to and from outside the local networks in the current bandwidth monitor period (nlbwmon).') }, [ data.fmtBytes(usage) ]);
+			return E('span', { 'data-tip': extra != null
+				? _('Traffic to and from outside the local networks in the current bandwidth monitor period (nlbwmon), including earlier restarts saved to the cloud.')
+				: _('Traffic to and from outside the local networks in the current bandwidth monitor period (nlbwmon).') }, [ data.fmtBytes(usage) ]);
 
 		if (missing.length) {
 			const list = missing.join(', ');
@@ -1430,7 +1450,7 @@ return view.extend({
 						ui ? this.ispEl : E('span', { 'class': 'u-bad' }, [ _('Offline') ]) ],
 					[ _('IPv4 Address'), this.addr(ip4, 4) ],
 					[ _('IPv6 Address'), this.addr(ip6, 6, true) ],
-					...(this.trafficAvailable ? [ [ usageLabel(s, this.currentPeriod(), this.nlbwDir, this.snapAt, this.monthly), this.usageEl = this.usageNode() ] ] : []),
+					...(this.trafficAvailable ? [ [ usageLabel(s, this.currentPeriod(), this.nlbwDir, this.snapAt, this.monthly, this.cloudExtra()), this.usageEl = this.usageNode() ] ] : []),
 					this.testing && this.speed ? [ _('Speed Test'), this.speed.values ] :
 						[ _('Throughput'), E('span', { 'data-tip': this.dev ? _('Current traffic on %s (%s), not your connection speed.').format(this.dev.name, this.dev.label) : null }, [ this.liveEl ]) ]
 				])),

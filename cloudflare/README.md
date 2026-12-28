@@ -43,6 +43,10 @@ Send `Authorization: Bearer <token>` on every request. Responses are JSON, uncac
   Use one UUID per 24-hour window. At the chosen upload interval (or after 2,000 new queries in the same window), send cumulative counts and the nonnegative dropped count. A single SQL upsert replaces the window only for a strictly newer `at`. Equal timestamps and older retries are successful no-ops. On a network failure the router retries with the latest cumulative counts and the same window UUID. `at` must be within 30 days of receipt and no more than five minutes ahead. Success: `{"ok":true}`.
 - `GET /v1/history?days=7` accepts 1, 7 (default), 30, 90 or 365. Includes whole windows by latest `at` in a rolling interval, not prorated counts. Returns `{"days":7,"windows":1,"total":12,"dropped":0,"domains":[{"name":"example.org","queries":12}]}`. Total includes both scopes, excluding drops. Domains are the top 50 by count, then name, from domain uploads only.
 
+## Data usage
+
+The router also uploads its bandwidth monitor totals with `PUT /v1/usage` and reads earlier segments of the period with `GET /v1/usage?period=YYYY-MM-DD&exclude=<uuid>`. Existing Worker users must redeploy `worker.mjs` and apply `schema.sql` for this.
+
 ## Archives and retention
 
 Changing scope with a newer timestamp replaces the entire D1 window, including any previous names. It does not erase earlier R2 versions or other windows. Totals-only archives retain the totals payload above; domain archives use the original shape without `scope`. No D1 migration is needed.

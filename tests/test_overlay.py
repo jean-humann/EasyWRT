@@ -92,7 +92,7 @@ class OverlayTest(unittest.TestCase):
         self.assertIn('status', storage_acl['read']['ubus']['easywrt.storage'])
         self.assertEqual(cloud['read']['ubus']['easywrt.cloud'], ['status'])
         self.assertEqual(cloud['write']['ubus']['easywrt.cloud'],
-                         ['connect', 'disconnect', 'scope', 'history'])
+                         ['connect', 'disconnect', 'scope', 'interval', 'history', 'usage'])
 
         services = (OVERLAY / 'usr/libexec/easywrt-services').read_text()
         for token in ('easywrt-cloud', 'easywrt-activity', 'easywrt-aps',
