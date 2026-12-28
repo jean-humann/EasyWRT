@@ -681,3 +681,23 @@ test('dashw hides DNS activity and traffic widgets when their modules are absent
     assert.equal(card.tag, 'section');
   } finally { cleanup(); }
 });
+
+test('no other file refers to the Notifications add-on, apart from the add-on registry', () => {
+  const overlay = path.join(__dirname, '../overlay');
+  const own = new Set([
+    'etc/config/easywrt-notify', 'etc/init.d/easywrt-notify', 'usr/sbin/easywrt-notify',
+    'usr/share/luci/menu.d/easywrt-notify.json', 'usr/share/rpcd/acl.d/easywrt-notify.json',
+    'usr/share/rpcd/ucode/easywrt-notify.uc', 'usr/share/ucode/cortex/notify.uc',
+    'www/luci-static/resources/view/cortex/set/notify.js'
+  ]);
+  const registry = [ 'usr/share/rpcd/ucode/easywrt-addons.uc', 'usr/share/ucode/cortex/update.uc' ];
+  const found = [];
+  for (const file of fs.readdirSync(overlay, { recursive: true }).map(f => f.replaceAll(path.sep, '/'))) {
+    const full = path.join(overlay, file);
+    if (!fs.statSync(full).isFile()) continue;
+    if (own.delete(file)) continue;
+    if (/easywrt[.-]notify|easywrt-addon-notify|cortex[./]notify|settings\/notify|set\/notify/.test(fs.readFileSync(full, 'latin1'))) found.push(file);
+  }
+  assert.deepEqual([ ...own ], []);
+  assert.deepEqual(found.sort(), registry);
+});

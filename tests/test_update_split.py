@@ -37,6 +37,7 @@ NEW_MODULES = {
     'sqm': ('easywrt-addon-sqm', [CORE]),
     'vpn': ('easywrt-addon-vpn', [CORE]),
     'multiwan': ('easywrt-addon-multiwan', [CORE]),
+    'notify': ('easywrt-addon-notify', [CORE]),
 }
 ALL_MODULES = {**MODULES, **NEW_MODULES}
 V19 = '1.1.0-r19'
@@ -1426,7 +1427,7 @@ fi
             changelog.write_text(f'## {new}\n')
             for version in (old, new):
                 for pkg in [CORE, *(pkg for pkg, _ in ALL_MODULES.values())]:
-                    if version == old and pkg in ('easywrt-addon-analytics', 'easywrt-addon-vpn', 'easywrt-addon-multiwan'):
+                    if version == old and pkg in ('easywrt-addon-analytics', 'easywrt-addon-vpn', 'easywrt-addon-multiwan', 'easywrt-addon-notify'):
                         continue
                     for kind in ('apk', 'ipk'):
                         write_pkg(base / pkg_name(pkg, version, kind), pkg, version)
@@ -1437,7 +1438,7 @@ fi
                                              sets=[(old, base), (new, base)])
             self.assertEqual(set(feed['releases']), {old, new})
             for version in (old, new):
-                self.assertEqual(set(feed['sets'][version]), set(ALL_MODULES) - {'analytics', 'vpn', 'multiwan'})
+                self.assertEqual(set(feed['sets'][version]), set(ALL_MODULES) - {'analytics', 'vpn', 'multiwan', 'notify'})
             full = release['build_metadata'](*args, sets=[(new, base)])
             self.assertIn('analytics', full['sets'][new])
             for key in release['R28_MODULES']:
@@ -1453,7 +1454,7 @@ fi
             changelog.write_text(f'## {later}\n')
             for version in (old, first, later):
                 for pkg in [CORE, *(pkg for pkg, _ in ALL_MODULES.values())]:
-                    if version == old and pkg in ('easywrt-addon-vpn', 'easywrt-addon-multiwan'):
+                    if version == old and pkg in ('easywrt-addon-vpn', 'easywrt-addon-multiwan', 'easywrt-addon-notify'):
                         continue
                     for kind in ('apk', 'ipk'):
                         write_pkg(base / pkg_name(pkg, version, kind), pkg, version)
@@ -1505,7 +1506,7 @@ fi
                 folder.mkdir()
                 for kind in ('apk', 'ipk'):
                     for key_id, (pkg, _) in ALL_MODULES.items():
-                        if version == V19 and key_id in ('analytics', 'vpn', 'multiwan'):
+                        if version == V19 and key_id in ('analytics', 'vpn', 'multiwan', 'notify'):
                             continue
                         write_pkg(folder / pkg_name(pkg, version, kind), pkg, version)
                 write_pkg(pkgdir / pkg_name(CORE, version, 'apk'), CORE, version)
@@ -1531,7 +1532,7 @@ fi
             self.assertEqual(wifi['ipk']['sha256'],
                              hashlib.sha256((base / f'split-{V20}' /
                                              pkg_name('easywrt-wifi', V20, 'ipk')).read_bytes()).hexdigest())
-            self.assertEqual(set(doc['sets'][V20]), set(ALL_MODULES) - {'vpn', 'multiwan'})
+            self.assertEqual(set(doc['sets'][V20]), set(ALL_MODULES) - {'vpn', 'multiwan', 'notify'})
             self.assertEqual(doc['sets'][V20]['chanai']['depends'], [CORE, 'easywrt-wifi'])
             self.assertEqual(doc['sets'][V20]['cloud']['depends'], [CORE, 'easywrt-addon-storage'])
             # A later release without new split artifacts preserves prior sets.

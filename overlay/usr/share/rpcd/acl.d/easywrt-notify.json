@@ -1,0 +1,7 @@
+{
+	"easywrt-notify": {
+		"description": "Manage EasyWRT webhook notifications",
+		"read": { "ubus": { "easywrt.notify": [ "status" ] } },
+		"write": { "ubus": { "easywrt.notify": [ "save", "test" ] } }
+	}
+}

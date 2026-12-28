@@ -52,7 +52,8 @@ const SPLIT_MODULES = [
 	{ id: 'storage', pkg: 'easywrt-addon-storage', depends: [] },
 	{ id: 'sqm', pkg: 'easywrt-addon-sqm', depends: [] },
 	{ id: 'vpn', pkg: 'easywrt-addon-vpn', depends: [] },
-	{ id: 'multiwan', pkg: 'easywrt-addon-multiwan', depends: [] }
+	{ id: 'multiwan', pkg: 'easywrt-addon-multiwan', depends: [] },
+	{ id: 'notify', pkg: 'easywrt-addon-notify', depends: [] }
 ];
 const HEALTH_FILES = [
 	'/www/luci-static/easywrt/cascade.css',

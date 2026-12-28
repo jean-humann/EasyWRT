@@ -172,6 +172,16 @@ MULTIWAN = {
     'usr/share/ucode/cortex/multiwan.uc',
     'www/luci-static/resources/cortex/multiwan.js',
 }
+NOTIFY = {
+    'etc/config/easywrt-notify',
+    'etc/init.d/easywrt-notify',
+    'usr/sbin/easywrt-notify',
+    'usr/share/luci/menu.d/easywrt-notify.json',
+    'usr/share/rpcd/acl.d/easywrt-notify.json',
+    'usr/share/rpcd/ucode/easywrt-notify.uc',
+    'usr/share/ucode/cortex/notify.uc',
+    'www/luci-static/resources/view/cortex/set/notify.js',
+}
 
 
 class PilotSplitTest(unittest.TestCase):
@@ -205,6 +215,7 @@ class PilotSplitTest(unittest.TestCase):
             sqm = self.read(out / 'easywrt-addon-sqm-files.tar.gz')
             vpn = self.read(out / 'easywrt-addon-vpn-files.tar.gz')
             multiwan = self.read(out / 'easywrt-addon-multiwan-files.tar.gz')
+            notify = self.read(out / 'easywrt-addon-notify-files.tar.gz')
             clientid_expected = CLIENTID_FIXED | {
                 p.relative_to(OVERLAY).as_posix()
                 for p in (OVERLAY / 'usr/share/ucode/cortex/clientid').glob('*.uc')}
@@ -227,10 +238,11 @@ class PilotSplitTest(unittest.TestCase):
             self.assertEqual(set(cloud), CLOUD)
             self.assertEqual(set(storage), STORAGE)
             self.assertEqual(set(sqm), SQM)
+            self.assertEqual(set(notify), NOTIFY)
             self.assertEqual(set(multiwan), MULTIWAN)
             self.assertEqual(set(vpn), VPN)
             all_modules = (addon, multiap, wifi, adguard, usteer, traffic, latency,
-                           clientid, chanai, dns_activity, history, analytics, cloud, storage, sqm, vpn, multiwan)
+                           clientid, chanai, dns_activity, history, analytics, cloud, storage, sqm, vpn, multiwan, notify)
             owned = set().union(*map(set, all_modules))
             self.assertEqual(set(core), expected - owned)
             groups = (core,) + all_modules
@@ -267,6 +279,7 @@ class PilotSplitTest(unittest.TestCase):
             self.assertNotIn('admin/settings/wifi', core_menu)
             self.assertNotIn('admin/settings/protection', core_menu)
             self.assertNotIn('admin/settings/profiles', core_menu)
+            self.assertNotIn('admin/settings/notify', core_menu)
             self.assertEqual(adguard_menu['admin/settings/protection']['action']['path'], 'cortex/set/protection')
             self.assertEqual(adguard_menu['admin/settings/protection']['depends']['acl'],
                              ['luci-app-cortex', 'easywrt-protection'])
@@ -288,7 +301,7 @@ class PilotSplitTest(unittest.TestCase):
                 'easywrt-addon-dns-activity-files.tar.gz', 'easywrt-addon-history-files.tar.gz',
                 'easywrt-addon-analytics-files.tar.gz',
                 'easywrt-addon-cloud-files.tar.gz', 'easywrt-addon-storage-files.tar.gz',
-                'easywrt-addon-sqm-files.tar.gz', 'easywrt-addon-vpn-files.tar.gz', 'easywrt-addon-multiwan-files.tar.gz')}
+                'easywrt-addon-sqm-files.tar.gz', 'easywrt-addon-vpn-files.tar.gz', 'easywrt-addon-multiwan-files.tar.gz', 'easywrt-addon-notify-files.tar.gz')}
             self.build(out)
             for name, data in first.items():
                 self.assertEqual((out / name).read_bytes(), data, name)

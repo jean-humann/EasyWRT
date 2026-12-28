@@ -135,6 +135,15 @@ class TimelineTest(unittest.TestCase):
                 self.assertTrue(hist['truncated'])
                 self.assertEqual(hist['events'][0]['time'], ts(2026, 1, 1, 9, 0, 0) + 449)
 
+    def test_wan_loss_wording_of_dhcp_and_pppoe_is_a_down_event(self):
+        for binary in BINS:
+            with self.subTest(binary=binary):
+                result, _ = self.run_case(binary, [
+                    "Mon Jan  1 10:00:00 2026 daemon.notice netifd: Interface 'wan' has lost the connection",
+                    "Mon Jan  1 10:01:00 2026 daemon.notice netifd: Interface 'wan' is now up",
+                ])
+                self.assertEqual([e['action'] for e in result['events']], ['WAN up', 'WAN down'])
+
     def test_both_date_formats_months_and_dst(self):
         zone = ZoneInfo('America/New_York')
         for binary in BINS:

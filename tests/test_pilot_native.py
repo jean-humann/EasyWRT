@@ -175,6 +175,16 @@ MULTIWAN = {
     'usr/share/ucode/cortex/multiwan.uc',
     'www/luci-static/resources/cortex/multiwan.js',
 }
+NOTIFY = {
+    'etc/config/easywrt-notify',
+    'etc/init.d/easywrt-notify',
+    'usr/sbin/easywrt-notify',
+    'usr/share/luci/menu.d/easywrt-notify.json',
+    'usr/share/rpcd/acl.d/easywrt-notify.json',
+    'usr/share/rpcd/ucode/easywrt-notify.uc',
+    'usr/share/ucode/cortex/notify.uc',
+    'www/luci-static/resources/view/cortex/set/notify.js',
+}
 NEW_PACKAGES = {
     'traffic': ('easywrt-addon-traffic', ['luci-theme-easywrt'], [], TRAFFIC),
     'latency': ('easywrt-addon-latency', ['luci-theme-easywrt'],
@@ -191,6 +201,8 @@ NEW_PACKAGES = {
     'vpn': ('easywrt-addon-vpn', ['luci-theme-easywrt'], [], VPN),
     'multiwan': ('easywrt-addon-multiwan', ['luci-theme-easywrt'],
                  ['/etc/config/cortex-multiwan'], MULTIWAN),
+    'notify': ('easywrt-addon-notify', ['luci-theme-easywrt'],
+               ['/etc/config/easywrt-notify'], NOTIFY),
 }
 
 
@@ -547,7 +559,7 @@ esac
         result, exists, apks = self.run_with_fake_apk('root')
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertTrue(exists)
-        self.assertEqual(len(apks), 19 if self.catalog_signed else 18)
+        self.assertEqual(len(apks), 20 if self.catalog_signed else 19)
 
     def test_simulated_apk_rejects_unsafe_or_failed_inspection(self):
         for mode in ('nonroot', 'nonroot-group', 'xattrs', 'fail', 'empty'):

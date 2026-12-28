@@ -28,6 +28,7 @@ APK_PACKAGES = (
     'easywrt-addon-sqm',
     'easywrt-addon-vpn',
     'easywrt-addon-multiwan',
+    'easywrt-addon-notify',
     'easywrt-pilot-catalog',
 )
 

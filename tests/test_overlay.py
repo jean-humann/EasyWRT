@@ -24,7 +24,7 @@ class OverlayTest(unittest.TestCase):
                     self.assertFalse(data.startswith(b'\x7fELF'))
                     self.assertEqual(data, (OVERLAY / entry.name).read_bytes())
                     if entry.name.startswith('etc/config/'):
-                        self.assertIn(Path(entry.name).name, ['cortex-speedtest', 'cortex-chanai', 'cortex-latency', 'cortex-multiwan', 'easywrt'])
+                        self.assertIn(Path(entry.name).name, ['cortex-speedtest', 'cortex-chanai', 'cortex-latency', 'cortex-multiwan', 'easywrt', 'easywrt-notify'])
 
     def test_routes(self):
         menu = {}
@@ -46,7 +46,7 @@ class OverlayTest(unittest.TestCase):
         menu_dir = OVERLAY / 'usr/share/luci/menu.d'
         core = json.loads((menu_dir / 'easywrt.json').read_text())
         for route in ('admin/settings/storage', 'admin/settings/activity',
-                      'admin/settings/wifi/chanai'):
+                      'admin/settings/wifi/chanai', 'admin/settings/notify'):
             self.assertNotIn(route, core)
         wifi = json.loads((menu_dir / 'easywrt-wifi.json').read_text())
         self.assertEqual(list(wifi), ['admin/settings/wifi'])
@@ -57,6 +57,9 @@ class OverlayTest(unittest.TestCase):
         storage = json.loads((menu_dir / 'easywrt-storage.json').read_text())
         self.assertEqual(storage['admin/settings/storage']['depends']['acl'],
                          ['luci-app-cortex', 'easywrt-storage'])
+        notify = json.loads((menu_dir / 'easywrt-notify.json').read_text())
+        self.assertEqual(notify['admin/settings/notify']['depends']['acl'],
+                         ['luci-app-cortex', 'easywrt-notify'])
         chanai = json.loads((menu_dir / 'easywrt-chanai.json').read_text())
         route = chanai['admin/settings/wifi/chanai']
         self.assertEqual(route['depends']['acl'],
@@ -107,10 +110,14 @@ class OverlayTest(unittest.TestCase):
         self.assertEqual(cloud['write']['ubus']['easywrt.cloud'],
                          ['connect', 'disconnect', 'scope', 'interval', 'history', 'usage'])
 
+        notify_acl = json.loads((acl_dir / 'easywrt-notify.json').read_text())['easywrt-notify']
+        self.assertEqual(notify_acl['read'], {'ubus': {'easywrt.notify': ['status']}})
+        self.assertEqual(notify_acl['write'], {'ubus': {'easywrt.notify': ['save', 'test']}})
+
         services = (OVERLAY / 'usr/libexec/easywrt-services').read_text()
         for token in ('easywrt-cloud', 'easywrt-activity', 'easywrt-aps',
                       'easywrt-nlbwmon-watchdog', 'clientid', 'latency',
-                      'speedtest', 'chanai', 'multiwan'):
+                      'speedtest', 'chanai', 'multiwan', 'notify'):
             self.assertNotIn(token, services)
         self.assertIn('easywrt-update', services)
         self.assertIn('start_one live', services)

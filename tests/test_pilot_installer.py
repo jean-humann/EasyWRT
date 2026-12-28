@@ -40,6 +40,7 @@ PACKAGES = (
     ('easywrt-addon-sqm', 'luci-theme-easywrt'),
     ('easywrt-addon-vpn', 'luci-theme-easywrt'),
     ('easywrt-addon-multiwan', 'luci-theme-easywrt'),
+    ('easywrt-addon-notify', 'luci-theme-easywrt'),
     ('easywrt-pilot-catalog', 'luci-theme-easywrt'),
 )
 NOOP = b'#!/bin/sh\nexit 0\n'
@@ -162,6 +163,7 @@ def make_fixture(base, version, *, missing_dep=False):
         'sqm': ('easywrt-addon-sqm', ['luci-theme-easywrt']),
         'vpn': ('easywrt-addon-vpn', ['luci-theme-easywrt']),
         'multiwan': ('easywrt-addon-multiwan', ['luci-theme-easywrt']),
+        'notify': ('easywrt-addon-notify', ['luci-theme-easywrt']),
     }
     catalog = {
         'schema': 1,
