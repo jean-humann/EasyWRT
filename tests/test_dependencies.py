@@ -37,8 +37,11 @@ PATHS = [
     '/usr/share/rpcd/ucode/easywrt-cloud.uc',
     '/usr/share/rpcd/ucode/easywrt-storage.uc',
     '/www/luci-static/resources/cortex/sqm.js',
+    '/www/luci-static/resources/cortex/wg.js',
+    '/www/luci-static/resources/protocol/wireguard.js',
+    '/usr/bin/wg',
 ]
-KEYS = {'live', 'clients', 'activity', 'history', 'measurements', 'channels', 'protection', 'protection_pairing'}
+KEYS = {'live', 'clients', 'activity', 'history', 'measurements', 'channels', 'protection', 'protection_pairing', 'vpn'}
 PAIRING = {'python3-light', 'python3-bcrypt', 'coreutils-stat', 'curl'}
 STAT_SCRIPT = """#!/bin/sh
 [ "$1" = "-c" ] && [ "$2" = "%u:%a" ] || exit 1
@@ -98,8 +101,11 @@ class DependenciesTest(unittest.TestCase):
                      '/www/luci-static/resources/cortex/history.js',
                      '/usr/share/rpcd/ucode/easywrt-cloud.uc',
                      '/usr/share/rpcd/ucode/easywrt-storage.uc',
-                     '/www/luci-static/resources/cortex/sqm.js'):
+                     '/www/luci-static/resources/cortex/sqm.js',
+                     '/www/luci-static/resources/cortex/wg.js',
+                     '/www/luci-static/resources/protocol/wireguard.js'):
             self.add(path)
+        self.add('/usr/bin/wg', True)
         if protection:
             self.add('/usr/share/rpcd/ucode/easywrt-protection.uc')
         if adguard:
@@ -299,6 +305,26 @@ class DependenciesTest(unittest.TestCase):
                 self.assertEqual(missing['history'],
                                  ['collectd-mod-interface', 'collectd-mod-rrdtool'])
 
+    def test_vpn_packages_are_reported_only_with_the_vpn_add_on(self):
+        for exe in BINS:
+            with self.subTest(exe=exe):
+                self.reset_root()
+                self.full_runtime()
+                self.remove('/usr/bin/wg')
+                self.remove('/www/luci-static/resources/protocol/wireguard.js')
+                lib = self.make_lib(exe)
+                result = self.run_deps(exe, lib)
+                packages = ['luci-proto-wireguard', 'wireguard-tools']
+                self.assertEqual(result['missing']['vpn'], packages)
+                self.assertEqual(result['modules']['vpn'],
+                                 {'installed': True, 'healthy': False, 'missing': packages})
+
+                self.remove('/www/luci-static/resources/cortex/wg.js')
+                result = self.run_deps(exe, lib)
+                self.assertNotIn('vpn', result['missing'])
+                self.assertEqual(result['modules']['vpn'],
+                                 {'installed': False, 'healthy': False, 'missing': []})
+
     def test_optional_modules_report_presence_and_no_phantom_missing(self):
         for exe in BINS:
             with self.subTest(exe=exe):
@@ -310,7 +336,7 @@ class DependenciesTest(unittest.TestCase):
                 modules = result['modules']
                 self.assertEqual(set(modules), {
                     'traffic', 'latency', 'clientid', 'chanai', 'dns-activity',
-                    'history', 'cloud', 'storage', 'sqm'})
+                    'history', 'cloud', 'storage', 'sqm', 'vpn'})
                 for name, status in modules.items():
                     self.assertTrue(status['installed'], name)
                     self.assertTrue(status['healthy'], name)

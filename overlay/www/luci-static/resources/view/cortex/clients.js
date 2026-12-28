@@ -8,9 +8,10 @@
 'require rpc';
 'require fs';
 'require cortex.chart as chart';
-// Modified by EasyWRT on 2026-12-24; based on luci-cortex by dtechterminal.
+// Modified by EasyWRT on 2026-12-28; based on luci-cortex by dtechterminal.
 
 let apModule = null;
+let apWritable = false;
 let wifiRoute = true;
 let portsRoute = true;
 let dhcpWritable = true;
@@ -232,11 +233,13 @@ async function snapshot(refresh) {
 			const local = rows.get(mac) || hidden.get(mac);
 			if (local?.gateway || local?.wireless) continue;
 			const name = ap.name || ap.mac || ap.id;
+			const band = sta.band === '2g' ? '2.4 GHz' : sta.band === '5g' ? '5 GHz' : sta.band === '6g' ? '6 GHz' : null;
 			const c = {
 				mac, kind: 'generic', display: sta.name || mac, ipaddrs: [], ip6addrs: [],
 				...local, online: true, llonly: false, port: null, tech: null,
-				ap: name, via: [ name, sta.ssid ].filter(Boolean).join(' · '),
-				signal: sta.signal, wireless: { sta, iface: { ssid: sta.ssid, radio: { channel: sta.channel } } }
+				ap: name, apMac: ap.mac || null, apManage: !!ap.manage, apCtl: ap.manage ? (ap.ctl || 1) : 0,
+				via: [ name, sta.ssid ].filter(Boolean).join(' · '),
+				signal: sta.signal, wireless: { sta, iface: { ssid: sta.ssid, radio: { band, bandId: sta.band, channel: sta.channel } } }
 			};
 			c.experience = data.experience(c);
 			rows.set(mac, c);
@@ -253,6 +256,7 @@ return view.extend({
 		const tree = await menuTree();
 		const ap = routeState(tree, [ 'admin', 'settings', 'accesspoints' ]);
 		if (apModule && !ap.allowed) apModule = null;
+		apWritable = !!apModule && ap.writable;
 		wifiRoute = routeState(tree, [ 'admin', 'settings', 'wifi' ]).allowed;
 		portsRoute = routeState(tree, [ 'admin', 'ports' ]).allowed;
 		const dhcp = routeState(tree, [ 'admin', 'network', 'dhcp' ]);
@@ -1033,13 +1037,19 @@ return view.extend({
 			E('div', { 'class': 'right' }, [
 				E('button', { 'class': 'btn', 'click': ui.hideModal }, [ _('Cancel') ]), ' ',
 				E('button', { 'class': 'btn cbi-button-negative important', 'click': () => {
+					const first = uci.sections('firewall', 'rule')[0];
 					const sid = uci.add('firewall', 'rule');
 
 					uci.set('firewall', sid, 'name', `Block ${String(c.display).slice(0, 40)}`);
 					uci.set('firewall', sid, 'src', '*');
 					uci.set('firewall', sid, 'src_mac', c.mac);
 					uci.set('firewall', sid, 'dest', '*');
+					/* fw4 takes only TCP and UDP when proto is unset */
+					uci.set('firewall', sid, 'proto', 'all');
 					uci.set('firewall', sid, 'target', 'REJECT');
+					/* the first matching rule wins, so go before any that accept */
+					if (first)
+						uci.move('firewall', sid, first['.name'], false);
 					ui.hideModal();
 
 					return stage(_('Block rule staged.'));
@@ -1047,12 +1057,34 @@ return view.extend({
 			])
 		]);
 
+		const remoteKick = !!c.ap && !!apModule && typeof apModule.kickClient == 'function' && apWritable && !!c.apMac && c.apManage && (c.apCtl || 1) >= 2;
+		const kickDisabled = !c.wireless || !!protectedWhy || (!!c.ap && !remoteKick);
+		const kickWhy = !c.wireless ? _('Only WiFi clients can be disconnected.')
+			: protectedWhy ? protectedWhy
+			: !c.ap ? null
+			: (!apModule || !apWritable || !c.apMac) ? _('Manage this client on its access point.')
+			: !c.apManage ? _('Allow device management for this AP in Settings › Access Points.')
+			: (c.apCtl || 1) < 2 ? _('Update device management on this AP in Settings › Access Points to disconnect clients.')
+			: null;
+
 		const kick = () => ui.showModal(_('Disconnect %s?').format(c.display), [
-			E('p', {}, [ _('The device is disconnected from %s now. It may reconnect straight away.').format(c.wireless.iface.ssid || c.wireless.iface.ifname) ]),
+			E('p', {}, [ c.ap
+				? _('The device is disconnected from %s on %s now. It may reconnect straight away.').format(c.wireless.iface.ssid || '-', c.ap)
+				: _('The device is disconnected from %s now. It may reconnect straight away.').format(c.wireless.iface.ssid || c.wireless.iface.ifname) ]),
 			E('div', { 'class': 'right' }, [
 				E('button', { 'class': 'btn', 'click': ui.hideModal }, [ _('Cancel') ]), ' ',
 				E('button', { 'class': 'btn cbi-button-negative important', 'click': () => {
 					ui.hideModal();
+
+					if (c.ap) {
+						return apModule.kickClient(c.apMac, c.mac).then((r) => {
+							if (r?.error === 'helper_upgrade') return bad(_('Update device management on this AP in Settings › Access Points to disconnect clients.'));
+							if (r?.error === 'not_found') return bad(_('Client is no longer connected to this access point.'));
+							if (r?.error) return bad(_('Could not disconnect this client from the access point.'));
+							dom.content(status, _('Disconnected.'));
+							status.className = 'u-acts-msg u-ok';
+						}, (e) => bad(e.message || String(e)));
+					}
 
 					return data.kick(c.wireless.iface.ifname, c.mac).then(() => {
 						dom.content(status, _('Disconnected.'));
@@ -1083,7 +1115,7 @@ return view.extend({
 				host ? E('p', { 'class': 'u-muted' }, [ _('Reserved: %s').format(host.ip || '-') ]) : ''
 			], { id: 'client.ip' }),
 			cui.section(_('Quick Actions'), [ E('div', { 'class': 'u-qacts' }, [
-				cui.quick('unplug', _('Disconnect'), kick, !c.wireless || !!c.ap || !!protectedWhy, c.ap ? _('Manage this client on its access point.') : c.wireless ? protectedWhy : _('Only WiFi clients can be disconnected.'))
+				cui.quick('unplug', _('Disconnect'), kick, kickDisabled, kickWhy)
 			]) ], { id: 'client.quick' }),
 			rule ? cui.section(null, [ E('div', { 'class': 'u-acts-row' }, [ E('span', { 'class': 'u-bad' }, [ _('Blocked') ]),
 				E('button', { 'class': 'btn', 'click': () => { uci.remove('firewall', rule['.name']); return stage(_('Unblock staged.')); } }, [ _('Unblock') ]) ]) ]) : '',

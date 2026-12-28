@@ -71,6 +71,9 @@
 				"cortex.wan": [
 					"certs"
 				],
+				"cortex.fw": [
+					"counters"
+				],
 				"luci.ddns": [
 					"get_services_status",
 					"get_ddns_state",

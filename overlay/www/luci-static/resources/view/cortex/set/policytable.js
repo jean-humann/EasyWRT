@@ -16,11 +16,11 @@
  * the zone verdicts and masquerading), port forwards, NAT rules, DNS
  * records, policy-based routes, static routes and (when miniupnpd /
  * luci-app-upnp is installed) read-only active UPnP / NAT-PMP leases,
- * with 11.1's filter column (Policy Type, Action, Protocols, Source,
- * Destination, Interface). Firewall rules, port forwards and DNS records
- * open their editors in the drawer; edits are staged as UCI. Replaces
- * Firewall & Security (admin/settings/security). Licensed to the public
- * under the Apache License 2.0.
+ * with filters for Policy Type, Action, Protocols, Source, Destination and Interface.
+ * Firewall rules, port forwards, DNS records and policy-based routes open
+ * their editors in the drawer; edits are staged as UCI. Replaces Firewall & Security
+ * (admin/settings/security). Licensed to the public under the Apache
+ * License 2.0.
  */
 
 /* Read-only UPnP lease status (luci-app-upnp). Intentionally never calls
@@ -35,6 +35,12 @@ const list = data.splitList;
 const FWD_PROTO = fw.PROTO.filter(([ k ]) => k == fw.PROTO_DEFAULT || k == 'tcp' || k == 'udp');
 const TYPES = [ [ 'all', _('All Policies') ], [ 'dns', _('DNS Records') ], [ 'rule', _('Firewall') ], [ 'nat', _('NAT Rules') ],
 	[ 'pbr', _('Policy routing') ], [ 'redirect', _('Port Forwarding') ], [ 'route', _('Static Routes') ], [ 'upnp', _('UPnP Leases') ] ];
+/* what a routing rule (network rule / rule6) does with the traffic it matches */
+const PBR_ACTIONS = [ [ 'unicast', _('Use a routing table') ], [ 'blackhole', _('Blackhole') ], [ 'unreachable', _('Unreachable') ], [ 'prohibit', _('Prohibit') ] ];
+/* the options editPbr() edits; matches it only keeps count as conditions too */
+const PBR_MATCH = [ 'src', 'dest', 'in', 'out', 'mark' ];
+const PBR_KEPT_MATCH = [ 'tos', 'ipproto', 'sport', 'dport', 'uidrange' ];
+const PBR_EDITED = PBR_MATCH.concat('name', 'disabled', 'action', 'goto', 'lookup', 'priority');
 const FACETS = [ [ 'action', _('Action') ], [ 'proto', _('Protocols') ], [ 'src', _('Source') ], [ 'dst', _('Destination') ], [ 'iface', _('Interface') ] ];
 const SCOPE_NOTE_TYPES = new Set([ 'all', 'rule', 'redirect', 'nat', 'upnp' ]);
 
@@ -155,7 +161,7 @@ return view.extend({
 		this.query = '';
 		this.pg = {};
 		this.newBtn = E('button', { 'type': 'button', 'class': 'btn u-pt-new', 'click': () => {
-			if (this.type === 'pbr') location.href = L.url('admin/network/routes');
+			if (this.type === 'pbr') this.editPbr(null);
 			else if (this.type === 'upnp' && this.upnpRoute) location.href = L.url('admin/services/upnp');
 			else this.create();
 		} });
@@ -184,6 +190,7 @@ return view.extend({
 			name: p.name, enabled: p.enabled !== false, action: fw.ACTION[p.action] || p.action, proto: p.protoText,
 			srcZone: m.label(p.src), src: p.srcAddr, dstZone: m.label(p.dest), dst: p.destAddr, dport: p.destPort,
 			iface: p.kind == 'redirect' ? nets(p.src) : p.s?.device || '',
+			counterKey: p.counterKey || null, counterOn: !!p.counterOn,
 			open: p.kind == 'rule' ? () => fw.editRule(this.root, m, p.s, null, back) : p.kind == 'redirect' ? () => this.editFwd(p.s)
 				: () => location.href = L.url('admin/settings/policy/zones') + fw.pairHash(p.src, p.dest)
 		}));
@@ -192,13 +199,18 @@ return view.extend({
 			name: _('Masquerade to %s').format(m.label(z.name)), action: fw.ACTION.SNAT, proto: _('All'), srcZone: '', src: list(z.masq_src),
 			dstZone: m.label(z.name), dst: list(z.masq_dest), dport: [], iface: nets(z.name), open: go('admin/settings/policy/zones') }));
 
-		uci.sections('firewall', 'nat').concat(uci.sections('firewall', 'redirect').filter((s) => (s.target || '').toUpperCase() == 'SNAT')).forEach((s) => {
+		const natSections = uci.sections('firewall', 'nat').map((s, i) => [ s, 'nat', i ]);
+		const snatRedirects = uci.sections('firewall', 'redirect').map((s, i) => [ s, 'redirect', i ]).filter(([ s ]) => (s.target || '').toUpperCase() == 'SNAT');
+
+		natSections.concat(snatRedirects).forEach(([ s, kind, idx ]) => {
 			const t = (s.target || (s['.type'] == 'nat' ? 'SNAT' : 'DNAT')).toUpperCase();
 
 			out.push({ type: 'nat', sub: t == 'MASQUERADE' ? _('Masquerade NAT') : _('Source NAT'), name: s.name || s['.name'], enabled: on(s),
 				action: fw.ACTION[t == 'MASQUERADE' ? 'SNAT' : t] || t, proto: s.proto ? m.protoText(s) : _('All'), srcZone: s.src ? m.label(s.src) : '',
 				src: list(s.src_ip), dstZone: s.dest ? m.label(s.dest) : '', dst: list(s.dest_ip), dport: list(s.dest_port),
-				iface: s.device || (s.src ? nets(s.src) : ''), open: go(s['.type'] == 'nat' ? 'admin/network/firewall/snats' : 'admin/network/firewall/forwards') });
+				iface: s.device || (s.src ? nets(s.src) : ''),
+				counterKey: fw.fw4Name(s, kind, idx), counterOn: s.counter != '0',
+				open: go(s['.type'] == 'nat' ? 'admin/network/firewall/snats' : 'admin/network/firewall/forwards') });
 		});
 
 		uci.sections('dhcp', 'domain').concat(uci.sections('dhcp', 'cname')).forEach((s) => {
@@ -211,17 +223,24 @@ return view.extend({
 		});
 
 		for (const family of ['rule', 'rule6']) {
-			const rules = uci.sections('network', family).slice().sort((a, b) => (a.priority ?? Infinity) - (b.priority ?? Infinity));
-			for (const s of rules) {
-				const action = s.action || (s.goto != null ? _('Go to rule %s').format(s.goto) :
+			/* netifd numbers a rule without a priority by its place among the enabled ones */
+			let pos = 1;
+			const rules = uci.sections('network', family).map((s) => {
+				const order = s.priority != null && s.priority !== '' && !isNaN(+s.priority) ? +s.priority : pos;
+
+				if (s.disabled != '1') pos++;
+				return { s, order };
+			}).sort((a, b) => a.order - b.order);
+			for (const { s } of rules) {
+				const action = s.action && s.action != 'unicast' ? PBR_ACTIONS.find(([ k ]) => k == s.action)?.[1] || s.action : (s.goto != null ? _('Go to rule %s').format(s.goto) :
 					s.lookup == null ? _('Unspecified') : data.isMainTable(s.lookup) ? _('Main table') : _('Table %s').format(s.lookup));
 				out.push({ type: 'pbr', sub: family === 'rule6' ? _('IPv6 rule') : _('IPv4 rule'),
 					name: s.name || (s.priority != null ? _('Priority %s').format(s.priority) : _('Routing rule')),
-					priority: s.priority, label: s.name, enabled: s.disabled != '1', action: action === 'prohibit' ? _('Prohibit') : action,
+					priority: s.priority, label: s.name, version: family === 'rule6' ? 'IPv6' : 'IPv4', enabled: s.disabled != '1', action,
 					proto: s.ipproto || _('All'), srcZone: '', src: list(s.src), dstZone: '', dst: list(s.dest),
 					dport: list(s.dport || s.dest_port), iface: [s.in && _('From %s').format(data.netLabel(s.in)),
 						s.out && _('To %s').format(data.netLabel(s.out))].filter(Boolean).join(' · '),
-					open: go('admin/network/routes') });
+					open: () => this.editPbr(s) });
 			}
 		}
 
@@ -337,6 +356,7 @@ return view.extend({
 		};
 		const [ shown, foot ] = fw.pager(rows, this.pg, () => this.list(), 25);
 		const many = (a) => a.length ? a.join(', ') : _('Any');
+		const counts = this.m.counterNameCounts();
 		const nUpnp = n('upnp');
 		const upnpEmpty = nUpnp
 			? _('No matching UPnP leases.')
@@ -362,7 +382,7 @@ return view.extend({
 			: '';
 		const hasFilter = this.type !== 'all' || !!this.query || Object.values(this.sel).some((s) => s.size);
 
-		this.newBtn.textContent = routing ? _('Edit rules in LuCI') : (upnpView && this.upnpRoute) ? _('Manage UPnP in LuCI') : _('Create New Policy');
+		this.newBtn.textContent = routing ? _('Create Routing Rule') : (upnpView && this.upnpRoute) ? _('Manage UPnP in LuCI') : _('Create New Policy');
 
 		dom.content(this.sideFilters, [
 			routing || upnpView || !defs ? '' : E('label', { 'class': 'u-check u-pt-defs' }, [ E('input', { 'type': 'checkbox', 'checked': this.defs ? '' : null,
@@ -378,7 +398,8 @@ return view.extend({
 			upnpNotice,
 			routing ? set.table([
 				[ _('Priority'), r => r.priority ?? _('Auto') ],
-				[ _('Rule'), r => [r.label, r.sub, !r.enabled && _('Disabled')].filter(Boolean).join(' · ') ],
+				[ _('Name'), r => [r.label, !r.enabled && _('Disabled')].filter(Boolean).join(' · ') || '-' ],
+				[ _('IP Version'), r => r.version ],
 				[ _('Interface'), r => r.iface || _('Any') ],
 				[ _('Source'), r => many(r.src) ],
 				[ _('Destination'), r => many(r.dst) ],
@@ -403,11 +424,12 @@ return view.extend({
 				[ _('Dst. Zone'), (r) => r.dstZone || '-' ],
 				[ _('Destination'), (r) => r.type == 'upnp' ? (r.dstDisplay || '-') : many(r.dst) ],
 				[ _('Dst. Port'), (r) => r.type == 'dns' ? '-' : many(r.dport) ],
-				[ _('Interface'), (r) => r.iface || '-' ]
+				[ _('Interface'), (r) => r.iface || '-' ],
+				[ fw.hitsHead(), (r) => fw.hitsCell(this.m, r, counts), 'u-fw-hits-col' ]
 			], shown, (r) => r.open(), _('No matching policies.')),
 			foot,
 			scopeNote,
-			routing ? set.links([ [ _('Routing table'), L.url('admin/settings/policy/routing') ], [ _('Internet connections'), L.url('admin/settings/internet') ] ])
+			routing ? set.links([ [ _('Routing table'), L.url('admin/settings/policy/routing') ], [ _('Internet connections'), L.url('admin/settings/internet') ], [ _('Routing rules in LuCI'), L.url('admin/network/routes') ] ])
 			: upnpView ? set.links([ this.upnpRoute ? [ _('Manage UPnP in LuCI'), L.url('admin/services/upnp') ] : null, [ _('Internet connections'), L.url('admin/settings/internet') ], [ _('Port forwards in LuCI'), L.url('admin/network/firewall/forwards') ] ])
 			: set.links([ [ _('Zones'), L.url('admin/settings/policy/zones') ], [ _('Firewall rules in LuCI'), L.url('admin/network/firewall/rules') ], upnpAvailable && this.upnpRoute ? [ _('UPnP in LuCI'), L.url('admin/services/upnp') ] : null ])
 		]);
@@ -447,7 +469,7 @@ return view.extend({
 				pick('shield', _('Firewall Policy'), () => fw.editRule(this.root, this.m, null, null, back)),
 				pick('external-link', _('Port Forward'), () => this.editFwd(null)),
 				pick('globe', _('DNS Record'), () => this.editDns(null)),
-				pick('route', _('Routing rule (LuCI)'), () => location.href = L.url('admin/network/routes')),
+				pick('route', _('Routing Rule'), () => this.editPbr(null)),
 				pick('route', _('Static Route'), () => location.href = `${L.url('admin/settings/policy/routing')}#new`),
 				pick('arrow-down-up', _('NAT Rule (LuCI)'), () => location.href = L.url('admin/network/firewall/snats'))
 			]),
@@ -528,6 +550,108 @@ return view.extend({
 
 			if (!s) put('family', 'ipv4');
 		}, s ? () => uci.remove('firewall', s['.name']) : null);
+	},
+
+	/*
+	 * A policy-based route (network rule / rule6). The section type is the IP
+	 * version, so an existing rule keeps it. Options without a field here
+	 * (invert, tos, uidrange...) are listed and never written.
+	 */
+	editPbr(s) {
+		const f = new set.Form();
+		const six = (v) => v.family == 'rule6';
+		const nets = uci.sections('network', 'interface').map((i) => i['.name']);
+		const ifaces = (cur) => [ [ '', _('Any') ] ].concat([ ...new Set(nets.concat(cur || [])) ].map((n) => [ n, data.netLabel(n) ]));
+		const tables = [ 'route', 'route6' ].flatMap((t) => uci.sections('network', t).map((r) => r.table))
+			.concat([ 'rule', 'rule6' ].flatMap((t) => uci.sections('network', t).map((r) => r.lookup)),
+				uci.sections('network', 'interface').flatMap((i) => [ i.ip4table, i.ip6table ])).filter((t) => !data.isMainTable(t));
+		/* goto, no action at all, or one not offered here: kept unless another is picked */
+		const act0 = !s ? 'unicast' : s.action || (s.goto != null ? 'goto' : s.lookup != null ? 'unicast' : 'none');
+		const actions = PBR_ACTIONS.some(([ k ]) => k == act0) ? PBR_ACTIONS : PBR_ACTIONS.concat([ [ act0,
+			act0 == 'goto' ? _('Go to rule %s').format(s.goto) : act0 == 'none' ? _('Unspecified') : act0 ] ]);
+		const has = (o, keys) => keys.some((k) => o?.[k]);
+		const restricted = (o) => o?.in || o?.out || [ o?.src, o?.dest ].some((p) => p && !/\/(0|0\.0\.0\.0)$/.test(p)) ||
+			o?.mark && Number(o.mark.split('/')[1] ?? o.mark) !== 0;
+		const autoPriority = () => uci.sections('network', s['.type'])
+			.filter((r) => r.disabled != '1' || r['.name'] == s['.name']).findIndex((r) => r['.name'] == s['.name']) + 1;
+		const kept = Object.keys(s || {}).filter((k) => k[0] != '.' && !PBR_EDITED.includes(k));
+		/* netifd reads a prefix length with a leading 0 as octal, and widens a netmask with gaps */
+		const vBits = (bits, v6) => /^(0|[1-9]\d{0,2})$/.test(bits) ? +bits <= (v6 ? 128 : 32) :
+			!v6 && data.IP4.test(bits) && set.bits2mask(set.mask2bits(bits)) === bits;
+		const vPrefix = (v, all) => {
+			const [ , ip, bits ] = /^([^/]+)(?:\/(.+))?$/.exec(v) || [];
+
+			if (!v) return null;
+			if (data.isIp(ip) && data.isIp6(ip) != six(all)) return six(all) ? _('An IPv6 rule needs an IPv6 address.') : _('An IPv4 rule needs an IPv4 address.');
+
+			return data.isIp(ip) && (bits == null || vBits(bits, six(all))) ? null :
+				_('Enter an address or subnet, e.g. %s.').format(six(all) ? '2001:db8::/64' : '192.168.20.0/24');
+		};
+		/* netifd reads a leading 0 as octal, so it is refused in every number */
+		const u32 = (v) => /^(0x[0-9a-f]+|0|[1-9]\d*)$/i.test(v) && +v <= 0xffffffff;
+
+		f.input('name', _('Name'), s?.name || '');
+		f.check('enabled', _('Enabled'), s ? s.disabled != '1' : true, null, {
+			validate: (enabled) => {
+				if (!enabled || s?.disabled != '1') return null;
+				const pos = autoPriority();
+				const invalid = uci.sections('network', s['.type']).filter((r) => r.disabled != '1')
+					.some((r, i) => i + 1 >= pos && !r.priority && +r.goto == i + 2);
+				return invalid ? _('Enabling this rule would stop a later Go to rule from jumping forward. Set its priority first.') : null;
+			}
+		});
+		f.radios('family', _('IP Version'), s?.['.type'] || 'rule', [ [ 'rule', 'IPv4', !!s ], [ 'rule6', 'IPv6', !!s ] ],
+			{ help: s ? _('An existing rule keeps its IP version. The other version needs its own rule.') : _('A rule routes only this IP version. The other version needs its own rule.') });
+
+		f.head(_('Match'));
+		f.select('in', _('Incoming interface'), s?.in || '', ifaces(s?.in));
+		f.input('src', _('Source'), s?.src || '', { placeholder: _('Any'), validate: vPrefix });
+		f.input('dest', _('Destination'), s?.dest || '', { placeholder: _('Any'), validate: vPrefix });
+
+		f.head(_('Action'));
+		f.radios('action', '', act0, actions, { help: _('Blackhole drops traffic silently. Unreachable and Prohibit answer with an error.'),
+			/* an unchanged catch-all block stays editable: earlier rules may make it safe */
+			validate: (v, all) => [ 'blackhole', 'unreachable', 'prohibit' ].includes(v) && !restricted(all) && !has(s, PBR_KEPT_MATCH) &&
+				(v != act0 || restricted(s) || all.enabled && (s?.disabled == '1' || all.priority != (s?.priority || ''))) ? _('Add a condition to match. Blocking all traffic would cut off the router.') : null });
+		f.select('lookup', _('Routing table'), s?.lookup || '', [ [ '', _('Select a table') ], [ 'main', _('Main') ] ]
+			.concat([ ...new Set(tables.concat(s?.lookup || [])) ].filter((t) => t != 'main').map((t) => [ t, t ]), [ [ '+', _('Other') ] ]), {
+			show: (v) => v.action == 'unicast', validate: (v) => v ? null : _('Select a routing table.'),
+			help: _('Without a matching route in this table, traffic continues to later rules and the main table. To block it instead, add a Blackhole or Unreachable rule with the same match and a higher priority number.') });
+		f.input('table', _('Table number or name'), '', { show: (v) => v.action == 'unicast' && v.lookup == '+', placeholder: '100',
+			validate: (v) => /^[a-z_][\w.-]*$/i.test(v) || u32(v) && +v > 0 ? null : _('Enter a table number from 1 to 4294967295, or a name.'),
+			help: _('A name must already be listed in /etc/iproute2/rt_tables.') });
+		f.input('priority', _('Priority'), s?.priority || '', { placeholder: _('Auto'),
+			/* the kernel refuses a goto that does not jump forward */
+			validate: (v, all) => s?.goto != null && all.action == act0 && (v ? +v : autoPriority()) >= +s.goto ? _('Enter a number lower than %s, the rule this one goes to.').format(s.goto) :
+				!v || v === s?.priority || /^(0|[1-9]\d{0,4})$/.test(v) && +v <= 32765 ? null : _('Enter a number from 0 to 32765.'),
+			help: _('Lower numbers run first. Auto uses the position in the list (1, 2, ...), usually ahead of numbered rules.') });
+
+		if (kept.length)
+			f.text(_('Other options'), kept.map((k) => `${k}: ${s[k]}`).join(', '), { help: _('Kept as is.') });
+
+		f.fold();
+		f.advOpen = has(s, [ 'out', 'mark' ]);
+		f.select('out', _('Outgoing interface'), s?.out || '', ifaces(s?.out), { adv: true, help: _('Matches only traffic from programs on the router that are bound to this interface.') });
+		f.input('mark', _('Firewall mark'), s?.mark || '', { adv: true, placeholder: '0x1/0xff',
+			validate: (v) => !v || v.split('/').length <= 2 && v.split('/').every(u32) ? null : _('Enter a mark, optionally with a mask, e.g. 0x1 or 0x1/0xff.') });
+
+		this.host(s, s ? (s.name || _('Routing Rule')) : _('Create Routing Rule'), f, (v) => {
+			const sid = s ? s['.name'] : uci.add('network', v.family);
+			const put = (k, val) => set.put('network', sid, k, val);
+
+			[ 'name', 'priority', ...PBR_MATCH ].forEach((k) => put(k, v[k]));
+			put('disabled', v.enabled ? (s?.disabled == '1' ? null : s?.disabled) : '1');
+
+			if (v.action != act0) {
+				put('action', v.action == 'unicast' ? null : v.action);
+				/* the kernel refuses a goto next to another action */
+				put('goto', null);
+				/* netifd still resolves a leftover table, and drops the rule if it is unknown */
+				if (v.action != 'unicast') put('lookup', null);
+			}
+
+			if (v.action == 'unicast') put('lookup', v.lookup == '+' ? v.table : v.lookup);
+		}, s ? () => uci.remove('network', s['.name']) : null);
 	},
 
 	handleSave: null,

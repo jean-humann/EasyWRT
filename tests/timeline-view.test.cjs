@@ -126,7 +126,7 @@ async function setup(opts = {}) {
 	const view = window.Function('view', 'rpc', 'dom', 'ui', 'data', 'cui', 'E', 'L', '_', 'window', source)(
 		{ extend: (x) => x }, rpc, { content }, {}, data,
 		{ side: (nodes) => E('div', { class: 'side-host' }, nodes),
-			client: (c, px, cls) => E('img', { class: `pic ${cls}`, 'data-mac': c.mac, width: String(px) }) },
+			client: (c, px, cls) => E('img', { class: `pic ${cls}`, 'data-mac': c.mac, 'data-kind': c.kind || '', 'data-dev': c.dev ? '1' : '', width: String(px) }) },
 		E, L, (s) => s, window);
 	const loaded = await view.load();
 	const root = view.render(loaded);
@@ -583,6 +583,52 @@ test('recorded changes become readable rows and replace duplicate log lines', as
 	const filters = texts(root.querySelectorAll('.ew-tl-filter'));
 	assert.equal(filters[1], 'Devices1');
 	assert.equal(filters[2], 'Wi-Fi & mesh3');
+});
+
+test('AP availability changes read as reports, filter by AP and keep its own log lines', async () => {
+	const AP = '02:00:00:00:03:01';
+	const t = at(0, 0);
+	const snap = sampleSnap();
+	snap.clients.push({ mac: AP, display: 'openwrt', online: true, kind: 'router', dev: { src: 'router.png' } });
+	const ctx = await setup({ snap,
+		events: { events: [ { time: t + 500, category: 'wifi', device: AP, action: 'Disconnected', detail: 'Home', source: 'hostapd' } ] },
+		changes: { first: t, last: t + 400, items: [
+			{ time: t + 400, mac: AP.toLowerCase(), name: 'Garage', kind: 'ap_online', from: false, to: true, uplink: null, band: null, signal: null, ip: null },
+			{ time: t + 100, mac: AP.toLowerCase(), name: 'Garage', kind: 'ap_offline', from: true, to: false, uplink: null, band: null, signal: null, ip: null },
+			{ time: t + 90, mac: 'aa:bb:cc:dd:ee:02', name: 'Phone', kind: 'offline', from: true, to: false }
+		] } });
+	const cells = (row) => [ '.ew-tl-dev', '.ew-tl-act', '.ew-tl-detail' ].map((s) => row.querySelector(s).textContent);
+	const ap = () => rows(ctx.root).filter((r) => r.textContent.includes('Garage'));
+	assert.deepEqual(ap().map(cells), [ [ 'Garage', 'Reporting again', 'Access Point' ], [ 'Garage', 'Stopped reporting', 'Access Point' ] ]);
+	assert.deepEqual(ap().map((r) => r.querySelector('.ew-tl-act').className), [ 'ew-tl-act ok', 'ew-tl-act warn' ]);
+	assert.deepEqual(ap().map((r) => r.getAttribute('data-category')), [ 'device', 'device' ]);
+	assert.equal(rows(ctx.root).length, 4, 'the Wi-Fi log line of the AP is a separate event');
+
+	// Shared MAC with a client record: AP events and the AP picker entry use kind='ap',
+	// while unrelated events for the same MAC keep the normal client image.
+	assert.deepEqual(ap().map((r) => [ r.querySelector('.ew-tl-icon img').getAttribute('data-kind'), r.querySelector('.ew-tl-icon img').getAttribute('data-dev') ]), [
+		[ 'ap', '' ], [ 'ap', '' ] ]);
+	const wifiRow = rows(ctx.root).find((r) => r.querySelector('.ew-tl-act').textContent === 'Disconnected');
+	assert.deepEqual([ wifiRow.querySelector('.ew-tl-icon img').getAttribute('data-kind'), wifiRow.querySelector('.ew-tl-icon img').getAttribute('data-dev') ], [ 'router', '1' ]);
+	assert.deepEqual(ap().map((r) => r.querySelector('.ew-tl-dev a')), [ null, null ]);
+	assert.ok(wifiRow.querySelector('.ew-tl-dev a').getAttribute('href').includes('admin/clients'));
+	const pickerBtn = Array.from(ctx.root.querySelectorAll('.ew-tl-device')).find((b) => b.textContent.trim() === 'Garage');
+	assert.deepEqual([ pickerBtn.querySelector('img').getAttribute('data-kind'), pickerBtn.querySelector('img').getAttribute('data-dev') ], [ 'ap', '' ]);
+
+	// AP name stays searchable and shown even when a newer Wi-Fi log uses a different label.
+	assert.equal(texts(ctx.root.querySelectorAll('.ew-tl-device')).includes('Garage'), true);
+	ctx.view.query = 'garage';
+	ctx.view.drawDevices();
+	assert.deepEqual(texts(ctx.root.querySelectorAll('.ew-tl-device')), [ 'All devices', 'Garage' ]);
+	ctx.view.query = 'openwrt';
+	ctx.view.drawDevices();
+	assert.deepEqual(texts(ctx.root.querySelectorAll('.ew-tl-device')), [ 'All devices', 'Garage' ]);
+	ctx.view.query = '';
+	ctx.view.drawDevices();
+
+	ctx.view.setDevice('mac:' + AP, AP);
+	assert.equal(rows(ctx.root).length, 3);
+	assert.equal(ap().length, 2);
 });
 
 test('the ruler marker scrolls the list, and the device list at a time opens from a button', async () => {

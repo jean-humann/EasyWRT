@@ -18,7 +18,7 @@ test('policy rules retain priority, family, direction and prohibit actions', () 
     {priority:'990', lookup:'20', in:'iot'}, {priority:'989', lookup:'254'}], rule6:[{action:'blackhole',disabled:'1'}]});
   p.m = {policies:()=>[],zones:()=>[]};
   const rows = p.rows();
-  assert.deepEqual(Array.from(rows,r=>r.action),['Main table','Table 20','Prohibit','blackhole']);
+  assert.deepEqual(Array.from(rows,r=>r.action),['Main table','Table 20','Prohibit','Blackhole']);
   assert.equal(rows[1].iface,'From iot');
   assert.equal(rows[3].sub,'IPv6 rule');
   assert.equal(rows[3].enabled,false);

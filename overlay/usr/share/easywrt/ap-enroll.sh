@@ -15,7 +15,7 @@ suffix=' @PUBLIC@ easywrt-ap-@ID@'
 emit_report() {
 tr '\n' ' ' <<'REPORT'
 set -ef; seen=; radios=$(/bin/ubus list);
-[ "$ctl" != 1 ] || echo 'CTL 1';
+[ "$ctl" != 1 ] || echo 'CTL 2';
 if [ -r /proc/uptime ] && [ -r /proc/meminfo ]; then
  up=$(cut -d. -f1 /proc/uptime);
  mem=$(awk '/^MemTotal:/{t=$2} /^MemAvailable:/{a=$2} /^MemFree:/{f=$2} END{print t+0, (a==""?f:a)+0}' /proc/meminfo);
@@ -57,6 +57,8 @@ for d do n=${d##*/}; case $n in *[!a-zA-Z0-9_.-]*) continue;; esac;
    printf ' %s' $(cat $d/$f || echo -); done; echo;
   crc=; if [ -r "$d/statistics/rx_crc_errors" ]; then read -r crc < "$d/statistics/rx_crc_errors" || :; fi;
   case $crc in ''|*[!0-9]*) ;; *) echo "HCRC $n $crc";; esac;
+ elif [ ! -d $d/bridge ] && [ x$(cat $d/type) = x1 ] && command -v batctl >/dev/null; then
+  bi=$(batctl meshif $n if) && printf '%s\n' "$bi" | sed -n 's/: active$//p' | while read -r h; do case $h in ''|*[!a-zA-Z0-9_.-]*) continue;; esac; [ -d "/sys/class/net/$h/phy80211" ] || continue; read -r hm < /sys/class/net/$h/address && echo ML $h $hm; done;
  fi;
 done | awk '$1!="HR" {print; next} {
  k=$2; if(!(k in row)) order[++count]=k;
@@ -83,6 +85,26 @@ if [ $# = 1 ] && [ -d "/sys/class/net/$1/phy80211" ]; then
  [ -n "$mp" ] || mp=$g;
  nh=$(iw dev "$1" mpath dump 2>/dev/null | awk -v d=$mp 'tolower($1)==tolower(d) && $2!="00:00:00:00:00:00"{for(i=4;i<=NF;i++) if($i~/^0x[0-9a-fA-F]*[13579bBdDfF]$/){print $2; exit}}');
  [ -n "$nh" ] && echo MH $1 $nh;
+elif [ $# = 1 ] && command -v batctl >/dev/null; then
+ b=$1; bv=;
+ if [ -f "/proc/net/vlan/$1" ]; then
+  bv=$(awk '/VID:/{for(i=1;i<NF;i++) if($i~/^VID:$/)print $(i+1)}' "/proc/net/vlan/$1");
+  b=$(awk '/^Device:/{print $2}' "/proc/net/vlan/$1");
+ else
+  case $1 in *.*) b=${1%%.*}; case ${1#*.} in ''|*[!0-9]*) b=;; *) bv=${1#*.};; esac;; esac;
+ fi;
+ if [ -n "$b" ] && batctl meshif "$b" if >/dev/null && tg=$(batctl meshif "$b" tg -n) && orig=$(batctl meshif "$b" o -n); then
+  via=$(printf '%s\n' "$tg" | awk -v m=$g -v bv="$bv" -v v="$v" '{gsub(/[][()]/," ")} $1=="*" && tolower($2)==tolower(m){if(bv!=""){if($3!=bv)next}else if(v!=""){if($3!=v && $3!="-1")next}else{if($3!="-1")next} if(bv=="" && v!="" && $3==v){if(ev!="" && tolower(ev)!=tolower($6)){ebad=1} ev=$6} else {if(rv!="" && tolower(rv)!=tolower($6)){rbad=1} rv=$6}} END{if(ev!=""){if(!ebad)print ev} else if(!rbad && rv!="")print rv}');
+  set -- "$1" $(printf '%s\n' "$orig" | awk -v d=$via '{gsub(/[][()]/," ")} d!="" && $1=="*" && tolower($2)==tolower(d){if(nh!="" && (tolower(nh)!=tolower($5) || dev!=$6)){bad=1} dev=$6; nh=$5} END{if(!bad && dev!="" && nh!="")print dev,nh}');
+  if [ $# = 3 ]; then
+   echo MH $2 $3;
+   if [ -d "/sys/class/net/$2/phy80211" ] && ! iw dev "$2" station dump >/dev/null 2>&1; then
+    echo BM $1 $2 batctl;
+   else
+    echo BM $1 $2;
+   fi;
+  fi;
+ fi;
 fi;
 exit 0
 REPORT
@@ -157,6 +179,95 @@ wifi=/etc/config/wireless
 allow=/etc/dropbear/easywrt-ctl-@ID@.backups
 owned=/etc/dropbear/easywrt-ctl-@ID@.owned
 drop=${owned%/*}
+confirm=/tmp/easywrt-ctl-@ID@.confirm
+prev_wifi=/tmp/easywrt-ctl-@ID@.prev-wifi
+prev_owned=/tmp/easywrt-ctl-@ID@.prev-owned
+rolledback=/tmp/easywrt-ctl-@ID@.rolledback
+confirm_timeout=90
+lock=$confirm.lock
+kept=$confirm.kept
+write_tmp() {
+    src=$1 dst=$2
+    [ ! -L "$dst" ] || return 1
+    t=$(mktemp /tmp/.easywrt-ctl.XXXXXX) || return 1
+    if ! cp "$src" "$t" || ! chmod 600 "$t" || ! mv "$t" "$dst"; then rm -f "$t"; return 1; fi
+    return 0
+}
+is_timer_pid() {
+    case $1 in ''|*[!0-9]*) return 1;; esac
+    if [ -r "/proc/$1/cmdline" ]; then
+        tr '\000' ' ' < "/proc/$1/cmdline" 2>/dev/null | grep -Fq "easywrt-ctl-@ID@"
+        return $?
+    fi
+    ps -o args= -p "$1" 2>/dev/null | grep -Fq "easywrt-ctl-@ID@"
+}
+is_pending() {
+    [ -f "$confirm" ] && [ ! -L "$confirm" ] && [ -f "$prev_wifi" ] && [ ! -L "$prev_wifi" ] && [ ! -L "$prev_owned" ] || return 1
+    p_pid= p_tok=
+    read -r p_pid p_tok < "$confirm" 2>/dev/null || return 1
+    case $p_tok in ''|*[!0-9a-f]*) return 1;; esac
+    [ "${#p_tok}" -eq 64 ]
+}
+cancel_timer_only() {
+    pid= tok=
+    if [ -f "$confirm" ] && [ ! -L "$confirm" ]; then
+        read -r pid tok < "$confirm" 2>/dev/null || :
+    fi
+    rm -f "$confirm"
+    case $tok in ''|*[!0-9a-f]*) return 0;; esac
+    [ "${#tok}" -eq 64 ] || return 0
+    if is_timer_pid "$pid"; then
+        kill "$pid" 2>/dev/null || :
+    fi
+    return 0
+}
+cancel_pending() {
+    cancel_timer_only
+    rm -f "$prev_wifi" "$prev_owned"
+    return 0
+}
+arm_rollback() {
+    token=$(dd if=/dev/urandom bs=16 count=1 2>/dev/null | sha256sum | awk '{print $1}')
+    case $token in ''|*[!0-9a-f]*) return 1;; esac
+    [ "${#token}" -eq 64 ] || return 1
+    [ ! -L "$confirm" ] || return 1
+    (
+        trap - EXIT
+        trap '' HUP
+        set +e
+        sleep "$confirm_timeout" &
+        spid=$!
+        trap 'kill "$spid" 2>/dev/null; exit 0' TERM
+        wait "$spid" || exit 0
+        while ! mkdir "$lock" 2>/dev/null; do
+            [ -f "$confirm" ] || exit 0
+            sleep 1
+        done
+        trap 'rmdir "$lock"' EXIT
+        [ -f "$confirm" ] && [ ! -L "$confirm" ] || exit 0
+        cur_pid= cur_tok=
+        read -r cur_pid cur_tok < "$confirm" 2>/dev/null || exit 0
+        [ "$cur_tok" = "$token" ] || exit 0
+        trap '' TERM
+        [ ! -L "$rolledback" ] && : > "$rolledback" 2>/dev/null || :
+        rm -f "$confirm"
+        if [ -f "$prev_wifi" ] && [ ! -L "$prev_wifi" ]; then
+            if [ -f "$prev_owned" ] && [ ! -L "$prev_owned" ]; then
+                set_owned "$prev_owned" || :
+            fi
+            install_config "$prev_wifi" || :
+        fi
+        rm -f "$prev_wifi" "$prev_owned"
+    ) </dev/null >/dev/null 2>&1 &
+    timer_pid=$!
+    t=$(mktemp /tmp/.easywrt-ctl.XXXXXX) || { kill "$timer_pid" 2>/dev/null || :; return 1; }
+    if ! printf '%s %s\n' "$timer_pid" "$token" > "$t" || ! chmod 600 "$t" || ! mv "$t" "$confirm"; then
+        rm -f "$t"
+        kill "$timer_pid" 2>/dev/null || :
+        return 1
+    fi
+    return 0
+}
 valid_ssid() {
     [ -n "$1" ] && [ "$(printf '%s' "$1" | wc -c)" -le 32 ] &&
     ! printf '%s' "$1" | LC_ALL=C grep -q '[[:cntrl:]]'
@@ -185,13 +296,17 @@ set_owned() {
     if ! cp "$src" "$t" || ! chmod 600 "$t" || ! mv "$t" "$owned"; then rm -f "$t"; return 1; fi
     return 0
 }
-install_config() {
+write_config() {
     src=$1
     new=$(mktemp /etc/config/.wireless.XXXXXX) || return 1
     if ! cp "$src" "$new" || ! chmod 600 "$new" || ! mv "$new" "$wifi"; then
         rm -f "$new"
         return 1
     fi
+    return 0
+}
+install_config() {
+    write_config "$1" || return 1
     if ! wifi reload >/dev/null 2>&1; then
         return 1
     fi
@@ -272,13 +387,103 @@ apply_wifi() {
     [ -s "$work/wireless" ] || exit 1
     cp "$wifi" "$work/prev" || exit 1
     if [ -f "$owned" ] && [ ! -L "$owned" ]; then cp "$owned" "$work/prev-owned" || exit 1; else : > "$work/prev-owned"; fi
-    set_owned "$work/owned" || exit 1
-    if ! install_config "$work/wireless"; then
-        set_owned "$work/prev-owned" || :
-        install_config "$work/prev" || :
+    mkdir "$lock" || exit 1
+    trap 'rmdir "$lock"; rm -rf "$work"' EXIT
+    rm -f "$kept"
+    old_pid=
+    had_pending=0
+    if is_pending; then
+        had_pending=1
+        read -r old_pid old_tok < "$confirm" 2>/dev/null || old_pid=
+    else
+        cancel_pending
+        if ! write_tmp "$work/prev" "$prev_wifi" || ! write_tmp "$work/prev-owned" "$prev_owned"; then
+            rm -f "$prev_wifi" "$prev_owned"
+            exit 1
+        fi
+    fi
+    rm -f "$rolledback"
+    if ! set_owned "$work/owned"; then
+        [ "$had_pending" = 1 ] || rm -f "$prev_wifi" "$prev_owned"
         exit 1
     fi
-    echo "OK $applied $skipped"
+    if ! write_config "$work/wireless"; then
+        set_owned "$work/prev-owned" || :
+        [ "$had_pending" = 1 ] || rm -f "$prev_wifi" "$prev_owned"
+        exit 1
+    fi
+    if ! arm_rollback; then
+        set_owned "$work/prev-owned" || :
+        write_config "$work/prev" || :
+        [ "$had_pending" = 1 ] || rm -f "$confirm" "$prev_wifi" "$prev_owned"
+        exit 1
+    fi
+    if [ "$had_pending" = 1 ] && is_timer_pid "$old_pid"; then
+        kill "$old_pid" 2>/dev/null || :
+    fi
+    # A hung or killed reload must not hold the rollback lock.
+    rmdir "$lock"
+    trap 'rm -rf "$work"' EXIT
+    if ! wifi reload >/dev/null 2>&1; then
+        mkdir "$lock" || exit 1
+        trap 'rmdir "$lock"; rm -rf "$work"' EXIT
+        is_pending && [ "$p_tok" = "$token" ] || exit 1
+        set_owned "$work/prev-owned" || :
+        install_config "$work/prev" || :
+        [ "$had_pending" = 1 ] || cancel_pending
+        exit 1
+    fi
+    echo "OK $applied $skipped $token"
+}
+keep_wifi() {
+    case $1 in ''|*[!0-9a-f]*) exit 1;; esac
+    [ "${#1}" -eq 64 ] || exit 1
+    mkdir "$lock" || exit 1
+    trap 'rmdir "$lock"' EXIT
+    [ ! -L "$confirm" ] && [ ! -L "$rolledback" ] && [ ! -L "$prev_wifi" ] || exit 1
+    [ ! -e "$rolledback" ] || exit 1
+    if [ ! -e "$confirm" ]; then
+        [ ! -e "$prev_wifi" ] && [ "$(cat "$kept" 2>/dev/null)" = "$1" ] || exit 1
+        echo KEPT
+        return 0
+    fi
+    [ -f "$confirm" ] || exit 1
+    pid= tok=
+    read -r pid tok < "$confirm" 2>/dev/null || exit 1
+    case $tok in ''|*[!0-9a-f]*) exit 1;; esac
+    [ "$tok" = "$1" ] || exit 1
+    (set -C; printf '%s\n' "$tok" > "$kept") || exit 1
+    cancel_timer_only
+    [ ! -e "$rolledback" ] || exit 1
+    rm -f "$prev_wifi" "$prev_owned"
+    echo KEPT
+}
+kick_client() {
+    mac=$1
+    case $mac in ''|*[!0-9a-fA-F:]*) exit 1;; esac
+    [ "${#mac}" -eq 17 ] || exit 1
+    printf '%s\n' "$mac" | LC_ALL=C grep -Eq '^[0-9a-fA-F]{2}(:[0-9a-fA-F]{2}){5}$' || exit 1
+    mac=$(printf '%s' "$mac" | LC_ALL=C tr 'A-F' 'a-f')
+    [ "$mac" != '00:00:00:00:00:00' ] && [ "$mac" != 'ff:ff:ff:ff:ff:ff' ] || exit 1
+    found=0; kicked=0
+    for ap in $(/bin/ubus list 'hostapd.*' 2>/dev/null || :); do
+        case $ap in hostapd.*) ;; *) continue;; esac
+        case $ap in *[!a-zA-Z0-9_.-]*) continue;; esac
+        clients=$(/bin/ubus -S call "$ap" get_clients 2>/dev/null || :)
+        if printf '%s\n' "$clients" | LC_ALL=C grep -Fqi "\"$mac\""; then
+            found=1
+            if /bin/ubus -S call "$ap" del_client "{\"addr\":\"$mac\",\"reason\":5,\"deauth\":true,\"ban_time\":0}" >/dev/null 2>&1; then
+                kicked=1
+            fi
+        fi
+    done
+    if [ "$kicked" = 1 ]; then
+        echo KICKED
+    elif [ "$found" = 1 ]; then
+        exit 1
+    else
+        echo NOT_FOUND
+    fi
 }
 rollback_wifi() {
     [ -f "$wifi" ] && [ ! -L "$wifi" ] || exit 1
@@ -294,11 +499,15 @@ rollback_wifi() {
     h=$(sha256sum "$tmp" | awk '{print $1}')
     case $h in ''|*[!0-9a-f]*) exit 1;; esac
     if [ ! -f "$allow" ] || [ -L "$allow" ] || ! grep -Fxq "$h" "$allow"; then exit 1; fi
+    mkdir "$lock" || exit 1
+    trap 'rmdir "$lock"; rm -rf "$work"' EXIT
     cp "$wifi" "$work/prev" || exit 1
     if ! install_config "$tmp"; then
         install_config "$work/prev" || :
         exit 1
     fi
+    cancel_pending
+    rm -f "$rolledback" "$kept"
     echo OK
 }
 case ${SSH_ORIGINAL_COMMAND-} in
@@ -311,13 +520,15 @@ case ${SSH_ORIGINAL_COMMAND-} in
         exit 0;;
     easywrt-ctl:backup) backup_wifi; exit 0;;
     easywrt-ctl:apply) apply_wifi; exit 0;;
+    easywrt-ctl:keep:*) keep_wifi "${SSH_ORIGINAL_COMMAND#easywrt-ctl:keep:}"; exit 0;;
     easywrt-ctl:rollback) rollback_wifi; exit 0;;
+    easywrt-ctl:kick:*) kick_client "${SSH_ORIGINAL_COMMAND#easywrt-ctl:kick:}"; exit 0;;
     *) exit 1;;
 esac
 CTL
     mv "$tmp" /etc/dropbear/easywrt-ctl-@ID@
 else
-    rm -f /etc/dropbear/easywrt-ctl-@ID@ /etc/dropbear/easywrt-ctl-@ID@.backups /etc/dropbear/easywrt-ctl-@ID@.owned
+    rm -f /etc/dropbear/easywrt-ctl-@ID@ /etc/dropbear/easywrt-ctl-@ID@.backups /etc/dropbear/easywrt-ctl-@ID@.owned /tmp/easywrt-ctl-@ID@.confirm /tmp/easywrt-ctl-@ID@.confirm.kept /tmp/easywrt-ctl-@ID@.prev-wifi /tmp/easywrt-ctl-@ID@.prev-owned /tmp/easywrt-ctl-@ID@.rolledback
 fi
 if [ "$chanai" = 1 ]; then
     report='case ${SSH_ORIGINAL_COMMAND-} in easywrt-ai:*) exec /bin/sh /etc/dropbear/easywrt-ai-@ID@;; esac; '"$report"

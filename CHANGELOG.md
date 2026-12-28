@@ -4,6 +4,7 @@ These are published GitHub prereleases, newest first. Dates are UTC. Local test 
 
 ## [1.1.0-r27](https://github.com/wpfyorg/EasyWRT/releases/tag/v1.1.0-r27) — 2026-12-26
 
+- **Log Storage** adds Turso alongside Cloudflare, with 1–60 minute upload intervals, early uploads after 2,000 queries, a 4 MB RAM queue, and history ranges up to 1 year. Cloud retention is 365 days.
 - Faster panel startup and Insights loading. Mobile traffic tables fit smaller screens. Insights shows local service icons, country flags and app rankings where matching data is available.
 - Timeline and Topology show historical device states, including changes after clock adjustments. Improved AP placement, roaming rates and device identification. Some repeated DHCP and wired/Wi-Fi events can still appear.
 - Hardware adds live performance readings and port activity. Downloads are green and uploads blue.

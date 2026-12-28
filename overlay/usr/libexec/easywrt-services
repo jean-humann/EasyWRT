@@ -23,17 +23,20 @@ case "${1:-}" in
             /etc/init.d/easywrt-update restart 2>/dev/null || echo "EasyWRT: update checks not started" >&2
         fi
         start_one live uloop
+        start_one block
         ;;
     stop)
         if [ -x /etc/init.d/easywrt-update ]; then
             /etc/init.d/easywrt-update stop || :
             /etc/init.d/easywrt-update disable || :
         fi
-        script=/etc/init.d/cortex-live
-        if [ -x "$script" ]; then
-            "$script" stop || :
-            "$script" disable || :
-        fi
+        for name in live block; do
+            script=/etc/init.d/cortex-$name
+            if [ -x "$script" ]; then
+                "$script" stop || :
+                "$script" disable || :
+            fi
+        done
         ;;
     *) exit 2 ;;
 esac

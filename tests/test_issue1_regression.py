@@ -37,6 +37,7 @@ EXPECTED_FEATURES = {
     'channels': ['ucode-mod-uloop', 'ucode-mod-nl80211'],
     'protection': ['ucode-mod-socket'],
     'protection_pairing': ['python3-light', 'python3-bcrypt', 'coreutils-stat', 'curl'],
+    'vpn': ['luci-proto-wireguard', 'wireguard-tools'],
 }
 HOST_REQUIRES = 'requires .work/ctest25 ucode with real socket.so and fs.so'
 
@@ -463,14 +464,16 @@ class DependencyReportTest(unittest.TestCase):
         self.fx.set_installed()
         self.fx.set_present([])
         missing = self.fx.run()
-        self.assertEqual(set(missing), set(EXPECTED_FEATURES))
-        for feature, packages in EXPECTED_FEATURES.items():
+        # The VPN packages are reported only with the VPN add-on installed.
+        reported = {k: v for k, v in EXPECTED_FEATURES.items() if k != 'vpn'}
+        self.assertEqual(set(missing), set(reported))
+        for feature, packages in reported.items():
             self.assertEqual(sorted(missing[feature]), sorted(packages), feature)
 
     def test_protection_keys_exist_without_plugin_or_adguard(self):
         self.fx.set_installed(protection=False, adguard=False)
         missing = self.fx.run()
-        self.assertEqual(set(missing), set(EXPECTED_FEATURES))
+        self.assertEqual(set(missing), set(EXPECTED_FEATURES) - {'vpn'})
         self.assertEqual(missing['protection'], [])
         self.assertEqual(missing['protection_pairing'], [])
 

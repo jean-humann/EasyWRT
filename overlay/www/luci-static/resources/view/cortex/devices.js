@@ -70,6 +70,8 @@ function apError(code) {
 		save: _('Could not save the change.'), key: _('Enter a valid Wi-Fi password.'), limit: _('Too many entries.'),
 		too_large: _('The Wi-Fi configuration is too large.'), backup: _('Could not back up the AP first. Nothing was changed.'),
 		apply: _('The AP did not confirm the change. Use Rollback if needed.'), no_bands: _('No matching radio band on this AP.'),
+		keep: _('The AP did not confirm the new Wi-Fi settings and will roll back automatically.'),
+		helper_upgrade: _('Update device management on this AP in Settings › Access Points to disconnect clients.'),
 		ssh: _('The AP did not answer over SSH.'), pending: _('This access point is still pending adoption.'),
 		offline: _('The access point is offline.'), permission: _('Allow device management for this AP first.'),
 		not_adopted: _('This is not a paired OpenWrt access point.')
@@ -538,25 +540,23 @@ return view.extend({
 		};
 		const weak = clients.filter((c) => c.signal != null && (data.signalLevel
 			? data.signalLevel(c.signal)?.tone !== 'ok' : c.signal < -70)).length;
-		const clientRadio = new Map();
-		for (const c of clients) {
-			const r = radios.find((x) => x.channel != null && x.channel === c.channel && (x.ssids || []).some((w) => w.ssid === c.ssid)) ||
-				radios.find((x) => (x.ssids || []).some((w) => w.ssid === c.ssid)) ||
-				radios.find((x) => x.channel != null && x.channel === c.channel);
-			if (r) clientRadio.set(c, r.name);
-		}
-		const radioClients = (r) => clients.filter((c) => clientRadio.get(c) === r.name).length;
+		const inBand = (band, ch) => ch == null || (band === '2g' ? ch >= 1 && ch <= 14 : band === '5g' ? ch >= 32 && ch <= 177 : band === '6g' ? ch >= 1 && ch <= 233 && ((ch - 1) % 4 === 0 || ch === 2) : false);
+		const radioOf = (c) => {
+			if (c.band === null) return null;
+			const active = radios.filter((x) => !x.disabled && (!c.band || !x.band || x.band === c.band));
+			const hasSsid = (x) => (x.ssids || []).some((w) => !w.disabled && w.ssid === c.ssid);
+			const one = (list) => list.length === 1 ? list[0] : null;
+			const onChannel = (x) => c.channel != null && (x.channel != null ? +x.channel === +c.channel : inBand(x.band, +c.channel));
+			return one(active.filter((x) => onChannel(x) && hasSsid(x))) ||
+				one(active.filter((x) => hasSsid(x))) ||
+				one(active.filter((x) => onChannel(x) && (!c.ssid || !x.ssids?.length)));
+		};
+		const radioClients = (r) => clients.filter((c) => radioOf(c) === r).length;
 		const rate = (c) => {
 			const r = Math.max(c.rx_rate || 0, c.tx_rate || 0);
 			if (!r) return '-';
 			const mbps = r / 1000;
 			return (mbps >= 10 ? mbps.toFixed(0) : mbps.toFixed(1)) + ' Mbps';
-		};
-		const bandOf = (c) => {
-			const r = radios.find((x) => x.channel != null && x.channel === c.channel && (x.ssids || []).some((w) => w.ssid === c.ssid)) ||
-				radios.find((x) => (x.ssids || []).some((w) => w.ssid === c.ssid)) ||
-				radios.find((x) => x.channel != null && x.channel === c.channel);
-			return r ? apBand(r.band) : '-';
 		};
 		const actions = apActionRow([
 			E('button', { type: 'button', class: 'btn', click: () => this.pingAP(d) }, [ _('Ping') ]),
@@ -585,12 +585,17 @@ return view.extend({
 			(r.ssids || []).length ? r.ssids.map((w) => w.ssid + (w.disabled ? ' (' + _('off') + ')' : '')).join(', ') : '-',
 			r.disabled ? '0' : String(radioClients(r))
 		]);
+		const showKick = canManage && !!this.manageAPs && !!apModule?.kickClient;
+		const ctl = ap.ctl || 1;
 		const clientRows = clients.map((c) => [
 			c.name || c.mac,
-			bandOf(c),
+			apBand(c.band || radioOf(c)?.band),
 			c.ssid || '-',
 			E('span', {}, [ (c.signal != null ? c.signal + ' dBm' : '-'), signalWord(c.signal) ? ' · ' + signalWord(c.signal) : '' ]),
-			rate(c)
+			rate(c),
+			...(showKick ? [ ctl >= 2
+				? E('button', { type: 'button', class: 'u-link', click: () => this.kickAPClient(d, c) }, [ _('Disconnect') ])
+				: E('button', { type: 'button', class: 'u-link', disabled: '' }, [ _('Disconnect') ]) ] : [])
 		]);
 		const portRows = ports.map((p) => [
 			p.label || p.device,
@@ -643,8 +648,15 @@ return view.extend({
 				[ cui.note(_('This access point has not reported radios yet.')) ], { id: 'device.ap.radios' }),
 			cui.section(_('Clients'), [
 				clientHeading ? E('div', { class: 'u-ap-meta' }, [ clientHeading ]) : '',
-				clientRows.length ? apTable([ _('Client'), _('Band'), _('SSID'), _('Signal'), _('Link speed') ], clientRows) :
-					cui.note(d.online ? _('No clients connected.') : _('The access point is offline.'))
+				clientRows.length ? apTable(showKick
+					? [ _('Client'), _('Band'), _('SSID'), _('Signal'), _('Link speed'), '' ]
+					: [ _('Client'), _('Band'), _('SSID'), _('Signal'), _('Link speed') ], clientRows) :
+					cui.note(d.online ? _('No clients connected.') : _('The access point is offline.')),
+				showKick && ctl < 2 && clientRows.length ? E('p', { class: 'u-muted' }, [
+					_('Update device management on this AP in '),
+					E('a', { href: L.url('admin/settings/accesspoints') }, [ _('Settings › Access Points') ]),
+					_(' to disconnect clients.')
+				]) : ''
 			], { id: 'device.ap.clients' }),
 			cui.section(_('Wired ports'), portRows.length ? apTable([ _('Port'), _('State'), _('Speed'), _('Received'), _('Sent') ], portRows) :
 				[ cui.note(d.online ? _('No Ethernet ports reported.') : _('The access point is offline.')) ],
@@ -706,6 +718,40 @@ return view.extend({
 			if (r?.error) throw new Error(apError(r.error));
 			out.textContent = _('Backup saved.');
 		}).catch((e) => { out.textContent = e.message || String(e); });
+	},
+
+	kickAPClient(d, client) {
+		const ap = d.ap;
+		const error = E('p', { role: 'alert', class: 'u-bad', style: 'display:none' });
+		const close = E('button', { type: 'button', class: 'btn', click: () => ui.hideModal() }, [ _('Cancel') ]);
+		const submit = E('button', { type: 'button', class: 'btn cbi-button-negative', click: async () => {
+			close.disabled = submit.disabled = true;
+			error.style.display = 'none';
+			try {
+				const r = await apModule.kickClient(ap.mac, client.mac);
+				if (r?.error) throw new Error(apError(r.error));
+				ui.hideModal();
+				if (Array.isArray(ap.clients)) {
+					const target = String(client.mac || '').toUpperCase();
+					ap.clients = ap.clients.filter((c) => String(c.mac || '').toUpperCase() !== target);
+				}
+				if (this.table) this.draw();
+				if (this.panel?.isOpen && this.table?.selected === d.id) this.open(d.id, true);
+				try {
+					this.snap = await snapshot(true);
+					if (this.table) this.draw();
+					if (this.panel?.isOpen && this.table?.selected === d.id) this.open(d.id, true);
+				} catch {}
+			} catch (e) {
+				error.textContent = e.message || String(e);
+				error.style.display = 'block';
+				close.disabled = submit.disabled = false;
+			}
+		} }, [ _('Disconnect') ]);
+		ui.showModal(_('Disconnect %s?').format(client.name || client.mac), [
+			E('p', {}, [ _('The device is disconnected from %s on %s now. It may reconnect straight away.').format(client.ssid || '-', d.name) ]),
+			error, E('div', { class: 'button-row' }, [ close, submit ])
+		]);
 	},
 
 	apWifi(d) {
@@ -918,13 +964,54 @@ return view.extend({
 		const deploy = E('button', { type: 'button', class: 'btn cbi-button-action', disabled: eligible.length ? null : '', click: async () => {
 			cancel.disabled = deploy.disabled = true; error.style.display = 'none';
 			try {
-				const r = await apModule.deployApply(args[0], args[1], args[2], true);
-				if (r?.error) throw new Error(apError(r.error));
-				dom.content(results, (r.results || []).map((x) => E('p', { class: x.ok ? '' : 'u-bad' }, [
-					x.name + ': ' + (x.ok ? _('Applied') + (x.backup ? ' · ' + _('backup saved') : '') : apError(x.error))
-				])));
 				deploy.remove();
+				const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+				for (const target of eligible) {
+					const r = await apModule.deployApply(args[0], [], [target.mac || target.id], true)
+						.catch(() => ({ error: 'apply' }));
+					const x = r.results?.[0] || { name: target.name, error: r.error || 'apply' };
+					const backupNote = x.backup ? ' · ' + _('backup saved') : '';
+					const text = x.ok
+						? x.name + ': ' + (x.pending_confirm ? _('Applied · confirming…') : x.confirmed ? _('Applied and confirmed') : _('Applied')) + backupNote
+						: x.name + ': ' + apError(x.error);
+					const row = E('p', { class: x.ok ? '' : 'u-bad' }, [ text ]);
+					results.appendChild(row);
+					if (x.ok && x.pending_confirm) {
+						cancel.textContent = _('Confirming…');
+						const settleMs = this.deployConfirmSettleMs != null
+							? this.deployConfirmSettleMs
+							: (x.settle != null ? Math.max(0, Number(x.settle) * 1000) : 6000);
+						const retryMs = this.deployConfirmRetryMs ?? 4000;
+						const windowMs = this.deployConfirmWindowMs ?? 55000;
+						const deadline = Date.now() + Math.max(settleMs, windowMs);
+						if (settleMs > 0) await wait(settleMs);
+						let confirmed = false;
+						let lastErr = 'keep';
+						while (!confirmed) {
+							if (!apModule?.deployConfirm) { lastErr = 'keep'; break; }
+							try {
+								const c = await apModule.deployConfirm(x.mac, x.deployment);
+								if (c?.ok && c.confirmed) { confirmed = true; break; }
+								if (c?.error && c.error !== 'keep') { lastErr = c.error; break; }
+								lastErr = c?.error || 'keep';
+							} catch {
+								lastErr = 'keep';
+							}
+							const remaining = deadline - Date.now();
+							if (remaining <= 0) break;
+							await wait(Math.min(retryMs, remaining));
+						}
+						if (confirmed) {
+							row.className = '';
+							row.textContent = x.name + ': ' + _('Applied and confirmed') + (x.backup ? ' · ' + _('backup saved') : '');
+						} else {
+							row.className = 'u-bad';
+							row.textContent = x.name + ': ' + apError(lastErr);
+						}
+					}
+				}
 				cancel.textContent = _('Close');
+				cancel.disabled = false;
 				reload();
 			} catch (e) {
 				error.textContent = e.message || String(e); error.style.display = 'block';

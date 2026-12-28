@@ -109,6 +109,7 @@ function createHarness(opts = {}) {
 	const policies = opts.policies || [];
 
 	const model = {
+		counterNameCounts: () => ({}),
 		policies: () => policies,
 		zones: () => zones,
 		zone: (n) => zones.find((z) => z.name === n),
@@ -119,6 +120,7 @@ function createHarness(opts = {}) {
 	};
 
 	const fw = {
+		hitsHead: () => "Hits", hitsCell: () => "-", fw4Name: () => null,
 		on: (s) => s.enabled !== '0',
 		PROTO: [ [ 'all', 'All' ], [ 'tcp udp', 'TCP/UDP' ], [ 'tcp', 'TCP' ], [ 'udp', 'UDP' ] ],
 		PROTO_DEFAULT: 'tcp udp',
@@ -707,7 +709,7 @@ test('search, routing priority search, and facet filters work across UPnP leases
 	assert.match(root.querySelector('tbody tr').textContent, /Masquerade to External/);
 
 	selectPolicyType(root, 'Policy routing');
-	assert.equal(root.querySelector('.u-pt-new').textContent.trim(), 'Edit rules in LuCI');
+	assert.equal(root.querySelector('.u-pt-new').textContent.trim(), 'Create Routing Rule');
 	assert.equal(root.querySelectorAll('tbody tr').length, 1);
 	assert.match(root.querySelector('tbody tr').textContent, /VPN Rule/);
 	assert.match(root.querySelector('tbody tr').textContent, /Table 20/);

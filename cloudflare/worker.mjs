@@ -64,14 +64,16 @@ async function ingest(request, db) {
     VALUES (?, ?, ?, ?, ?, ?)
     ON CONFLICT(id) DO UPDATE SET since=excluded.since, at=excluded.at,
       domains=excluded.domains, total=excluded.total, dropped=excluded.dropped, archived=0
-    WHERE excluded.at > snapshots.at`)
+    WHERE excluded.at > snapshots.at OR (excluded.at = snapshots.at AND (
+      excluded.total > snapshots.total OR (excluded.total = snapshots.total
+        AND excluded.domains = '${TOTALS_MARKER}' AND excluded.domains != snapshots.domains)))`)
     .bind(id.toLowerCase(), since, at, totalsOnly ? TOTALS_MARKER : JSON.stringify(domains), total, dropped).run();
   return ok();
 }
 
 async function history(url, db) {
   const value = url.searchParams.get('days') ?? '7';
-  if (!['1', '7', '30'].includes(value)) return reply(400);
+  if (!['1', '7', '30', '90', '365'].includes(value)) return reply(400);
   const days = Number(value);
   const cutoff = now() - days * DAY;
   const [summary, hosts] = await db.batch([
@@ -82,6 +84,36 @@ async function history(url, db) {
       GROUP BY j.key ORDER BY queries DESC, name LIMIT 50`).bind(cutoff),
   ]);
   return reply(200, { days, ...summary.results[0], domains: hosts.results });
+}
+
+const UUID = /^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/;
+const PERIOD = /^\d{4}-\d{2}-\d{2}$/;
+
+async function usagePut(request, db) {
+  let data;
+  try {
+    const text = await request.text();
+    if (text.length > 1000) return reply(413);
+    data = JSON.parse(text);
+  } catch { return reply(400); }
+  const { period, segment, at, rx, tx } = data ?? {};
+  if (Object.keys(data ?? {}).length !== 5 || typeof period !== 'string' || !PERIOD.test(period) ||
+      typeof segment !== 'string' || !UUID.test(segment) || !Number.isSafeInteger(at) ||
+      at < now() - 40 * DAY || at > now() + 300 ||
+      !Number.isSafeInteger(rx) || rx < 0 || !Number.isSafeInteger(tx) || tx < 0) return reply(400);
+  await db.prepare(`INSERT INTO usage(period, segment, at, rx, tx) VALUES (?, ?, ?, ?, ?)
+    ON CONFLICT(period, segment) DO UPDATE SET at=excluded.at, rx=excluded.rx, tx=excluded.tx
+    WHERE excluded.at > usage.at`).bind(period, segment, at, rx, tx).run();
+  return ok();
+}
+
+async function usageGet(url, db) {
+  const period = url.searchParams.get('period') ?? '';
+  const exclude = url.searchParams.get('exclude') ?? '';
+  if (!PERIOD.test(period) || (exclude && !UUID.test(exclude))) return reply(400);
+  const row = await db.prepare(`SELECT count(*) AS segments, coalesce(sum(rx),0) AS rx, coalesce(sum(tx),0) AS tx
+    FROM usage WHERE period = ? AND segment != ?`).bind(period, exclude).first();
+  return reply(200, { period, ...row });
 }
 
 async function route(request, env) {
@@ -96,6 +128,8 @@ async function route(request, env) {
       return ok();
     case 'PUT /v1/snapshots': return ingest(request, DB);
     case 'GET /v1/history': return history(url, DB);
+    case 'PUT /v1/usage': return usagePut(request, DB);
+    case 'GET /v1/usage': return usageGet(url, DB);
     default: return reply(404);
   }
 }
@@ -107,6 +141,7 @@ async function archive({ DB, ARCHIVE }) {
     const row = await DB.prepare(`SELECT id, since, at, domains, total, dropped FROM snapshots
       WHERE archived=0 AND at < ? ORDER BY at LIMIT 1`).bind(time - DAY).first();
     if (!row) break;
+    const { domains, total } = row;
     if (row.domains === TOTALS_MARKER) {
       row.scope = 'totals';
       row.domains = {};
@@ -121,10 +156,28 @@ async function archive({ DB, ARCHIVE }) {
       httpMetadata: { contentType: 'application/json', contentEncoding: 'gzip' },
     });
     if (!saved) throw new Error('Archive failed');
-    // A newer PUT during compression/upload must stay pending.
-    await DB.prepare('UPDATE snapshots SET archived=1 WHERE id=? AND at=?').bind(row.id, row.at).run();
+    // A replacement can have the same timestamp as the uploaded snapshot.
+    await DB.prepare(`UPDATE snapshots SET archived=1
+      WHERE id=? AND at=? AND since=? AND domains=? AND total=? AND dropped=?`)
+      .bind(row.id, row.at, row.since, domains, total, row.dropped).run();
   }
-  await DB.prepare('DELETE FROM snapshots WHERE archived=1 AND at < ?').bind(time - 30 * DAY).run();
+  await DB.prepare('DELETE FROM snapshots WHERE archived=1 AND at < ?').bind(time - 365 * DAY).run();
+  await DB.prepare('DELETE FROM usage WHERE at < ?').bind(time - 400 * DAY).run();
+}
+
+// Remove expired R2 archive objects, bounded per scheduled run.
+async function pruneArchives({ ARCHIVE }, time) {
+  const cutoff = new Date((time - 365 * DAY) * 1000).toISOString().slice(0, 10);
+  const listing = await ARCHIVE.list({ prefix: 'windows/', limit: 1000 });
+  let removed = 0;
+  for (const obj of listing?.objects || []) {
+    const key = obj?.key;
+    if (typeof key !== 'string') continue;
+    const date = key.slice(8, 18);
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || date >= cutoff) continue;
+    await ARCHIVE.delete(key);
+    if (++removed >= 100) break;
+  }
 }
 
 export default {
@@ -132,6 +185,6 @@ export default {
     try { return await route(request, env); } catch { return reply(503); }
   },
   async scheduled(_, env) {
-    try { await archive(env); } catch { throw new Error('Archive failed'); }
+    try { await archive(env); await pruneArchives(env, now()); } catch { throw new Error('Archive failed'); }
   },
 };

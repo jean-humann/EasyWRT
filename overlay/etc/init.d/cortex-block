@@ -1,0 +1,79 @@
+#!/bin/sh /etc/rc.common
+# Modified by EasyWRT on 2026-12-28; based on luci-cortex by dtechterminal.
+# Clients > Block (view/cortex/clients.js) adds a firewall rule. The firewall
+# accepts connections that are already open before it looks at any rule, so a
+# blocked device would keep its call or download. This ends them once the
+# rule is active: the device cannot open them again.
+
+START=95
+USE_PROCD=1
+EXTRA_COMMANDS=end_open
+EXTRA_HELP="	end_open	End the open connections of blocked devices"
+
+CT=${CORTEX_CONNTRACK:-/proc/net/nf_conntrack}
+
+# Collects the MAC addresses of rules that block a device entirely. A rule for
+# some ports, addresses or hours leaves the device's other connections alone.
+blocked() {
+	local o v enabled src dest target src_mac proto family
+	for o in enabled src dest target src_mac proto family; do
+		config_get "$o" "$1" "$o"
+	done
+	[ "$enabled" != 0 ] && [ "$src" = '*' ] && [ "$dest" = '*' ] || return 0
+	case "$target" in REJECT|DROP) ;; *) return 0 ;; esac
+	case "$family" in ''|any) ;; *) return 0 ;; esac
+	case "$proto" in 0|all|any|'*') ;; *) return 0 ;; esac
+	for o in src_ip src_port dest_ip dest_port device ipset mark start_date stop_date start_time stop_time weekdays monthdays; do
+		config_get v "$1" "$o"
+		[ -z "$v" ] || return 0
+	done
+	# set -f: a stray * must not turn into file names
+	macs="$macs $(set -f; printf '%s\n' $src_mac | grep -xE '([0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2}')"
+}
+
+# OpenWrt ends the connections of the address written here. A write that is
+# not an address, even a lone newline, ends EVERY connection on the router.
+# iptoarr alone is not enough: it accepts a %zone with anything after it.
+flush() {
+	[ -e "$CT" ] || return 0
+	case "$1" in ''|*[!0-9a-fA-F.:]*) return 0 ;; esac
+	ucode -e 'exit(iptoarr(ARGV[0]) ? 0 : 1);' -- "$1" 2>/dev/null || return 0
+	printf %s "$1" 2>/dev/null > "$CT" || :
+}
+
+end_open() {
+	# -e, not -w: OpenWrt gives this file mode 0440
+	[ -e "$CT" ] || return 0
+	. "${CORTEX_FUNCTIONS:-/lib/functions.sh}"
+	local macs= mac a n=0 # n: all devices share one 20-second wait
+	config_load firewall
+	config_foreach blocked rule
+	for mac in $macs; do
+		# the firewall reloads on the same event: wait for the rule
+		while ! nft list chain inet fw4 forward 2>/dev/null | grep -iF "$mac" | grep -qE 'reject|drop'; do
+			n=$((n + 1)); [ "$n" -le 20 ] || continue 2
+			sleep 1
+		done
+		for a in $(ip neigh show | awk -v m="$mac" '{ for (i = 2; i < NF; i++) if ($i == "lladdr" && tolower($(i + 1)) == tolower(m)) print $1 }'); do
+			flush "$a"
+		done
+	done
+}
+
+# A job of its own: procd runs reload triggers one after another, so waiting
+# for the firewall in this one would hold the firewall back.
+start_service() {
+	procd_open_instance
+	procd_set_param command /etc/init.d/cortex-block end_open
+	procd_close_instance
+}
+
+# Restart a job that is still waiting, so it sees the newest rules.
+reload_service() {
+	stop
+	start
+}
+
+service_triggers() {
+	procd_add_reload_trigger "firewall"
+}

@@ -88,6 +88,19 @@ daemon_pid() {
     printf '%s\n' "$pid"
 }
 
+# procd keeps an instance that exited (crash or kill) as running=false; stock
+# nlbwmon does not ask procd to respawn it.
+daemon_exited() {
+    local out runs
+    [ -x "$NLBWMON" ] || return 1
+    [ -x "$NLBWMON_INIT" ] || return 1
+    service_enabled || return 1
+    out=$(ubus -t 2 call service list '{"name":"nlbwmon"}' 9>&- 2>/dev/null) || return 1
+    runs=$(printf '%s\n' "$out" | jsonfilter -e '@.nlbwmon.instances.*.running' 9>&- 2>/dev/null) || return 1
+    set -- $runs
+    [ "$#" -eq 1 ] && [ "$1" = false ]
+}
+
 package_busy() {
     local lock ino dev maj min have_dev major minor rc
     [ ! -d "$ROOT/var/lock/easywrt-addons.lock" ] || return 0
@@ -433,6 +446,13 @@ watchdog_cycle() {
         TRACKED_PID=
         TRACKED_SINCE=
         TIMEOUT_COUNT=0
+        if daemon_exited && ! package_busy && acquire_lock; then
+            if set_cooldown "$now"; then
+                log_msg 'nlbwmon exited; restarting service'
+                restart_service
+            fi
+            release_lock
+        fi
         return 0
     fi
     if [ "$pid" != "$TRACKED_PID" ]; then

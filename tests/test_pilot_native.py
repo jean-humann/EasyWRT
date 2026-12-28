@@ -160,6 +160,12 @@ SQM = {
     'www/luci-static/resources/cortex/sqm.js',
     'usr/share/rpcd/acl.d/easywrt-sqm.json',
 }
+VPN = {
+    'usr/share/luci/menu.d/easywrt-vpn.json',
+    'usr/share/rpcd/acl.d/easywrt-vpn.json',
+    'www/luci-static/resources/cortex/wg.js',
+    'www/luci-static/resources/view/cortex/set/vpn.js',
+}
 NEW_PACKAGES = {
     'traffic': ('easywrt-addon-traffic', ['luci-theme-easywrt'], [], TRAFFIC),
     'latency': ('easywrt-addon-latency', ['luci-theme-easywrt'],
@@ -173,6 +179,7 @@ NEW_PACKAGES = {
     'cloud': ('easywrt-addon-cloud', ['luci-theme-easywrt', 'easywrt-addon-storage'], [], CLOUD),
     'storage': ('easywrt-addon-storage', ['luci-theme-easywrt'], [], STORAGE),
     'sqm': ('easywrt-addon-sqm', ['luci-theme-easywrt'], [], SQM),
+    'vpn': ('easywrt-addon-vpn', ['luci-theme-easywrt'], [], VPN),
 }
 
 
@@ -529,7 +536,7 @@ esac
         result, exists, apks = self.run_with_fake_apk('root')
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertTrue(exists)
-        self.assertEqual(len(apks), 17 if self.catalog_signed else 16)
+        self.assertEqual(len(apks), 18 if self.catalog_signed else 17)
 
     def test_simulated_apk_rejects_unsafe_or_failed_inspection(self):
         for mode in ('nonroot', 'nonroot-group', 'xattrs', 'fail', 'empty'):

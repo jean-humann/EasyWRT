@@ -724,3 +724,31 @@ test('Paired AP scope and a denied processes call keep the plain rows', async ()
   assert.equal(denied.root.querySelector('.u-hw-perf'), null, 'no list without the processes method');
   assert.match(denied.root.querySelector('.u-hw-live').textContent, /Processor20%/, 'charts fall back to the hardware reading');
 });
+
+test('Main router shows temporary storage and swap only when the router has them', async () => {
+  const info = { ...localSnap().info, tmp: { total: 250000, used: 12500, free: 237500 }, swap: { total: 128e6, free: 96e6 } };
+  const rows = async (opts) => {
+    const { root } = await mount({ hardware: localHardware(), ...opts });
+    return Object.fromEntries([...root.querySelectorAll('.u-hw-kv-r')].map((r) => [...r.children].map((c) => c.textContent)));
+  };
+  let kv = await rows({ snap: localSnap({ info }) });
+  assert.equal(kv['Temporary storage'], '12.8 MB of 256 MB');
+  assert.equal(kv.Swap, '32.0 MB of 128 MB');
+
+  kv = await rows({ snap: localSnap({ info }), hardware: localHardware({ swapZram: true }) });
+  assert.equal(kv['Swap (zram)'], '32.0 MB of 128 MB');
+  assert.equal(kv.Swap, undefined);
+
+  // Unused swap still exists; a router without swap or /tmp figures shows neither row.
+  kv = await rows({ snap: localSnap({ info: { ...info, swap: { total: 128e6, free: 128e6 } } }) });
+  assert.equal(kv.Swap, '0 B of 128 MB');
+  for (const none of [ { swap: { total: 0, free: 0 }, tmp: { total: 0, used: 0 } }, { swap: undefined, tmp: undefined } ]) {
+    kv = await rows({ snap: localSnap({ info: { ...info, ...none } }) });
+    assert.equal(Object.keys(kv).some((k) => /Swap|Temporary/.test(k)), false);
+  }
+
+  // The router's own figures never appear on an access point.
+  const ap = { id: 'ap1', name: 'Garage', online: true, pending: false, clients: [], ports: [], hardware: { model: 'AX3000' } };
+  kv = await rows({ url: 'https://router.test/admin/ports#ap=ap1', snap: localSnap({ info, aps: [ap] }), apSnapshot: { aps: [ap] } });
+  assert.equal(Object.keys(kv).some((k) => /Swap|Temporary/.test(k)), false);
+});

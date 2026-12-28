@@ -5,7 +5,7 @@
 'require cortex.data as data';
 'require cortex.recognition as recognition';
 'require cortex.chart as cchart';
-// Modified by EasyWRT on 2026-12-21; based on luci-cortex by dtechterminal.
+// Modified by EasyWRT on 2026-12-28; based on luci-cortex by dtechterminal.
 
 /*
  * Shared building blocks for the Cortex views: the side filter panel,
@@ -766,9 +766,14 @@ return baseclass.extend({
 	 * Network" with its own Create button), not as a page. drawer(title,
 	 * build) shows build(close) -> the editor node (set.editor with flat
 	 * set, so its Save / Apply Changes bar stays dirty-driven) in the
-	 * shared properties panel, one card per form section.
+	 * shared properties panel, one card per form section. drawerTurn counts
+	 * them, so an editor that loads something first can tell it is outdated.
 	 */
+	drawerTurn: 0,
+
 	drawer(title, build) {
+		this.drawerTurn++;
+
 		const panel = this.formDrawer ??= new Panel({});
 
 		const close = () => panel.close();
