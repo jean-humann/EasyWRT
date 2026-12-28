@@ -538,7 +538,7 @@ return view.extend({
 		};
 		const weak = clients.filter((c) => c.signal != null && (data.signalLevel
 			? data.signalLevel(c.signal)?.tone !== 'ok' : c.signal < -70)).length;
-		const inBand = (band, ch) => ch == null || (band === '2g' ? ch >= 1 && ch <= 14 : band === '5g' ? ch >= 32 && ch <= 177 : band === '6g' ? ch >= 1 && ch <= 233 : false);
+		const inBand = (band, ch) => ch == null || (band === '2g' ? ch >= 1 && ch <= 14 : band === '5g' ? ch >= 32 && ch <= 177 : band === '6g' ? ch >= 1 && ch <= 233 && (ch - 1) % 4 === 0 : false);
 		const radioOf = (c) => {
 			const active = radios.filter((x) => !x.disabled && (!c.band || !x.band || x.band === c.band));
 			const hasSsid = (x) => (x.ssids || []).some((w) => !w.disabled && w.ssid === c.ssid);
