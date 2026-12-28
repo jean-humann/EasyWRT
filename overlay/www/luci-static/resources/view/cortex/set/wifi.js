@@ -36,6 +36,24 @@ const SEC_NAME = set.SEC_NAME;
 const PMF = { psk2: '0', 'sae-mixed': '1', sae: '2', owe: '2' };
 /* netifd's default dtim_period: not written when the field keeps it */
 const DTIM_DEF = '2';
+/* shorter DHCP lease for transient guest devices */
+const GUEST_LEASE = '1h';
+
+function guestDhcpPool(ip, net, bits) {
+	const size = (2 ** (32 - bits)) - 2;
+	const gw = ip - net;
+	const def = set.DHCP_DEFAULTS;
+
+	if (def.start + def.limit - 1 <= size && (gw < def.start || gw >= def.start + def.limit))
+		return { start: String(def.start), limit: String(def.limit) };
+
+	const after = size - gw;
+	const before = gw - 1;
+
+	return after >= before
+		? { start: String(gw + 1), limit: String(after) }
+		: { start: '1', limit: String(before) };
+}
 
 const enc = set.enc;
 const on = (v) => v == '1' || v === true;
@@ -101,7 +119,7 @@ const basicPlan = {
 return view.extend({
 	async load() {
 		chanai = await L.require('cortex.chanai').catch(() => null) || basicPlan;
-		return Promise.all([ set.useStyles(), Promise.all([ 'wireless', 'network', 'firewall' ].map((c) => uci.load(c).catch(() => null))), set.radios(), data.load(),
+		return Promise.all([ set.useStyles(), Promise.all([ 'wireless', 'network', 'firewall', 'dhcp' ].map((c) => uci.load(c).catch(() => null))), set.radios(), data.load(),
 			chanai.status?.() ?? null, chanai.available?.() ?? false ]).then((r) =>
 			Promise.all(uci.sections('wireless', 'wifi-device').map((d) => set.freqs(d['.name']))).then((f) => r.concat([ f ])));
 	},
@@ -121,7 +139,8 @@ return view.extend({
 
 		/* the editors open in the drawer over the list (deep links too) */
 		this.list();
-		if (m) this.editRadio(m[1]); else if (hash == '#new') this.edit(null);
+		if (m) this.editRadio(m[1]);
+		else if (hash == '#new') this.edit(null);
 
 		if (hash == '#plan')
 			requestAnimationFrame(() => document.getElementById('u-plan')?.scrollIntoView());
@@ -212,7 +231,7 @@ return view.extend({
 				[ _('Security'), (g) => g.mode == 'ap' ? (SEC_NAME[enc(g.ifaces[0])] || enc(g.ifaces[0])) :
 					g.mode == 'sta' ? (g.ifaces.some((x) => x['.name'] == repeater.find()?.sid) ? _('WiFi Repeater') : _('Internet connection')) : `${_('Mode')}: ${g.mode}`, 'u-wfc-s' ]
 			], groups, (g) => g.mode == 'ap' ? this.edit(g) : location.href = g.mode == 'sta' ? `${L.url('admin/settings/internet')}#wifi` : L.url('admin/network/wireless'),
-			devs.length ? _('No WiFi networks yet.') : _('This router has no WiFi radios.')), [ devs.length && [ _('Create New'), () => this.edit(null) ], devs.some((d) => d.band == '2g') && [ _('Create IoT Network'), () => this.edit(null, 'iot') ], [ _('Manage'), L.url('admin/network/wireless') ] ].filter(Boolean)),
+			devs.length ? _('No WiFi networks yet.') : _('This router has no WiFi radios.')), [ devs.length && [ _('Create New'), () => this.edit(null) ], devs.length && set.wanZone() && [ _('Create Guest Network'), () => this.edit(null, 'guest') ], devs.some((d) => d.band == '2g') && [ _('Create IoT Network'), () => this.edit(null, 'iot') ], [ _('Manage'), L.url('admin/network/wireless') ] ].filter(Boolean)),
 			devs.length ? this.plan(devs.filter((d) => d.type == 'mac80211' && [ '2g', '5g' ].includes(d.band))) : '',
 			devs.length ? this.globals(devs) : '',
 			set.links([ [ _('Advanced WiFi settings (LuCI)'), L.url('admin/network/wireless') ] ])
@@ -463,12 +482,89 @@ return view.extend({
 		return v != null && this.vm.nets.length > 1 ? `${vui.label(n)} (VLAN ${v})` : vui.label(n);
 	},
 
-	/* preset 'iot': a new network set up for IoT devices */
+	/* Pick unused SSID, interface name and private /24 for the Guest preset. */
+	guestDefaults() {
+		const ssids = new Set(this.groups().filter((x) => x.mode == 'ap').map((x) => x.ssid));
+		let ssid = 'Guest';
+
+		for (let i = 2; ssids.has(ssid); i++)
+			ssid = `Guest ${i}`;
+
+		const taken = (n) => !!uci.get('network', n) || !!uci.get('dhcp', n) || set.dhcpsOf(n).length > 0 || set.zonesOf(n).length > 0 ||
+			uci.sections('wireless', 'wifi-iface').some((w) => data.splitList(w.network).includes(n));
+		const net = !taken('guest') ? 'guest' : set.nextIfName('guest', { has: taken }, 2);
+
+		return { ssid, net, cidr: set.freeSubnet(this.snap?.ifaces) || '' };
+	},
+
+	/* Create or reuse an empty bridge device (br-guest) for a multi-radio Guest interface. */
+	guestBridge(netName) {
+		const devs = uci.sections('network', 'device');
+		const ifs = uci.sections('network', 'interface');
+		const used = (name) => ifs.some((i) => i.device == name);
+		const base = `br-${netName}`.slice(0, 15);
+
+		for (let i = 1; ; i++) {
+			const suffix = i == 1 ? '' : String(i);
+			const name = `${base.slice(0, 15 - suffix.length)}${suffix}`;
+
+			if (used(name))
+				continue;
+
+			const ex = devs.find((d) => d.name == name);
+
+			if (ex && (ex.type != 'bridge' || L.toArray(ex.ports).length))
+				continue;
+
+			const sid = ex ? ex['.name'] : uci.add('network', 'device');
+
+			set.put('network', sid, 'name', name);
+			set.put('network', sid, 'type', 'bridge');
+			set.put('network', sid, 'bridge_empty', '1');
+
+			return name;
+		}
+	},
+
+	/* Stage network, bridge device, DHCP server and isolated fw4 zone for a Guest network. */
+	stageGuestNetwork(netName, cidr) {
+		const m = /^([\d.]+)\/(\d+)$/.exec(cidr);
+		const bits = +m[2], ip = set.ip2n(m[1]), net = data.netOf(ip, bits);
+		const dev = this.guestBridge(netName);
+
+		uci.add('network', 'interface', netName);
+		set.put('network', netName, 'proto', 'static');
+		set.put('network', netName, 'device', dev);
+		set.put('network', netName, 'ipaddr', m[1]);
+		set.put('network', netName, 'netmask', set.bits2mask(bits));
+
+		const dsid = uci.add('dhcp', 'dhcp', netName);
+		const pool = guestDhcpPool(ip, net, bits);
+
+		set.put('dhcp', dsid, 'interface', netName);
+		set.put('dhcp', dsid, 'start', pool.start);
+		set.put('dhcp', dsid, 'limit', pool.limit);
+		set.put('dhcp', dsid, 'leasetime', GUEST_LEASE);
+		set.put('dhcp', dsid, 'ra', 'disabled');
+		set.put('dhcp', dsid, 'dhcpv6', 'disabled');
+
+		vlan.isolate(vui.io, netName, vlan.zoneName(vui.io, netName, null), { internet: true, v6: false });
+		this.vm = null;
+	},
+
+	/* preset 'iot': 2.4 GHz WPA2 for IoT devices; 'guest': isolated local Guest network + WiFi */
 	edit(g, preset) {
 		const devs = this.devices();
 		if (!devs.length && !g)
 			return this.list();
 
+		const guest = !g && preset == 'guest';
+		if (guest && !set.wanZone())
+			return this.list();
+		if (guest && (uci.sections('firewall', 'defaults')[0]?.forward || '').toUpperCase() === 'ACCEPT')
+			return ui.addNotification(null, E('p', {}, [ _('Guest devices could reach other networks. Set default forwarding to Reject or Drop before creating a guest network.') ]), 'warning');
+		const gp = guest ? this.guestDefaults() : null;
+		const usedSubnets = guest ? set.usedSubnets(this.snap?.ifaces) : [];
 		const source = g?.ifaces[0];
 		const SEC = SECURITY.filter(([ mode ]) => {
 			if (mode.startsWith('sae')) return L.hasSystemFeature('hostapd', 'sae');
@@ -488,17 +584,34 @@ return view.extend({
 			choices.push([ network, this.netName(network) ]);
 
 		const enabledRadios = devs.filter((d) => !on(d.disabled));
-		const selected = g ? g.ifaces.map((s) => s.device) : (enabledRadios.length ? enabledRadios : devs).map((d) => d['.name']);
+		const baseRadios = enabledRadios.length ? enabledRadios : devs;
+		const guestRadios = baseRadios.filter((d) => d.band != '6g');
+		const selected = g ? g.ifaces.map((s) => s.device) :
+			(guest && guestRadios.length ? guestRadios : baseRadios).map((d) => d['.name']);
 		const addsRadio = (radios) => radios.some((radio) => !selected.includes(radio));
+		const netSummary = guest ? E('span') : null;
+		const updateNetSummary = (cidrVal) => {
+			if (!netSummary) return;
+			const cm = /^([\d.]+)\/(\d+)$/.exec(cidrVal || '');
+			const ip = cm && set.ip2n(cm[1]);
+			const bits = cm ? +cm[2] : 0;
+			const sub = ip != null && bits >= 8 && bits <= 30 ? `${set.n2ip(data.netOf(ip, bits))}/${bits}` : null;
+			netSummary.textContent = sub
+				? `${vui.label(gp.net)} · ${sub} · ${_('Isolated (Internet only)')}`
+				: `${vui.label(gp.net)} · ${_('Isolated (Internet only)')}`;
+		};
 		let lastSecurity = currentSecurity;
 		const f = new set.Form((form) => {
-			const { encryption } = form.values();
+			const values = form.values();
+			const { encryption } = values;
 			if (encryption != lastSecurity && Object.hasOwn(PMF, encryption))
 				pmf.ctl.querySelector('input[value="' + PMF[encryption] + '"]').checked = true;
 			lastSecurity = encryption;
+			if (guest)
+				updateNetSummary(values.cidr);
 		});
 
-		f.input('ssid', _('WiFi Name'), g?.ssid || '', {
+		f.input('ssid', _('WiFi Name'), guest ? gp.ssid : (g?.ssid || ''), {
 			validate: (v) => {
 				const bad = set.vSSID(v);
 				if (bad)
@@ -518,10 +631,17 @@ return view.extend({
 				return set.vPSK(v, all.encryption);
 			}
 		});
-		f.select('network', _('Local Network'), network, choices, {
-			helpPopover: true, help: _('Devices that connect to this WiFi join the selected local network.'),
-			validate: (v) => v || (g && !network) ? null : _('Choose a local network for connected devices.')
-		});
+		if (guest) {
+			f.text(_('Local Network'), netSummary, {
+				helpPopover: true, help: _('A new isolated network with its own subnet, DHCP server and firewall zone.')
+			});
+		}
+		else {
+			f.select('network', _('Local Network'), network, choices, {
+				helpPopover: true, help: _('Devices that connect to this WiFi join the selected local network.'),
+				validate: (v) => v || (g && !network) ? null : _('Choose a local network for connected devices.')
+			});
+		}
 		f.multi('radios', _('Radio Band'), selected, devs.map((d) => {
 			const label = `${BAND[d.band] || d.band} · ${d['.name']}`;
 			return [ d['.name'], on(d.disabled) ? _('%s (Radio Off)').format(label) : label ];
@@ -545,9 +665,28 @@ return view.extend({
 
 		f.select('encryption', _('Security'), currentSecurity, securityChoices);
 		f.fold();
+		if (guest) {
+			f.input('cidr', _('Gateway IP/Subnet'), gp.cidr, {
+				adv: true, placeholder: '192.168.10.1/24', helpPopover: true,
+				help: _('Router address and subnet for the new Guest network.'),
+				validate: (v) => {
+					const bad = set.vCidr(v);
+					if (bad)
+						return bad;
+					const cm = /^([\d.]+)\/(\d+)$/.exec(v);
+					const bits = +cm[2], ip = set.ip2n(cm[1]), net = data.netOf(ip, bits);
+					const bc = (net | (~data.maskOf(bits) >>> 0)) >>> 0;
+					if (ip <= net || ip >= bc)
+						return _('Enter a host address inside the subnet, not the network or broadcast address.');
+					const sub = `${set.n2ip(net)}/${bits}`;
+					const clash = usedSubnets.find((t) => set.overlaps(t, sub));
+					return clash ? _('This subnet overlaps %s. Pick an unused address range.').format(clash) : null;
+				}
+			});
+		}
 		f.check('enabled', _('Broadcasting'), g ? g.ifaces.some((s) => !on(s.disabled)) : true, _('Broadcast this WiFi network'), { adv: true });
 		f.check('hidden', _('Hide WiFi Name'), on(source?.hidden), _('Do not broadcast the name'), { adv: true });
-		f.check('isolate', _('Client Device Isolation'), on(source?.isolate), _('Devices on this WiFi cannot reach each other'), { adv: true });
+		f.check('isolate', _('Client Device Isolation'), guest ? true : on(source?.isolate), _('Devices on this WiFi cannot reach each other'), { adv: true });
 		const pmfDefault = Object.hasOwn(PMF, currentSecurity) ? PMF[currentSecurity] : '0';
 		const pmf = f.radios('pmf', _('Protected Management Frames'), source?.ieee80211w ?? pmfDefault,
 			[ [ '0', _('Disabled') ], [ '1', _('Optional') ], [ '2', _('Required') ] ],
@@ -600,24 +739,32 @@ return view.extend({
 			});
 		}
 
+		if (guest)
+			updateNetSummary(gp.cidr);
+
 		const initial = f.values();
 		/* B06/WF03: the editor is the 400 px drawer over the list, as on
 		   Networks; Save for Later joins Create once something is entered */
-		cui.drawer(g ? g.ssid : _('Create WiFi Network'), (close) => set.editor({
+		cui.drawer(g ? g.ssid : guest ? _('Create Guest Network') : _('Create WiFi Network'), (close) => set.editor({
 			creating: !g,
 			applyLabel: !g ? _('Create') : null,
+			note: guest ? _('Set up on this router only. Other access points need this network added separately.') : null,
 			form: f,
 			back: () => { close(); this.list(); },
 			saved: () => { close(); this.list(); },
-			save: (v) => this.save(g, v, initial),
+			save: (v) => this.save(g, guest ? Object.assign({}, v, { network: gp.net }) : v, initial, guest ? gp : null),
 			remove: g ? () => g.ifaces.forEach((s) => uci.remove('wireless', s['.name'])) : null,
 			removeLabel: _('Remove WiFi'),
 			removeText: _('Remove the WiFi network %s from every radio?').format(g?.ssid)
 		}));
 	},
 
-	save(g, v, initial) {
+	save(g, v, initial, guest) {
+		if (guest)
+			this.stageGuestNetwork(guest.net, v.cidr);
+
 		const source = g?.ifaces[0];
+		const guestNetwork = guest || (/^guest\d*$/.test(v.network) && set.zoneOf(v.network)?.name?.startsWith('net_guest'));
 		const securityChanged = v.encryption != initial.encryption;
 		const open = set.isOpen(v.encryption);
 
@@ -651,6 +798,10 @@ return view.extend({
 				put('key', open ? null : v.key);
 			putChanged('hidden', 'hidden', v.hidden ? '1' : null);
 			putChanged('isolate', 'isolate', v.isolate ? '1' : null);
+			if (guestNetwork && v.isolate && (!ex || v.isolate != initial.isolate || v.network != initial.network))
+				put('bridge_isolate', '1');
+			else if ((!v.isolate || !guestNetwork) && (!ex || v.isolate != initial.isolate || v.network != initial.network))
+				put('bridge_isolate', null);
 			if (!ex || securityChanged || v.pmf != initial.pmf)
 				put('ieee80211w', v.encryption == 'none' || (ex?.ieee80211w == null && v.pmf == PMF[v.encryption]) ? null : v.pmf);
 			putChanged('dtim', 'dtim_period', v.dtim == DTIM_DEF ? null : v.dtim);
