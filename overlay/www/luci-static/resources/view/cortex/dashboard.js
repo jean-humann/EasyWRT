@@ -221,7 +221,11 @@ return view.extend({
 		return Promise.all([ data.useStyles(), data.load(),
 			nlbwModule ? nlbwModule.periods().catch(() => null) : null,
 			/* one load of the optional configs (one uci changes request, not three) */
-			cfgs.then((h) => nlbwModule && h.indexOf('nlbwmon') >= 0 ? uci.get_first('nlbwmon', 'nlbwmon', 'database_interval') : null),
+			cfgs.then((h) => {
+				if (!nlbwModule || h.indexOf('nlbwmon') < 0) return null;
+				this.nlbwDir = uci.get_first('nlbwmon', 'nlbwmon', 'database_directory') || '/var/lib/nlbwmon';
+				return uci.get_first('nlbwmon', 'nlbwmon', 'database_interval');
+			}),
 			this.chanaiRoute && chanaiModule?.status ? chanaiModule.status() : null,
 			nlbwModule?.names ? nlbwModule.names() : null,
 			sqmP,
@@ -400,7 +404,7 @@ return view.extend({
 			data.poll(() => this.loadProtocols().then(() => dashw.draw(this)), 120);
 		if (this.dnsActivityMod || (this.apRoute && apModule?.snapshot))
 			data.poll(() => Promise.all([
-				this.activityAvailable && this.dnsActivityMod?.snapshot ? this.dnsActivityMod.snapshot().catch(() => null) : null,
+				this.activityAvailable && this.dnsActivityMod?.snapshot ? this.activitySnapshot().catch(() => null) : null,
 				this.apRoute && apModule?.snapshot ? apModule.snapshot().catch(() => null) : null
 			]).then(([ activity, ap ]) => {
 				if (this.activityAvailable) this.activity = activity;
@@ -968,11 +972,16 @@ return view.extend({
 		});
 	},
 
+	activitySnapshot() {
+		const m = this.dnsActivityMod;
+		return typeof m.withUploaded == 'function' ? m.withUploaded() : m.snapshot();
+	},
+
 	/* Top Apps and the Application card: the bandwidth monitor's totals per
 	   protocol and port, download (rx of the local hosts) and upload */
 	loadApps() {
 		const activity = this.activityAvailable && this.dnsActivityMod?.snapshot
-			? L.resolveDefault(this.dnsActivityMod.snapshot(), null).then(s => { this.activity = s; })
+			? L.resolveDefault(this.activitySnapshot(), null).then(s => { this.activity = s; })
 			: Promise.resolve();
 		return Promise.all([ this.loadProtocols(), activity,
 			(this.apRoute && apModule?.snapshot ? L.resolveDefault(apModule.snapshot(), null) : Promise.resolve(null)).then(s => { this.aps = s?.aps || []; }) ]);
@@ -1357,6 +1366,9 @@ return view.extend({
 		const ip4 = (ui?.['ipv4-address'] || [])[0]?.address;
 		const ip6 = this.uplinkIp6(s, ui);
 		const since = this.periodStart ? new Date(this.periodStart).toLocaleDateString(undefined, { month: 'short', day: 'numeric' }) : null;
+		/* a database kept in RAM starts again at every restart */
+		const bootAt = this.snapAt - (s.info?.uptime || 0) * 1000;
+		const lostAt = this.periodStart && /^\/(var|tmp)\//.test(this.nlbwDir || '') && bootAt > new Date(this.periodStart).getTime() ? bootAt : null;
 		const rel = b.release || {};
 		const owRev = (/^r\d+(?:\+\d+)?/.exec(rel.revision || '') || [])[0];
 		const isp = this.isp?.enabled && this.isp.name ? this.isp : null;
@@ -1403,7 +1415,8 @@ return view.extend({
 						ui ? this.ispEl : E('span', { 'class': 'u-bad' }, [ _('Offline') ]) ],
 					[ _('IPv4 Address'), this.addr(ip4, 4) ],
 					[ _('IPv6 Address'), this.addr(ip6, 6, true) ],
-					...(this.trafficAvailable ? [ [ this.monthly ? _('Monthly Data Usage') : since ? _('Data Usage since %s').format(since) : _('Data Usage'), this.usageEl = this.usageNode() ] ] : []),
+					...(this.trafficAvailable ? [ [ lostAt ? _('Data Usage since restart %s').format(new Date(lostAt).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }))
+						: this.monthly ? _('Monthly Data Usage') : since ? _('Data Usage since %s').format(since) : _('Data Usage'), this.usageEl = this.usageNode() ] ] : []),
 					this.testing && this.speed ? [ _('Speed Test'), this.speed.values ] :
 						[ _('Throughput'), E('span', { 'data-tip': this.dev ? _('Current traffic on %s (%s), not your connection speed.').format(this.dev.name, this.dev.label) : null }, [ this.liveEl ]) ]
 				])),

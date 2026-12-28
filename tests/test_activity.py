@@ -17,11 +17,42 @@ if binary := shutil.which('ucode'):
 class ActivityTest(unittest.TestCase):
     def test_acl_and_catalog(self):
         acl = json.loads((USR / 'share/rpcd/acl.d/easywrt-activity.json').read_text())['easywrt-activity']
-        self.assertEqual(acl['read'], {'ubus': {'easywrt.activity': ['snapshot']}})
+        self.assertEqual(acl['read'], {'ubus': {'easywrt.activity': ['snapshot', 'uploaded']}})
         self.assertEqual(acl['write'], {'ubus': {'easywrt.activity': ['configure']}})
         subprocess.run(['python3', 'packaging/activity_catalog.py', '--check'], cwd=ROOT, check=True)
 
     @unittest.skipUnless(BINS, 'ucode required')
+    def test_uploaded_ranks_cloud_history_through_a_deferred_call(self):
+        src = (USR/'share/rpcd/ucode/easywrt-activity.uc').read_text()
+        src = src.replace('/usr/share/easywrt/activity.json', str(USR/'share/easywrt/activity.json'))
+        src = src.split("return { 'easywrt.activity':")[0] + (
+            "let r = uploaded({ reply: (v) => print('REPLY ', v, '\\n') });\n"
+            "if (r != 'deferred') print('DIRECT ', r, '\\n');\n")
+        for exe in BINS:
+            with self.subTest(exe=exe), tempfile.TemporaryDirectory() as folder:
+                root = Path(folder)
+                script = root/'run.uc'
+                script.write_text(src)
+                def run(reply):
+                    # a stand-in for the ubus module: easywrt.cloud history answers rc and data
+                    (root/'ubus.uc').write_text(
+                        "return { connect: () => ({ defer: (o, m, a, cb) => { "
+                        "if (o != 'easywrt.cloud' || m != 'history' || a.days != 1) return null; "
+                        "let x = " + reply + "; cb(x[0], x[1]); return 'deferred'; } }) };\n")
+                    out = subprocess.check_output([exe, '-L', str(exe.parent/'*.so'), '-L', str(root/'*.uc'), script],
+                                                  timeout=5, text=True).strip()
+                    kind, _, body = out.partition(' ')
+                    return kind, json.loads(body)
+                kind, up = run("[ 0, { days: 1, windows: 2, total: 50, dropped: 0, domains: "
+                               "[ { name: 'm.youtube.com', queries: 30 }, { name: 'www.google.com', queries: 15 } ] } ]")
+                self.assertEqual(kind, 'REPLY')
+                self.assertTrue(up['available'])
+                self.assertTrue(up['uploaded'])
+                self.assertEqual(up['total'], 50)
+                self.assertEqual(up['apps'][0]['name'], 'YouTube')
+                self.assertEqual(run("[ 0, { error: 'not_configured' } ]"), ('REPLY', {'available': False}))
+                self.assertEqual(run("[ 4, null ]"), ('REPLY', {'available': False}))
+
     def test_local_activity(self):
         for exe in BINS:
             with self.subTest(exe=exe), tempfile.TemporaryDirectory() as folder:

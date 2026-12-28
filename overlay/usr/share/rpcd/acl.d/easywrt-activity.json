@@ -1,7 +1,7 @@
 {
   "easywrt-activity": {
     "description": "Read aggregated network DNS activity and manage EasyWRT collection",
-    "read": { "ubus": { "easywrt.activity": ["snapshot"] } },
+    "read": { "ubus": { "easywrt.activity": ["snapshot", "uploaded"] } },
     "write": { "ubus": { "easywrt.activity": ["configure"] } }
   }
 }
