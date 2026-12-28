@@ -240,7 +240,7 @@ function readAps(now) {
 		// Not polled yet, after pairing or a restart: that is not an outage.
 		if (!cache) continue;
 		let online = false;
-		if (type(cache.ts) == 'int' && cache.ts <= now + 5 && now - cache.ts < 90)
+		if (type(cache.ts) == 'int' && cache.ts <= now + 5 && now - cache.ts < 180)
 			online = cache.online === true;
 		aps[id] = { name, online };
 		if (!online || type(cache.clients) != 'array') continue;

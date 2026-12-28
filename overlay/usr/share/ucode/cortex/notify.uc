@@ -34,7 +34,7 @@ const COOLDOWN = 900;     // one notification per event key
 const TTL = 86400;        // keep undelivered notifications for a day
 const MAX_TRIES = 8;      // answers other than 2xx before giving up
 const RETRY_MIN = 30, RETRY_MAX = 300;
-const AP_FRESH = 90;      // same limit as the device history
+const AP_FRESH = 180;      // same limit as the device history
 const AP_MISSES = 2;      // failed checks in a row before an AP is offline
 const LEARN = 3600;       // after a boot, let devices rejoin quietly
 
