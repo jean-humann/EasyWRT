@@ -68,7 +68,7 @@ connect() {
     [ "$rc" = 0 ]
 }
 pinned() {
-    connect -o StrictHostKeyChecking=yes -o UserKnownHostsFile=./known_hosts "root@$address" "$1"
+    connect ${2:+--input "$2"} -o StrictHostKeyChecking=yes -o UserKnownHostsFile=./known_hosts "root@$address" "$1"
 }
 poll() {
     [ ! -e "$root/poll-disabled" ] && [ ! -L "$root/poll-disabled" ] || return
@@ -136,7 +136,7 @@ if [ "$1" = manage ]; then
             [ -f "$file" ] && [ ! -L "$file" ] || exit 1
             size=$(wc -c < "$file")
             [ "$size" -gt 0 ] && [ "$size" -le 8192 ] || exit 1
-            connect --input "$file" 'easywrt-ctl:apply' || exit 1
+            pinned 'easywrt-ctl:apply' "$file" || exit 1
             grep -Eq '^OK [0-9]+ [0-9]+$' "$work/raw" || exit 1
             cat "$work/raw"
             exit 0;;
@@ -145,7 +145,7 @@ if [ "$1" = manage ]; then
             [ -f "$file" ] && [ ! -L "$file" ] || exit 1
             size=$(wc -c < "$file")
             [ "$size" -gt 0 ] && [ "$size" -le 65536 ] || exit 1
-            connect --input "$file" 'easywrt-ctl:rollback' || exit 1
+            pinned 'easywrt-ctl:rollback' "$file" || exit 1
             [ "$(tr -d '\r\n' < "$work/raw")" = OK ] || exit 1
             echo OK
             exit 0;;
