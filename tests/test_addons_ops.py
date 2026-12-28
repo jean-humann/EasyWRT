@@ -1309,6 +1309,13 @@ class AddonsOpsTest(unittest.TestCase):
         with self.subTest('apk package lock'):
             blocked_case(setup=lambda fx: fx.hold_apk_lock(),
                          expected='package manager is busy')
+            with tempfile.TemporaryDirectory() as folder:
+                fx = Fixture(Path(folder))
+                fx.hold_apk_lock()
+                fx.write_catalog(fx.build_catalog())
+                blockers = ' '.join(fx.run(self.exe, 'review', ids=['speedtest'], operation='install')['blockers'])
+                self.assertNotIn('core', blockers)
+                self.assertNotIn('Missing dependency', blockers)
 
         with self.subTest('update job conflict'):
             def setup(fx):

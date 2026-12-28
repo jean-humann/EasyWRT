@@ -1451,9 +1451,11 @@ function preflight_common(cat, def, entry, operation, opts) {
 	if (!access(WRITABLE_PATH, 'w')) block('Router storage is not writable.');
 	if (!!stat(OFFLINE_FLAG)) block('Router is offline.');
 	if (!access(LOCK_PARENT, 'w')) block('Add-on operations are not permitted on this router.');
-	if (manager_busy()) block('The package manager is busy.');
+	let busy = manager_busy();
+	if (busy) block('The package manager is busy.');
 
-	if (mgr) {
+	/* package state cannot be read while the package manager is busy */
+	if (mgr && !busy) {
 		let core = package_state(mgr, RECOVERY_PKG);
 		if (!core.installed || !core.version)
 			block('EasyWRT core ' + cat.doc.core + ' is required.');
