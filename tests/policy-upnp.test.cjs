@@ -23,14 +23,6 @@ function fmtDuration(s) {
 	return `${s}s`;
 }
 
-function fmtBytes(n) {
-	n = +n || 0;
-	const u = [ 'B', 'KB', 'MB', 'GB', 'TB' ];
-	let i = 0;
-	while (n >= 1000 && i < u.length - 1) { n /= 1000; i++; }
-	return `${n >= 100 || i === 0 ? n.toFixed(0) : n.toFixed(1)} ${u[i]}`;
-}
-
 function createHarness(opts = {}) {
 	const dom = new JSDOM('<!doctype html><html><body></body></html>', {
 		url: `http://router.local/cgi-bin/luci/admin/settings/policy/table${opts.hash || ''}`
@@ -73,6 +65,7 @@ function createHarness(opts = {}) {
 	const rpcCalls = [];
 	const uciWrites = [];
 	const drawerOpens = [];
+	const modalOpens = [];
 
 	const rpc = {
 		declare(spec) {
@@ -142,7 +135,6 @@ function createHarness(opts = {}) {
 		isMainTable: (t) => t == null || [ 'main', '254' ].includes(String(t)),
 		isIp: (v) => /^[\d.]+$/.test(v) || /:/.test(v),
 		fmtDuration,
-		fmtBytes,
 		icon: (name) => E('span', { 'data-icon': name })
 	};
 
@@ -202,7 +194,17 @@ function createHarness(opts = {}) {
 		toArray: (v) => v == null ? [] : Array.isArray(v) ? v : [ v ]
 	};
 
-	const ui = { showModal: () => {}, hideModal: () => {} };
+	const defaultMenu = opts.upnpRoute === false
+		? { children: { admin: { children: { services: { children: {} } } } } }
+		: { children: { admin: { children: { services: { children: { upnp: { satisfied: true } } } } } } };
+	const menuTree = opts.menu !== undefined ? opts.menu : defaultMenu;
+	const ui = {
+		showModal: (title) => { modalOpens.push(title); },
+		hideModal: () => {},
+		menu: {
+			load: () => opts.menuError ? Promise.reject(opts.menuError) : Promise.resolve(menuTree)
+		}
+	};
 	const view = { extend: (obj) => obj };
 
 	const env = { view, dom: domMod, rpc, uci, ui, set, data, cui, fw, E, L, location: window.location, _: (s) => s };
@@ -216,6 +218,7 @@ function createHarness(opts = {}) {
 		rpcCalls,
 		uciWrites,
 		drawerOpens,
+		modalOpens,
 		async mount() {
 			const loaded = await instance.load();
 			const root = instance.render(loaded);
@@ -245,6 +248,7 @@ test('hides UPnP cleanly with zero errors when luci.upnp.get_status fails and up
 	const h = createHarness({
 		upnpError: new Error('UBUS_STATUS_NOT_FOUND'),
 		upnpUciError: new Error('Not found'),
+		upnpRoute: false,
 		policies: [
 			{
 				kind: 'rule', sid: 'r1', name: 'Allow HTTPS', action: 'ACCEPT',
@@ -257,9 +261,9 @@ test('hides UPnP cleanly with zero errors when luci.upnp.get_status fails and up
 	const radios = Array.from(root.querySelectorAll('[role="radiogroup"] label.u-check')).map((n) => n.textContent.trim());
 
 	assert.ok(!radios.some((r) => /UPnP/i.test(r)), `UPnP radio should be hidden, got: ${radios.join(', ')}`);
-	assert.ok(!root.querySelector('a[href*="admin/services/upnp"]'), 'UPnP LuCI link should not render when UPnP is absent');
+	assert.ok(!root.querySelector('a[href*="services/upnp"]'), 'UPnP LuCI link should not render when UPnP is absent');
 	assert.match(root.textContent, /Allow HTTPS/);
-	assert.match(root.textContent, /Custom non-UCI nftables rules are not shown/);
+	assert.match(root.textContent, /Shows UCI firewall rules and port forwards\. Custom non-UCI nftables rules are not shown\./);
 	assert.doesNotMatch(root.textContent, /UPnP/);
 
 	// Verify strictly read-only RPC contract and unchanged ACL
@@ -273,8 +277,9 @@ test('hides UPnP cleanly with zero errors when luci.upnp.get_status fails and up
 	assert.deepEqual(h.uciWrites, []);
 });
 
-test('renders active UPnP leases with WAN exposure details and read-only drawer without delete controls', async () => {
+test('renders active UPnP leases with WAN exposure details and read-only drawer without delete controls or Traffic column', async () => {
 	const h = createHarness({
+		upnpRoute: true,
 		upnpStatus: {
 			rules: [
 				{
@@ -322,6 +327,7 @@ test('renders active UPnP leases with WAN exposure details and read-only drawer 
 	assert.ok(allRows.some((t) => t.includes('BitTorrent DHT') && t.includes('UPnP Lease') && t.includes('192.168.1.60 (seedbox)') && t.includes('51413 → 6881')));
 	assert.match(root.textContent, /Shows UCI firewall rules, port forwards, and active UPnP leases/);
 	assert.match(root.textContent, /Custom non-UCI nftables rules are not shown/);
+	assert.ok(root.querySelector('a[href="/cgi-bin/luci/admin/services/upnp"]'), 'Expected UPnP in LuCI link when route is allowed');
 
 	// Switching to Port Forwarding highlights active UPnP WAN exposure with direct jump link
 	selectPolicyType(root, 'Port Forwarding');
@@ -330,29 +336,22 @@ test('renders active UPnP leases with WAN exposure details and read-only drawer 
 	assert.ok(jumpBtn, 'Expected View UPnP Leases jump button on Port Forwarding view');
 	jumpBtn.click();
 
-	// Dedicated UPnP Leases view columns and formatted values
+	// Dedicated UPnP Leases view columns (no Traffic column) and formatted values
 	const headers = Array.from(root.querySelectorAll('thead th')).map((th) => th.textContent.trim());
-	assert.deepEqual(headers, [ 'Description', 'Protocol', 'External Port', 'Internal Target', 'Expires', 'Traffic' ]);
+	assert.deepEqual(headers, [ 'Description', 'Protocol', 'External Port', 'Internal Target', 'Expires' ]);
+	assert.equal(root.querySelector('.u-pt-new').textContent.trim(), 'Manage UPnP in LuCI');
+	assert.ok(root.querySelector('a[href="/cgi-bin/luci/admin/services/upnp"]'), 'Expected Manage UPnP in LuCI link on UPnP tab when route is allowed');
+
 	const upnpRows = Array.from(root.querySelectorAll('tbody tr'));
 	assert.equal(upnpRows.length, 2);
 
 	const cells0 = Array.from(upnpRows[0].querySelectorAll('td')).map((td) => td.textContent.trim());
-	assert.equal(cells0[0], 'Plex Media Server');
-	assert.equal(cells0[1], 'TCP');
-	assert.equal(cells0[2], '32400');
-	assert.equal(cells0[3], '192.168.1.50:32400 (plex-server)');
-	assert.equal(cells0[4], '2h 15m');
-	assert.match(cells0[5], /^1\.0 MB · 1,?200 pkts$/);
+	assert.deepEqual(cells0, [ 'Plex Media Server', 'TCP', '32400', '192.168.1.50:32400 (plex-server)', '2h 15m' ]);
 
 	const cells1 = Array.from(upnpRows[1].querySelectorAll('td')).map((td) => td.textContent.trim());
-	assert.equal(cells1[0], 'BitTorrent DHT');
-	assert.equal(cells1[1], 'UDP');
-	assert.equal(cells1[2], '51413');
-	assert.equal(cells1[3], '192.168.1.60:6881 (seedbox)');
-	assert.equal(cells1[4], '1h 0m');
-	assert.equal(cells1[5], '—');
+	assert.deepEqual(cells1, [ 'BitTorrent DHT', 'UDP', '51413', '192.168.1.60:6881 (seedbox)', '1h 0m' ]);
 
-	// Clicking a row opens the read-only detail drawer with zero delete buttons or write RPCs
+	// Clicking a row opens the read-only detail drawer with zero delete buttons, no Traffic row, and LuCI UPnP link
 	upnpRows[0].click();
 	assert.equal(h.drawerOpens.length, 1);
 	const drawer = h.drawerOpens[0].host;
@@ -362,7 +361,8 @@ test('renders active UPnP leases with WAN exposure details and read-only drawer 
 	assert.match(drawer.textContent, /192\.168\.1\.50:32400/);
 	assert.match(drawer.textContent, /plex-server/);
 	assert.match(drawer.textContent, /2h 15m/);
-	assert.ok(drawer.querySelector('a[href="/cgi-bin/luci/admin/services/upnp"]'), 'Expected link to LuCI UPnP page');
+	assert.doesNotMatch(drawer.textContent, /Traffic/);
+	assert.ok(drawer.querySelector('a[href="/cgi-bin/luci/admin/services/upnp"]'), 'Expected link to LuCI UPnP page when route is allowed');
 	assert.ok(drawer.querySelector('a[href="/cgi-bin/luci/admin/settings/internet"]'), 'Expected link to Internet settings');
 	assert.equal(drawer.querySelectorAll('input, select, textarea').length, 0, 'Read-only drawer must not have form inputs');
 	assert.ok(
@@ -373,30 +373,111 @@ test('renders active UPnP leases with WAN exposure details and read-only drawer 
 	assert.ok(h.rpcCalls.every((c) => c.spec.method === 'get_status'));
 });
 
-test('handles empty rules when upnpd is enabled vs disabled and when RPC fails with upnpd config present', async () => {
-	const enabledH = createHarness({
-		upnpStatus: { rules: [] },
+test('gates all admin/services/upnp links and Manage UPnP button when miniupnpd is installed without luci-app-upnp', async () => {
+	const h = createHarness({
+		upnpError: new Error('UBUS_STATUS_NOT_FOUND'),
+		upnpRoute: false,
+		uci: {
+			upnpd: [ { '.type': 'upnpd', '.name': 'config', enabled: '1' } ]
+		}
+	});
+
+	const root = await h.mount();
+
+	// All Policies: scope note must NOT mention active UPnP leases when rpcOk is false, and no UPnP link
+	assert.match(root.textContent, /Shows UCI firewall rules and port forwards\. Custom non-UCI nftables rules are not shown\./);
+	assert.doesNotMatch(root.textContent, /and active UPnP leases/);
+	assert.equal(root.querySelector('a[href*="services/upnp"]'), null, 'No services/upnp link on All Policies when route is absent');
+
+	// UPnP Leases tab: explains missing luci-app-upnp and omits every services/upnp link and Manage UPnP button
+	selectPolicyType(root, 'UPnP Leases (0)');
+	assert.match(root.textContent, /Install luci-app-upnp to view active UPnP leases\./);
+	assert.doesNotMatch(root.textContent, /currently unavailable/i);
+	assert.doesNotMatch(root.textContent, /and active UPnP leases/);
+	assert.equal(root.querySelector('a[href*="services/upnp"]'), null, 'No services/upnp link on UPnP tab when route is absent');
+	assert.equal(root.querySelector('.u-pt-new').textContent.trim(), 'Create New Policy');
+	assert.ok(
+		!Array.from(root.querySelectorAll('button')).some((b) => /Manage UPnP/i.test(b.textContent)),
+		'Manage UPnP button must not render when admin/services/upnp route is absent'
+	);
+
+	// Clicking the sidebar primary button opens Create New Policy modal rather than navigating to a dead UPnP URL
+	root.querySelector('.u-pt-new').click();
+	assert.deepEqual(h.modalOpens, [ 'Create New Policy' ]);
+});
+
+test('gates admin/services/upnp links including drawer when RPC succeeds but admin/services/upnp menu route is denied', async () => {
+	const h = createHarness({
+		menu: { children: { admin: { children: { services: { children: { upnp: { satisfied: false } } } } } } },
+		upnpStatus: {
+			rules: [
+				{ num: 1, proto: 'TCP', extport: 32400, intaddr: '192.168.1.50', intport: 32400, descr: 'Plex Media Server', expires: 3600 }
+			]
+		},
 		uci: { upnpd: [ { '.type': 'upnpd', '.name': 'config', enabled: '1' } ] }
 	});
-	const enabledRoot = await enabledH.mount();
-	selectPolicyType(enabledRoot, 'UPnP Leases (0)');
-	assert.match(enabledRoot.textContent, /UPnP is enabled, with no active port mappings/);
 
-	const disabledH = createHarness({
+	const root = await h.mount();
+
+	// Scope note mentions active UPnP leases because rpcOk is true, yet no services/upnp links appear
+	assert.match(root.textContent, /Shows UCI firewall rules, port forwards, and active UPnP leases\./);
+	assert.equal(root.querySelector('a[href*="services/upnp"]'), null);
+
+	selectPolicyType(root, 'UPnP Leases (1)');
+	assert.equal(root.querySelector('.u-pt-new').textContent.trim(), 'Create New Policy');
+	assert.equal(root.querySelector('a[href*="services/upnp"]'), null);
+	assert.ok(!Array.from(root.querySelectorAll('button')).some((b) => /Manage UPnP/i.test(b.textContent)));
+
+	// Open read-only drawer: must not contain a dead or unauthorized services/upnp link
+	root.querySelector('tbody tr').click();
+	assert.equal(h.drawerOpens.length, 1);
+	const drawer = h.drawerOpens[0].host;
+	assert.equal(drawer.querySelector('a[href*="services/upnp"]'), null, 'Drawer must not link to admin/services/upnp when route is denied');
+	assert.doesNotMatch(drawer.textContent, /Manage UPnP/i);
+	assert.ok(drawer.querySelector('a[href="/cgi-bin/luci/admin/settings/internet"]'), 'Drawer still links to Internet settings');
+});
+
+test('handles empty rules, OpenWrt upnpd enabled defaults/booleans, and RPC failure when route is allowed', async () => {
+	// Unset enabled defaults to enabled (OpenWrt config_get_bool enabled config enabled 1)
+	const unsetH = createHarness({
 		upnpStatus: { rules: [] },
-		uci: { upnpd: [ { '.type': 'upnpd', '.name': 'config', enabled: '0' } ] }
+		uci: { upnpd: [ { '.type': 'upnpd', '.name': 'config' } ] }
 	});
-	const disabledRoot = await disabledH.mount();
-	selectPolicyType(disabledRoot, 'UPnP Leases (0)');
-	assert.match(disabledRoot.textContent, /UPnP is disabled\. No active port mappings/);
+	const unsetRoot = await unsetH.mount();
+	selectPolicyType(unsetRoot, 'UPnP Leases (0)');
+	assert.match(unsetRoot.textContent, /UPnP is enabled, with no active port mappings/);
 
+	for (const val of [ '1', 'on', 'true', 'yes' ]) {
+		const h = createHarness({
+			upnpStatus: { rules: [] },
+			uci: { upnpd: [ { '.type': 'upnpd', '.name': 'config', enabled: val } ] }
+		});
+		const root = await h.mount();
+		selectPolicyType(root, 'UPnP Leases (0)');
+		assert.match(root.textContent, /UPnP is enabled, with no active port mappings/, `Expected enabled for "${val}"`);
+	}
+
+	for (const val of [ '0', 'off', 'false', 'no' ]) {
+		const h = createHarness({
+			upnpStatus: { rules: [] },
+			uci: { upnpd: [ { '.type': 'upnpd', '.name': 'config', enabled: val } ] }
+		});
+		const root = await h.mount();
+		selectPolicyType(root, 'UPnP Leases (0)');
+		assert.match(root.textContent, /UPnP is disabled\. No active port mappings/, `Expected disabled for "${val}"`);
+	}
+
+	// RPC failure WITH admin/services/upnp route allowed -> unavailable message + LuCI link present
 	const unavailableH = createHarness({
 		upnpError: new Error('RPC timeout'),
+		upnpRoute: true,
 		uci: { upnpd: [ { '.type': 'upnpd', '.name': 'config', enabled: '1' } ] }
 	});
 	const unavailableRoot = await unavailableH.mount();
 	selectPolicyType(unavailableRoot, 'UPnP Leases (0)');
 	assert.match(unavailableRoot.textContent, /UPnP status is currently unavailable/);
+	assert.equal(unavailableRoot.querySelector('.u-pt-new').textContent.trim(), 'Manage UPnP in LuCI');
+	assert.ok(unavailableRoot.querySelector('a[href="/cgi-bin/luci/admin/services/upnp"]'));
 });
 
 test('defensively handles malformed and partial UPnP rule fields without throwing', async () => {
@@ -411,15 +492,12 @@ test('defensively handles malformed and partial UPnP rule fields without throwin
 					extport: '8080',
 					intaddr: '192.168.1.77',
 					intport: 'not-a-port',
-					expires: 0,
-					bytes: -5,
-					packets: 'bad'
+					expires: 0
 				},
 				{
 					extport: 99999,
 					descr: 'Partial Entry',
-					expires: -10,
-					bytes: 2048
+					expires: -10
 				}
 			]
 		},
@@ -433,20 +511,10 @@ test('defensively handles malformed and partial UPnP rule fields without throwin
 	assert.equal(rows.length, 2);
 
 	const c0 = Array.from(rows[0].querySelectorAll('td')).map((td) => td.textContent.trim());
-	assert.equal(c0[0], 'UPnP port 8080');
-	assert.equal(c0[1], 'TCP');
-	assert.equal(c0[2], '8080');
-	assert.equal(c0[3], '192.168.1.77');
-	assert.equal(c0[4], '—');
-	assert.equal(c0[5], '—');
+	assert.deepEqual(c0, [ 'UPnP port 8080', 'TCP', '8080', '192.168.1.77', '—' ]);
 
 	const c1 = Array.from(rows[1].querySelectorAll('td')).map((td) => td.textContent.trim());
-	assert.equal(c1[0], 'Partial Entry');
-	assert.equal(c1[1], '—');
-	assert.equal(c1[2], '—');
-	assert.equal(c1[3], '—');
-	assert.equal(c1[4], '—');
-	assert.equal(c1[5], '2.0 KB');
+	assert.deepEqual(c1, [ 'Partial Entry', '—', '—', '—', '—' ]);
 
 	// Clicking malformed rows still opens read-only drawer without throwing
 	rows[0].click();
@@ -454,7 +522,49 @@ test('defensively handles malformed and partial UPnP rule fields without throwin
 	assert.equal(h.drawerOpens.length, 2);
 });
 
-test('search and facet filters work across UPnP leases without breaking Firewall, Port Forward, NAT, or PBR tabs', async () => {
+test('limits scope note to firewall, forwarding, NAT, UPnP, and all-policy views', async () => {
+	const h = createHarness({
+		wanMasq: true,
+		upnpStatus: {
+			rules: [
+				{ num: 1, proto: 'TCP', extport: 32400, intaddr: '192.168.1.50', intport: 32400, descr: 'Plex', expires: 1800 }
+			]
+		},
+		uci: {
+			upnpd: [ { '.type': 'upnpd', '.name': 'config', enabled: '1' } ],
+			dhcp: [ { '.type': 'domain', '.name': 'd1', name: 'nas.lan', ip: '192.168.1.20' } ],
+			network: [
+				{ '.type': 'rule', '.name': 'pbr1', name: 'VPN Rule', priority: '100', lookup: '20', in: 'lan' },
+				{ '.type': 'route', '.name': 'rt1', target: '10.20.0.0/16', gateway: '192.168.1.254', interface: 'lan' }
+			]
+		},
+		policies: [
+			{
+				kind: 'rule', sid: 'fw1', name: 'Block Telnet', action: 'DROP',
+				protoText: 'TCP', src: 'lan', dest: 'wan', srcAddr: [], destAddr: [], destPort: [ '23' ], enabled: true
+			},
+			{
+				kind: 'redirect', sid: 'pf1', name: 'SSH Forward', action: 'DNAT',
+				protoText: 'TCP', src: 'wan', dest: 'lan', srcAddr: [], destAddr: [ '192.168.1.30' ], destPort: [ '2222 → 22' ], enabled: true
+			}
+		]
+	});
+
+	const root = await h.mount();
+
+	for (const tab of [ 'All Policies', 'Firewall', 'Port Forwarding', 'NAT Rules', 'UPnP Leases' ]) {
+		selectPolicyType(root, tab);
+		assert.match(root.textContent, /Custom non-UCI nftables rules are not shown/, `Scope note should appear on ${tab}`);
+	}
+
+	for (const tab of [ 'DNS Records', 'Policy routing', 'Static Routes' ]) {
+		selectPolicyType(root, tab);
+		assert.doesNotMatch(root.textContent, /Custom non-UCI nftables rules are not shown/, `Scope note should NOT appear on ${tab}`);
+		assert.doesNotMatch(root.textContent, /Shows UCI firewall rules/, `Scope note should NOT appear on ${tab}`);
+	}
+});
+
+test('search, routing priority search, and facet filters work across UPnP leases without breaking existing tabs', async () => {
 	const h = createHarness({
 		wanMasq: true,
 		upnpStatus: {
@@ -490,9 +600,18 @@ test('search and facet filters work across UPnP leases without breaking Firewall
 	assert.equal(root.querySelectorAll('tbody tr').length, 1);
 	assert.match(root.querySelector('tbody tr').textContent, /Xbox Live/);
 
+	// Search matches routing rule by priority even when rule has a custom name
+	setSearch(root, '100');
+	assert.equal(root.querySelectorAll('tbody tr').length, 1);
+	assert.match(root.querySelector('tbody tr').textContent, /VPN Rule/);
+
+	// Search within Policy routing tab by priority
+	selectPolicyType(root, 'Policy routing');
+	assert.equal(root.querySelectorAll('tbody tr').length, 1);
+	assert.match(root.querySelector('tbody tr').textContent, /VPN Rule/);
+
 	// Search within UPnP Leases tab
 	selectPolicyType(root, 'UPnP Leases');
-	assert.equal(root.querySelectorAll('tbody tr').length, 1);
 	setSearch(root, '32400');
 	assert.equal(root.querySelectorAll('tbody tr').length, 1);
 	assert.match(root.querySelector('tbody tr').textContent, /Plex Media Server/);

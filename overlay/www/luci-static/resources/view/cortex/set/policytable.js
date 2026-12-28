@@ -36,6 +36,16 @@ const FWD_PROTO = fw.PROTO.filter(([ k ]) => k == fw.PROTO_DEFAULT || k == 'tcp'
 const TYPES = [ [ 'all', _('All Policies') ], [ 'dns', _('DNS Records') ], [ 'rule', _('Firewall') ], [ 'nat', _('NAT Rules') ],
 	[ 'pbr', _('Policy routing') ], [ 'redirect', _('Port Forwarding') ], [ 'route', _('Static Routes') ], [ 'upnp', _('UPnP Leases') ] ];
 const FACETS = [ [ 'action', _('Action') ], [ 'proto', _('Protocols') ], [ 'src', _('Source') ], [ 'dst', _('Destination') ], [ 'iface', _('Interface') ] ];
+const SCOPE_NOTE_TYPES = new Set([ 'all', 'rule', 'redirect', 'nat', 'upnp' ]);
+
+async function routeAllowed(path) {
+	if (typeof ui == 'undefined' || !ui.menu?.load) return true;
+	try {
+		const tree = await ui.menu.load();
+		const node = path.reduce((n, k) => n?.children?.[k], tree);
+		return !!node && node.satisfied !== false;
+	} catch (e) { return false; }
+}
 
 function fmtPort(v) {
 	if (v == null || v === '') return '';
@@ -50,17 +60,14 @@ function fmtExpires(v) {
 	return typeof data.fmtDuration == 'function' ? data.fmtDuration(n) : `${Math.floor(n)}s`;
 }
 
-function fmtTraffic(bytes, packets) {
-	const hasBytes = bytes != null && bytes !== '' && Number.isFinite(Number(bytes)) && Number(bytes) >= 0;
-	const hasPackets = packets != null && packets !== '' && Number.isFinite(Number(packets)) && Number(packets) >= 0;
-	if (!hasBytes && !hasPackets) return '—';
-
-	const parts = [];
-	if (hasBytes)
-		parts.push(typeof data.fmtBytes == 'function' ? data.fmtBytes(Number(bytes)) : `${Number(bytes)} B`);
-	if (hasPackets)
-		parts.push(_('%s pkts').format(Math.floor(Number(packets)).toLocaleString()));
-	return parts.join(' · ');
+/* OpenWrt miniupnpd init script uses: config_get_bool enabled config enabled 1 */
+function parseUpnpEnabled(v) {
+	if (v == null || v === '') return true;
+	if (typeof v == 'boolean') return v;
+	const s = String(v).trim().toLowerCase();
+	if ([ '0', 'off', 'false', 'no', 'disabled' ].includes(s)) return false;
+	if ([ '1', 'on', 'true', 'yes', 'enabled' ].includes(s)) return true;
+	return true;
 }
 
 function clientHint(intaddr, rawHint) {
@@ -77,8 +84,9 @@ function clientHint(intaddr, rawHint) {
 
 function parseUpnp(status) {
 	const rpcOk = !!(status && typeof status == 'object' && !Array.isArray(status));
-	const cfg = (uci.sections('upnpd', 'upnpd') || [])[0] || null;
-	const enabled = cfg ? (cfg.enabled == '1' || cfg.enabled === true) : null;
+	const cfgs = uci.sections('upnpd', 'upnpd') || [];
+	const cfg = cfgs.find((s) => s && s['.name'] === 'config') || cfgs[0] || null;
+	const enabled = cfg ? parseUpnpEnabled(cfg.enabled) : null;
 	const raw = rpcOk && Array.isArray(status.rules) ? status.rules : [];
 	const leases = [];
 
@@ -99,8 +107,7 @@ function parseUpnp(status) {
 		leases.push({
 			num, proto, extport, intaddr, intport, intTarget, hostHint, descr,
 			name: descr || (extport ? _('UPnP port %s').format(extport) : _('UPnP lease')),
-			expiresText: fmtExpires(r.expires),
-			trafficText: fmtTraffic(r.bytes, r.packets)
+			expiresText: fmtExpires(r.expires)
 		});
 	});
 
@@ -117,6 +124,7 @@ function parseUpnp(status) {
 function rowSearchText(r) {
 	return [
 		r.name, r.sub, r.action, r.proto, r.srcZone, r.dstZone, r.iface,
+		r.priority != null ? String(r.priority) : '',
 		...(r.src || []), ...(r.dst || []), ...(r.dport || []),
 		r.hostHint, r.extport, r.intaddr, r.intport, r.intTarget, r.descr
 	].filter(Boolean).join(' ').toLowerCase();
@@ -128,15 +136,17 @@ return view.extend({
 			fw.load(),
 			set.quiet(uci.load('dhcp'), null),
 			callUpnpStatus ? L.resolveDefault(callUpnpStatus(), null) : Promise.resolve(null),
-			L.resolveDefault(uci.load('upnpd'), null)
-		]).then(([ m, , upnpStatus ]) => [ m, upnpStatus ]);
+			L.resolveDefault(uci.load('upnpd'), null),
+			routeAllowed([ 'admin', 'services', 'upnp' ])
+		]).then(([ m, , upnpStatus, , upnpRoute ]) => [ m, upnpStatus, upnpRoute ]);
 	},
 
 	render(loaded) {
-		const [ m, upnpStatus ] = Array.isArray(loaded) ? loaded : [ loaded, null ];
+		const [ m, upnpStatus, upnpRoute ] = Array.isArray(loaded) ? loaded : [ loaded, null, false ];
 
 		this.m = m;
 		this.upnp = parseUpnp(upnpStatus);
+		this.upnpRoute = !!upnpRoute;
 		this.type = location.hash === '#rules' ? 'pbr' : (location.hash === '#upnp' && this.upnp.available) ? 'upnp' : 'all';
 		this.defs = true;
 		this.sel = {};
@@ -144,7 +154,7 @@ return view.extend({
 		this.pg = {};
 		this.newBtn = E('button', { 'type': 'button', 'class': 'btn u-pt-new', 'click': () => {
 			if (this.type === 'pbr') location.href = L.url('admin/network/routes');
-			else if (this.type === 'upnp') location.href = L.url('admin/services/upnp');
+			else if (this.type === 'upnp' && this.upnpRoute) location.href = L.url('admin/services/upnp');
 			else this.create();
 		} });
 		this.searchInput = E('input', { 'type': 'search', 'placeholder': _('Search policies'), 'aria-label': _('Search policies'),
@@ -259,7 +269,6 @@ return view.extend({
 					hostHint: lease.hostHint,
 					descr: lease.descr,
 					expiresText: lease.expiresText,
-					trafficText: lease.trafficText,
 					lease,
 					open: () => this.viewUpnp(lease, { srcZone: extLabel, dstZone, iface: ifaceLabel })
 				});
@@ -332,7 +341,9 @@ return view.extend({
 			: this.upnp?.enabled === false
 				? _('UPnP is disabled. No active port mappings.')
 				: this.upnp?.rpcOk === false
-					? _('UPnP status is currently unavailable.')
+					? (this.upnpRoute
+						? _('UPnP status is currently unavailable.')
+						: _('Install luci-app-upnp to view active UPnP leases.'))
 					: this.upnp?.enabled === true
 						? _('UPnP is enabled, with no active port mappings.')
 						: _('No active UPnP port mappings.');
@@ -342,12 +353,14 @@ return view.extend({
 				E('button', { 'type': 'button', 'class': 'u-link', 'click': () => { this.type = 'upnp'; this.sel = {}; redraw(); } }, [ _('View UPnP Leases') ])
 			]) ])
 			: '';
-		const scopeNote = routing ? '' : set.info(upnpAvailable
-			? _('Shows UCI firewall rules, port forwards, and active UPnP leases. Custom non-UCI nftables rules are not shown.')
-			: _('Shows UCI firewall rules and port forwards. Custom non-UCI nftables rules are not shown.'));
+		const scopeNote = SCOPE_NOTE_TYPES.has(this.type)
+			? set.info(this.upnp?.rpcOk
+				? _('Shows UCI firewall rules, port forwards, and active UPnP leases. Custom non-UCI nftables rules are not shown.')
+				: _('Shows UCI firewall rules and port forwards. Custom non-UCI nftables rules are not shown.'))
+			: '';
 		const hasFilter = this.type !== 'all' || !!this.query || Object.values(this.sel).some((s) => s.size);
 
-		this.newBtn.textContent = routing ? _('Edit rules in LuCI') : upnpView ? _('Manage UPnP in LuCI') : _('Create New Policy');
+		this.newBtn.textContent = routing ? _('Edit rules in LuCI') : (upnpView && this.upnpRoute) ? _('Manage UPnP in LuCI') : _('Create New Policy');
 
 		dom.content(this.sideFilters, [
 			routing || upnpView || !defs ? '' : E('label', { 'class': 'u-check u-pt-defs' }, [ E('input', { 'type': 'checkbox', 'checked': this.defs ? '' : null,
@@ -376,8 +389,7 @@ return view.extend({
 				[ _('Protocol'), (r) => r.proto || '—' ],
 				[ _('External Port'), (r) => r.extport || '—' ],
 				[ _('Internal Target'), (r) => r.targetDisplay || '—' ],
-				[ _('Expires'), (r) => r.expiresText ],
-				[ _('Traffic'), (r) => r.trafficText ]
+				[ _('Expires'), (r) => r.expiresText ]
 			], shown, (r) => r.open(), upnpEmpty)
 			: set.table([
 				[ _('Name'), (r) => E('span', { 'class': `u-sc-name${r.enabled ? '' : ' u-muted'}` }, [ r.name ]) ],
@@ -394,8 +406,8 @@ return view.extend({
 			foot,
 			scopeNote,
 			routing ? set.links([ [ _('Routing table'), L.url('admin/settings/policy/routing') ], [ _('Internet connections'), L.url('admin/settings/internet') ] ])
-			: upnpView ? set.links([ [ _('Manage UPnP in LuCI'), L.url('admin/services/upnp') ], [ _('Internet connections'), L.url('admin/settings/internet') ], [ _('Port forwards in LuCI'), L.url('admin/network/firewall/forwards') ] ])
-			: set.links([ [ _('Zones'), L.url('admin/settings/policy/zones') ], [ _('Firewall rules in LuCI'), L.url('admin/network/firewall/rules') ], upnpAvailable ? [ _('UPnP in LuCI'), L.url('admin/services/upnp') ] : null ])
+			: upnpView ? set.links([ this.upnpRoute ? [ _('Manage UPnP in LuCI'), L.url('admin/services/upnp') ] : null, [ _('Internet connections'), L.url('admin/settings/internet') ], [ _('Port forwards in LuCI'), L.url('admin/network/firewall/forwards') ] ])
+			: set.links([ [ _('Zones'), L.url('admin/settings/policy/zones') ], [ _('Firewall rules in LuCI'), L.url('admin/network/firewall/rules') ], upnpAvailable && this.upnpRoute ? [ _('UPnP in LuCI'), L.url('admin/services/upnp') ] : null ])
 		]);
 	},
 
@@ -410,15 +422,14 @@ return view.extend({
 			[ _('Source Zone'), meta?.srcZone || null ],
 			[ _('Destination Zone'), meta?.dstZone || null ],
 			[ _('Interface'), meta?.iface || null ],
-			[ _('Remaining Lease'), lease.expiresText ],
-			[ _('Traffic'), lease.trafficText !== '—' ? lease.trafficText : null ]
+			[ _('Remaining Lease'), lease.expiresText ]
 		];
 
 		cui.drawer(lease.name, () => E('div', { 'class': 'u-pt-upnp-detail' }, [
 			set.info(_('Dynamic UPnP / NAT-PMP lease created automatically by a client, not a static UCI port forward. This view is read-only.')),
 			...cui.kv(rows),
 			set.links([
-				[ _('Manage UPnP in LuCI'), L.url('admin/services/upnp') ],
+				this.upnpRoute ? [ _('Manage UPnP in LuCI'), L.url('admin/services/upnp') ] : null,
 				[ _('Internet connections'), L.url('admin/settings/internet') ]
 			])
 		]));
