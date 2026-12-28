@@ -1099,15 +1099,17 @@ test('blocked services can be searched, changed and saved for one device', async
 	const search = p.dialog.querySelector('input[type=search]');
 	const query = text => { search.value = text; search.dispatchEvent(new p.window.Event('input')); };
 	query(' TIK ');
-	assert.notEqual(p.box('TikTok').style.display, 'none');
+	assert.equal(p.box('TikTok').style.display, 'flex');
 	assert.equal(p.box('YouTube').style.display, 'none');
 	assert.equal(p.box('YouTube').closest('fieldset').style.display, 'none');
 	p.box('TikTok').querySelector('input').click();
-	query('nothing');
+	query('[a-z(.*+?$');
 	const empty = [...p.dialog.querySelectorAll('p')].find(n => n.textContent === 'No matching services.');
 	assert.notEqual(empty.style.display, 'none');
 	query('');
 	assert.equal(empty.style.display, 'none');
+	assert.equal(p.box('TikTok').style.display, 'flex');
+	assert.equal(p.box('YouTube').style.display, 'flex');
 	assert.deepEqual(p.writes, []);
 	await p.save();
 	assert.equal(p.writes.length, 1);
@@ -1166,4 +1168,12 @@ test('a failed service list reports the error without opening the editor', async
 	assert.match(p.root.querySelector('[role=status]').textContent, /not available here/);
 	assert.equal(p.dialog.childNodes.length, 0);
 	assert.ok(!p.root.querySelector('[inert]'));
+});
+
+test('an empty service catalog shows an explicit empty state without crashing', async () => {
+	const p = await servicesPanel({}, { services: { services: [] } });
+	await p.open();
+	const msg = [...p.dialog.querySelectorAll('p')].find(n => n.textContent === 'No services available.');
+	assert.ok(msg, 'expected empty catalog message');
+	assert.equal(msg.style.display, 'block');
 });

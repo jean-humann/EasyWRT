@@ -418,8 +418,8 @@ return view.extend({
 			}
 			const sections = [...groups].map(([title, items]) => ({ items,
 				node: E('fieldset', { style: 'border:0;margin:0 0 12px;padding:0' }, [groups.size > 1 ? E('legend', {}, [title]) : '', ...items.map(i => i.node)]) }));
-			const none = E('p', { style: 'display:none' }, [_('No matching services.')]);
-			const show = (node, visible) => { node.style.display = visible ? 'block' : 'none'; };
+			const none = E('p', { style: sections.length ? 'display:none' : 'display:block' }, [sections.length ? _('No matching services.') : _('No services available.')]);
+			const show = (node, visible, display = 'block') => { node.style.display = visible ? display : 'none'; };
 			const search = E('input', { type: 'search', placeholder: _('Search services'), 'aria-label': _('Search services'), input: () => {
 				const query = search.value.trim().toLowerCase();
 				let found = false;
@@ -427,7 +427,7 @@ return view.extend({
 					let any = false;
 					for (const item of section.items) {
 						const match = item.name.toLowerCase().includes(query);
-						show(item.node, match);
+						show(item.node, match, 'flex');
 						any ||= match;
 					}
 					show(section.node, any);
@@ -1070,7 +1070,7 @@ return view.extend({
 					const editable = !client.paused && !range && typeof client.globalServices === 'boolean';
 					const hint = client.paused ? _('Paused until you resume filtering. Blocked services can’t be changed while paused.') :
 						[client.global ? _('Uses global settings.') : _('Uses custom settings.'),
-							client.globalServices === false ? _('Blocked services: %d.').format(client.services.length) : ''].filter(Boolean).join(' ');
+							client.globalServices === false ? _('Blocked services: %d.').format((client.services || []).length) : ''].filter(Boolean).join(' ');
 					devices.push(line(E('div', { class: 'ew-grow' }, [
 						E('strong', {}, [client.name]), note(hint),
 						E('details', { class: 'ew-client-zoom' }, [
