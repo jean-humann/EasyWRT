@@ -242,6 +242,16 @@ exit 1
         return subprocess.run(['sh', str(ctx['helper'])], input=stdin, capture_output=True, text=True,
                               timeout=20, env=dict(ctx['env'], SSH_ORIGINAL_COMMAND=command))
 
+    def wait_for_rollback(self, ctx):
+        # The timer removes confirm before restoring Wi-Fi and deleting the backups.
+        lock = ctx['confirm'].with_suffix('.confirm.lock')
+        deadline = time.monotonic() + 8
+        while time.monotonic() < deadline:
+            if not ctx['confirm'].exists() and not lock.exists():
+                return
+            time.sleep(0.1)
+        self.fail('Rollback did not finish')
+
     def test_report_advertises_ctl_2_and_authorized_keys_size(self):
         with tempfile.TemporaryDirectory() as folder:
             ctx = self.setup_helper(Path(folder))
@@ -260,11 +270,7 @@ exit 1
             self.assertTrue(ctx['confirm'].is_file())
             self.assertTrue(ctx['owned'].is_file())
 
-            deadline = time.time() + 8.0
-            while time.time() < deadline:
-                if not ctx['confirm'].exists() and "option ssid 'NewSSID'" not in ctx['wireless'].read_text():
-                    break
-                time.sleep(0.1)
+            self.wait_for_rollback(ctx)
 
             self.assertEqual(ctx['wireless'].read_text(), WIRELESS)
             self.assertFalse(ctx['owned'].exists())
@@ -352,11 +358,7 @@ exit 1
             self.assertIn("option ssid 'SSIDOne'", ctx['wireless'].read_text())
             self.assertIn("option ssid 'SSIDTwo'", ctx['wireless'].read_text())
 
-            deadline = time.time() + 8.0
-            while time.time() < deadline:
-                if not ctx['confirm'].exists() and "option ssid 'SSIDOne'" not in ctx['wireless'].read_text():
-                    break
-                time.sleep(0.1)
+            self.wait_for_rollback(ctx)
 
             self.assertEqual(ctx['wireless'].read_text(), WIRELESS)
             self.assertFalse(ctx['owned'].exists())
@@ -379,11 +381,7 @@ exit 1
             self.assertEqual(self.run_ctl(ctx, 'easywrt-ctl:apply', p2).returncode, 0)
             self.assertIn("option ssid 'TempTwo'", ctx['wireless'].read_text())
 
-            deadline = time.time() + 8.0
-            while time.time() < deadline:
-                if not ctx['confirm'].exists() and "option ssid 'TempOne'" not in ctx['wireless'].read_text():
-                    break
-                time.sleep(0.1)
+            self.wait_for_rollback(ctx)
 
             self.assertEqual(ctx['wireless'].read_text(), baseline_wifi)
             self.assertEqual(ctx['owned'].read_text().splitlines(), ['ew_wifi0_2g'])
@@ -420,11 +418,7 @@ fi
                 proc.kill()
                 proc.wait(timeout=5)
 
-            deadline = time.time() + 8.0
-            while time.time() < deadline:
-                if not ctx['confirm'].exists() and "option ssid 'HangSSID'" not in ctx['wireless'].read_text():
-                    break
-                time.sleep(0.1)
+            self.wait_for_rollback(ctx)
 
             self.assertEqual(ctx['wireless'].read_text(), WIRELESS)
             self.assertFalse(ctx['owned'].exists())
@@ -451,11 +445,7 @@ echo "$@" >> "{ctx['wifi_log']}"
             self.assertTrue(ctx['confirm'].is_file(), 'failed manual rollback cleared armed timer')
             wifi_fail.unlink()
 
-            deadline = time.time() + 8.0
-            while time.time() < deadline:
-                if not ctx['confirm'].exists() and "option ssid 'ProtectedSSID'" not in ctx['wireless'].read_text():
-                    break
-                time.sleep(0.1)
+            self.wait_for_rollback(ctx)
 
             self.assertEqual(ctx['wireless'].read_text(), WIRELESS)
             self.assertFalse(ctx['owned'].exists())
