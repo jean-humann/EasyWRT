@@ -210,6 +210,22 @@ test('Auto radios use the live channel, and their clients keep their own band', 
 	assert.deepEqual(sameRows.filter(r => /^radio/.test(r[1])).map(r => r[5]), ['0', '0']);
 	assert.equal(sameRows.find(r => r[0] === 'SameBand')[1], '5 GHz');
 
+	const overview = (report) => {
+		v.snap = { ...merge({ aps: [report] }), radios: [] };
+		const result = [];
+		collect(v.apOverview(v.inventory()[1]), result);
+		return result;
+	};
+	const sharedRows = overview(sharedAuto6);
+	assert.equal(sharedRows.find(r => r[0] === 'AmbiguousAuto')[1], '-');
+	assert.deepEqual(sharedRows.filter(r => /^radio/.test(r[1])).map(r => r[5]), ['0', '1']);
+	const legacy = { ...only6, clients: only6.clients.slice(0, 1) };
+	for (const [ssids, count] of [[[], '1'], [[{ ssid: 'Home', disabled: true }], '0']]) {
+		const result = overview({ ...legacy, radios: [{ ...only6.radios[0], ssids }] });
+		assert.equal(result.find(r => r[1] === 'radio0')[5], count);
+		if (!ssids.length) assert.equal(result.find(r => r[0] === 'VR')[1], '6 GHz');
+	}
+
 	// Disabled radios and disabled SSIDs never steal clients from an active radio.
 	const withOff = { id: '36', mac: '02:00:00:00:00:36', name: 'Den', source: 'native', online: true, ports: [],
 		radios: [
