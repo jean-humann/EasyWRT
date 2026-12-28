@@ -3,9 +3,9 @@
 //
 //   schedules                                     -> { schedules: [...], cron_ok }
 //   set_schedule    { ssid, enabled, days, pause_start, pause_end }
-//                                                 -> { ok, schedule, schedules, cron_ok }
+//                                                 -> { ok, schedule, resumed, schedules, cron_ok }
 //                                                  | { ok: false, error, field? }
-//   delete_schedule { ssid }                      -> { ok, deleted, schedules, cron_ok }
+//   delete_schedule { ssid }                      -> { ok, deleted, resumed, schedules, cron_ok }
 //                                                  | { ok: false, error, field? }
 'use strict';
 
@@ -19,9 +19,31 @@ const CLI = '/usr/sbin/easywrt-wifi-schedule';
 const CRON_INIT = '/etc/init.d/cron';
 const CRONTAB = ws.CRONTAB;
 
+function paused_ssids(c) {
+	const tracked = {};
+
+	for (let name in ws.parse_iface_list(c.get(CONF, 'state', 'paused_ifaces')))
+		tracked[name] = true;
+
+	const out = {};
+
+	if (!length(keys(tracked)))
+		return out;
+
+	c.foreach('wireless', 'wifi-iface', (s) => {
+		const disabled = s.disabled === true || s.disabled == 1 || s.disabled == '1';
+
+		if (tracked[s['.name']] && s.mode == 'ap' && s.ssid && disabled)
+			out[s.ssid] = true;
+	});
+
+	return out;
+}
+
 function list_schedules(c) {
 	const out = [];
 	const seen = {};
+	const paused = paused_ssids(c);
 
 	c.foreach(CONF, 'schedule', (s) => {
 		const v = ws.check_schedule(s);
@@ -30,7 +52,7 @@ function list_schedules(c) {
 			return;
 
 		seen[v.ssid] = true;
-		push(out, { ...v, paused: ws.is_paused(v) });
+		push(out, { ...v, paused: !!(v.enabled && paused[v.ssid]) });
 	});
 
 	return out;
@@ -53,11 +75,11 @@ function cron_ok(list) {
 	return system(`${CRON_INIT} running >/dev/null 2>&1`) == 0;
 }
 
-function run_sync() {
+function run_cli(args, fallback_error) {
 	if (!access(CLI, 'x'))
 		return { ok: false, error: 'schedule helper is unavailable' };
 
-	const p = popen(`${CLI} sync`);
+	const p = popen(`${CLI} ${args}`);
 	const out = p ? p.read('all') : '';
 	const rc = p ? p.close() : 1;
 
@@ -65,10 +87,19 @@ function run_sync() {
 
 	try { parsed = json(out); } catch (e) { parsed = null; }
 
-	if (rc != 0 || (type(parsed) == 'object' && parsed.ok === false))
-		return { ok: false, error: parsed?.error ?? 'could not update root crontab' };
+	if (rc != 0 || type(parsed) != 'object' || parsed.ok !== true)
+		return { ok: false, error: parsed?.error ?? fallback_error };
 
-	return { ok: true };
+	return parsed;
+}
+
+function run_resume_if_paused(c) {
+	const paused = ws.parse_iface_list(c.get(CONF, 'state', 'paused_ifaces'));
+
+	if (!length(paused))
+		return { ok: true, changed: 0 };
+
+	return run_cli('apply --resume-only', 'could not resume paused Wi-Fi');
 }
 
 function ensure_config() {
@@ -128,11 +159,11 @@ const methods = {
 
 			let sid = length(existing) ? existing[0] : ws.section_id(v.ssid);
 
-			if (!length(existing) && used_ids[sid]) {
+			if (!length(existing) && (used_ids[sid] || c.get(CONF, sid) != null)) {
 				for (let n = 2; ; n++) {
 					const cand = `${sid}_${n}`;
 
-					if (!used_ids[cand]) {
+					if (!used_ids[cand] && c.get(CONF, cand) == null) {
 						sid = cand;
 						break;
 					}
@@ -152,17 +183,24 @@ const methods = {
 			if (!c.commit(CONF))
 				return { ok: false, error: 'could not save Wi-Fi schedule' };
 
-			const synced = run_sync();
+			const synced = run_cli('sync', 'could not update root crontab');
 
 			if (!synced.ok)
 				return { ok: false, error: synced.error };
 
+			const applied = run_resume_if_paused(c);
+
+			if (!applied.ok)
+				return { ok: false, error: applied.error };
+
 			const c2 = cursor();
 			const list = list_schedules(c2);
+			const saved = filter(list, (s) => s.ssid == v.ssid)[0] ?? { ...v, paused: false };
 
 			return {
 				ok: true,
-				schedule: { ...v, paused: ws.is_paused(v) },
+				schedule: saved,
+				resumed: (applied.changed ?? 0) > 0,
 				schedules: list,
 				cron_ok: cron_ok(list)
 			};
@@ -185,6 +223,8 @@ const methods = {
 					push(matches, s['.name']);
 			});
 
+			let resumed = false;
+
 			if (length(matches)) {
 				for (let sid in matches)
 					c.delete(CONF, sid);
@@ -192,10 +232,17 @@ const methods = {
 				if (!c.commit(CONF))
 					return { ok: false, error: 'could not remove Wi-Fi schedule' };
 
-				const synced = run_sync();
+				const synced = run_cli('sync', 'could not update root crontab');
 
 				if (!synced.ok)
 					return { ok: false, error: synced.error };
+
+				const applied = run_resume_if_paused(c);
+
+				if (!applied.ok)
+					return { ok: false, error: applied.error };
+
+				resumed = (applied.changed ?? 0) > 0;
 			}
 
 			const c2 = cursor();
@@ -204,6 +251,7 @@ const methods = {
 			return {
 				ok: true,
 				deleted: length(matches) > 0,
+				resumed: resumed,
 				schedules: list,
 				cron_ok: cron_ok(list)
 			};

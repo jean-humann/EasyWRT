@@ -7,21 +7,35 @@
 //                                and reload wireless only when changed
 'use strict';
 
+import { access } from 'fs';
 import { cursor } from 'uci';
 import * as ws from 'cortex.wifischedule';
 
 const CONF = ws.CONF;
 const CRON_INIT = '/etc/init.d/cron';
 const WIFI_BIN = '/sbin/wifi';
+const VALUE_OPTS = { crontab: true, install: true, lockdir: true, time: true };
+const FLAG_OPTS = { 'no-cron-init': true, 'resume-only': true };
 
 function parse_opts(args) {
 	const o = { _: [] };
 
 	for (let i = 0; i < length(args); i++) {
-		if (substr(args[i], 0, 2) == '--' && i + 1 < length(args))
-			o[substr(args[i], 2)] = args[++i];
-		else
-			push(o._, args[i]);
+		const arg = args[i];
+
+		if (substr(arg, 0, 2) == '--') {
+			const name = substr(arg, 2);
+
+			if (FLAG_OPTS[name])
+				o[name] = true;
+			else if (VALUE_OPTS[name] && i + 1 < length(args))
+				o[name] = args[++i];
+			else
+				return { error: `unknown option: ${arg}` };
+		}
+		else {
+			push(o._, arg);
+		}
 	}
 
 	return o;
@@ -52,24 +66,45 @@ function cmd_sync(o) {
 
 	if (!w.ok) {
 		system(`logger -t easywrt-wifi-schedule 'could not ${length(lines) ? 'update' : 'remove'} crontab entries for Wi-Fi schedules' 2>/dev/null`);
-	}
-	else if (length(lines) > 0 && !o['no-cron-init']) {
-		system(`${CRON_INIT} enabled || ${CRON_INIT} enable; ${CRON_INIT} running || ${CRON_INIT} start`);
+		print(sprintf('%J\n', {
+			ok: false,
+			error: `could not ${length(lines) ? 'update' : 'remove'} root crontab`,
+			changed: false,
+			count: length(lines),
+			lines: lines
+		}));
+		return 1;
 	}
 
+	if (length(lines) > 0 && !o['no-cron-init'] && access(CRON_INIT, 'x'))
+		system(`(${CRON_INIT} enabled || ${CRON_INIT} enable; ${CRON_INIT} running || ${CRON_INIT} start) >/dev/null 2>&1`);
+
 	print(sprintf('%J\n', {
-		ok: w.ok,
+		ok: true,
 		changed: w.changed,
 		count: length(lines),
 		lines: lines
 	}));
 
-	return w.ok ? 0 : 1;
+	return 0;
+}
+
+function save_paused_state(c, paused) {
+	if (length(paused)) {
+		c.set(CONF, 'state', 'state');
+		c.set(CONF, 'state', 'paused_ifaces', join(' ', paused));
+	}
+	else if (c.get(CONF, 'state') != null) {
+		c.delete(CONF, 'state');
+	}
+
+	return c.commit(CONF);
 }
 
 function cmd_apply(o) {
 	const c = cursor();
 	const schedules = read_schedules(c);
+	const prev_paused = ws.parse_iface_list(c.get(CONF, 'state', 'paused_ifaces'));
 	const ifaces = [];
 
 	c.foreach('wireless', 'wifi-iface', (s) => {
@@ -82,9 +117,16 @@ function cmd_apply(o) {
 	});
 
 	const now_tm = o.time != null && match('' + o.time, /^[0-9]+$/) ? localtime(+o.time) : localtime();
-	const changes = ws.plan_changes(ifaces, schedules, now_tm);
+	const plan = ws.plan_apply(ifaces, schedules, now_tm, prev_paused, !!o['resume-only']);
+	const changes = plan.changes;
+	const paused_changed = join(' ', prev_paused) != join(' ', plan.paused);
 
 	if (!length(changes)) {
+		if (paused_changed && !save_paused_state(c, plan.paused)) {
+			system("logger -t easywrt-wifi-schedule 'could not save Wi-Fi schedule state' 2>/dev/null");
+			print(sprintf('%J\n', { ok: false, error: 'could not save Wi-Fi schedule state', changed: 0, reloaded: false }));
+			return 1;
+		}
 		print(sprintf('%J\n', { ok: true, changed: 0, reloaded: false, changes: [] }));
 		return 0;
 	}
@@ -102,6 +144,12 @@ function cmd_apply(o) {
 		return 1;
 	}
 
+	if (paused_changed && !save_paused_state(c, plan.paused)) {
+		system("logger -t easywrt-wifi-schedule 'could not save Wi-Fi schedule state' 2>/dev/null");
+		print(sprintf('%J\n', { ok: false, error: 'could not save Wi-Fi schedule state', changed: length(changes), reloaded: false, changes: changes }));
+		return 1;
+	}
+
 	const rc = system(`${WIFI_BIN} reload >/dev/null 2>&1`);
 
 	if (rc != 0) {
@@ -116,6 +164,12 @@ function cmd_apply(o) {
 }
 
 const o = parse_opts(slice(ARGV, 0));
+
+if (o.error) {
+	warn(`${o.error}\n`);
+	exit(2);
+}
+
 const cmd = o._[0];
 
 if (cmd == 'sync')

@@ -185,7 +185,7 @@
 .u-frow[hidden] { display: none; }
 .u-flabel { padding: 10px 16px 0 0; color: var(--u-t2); font-size: 13px; line-height: 20px; }
 .u-fctl { padding: 4px 0; min-width: 0; }
-.u-fctl > input, .u-fctl > select, .u-pw > input { width: 100%; height: 32px; }
+.u-fctl > input, .u-fctl > input[type="time"], .u-fctl > select, .u-pw > input { width: 100%; height: 32px; min-width: 0; }
 .u-fstatic { padding-top: 6px; color: var(--u-t1); font-size: 13px; line-height: 20px; overflow-wrap: anywhere; }
 .u-fhelp { margin-top: 4px; color: var(--u-t3); font-size: 11px; line-height: 16px; }
 .u-flabel .u-help-trigger {
@@ -207,7 +207,7 @@
 .u-ferr:empty { display: none; }
 .u-invalid input, .u-invalid select { box-shadow: inset 0 0 0 1px var(--u-red); }
 .u-fcheck { display: inline-flex; align-items: center; gap: 8px; min-height: 32px; color: var(--u-t1); font-size: 13px; cursor: pointer; }
-.u-fcheck > input { flex: none; margin: 0; }
+.u-fcheck > input, .u-fcheck > input[type="checkbox"], .u-fcheck > input[type="radio"] { flex: none; margin: 0; }
 .u-fcheck.u-fdis { color: var(--u-t3); cursor: default; }
 .u-fradios { display: flex; flex-wrap: wrap; gap: 0 20px; }
 /* ordered pick list (set.order): one row per choice, up/down at the end */

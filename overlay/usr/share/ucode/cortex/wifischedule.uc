@@ -238,13 +238,43 @@ export function crontab_update(lines, path, install, lockdir) {
 	return common.crontab_update(cron_block(lines), TAG, path, install, lockdir);
 };
 
+/* Parse space/comma-separated UCI section names -> sorted deduplicated array */
+export function parse_iface_list(raw) {
+	let items;
+
+	if (type(raw) == 'array')
+		items = raw;
+	else if (type(raw) == 'string')
+		items = filter(split(trim(raw), /[ \t\r\n,]+/), (x) => x != '');
+	else
+		return [];
+
+	const seen = {};
+	const out = [];
+
+	for (let item in items) {
+		if (type(item) != 'string' || !length(item) || seen[item])
+			continue;
+
+		seen[item] = true;
+		push(out, item);
+	}
+
+	return sort(out);
+};
+
 /*
  * Pure diff for `apply`: given local wifi-iface records ({ name, mode, ssid,
- * disabled }) and schedules, return only the sections whose `disabled` flag
- * must change. Unscheduled SSIDs, disabled schedules and non-AP sections are
- * left untouched.
+ * disabled }), schedules, and the section names currently paused by the
+ * scheduler (`paused_ifaces`), return `{ changes, paused }`.
+ *
+ * Only AP sections that the scheduler itself paused are resumed when a window
+ * ends or a schedule is disabled/deleted; manually disabled AP sections,
+ * unscheduled SSIDs and non-AP sections are never touched. When `resume_only`
+ * is true, previously scheduler-paused sections are resumed/pruned without
+ * newly pausing any enabled section.
  */
-export function plan_changes(ifaces, schedules, now_tm) {
+export function plan_apply(ifaces, schedules, now_tm, paused_ifaces, resume_only) {
 	const desired = {};
 
 	for (let raw in (type(schedules) == 'array' ? schedules : [])) {
@@ -257,21 +287,45 @@ export function plan_changes(ifaces, schedules, now_tm) {
 			desired[s.ssid] = is_paused(s, now_tm);
 	}
 
+	const tracked = {};
+
+	for (let name in parse_iface_list(paused_ifaces))
+		tracked[name] = true;
+
 	const changes = [];
+	const next_paused = {};
 
 	for (let iface in (type(ifaces) == 'array' ? ifaces : [])) {
-		if (type(iface) != 'object' || iface.mode != 'ap' || !iface.ssid)
+		if (type(iface) != 'object' || iface.mode != 'ap' || !iface.name)
 			continue;
 
-		if (!exists(desired, iface.ssid))
-			continue;
-
-		const want = desired[iface.ssid];
 		const cur = iface.disabled === true || iface.disabled == 1 || iface.disabled == '1';
+		const was_paused = !!tracked[iface.name];
+		const want_pause = iface.ssid && exists(desired, iface.ssid) ? desired[iface.ssid] : false;
 
-		if (cur != want)
-			push(changes, { name: iface.name, ssid: iface.ssid, disabled: want });
+		if (want_pause) {
+			if (!cur) {
+				if (!resume_only) {
+					push(changes, { name: iface.name, ssid: iface.ssid, disabled: true });
+					next_paused[iface.name] = true;
+				}
+			}
+			else if (was_paused) {
+				next_paused[iface.name] = true;
+			}
+		}
+		else if (was_paused && cur) {
+			push(changes, { name: iface.name, ssid: iface.ssid ?? '', disabled: false });
+		}
 	}
 
-	return changes;
+	return {
+		changes: changes,
+		paused: sort(keys(next_paused))
+	};
+};
+
+/* Convenience wrapper returning only the diff list for `apply` */
+export function plan_changes(ifaces, schedules, now_tm, paused_ifaces) {
+	return plan_apply(ifaces, schedules, now_tm, paused_ifaces, false).changes;
 };

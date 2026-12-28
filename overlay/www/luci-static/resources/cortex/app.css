@@ -1119,6 +1119,7 @@ button.u-link.u-wrestore[disabled] { color: var(--u-t4); }
 /* WF03/B07: width chips in the radio drawer hug their number */
 .u-wf-wch .u-chips button { min-width: 0; padding: 0 8px; }
 /* G04/C12: phone list keeps its column widths (the table scrolls), band chips on one line */
+.u-wf-name { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; max-width: 100%; white-space: normal; overflow-wrap: anywhere; }
 .u-wfc-b .u-chips-ro { flex-wrap: nowrap; }
 @media (max-width: 768px) {
 	/* fixed layout: the columns keep these widths, a longer header runs into the next cell's padding */

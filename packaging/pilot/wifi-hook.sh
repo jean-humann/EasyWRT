@@ -27,15 +27,37 @@ remove_cron_tag() {
         if [ ! -f /etc/crontabs/root ] || ! grep -q '# easywrt-wifi-schedule[[:space:]]*$' /etc/crontabs/root; then
             return 0
         fi
-        if ! command -v ucode >/dev/null 2>&1; then
-            say 'could not update the Wi-Fi schedule: ucode is missing'
+        if command -v ucode >/dev/null 2>&1 && [ -r /usr/share/ucode/cortex/common.uc ]; then
+            if ! ucode -e 'import { crontab_update } from "cortex.common"; const r = crontab_update(null, "# easywrt-wifi-schedule"); exit(r.ok ? 0 : 1);'; then
+                say 'could not update the root crontab for Wi-Fi schedules'
+                return 1
+            fi
+            return 0
+        fi
+        if ! command -v awk >/dev/null 2>&1 || ! command -v crontab >/dev/null 2>&1; then
+            say 'could not update the Wi-Fi schedule: crontab tools are missing'
             return 1
         fi
-        if ! ucode -e 'import { crontab_update } from "cortex.common"; const r = crontab_update(null, "# easywrt-wifi-schedule"); exit(r.ok ? 0 : 1);'; then
+        lock=/var/lock/cortex-crontab.lock
+        mkdir -p /var/lock 2>/dev/null || :
+        i=0
+        while ! mkdir "$lock" 2>/dev/null; do
+            i=$((i + 1))
+            if [ "$i" -ge 50 ]; then
+                say 'could not lock root crontab for Wi-Fi schedules'
+                return 1
+            fi
+            sleep 1
+        done
+        tmp="/tmp/easywrt-wifi-cron.$$"
+        rc=0
+        if ! awk '!/# easywrt-wifi-schedule[[:space:]]*$/' /etc/crontabs/root > "$tmp" || ! crontab - < "$tmp"; then
             say 'could not update the root crontab for Wi-Fi schedules'
-            return 1
+            rc=1
         fi
-        return 0
+        rm -f "$tmp"
+        rmdir "$lock" 2>/dev/null || :
+        return "$rc"
     fi
     if [ ! -f "$crontab_file" ] || ! grep -q '# easywrt-wifi-schedule[[:space:]]*$' "$crontab_file"; then
         return 0

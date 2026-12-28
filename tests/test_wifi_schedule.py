@@ -155,6 +155,7 @@ export function cursor() {
 		},
 		commit: function(conf) {
 			logline('commit ' + conf);
+			if (getenv('WIFI_UCI_FAIL_COMMIT') == conf) return false;
 			return write(conf, load(conf)) != null;
 		}
 	};
@@ -586,7 +587,303 @@ print(sprintf('%J', {{ lines, all7, u1, after1, u2, u3, after3 }}));
 
                 # Deleting again is a clean no-op
                 deleted2 = self.call_rpc(exe, rpcd, 'delete_schedule', {'ssid': 'Kids WiFi'})
-                self.assertEqual(deleted2, {'ok': True, 'deleted': False, 'schedules': [], 'cron_ok': True})
+                self.assertEqual(deleted2, {'ok': True, 'deleted': False, 'resumed': False, 'schedules': [], 'cron_ok': True})
+
+    def test_section_id_punctuation_case_non_collision_and_dedupe(self):
+        for exe in BUILDS:
+            with self.subTest(ucode=str(exe)):
+                self.wifi_cfg.write_text(CONFIG.read_text())
+                self.crontab.unlink(missing_ok=True)
+                self.set_cron_state(running=True)
+                _, cli_wrapper = self.make_cli(exe)
+                rpcd = self.make_rpcd(exe, cli_wrapper)
+
+                ssids = ['Guest-WiFi', 'Guest_WiFi', 'Home 5G', 'Home_5G', 'Home', 'home']
+                ids = self.run_ucode(exe, f"""
+import * as ws from 'cortex.wifischedule';
+const ssids = {json.dumps(ssids)};
+print(sprintf('%J', map(ssids, (s) => ws.section_id(s))));
+""")
+                self.assertEqual(len(set(ids)), len(ssids), f'collision in section_id: {dict(zip(ssids, ids))}')
+
+                for i, ssid in enumerate(ssids):
+                    res = self.call_rpc(exe, rpcd, 'set_schedule', {
+                        'ssid': ssid, 'enabled': True, 'days': [i % 7],
+                        'pause_start': f'{20 + (i % 3):02d}:00', 'pause_end': '07:00',
+                    })
+                    self.assertTrue(res['ok'], res)
+
+                listed = self.call_rpc(exe, rpcd, 'schedules')
+                self.assertEqual({s['ssid'] for s in listed['schedules']}, set(ssids))
+
+                # Force an explicit section-id collision in UCI and confirm _2 dedupe preserves both
+                colliding_id = ids[0]
+                self.wifi_cfg.write_text(
+                    f"config schedule '{colliding_id}'\n"
+                    "\toption ssid 'ExistingOther'\n"
+                    "\toption enabled '1'\n"
+                    "\toption days '1'\n"
+                    "\toption pause_start '22:00'\n"
+                    "\toption pause_end '06:00'\n"
+                )
+                r2 = self.call_rpc(exe, rpcd, 'set_schedule', {
+                    'ssid': 'Guest-WiFi', 'enabled': True, 'days': [5],
+                    'pause_start': '23:00', 'pause_end': '07:00',
+                })
+                self.assertTrue(r2['ok'], r2)
+                self.assertEqual({s['ssid'] for s in r2['schedules']}, {'ExistingOther', 'Guest-WiFi'})
+                self.assertIn(f"config schedule '{colliding_id}_2'", self.wifi_cfg.read_text())
+
+    def test_overnight_non_consecutive_friday_only_and_saturday_wrap(self):
+        for exe in BUILDS:
+            with self.subTest(ucode=str(exe)):
+                res = self.run_ucode(exe, """
+import * as ws from 'cortex.wifischedule';
+const fri = { enabled: true, ssid: 'FriOnly', days: [5], pause_start: '23:00', pause_end: '07:00' };
+const sat = { enabled: true, ssid: 'SatOnly', days: [6], pause_start: '23:00', pause_end: '07:00' };
+print(sprintf('%J', {
+	fri_2330: ws.is_paused(fri, { wday: 5, hour: 23, min: 30 }),
+	sat_0630: ws.is_paused(fri, { wday: 6, hour: 6, min: 30 }),
+	sat_0700: ws.is_paused(fri, { wday: 6, hour: 7, min: 0 }),
+	thu_2330: ws.is_paused(fri, { wday: 4, hour: 23, min: 30 }),
+	sat_2330: ws.is_paused(fri, { wday: 6, hour: 23, min: 30 }),
+	fri_cron: ws.cron_lines([fri]),
+	sat_cron: ws.cron_lines([sat])
+}));
+""")
+                self.assertTrue(res['fri_2330'])
+                self.assertTrue(res['sat_0630'])
+                self.assertFalse(res['sat_0700'])
+                self.assertFalse(res['thu_2330'])
+                self.assertFalse(res['sat_2330'])
+                self.assertEqual(res['fri_cron'], [
+                    '0 7 * * 6 /usr/sbin/easywrt-wifi-schedule apply >/dev/null 2>&1 # easywrt-wifi-schedule',
+                    '0 23 * * 5 /usr/sbin/easywrt-wifi-schedule apply >/dev/null 2>&1 # easywrt-wifi-schedule',
+                ])
+                self.assertEqual(res['sat_cron'], [
+                    '0 7 * * 0 /usr/sbin/easywrt-wifi-schedule apply >/dev/null 2>&1 # easywrt-wifi-schedule',
+                    '0 23 * * 6 /usr/sbin/easywrt-wifi-schedule apply >/dev/null 2>&1 # easywrt-wifi-schedule',
+                ])
+
+    def test_manual_disable_is_preserved_across_apply_and_other_ssids(self):
+        for exe in BUILDS:
+            with self.subTest(ucode=str(exe)):
+                self.wifi_reload_log.unlink(missing_ok=True)
+                self.wifi_cfg.write_text(
+                    "config schedule 'kids'\n"
+                    "\toption ssid 'Kids'\n"
+                    "\toption enabled '1'\n"
+                    "\toption days '1 2 3 4 5'\n"
+                    "\toption pause_start '23:00'\n"
+                    "\toption pause_end '07:00'\n\n"
+                    "config schedule 'work'\n"
+                    "\toption ssid 'Work'\n"
+                    "\toption enabled '1'\n"
+                    "\toption days '1 2 3 4 5'\n"
+                    "\toption pause_start '14:00'\n"
+                    "\toption pause_end '15:00'\n"
+                )
+                # kids_5g is manually disabled by admin before any schedule runs
+                self.wireless_cfg.write_text(
+                    "config wifi-iface 'kids_2g'\n"
+                    "\toption device 'radio0'\n"
+                    "\toption mode 'ap'\n"
+                    "\toption ssid 'Kids'\n\n"
+                    "config wifi-iface 'kids_5g'\n"
+                    "\toption device 'radio1'\n"
+                    "\toption mode 'ap'\n"
+                    "\toption ssid 'Kids'\n"
+                    "\toption disabled '1'\n\n"
+                    "config wifi-iface 'work_2g'\n"
+                    "\toption device 'radio0'\n"
+                    "\toption mode 'ap'\n"
+                    "\toption ssid 'Work'\n"
+                )
+                cli_uc, _ = self.make_cli(exe)
+
+                def run_apply(epoch):
+                    cmd = [
+                        str(exe), '-L', str(exe.parent / '*.so'), '-L', str(self.modules / '*.uc'),
+                        str(cli_uc), 'apply', '--time', str(epoch),
+                    ]
+                    r = subprocess.run(cmd, env=self.ucode_env(), capture_output=True, text=True, timeout=15)
+                    self.assertEqual((r.returncode, r.stderr), (0, ''), r.stdout)
+                    return json.loads(r.stdout)
+
+                # Mon 2024-01-01 14:00 UTC: Work pauses; manually disabled kids_5g must NOT turn back on
+                mon_1400 = 1704117600
+                r1 = run_apply(mon_1400)
+                self.assertEqual([c['name'] for c in r1['changes']], ['work_2g'])
+                self.assertIn("config wifi-iface 'kids_5g'\n\toption device 'radio1'\n\toption mode 'ap'\n\toption ssid 'Kids'\n\toption disabled '1'", self.wireless_cfg.read_text())
+
+                # Mon 2024-01-01 23:30 UTC: Work resumes, Kids pauses ONLY kids_2g (kids_5g was manually off)
+                mon_2330 = 1704151800
+                r2 = run_apply(mon_2330)
+                self.assertEqual(
+                    {(c['name'], c['disabled']) for c in r2['changes']},
+                    {('work_2g', False), ('kids_2g', True)},
+                )
+                self.assertIn("option paused_ifaces 'kids_2g'", self.wifi_cfg.read_text())
+                self.assertNotIn('kids_5g', self.wifi_cfg.read_text())
+
+                # Tue 2024-01-02 07:00 UTC: Kids resumes ONLY kids_2g; manually disabled kids_5g STAYS off
+                tue_0700 = 1704178800
+                r3 = run_apply(tue_0700)
+                self.assertEqual(r3['changes'], [{'name': 'kids_2g', 'ssid': 'Kids', 'disabled': False}])
+                w_text = self.wireless_cfg.read_text()
+                self.assertIn("config wifi-iface 'kids_5g'\n\toption device 'radio1'\n\toption mode 'ap'\n\toption ssid 'Kids'\n\toption disabled '1'", w_text)
+                self.assertNotIn('paused_ifaces', self.wifi_cfg.read_text())
+
+    def test_disable_or_delete_while_paused_resumes_immediately_and_honest_paused(self):
+        for exe in BUILDS:
+            with self.subTest(ucode=str(exe)):
+                self.wifi_reload_log.unlink(missing_ok=True)
+                self.wifi_cfg.write_text(CONFIG.read_text())
+                self.crontab.unlink(missing_ok=True)
+                self.set_cron_state(running=True)
+                self.wireless_cfg.write_text(
+                    "config wifi-iface 'kids_2g'\n"
+                    "\toption device 'radio0'\n"
+                    "\toption mode 'ap'\n"
+                    "\toption ssid 'Kids'\n"
+                )
+                cli_uc, cli_wrapper = self.make_cli(exe)
+                rpcd = self.make_rpcd(exe, cli_wrapper)
+
+                # Before `apply` pauses the SSID, `paused` must be False
+                c1 = self.call_rpc(exe, rpcd, 'set_schedule', {
+                    'ssid': 'Kids', 'enabled': True, 'days': [0, 1, 2, 3, 4, 5, 6],
+                    'pause_start': '23:00', 'pause_end': '07:00',
+                })
+                self.assertTrue(c1['ok'], c1)
+                self.assertFalse(c1['schedule']['paused'])
+                self.assertFalse(c1['resumed'])
+
+                # Pause Kids via CLI apply at Mon 23:30 UTC
+                mon_2330 = 1704151800
+                r_pause = subprocess.run([
+                    str(exe), '-L', str(exe.parent / '*.so'), '-L', str(self.modules / '*.uc'),
+                    str(cli_uc), 'apply', '--time', str(mon_2330),
+                ], env=self.ucode_env(), capture_output=True, text=True, timeout=15)
+                self.assertEqual(r_pause.returncode, 0, r_pause.stdout + r_pause.stderr)
+
+                # Now `schedules` honestly reports paused: True
+                listed = self.call_rpc(exe, rpcd, 'schedules')
+                self.assertTrue(listed['schedules'][0]['paused'])
+
+                # Disabling the schedule while paused immediately resumes kids_2g
+                disabled = self.call_rpc(exe, rpcd, 'set_schedule', {
+                    'ssid': 'Kids', 'enabled': False, 'days': [0, 1, 2, 3, 4, 5, 6],
+                    'pause_start': '23:00', 'pause_end': '07:00',
+                })
+                self.assertTrue(disabled['ok'], disabled)
+                self.assertTrue(disabled['resumed'])
+                self.assertFalse(disabled['schedule']['paused'])
+                self.assertNotIn("option disabled '1'", self.wireless_cfg.read_text())
+                self.assertNotIn('paused_ifaces', self.wifi_cfg.read_text())
+                self.assertNotIn('# easywrt-wifi-schedule', self.crontab.read_text())
+
+                # Re-enable and re-pause, then delete_schedule -> immediately resumes kids_2g
+                self.call_rpc(exe, rpcd, 'set_schedule', {
+                    'ssid': 'Kids', 'enabled': True, 'days': [0, 1, 2, 3, 4, 5, 6],
+                    'pause_start': '23:00', 'pause_end': '07:00',
+                })
+                subprocess.run([
+                    str(exe), '-L', str(exe.parent / '*.so'), '-L', str(self.modules / '*.uc'),
+                    str(cli_uc), 'apply', '--time', str(mon_2330),
+                ], env=self.ucode_env(), check=True, capture_output=True, text=True, timeout=15)
+                self.assertIn("option disabled '1'", self.wireless_cfg.read_text())
+
+                deleted = self.call_rpc(exe, rpcd, 'delete_schedule', {'ssid': 'Kids'})
+                self.assertTrue(deleted['ok'], deleted)
+                self.assertTrue(deleted['deleted'])
+                self.assertTrue(deleted['resumed'])
+                self.assertNotIn("option disabled '1'", self.wireless_cfg.read_text())
+                self.assertNotIn('paused_ifaces', self.wifi_cfg.read_text())
+                self.assertNotIn('# easywrt-wifi-schedule', self.crontab.read_text())
+
+    def test_cli_errors_flags_and_noisy_cron_init(self):
+        for exe in BUILDS:
+            with self.subTest(ucode=str(exe)):
+                self.wifi_reload_log.unlink(missing_ok=True)
+                self.cron_log.unlink(missing_ok=True)
+                self.wifi_cfg.write_text(
+                    "config schedule 'kids'\n"
+                    "\toption ssid 'Kids'\n"
+                    "\toption enabled '1'\n"
+                    "\toption days '1'\n"
+                    "\toption pause_start '23:00'\n"
+                    "\toption pause_end '07:00'\n"
+                )
+                self.wireless_cfg.write_text(
+                    "config wifi-iface 'kids_2g'\n"
+                    "\toption device 'radio0'\n"
+                    "\toption mode 'ap'\n"
+                    "\toption ssid 'Kids'\n"
+                )
+                cli_uc, cli_wrapper = self.make_cli(exe)
+                rpcd = self.make_rpcd(exe, cli_wrapper)
+
+                # 1. --no-cron-init at end of argv works and skips cron init
+                r_no_cron = subprocess.run([
+                    str(exe), '-L', str(exe.parent / '*.so'), '-L', str(self.modules / '*.uc'),
+                    str(cli_uc), 'sync', '--crontab', str(self.crontab),
+                    '--install', self.install_cmd, '--lockdir', str(self.lockdir),
+                    '--no-cron-init',
+                ], env=self.ucode_env(), capture_output=True, text=True, timeout=15)
+                self.assertEqual(r_no_cron.returncode, 0, r_no_cron.stderr)
+                self.assertTrue(json.loads(r_no_cron.stdout)['ok'])
+                self.assertFalse(self.cron_log.exists())
+
+                # 2. Noisy /etc/init.d/cron stdout must NOT corrupt sync JSON
+                self.write_script(self.fake_cron, 'echo "noisy cron banner"; echo "warn" >&2; exit 0')
+                r_noisy = subprocess.run([
+                    str(exe), '-L', str(exe.parent / '*.so'), '-L', str(self.modules / '*.uc'),
+                    str(cli_uc), 'sync', '--crontab', str(self.crontab),
+                    '--install', self.install_cmd, '--lockdir', str(self.lockdir),
+                ], env=self.ucode_env(), capture_output=True, text=True, timeout=15)
+                self.assertEqual(r_noisy.returncode, 0, r_noisy.stderr)
+                self.assertTrue(json.loads(r_noisy.stdout)['ok'])
+                self.set_cron_state(running=True)
+
+                # 3. Failing crontab_update exits 1 with ok: false and error string
+                self.crontab.unlink(missing_ok=True)
+                r_bad_cron = subprocess.run([
+                    str(exe), '-L', str(exe.parent / '*.so'), '-L', str(self.modules / '*.uc'),
+                    str(cli_uc), 'sync', '--crontab', str(self.crontab),
+                    '--install', 'exit 1', '--lockdir', str(self.lockdir),
+                ], env=self.ucode_env(), capture_output=True, text=True, timeout=15)
+                self.assertEqual(r_bad_cron.returncode, 1)
+                bad_cron_doc = json.loads(r_bad_cron.stdout)
+                self.assertFalse(bad_cron_doc['ok'])
+                self.assertIn('crontab', bad_cron_doc.get('error', ''))
+
+                # 4. Failing wireless commit exits 1 and skips wifi reload
+                env_fail_commit = {**self.ucode_env(), 'WIFI_UCI_FAIL_COMMIT': 'wireless'}
+                r_bad_commit = subprocess.run([
+                    str(exe), '-L', str(exe.parent / '*.so'), '-L', str(self.modules / '*.uc'),
+                    str(cli_uc), 'apply', '--time', '1704151800',
+                ], env=env_fail_commit, capture_output=True, text=True, timeout=15)
+                self.assertEqual(r_bad_commit.returncode, 1)
+                self.assertFalse(json.loads(r_bad_commit.stdout)['ok'])
+                self.assertFalse(self.wifi_reload_log.exists())
+
+                # 5. Failing /sbin/wifi reload exits 1 and reports reloaded: false (and rpcd surfaces it)
+                self.write_script(self.fake_wifi, 'exit 1')
+                r_bad_reload = subprocess.run([
+                    str(exe), '-L', str(exe.parent / '*.so'), '-L', str(self.modules / '*.uc'),
+                    str(cli_uc), 'apply', '--time', '1704151800',
+                ], env=self.ucode_env(), capture_output=True, text=True, timeout=15)
+                self.assertEqual(r_bad_reload.returncode, 1)
+                bad_reload_doc = json.loads(r_bad_reload.stdout)
+                self.assertFalse(bad_reload_doc['ok'])
+                self.assertFalse(bad_reload_doc['reloaded'])
+                self.assertEqual(bad_reload_doc['error'], 'wireless reload failed')
+
+                # Because wireless+state committed before reload failed, delete_schedule tries to resume and surfaces reload failure
+                del_fail = self.call_rpc(exe, rpcd, 'delete_schedule', {'ssid': 'Kids'})
+                self.assertFalse(del_fail['ok'])
+                self.assertEqual(del_fail['error'], 'wireless reload failed')
 
     def test_wifi_hook_cleans_crontab_without_touching_wireless(self):
         with tempfile.TemporaryDirectory() as tmp:

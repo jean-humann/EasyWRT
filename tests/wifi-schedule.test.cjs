@@ -49,6 +49,7 @@ function makeUci(initial) {
     store,
     get saves() { return saves; },
     async load(cfgs) { return [].concat(cfgs); },
+    unload() {},
     sections(cfg, type) { return list(cfg).filter((s) => !type || s['.type'] === type); },
     get(cfg, sid, opt) {
       const s = find(cfg, sid);
@@ -360,6 +361,9 @@ test('Edit drawer saves, validates, updates, renames and deletes Wi-Fi schedules
   assert.equal(setCalls.length, 1);
   assert.deepEqual(setCalls[0].args, ['Home', true, [1, 2, 3, 4, 5], '23:00', '07:00']);
   assert.equal(h.drawer.closed, true);
+  // Schedule-only edit commits via RPC immediately and must NOT trigger spurious UCI save/apply
+  assert.equal(h.uci.saves, 0);
+  assert.deepEqual(h.calls.apply, []);
 
   // SSID list now displays "Scheduled" chip on Home
   const homeRow = [...root.querySelectorAll('tbody tr')].find((tr) => tr.querySelector('strong').textContent === 'Home');
@@ -449,4 +453,116 @@ test('Gracefully degrades when easywrt.wifi RPC is unavailable or set_schedule f
   assert.match(hFail.drawer.box.querySelector('.u-ebar-msg')?.textContent || '', /could not update root crontab/);
   assert.equal(hFail.uci.saves, 0);
   assert.deepEqual(hFail.calls.apply, []);
+});
+
+test('Turning off a currently paused schedule resumes wireless state in UI without staging UCI', async () => {
+  const h = makeHarness({
+    schedules: [
+      { ssid: 'Guest', enabled: true, days: [0, 6], pause_start: '22:00', pause_end: '08:00', paused: true },
+    ],
+    deleteScheduleHandler: async () => {
+      // Simulate backend resuming wireless.wif_guest.disabled on disk before returning resumed: true
+      h.uci.unset('wireless', 'wif_guest', 'disabled');
+      return { ok: true, deleted: true, resumed: true, schedules: [], cron_ok: true };
+    },
+  });
+  const root = await h.mount();
+
+  const guestBefore = [...root.querySelectorAll('tbody tr')].find((tr) => tr.querySelector('strong').textContent === 'Guest');
+  assert.equal(guestBefore.querySelector('td.u-wfc-n .u-chip')?.textContent, 'Paused by schedule');
+  assert.equal(guestBefore.querySelector('td.u-wfc-b .u-chip')?.classList.contains('off'), true);
+
+  h.wifi.edit(h.wifi.groups().find((g) => g.ssid === 'Guest'));
+  const toggle = findRowByText(h.drawer.box, 'Pause Schedule').querySelector('input[type="checkbox"]');
+  toggle.click();
+  findButton(h.drawer.box, 'Apply Changes').click();
+  await tick();
+  await tick();
+
+  assert.equal(h.drawer.closed, true);
+  assert.equal(h.uci.saves, 0);
+  assert.deepEqual(h.calls.apply, []);
+  const guestAfter = [...root.querySelectorAll('tbody tr')].find((tr) => tr.querySelector('strong').textContent === 'Guest');
+  assert.equal(guestAfter.querySelector('td.u-wfc-n .u-chip'), null);
+  assert.equal(guestAfter.querySelector('td.u-wfc-b .u-chip')?.classList.contains('off'), false);
+});
+
+test('Simultaneous SSID rename and schedule change is blocked; Cancel leaves both untouched', async () => {
+  const h = makeHarness({
+    schedules: [
+      { ssid: 'Kids', enabled: true, days: [1, 2, 3, 4, 5], pause_start: '23:00', pause_end: '07:00', paused: false },
+    ],
+  });
+  await h.mount();
+
+  // 1. Renaming an SSID that has an active schedule is blocked until schedule is turned off
+  h.wifi.edit(h.wifi.groups().find((g) => g.ssid === 'Kids'));
+  const ssidInput = findRowByText(h.drawer.box, 'WiFi Name').querySelector('input');
+  setInput(ssidInput, 'Kids 2');
+  findButton(h.drawer.box, 'Apply Changes').click();
+  await tick();
+  assert.match(h.drawer.box.textContent, /Turn off the pause schedule before renaming this WiFi network/);
+  assert.equal(h.rpcCalls.filter((c) => c.method !== 'schedules').length, 0);
+  assert.equal(h.uci.saves, 0);
+  findButton(h.drawer.box, 'Cancel').click();
+  assert.equal(h.drawer.closed, true);
+
+  // 2. Renaming an unscheduled SSID while enabling a schedule in the same step is blocked
+  h.wifi.edit(h.wifi.groups().find((g) => g.ssid === 'Home'));
+  setInput(findRowByText(h.drawer.box, 'WiFi Name').querySelector('input'), 'Home 2');
+  findRowByText(h.drawer.box, 'Pause Schedule').querySelector('input[type="checkbox"]').click();
+  findButton(h.drawer.box, 'Apply Changes').click();
+  await tick();
+  assert.match(h.drawer.box.textContent, /Apply the WiFi name change first, then enable a pause schedule/);
+  assert.equal(h.rpcCalls.filter((c) => c.method !== 'schedules').length, 0);
+  assert.equal(h.uci.saves, 0);
+});
+
+test('Creating a new SSID hides immediate-commit schedule controls and disabled schedules stay intact on unrelated edits', async () => {
+  const h = makeHarness({
+    schedules: [
+      { ssid: 'Home', enabled: false, days: [1], pause_start: '23:00', pause_end: '07:00', paused: false },
+    ],
+  });
+  await h.mount();
+
+  // Create New / Guest drawers hide Wi-Fi Schedule so Save for Later + Revert cannot orphan schedules
+  h.wifi.edit(null);
+  assert.doesNotMatch(h.drawer.box.textContent, /Wi-Fi Schedule/);
+  h.wifi.edit(null, 'guest');
+  assert.doesNotMatch(h.drawer.box.textContent, /Wi-Fi Schedule/);
+
+  // Editing password on Home with a pre-existing disabled schedule must NOT delete that schedule
+  h.wifi.edit(h.wifi.groups().find((g) => g.ssid === 'Home'));
+  setInput(findRowByText(h.drawer.box, 'Password').querySelector('input'), 'newhomepass123');
+  findButton(h.drawer.box, 'Apply Changes').click();
+  await tick();
+  await tick();
+
+  assert.equal(h.rpcCalls.filter((c) => c.method === 'delete_schedule').length, 0);
+  assert.equal(h.rpcCalls.filter((c) => c.method === 'set_schedule').length, 0);
+  assert.equal(h.uci.saves, 1);
+  assert.deepEqual(h.calls.apply, [true]);
+});
+
+test('Remove WiFi warns of immediate schedule deletion and aborts uci.remove if delete_schedule fails', async () => {
+  const h = makeHarness({
+    schedules: [
+      { ssid: 'Kids', enabled: true, days: [1, 2, 3, 4, 5], pause_start: '23:00', pause_end: '07:00', paused: false },
+    ],
+    deleteScheduleHandler: async () => ({ ok: false, error: 'crontab busy' }),
+  });
+  await h.mount();
+
+  h.wifi.edit(h.wifi.groups().find((g) => g.ssid === 'Kids'));
+  findButton(h.drawer.box, 'Remove WiFi').click();
+  assert.match(h.calls.modal.textContent, /Its pause schedule will be removed immediately\./);
+  findButton(h.calls.modal, 'Remove WiFi').click();
+  await tick();
+  await tick();
+
+  assert.equal(h.drawer.closed, false);
+  assert.match(h.drawer.box.querySelector('.u-ebar-msg')?.textContent || '', /crontab busy/);
+  assert.ok(h.uci.get('wireless', 'wif_kids'), 'wireless section must remain intact when schedule deletion fails');
+  assert.equal(h.uci.saves, 0);
 });

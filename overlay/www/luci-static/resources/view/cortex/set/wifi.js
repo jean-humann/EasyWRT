@@ -45,6 +45,7 @@ const WEEKDAYS = [
 	[ '4', _('Thu') ], [ '5', _('Fri') ], [ '6', _('Sat') ], [ '0', _('Sun') ]
 ];
 const ALL_DAYS = WEEKDAYS.map(([ d ]) => d);
+const SCHED_KEYS = new Set([ 'sched_enabled', 'sched_days', 'sched_start', 'sched_end' ]);
 const callSchedules = typeof rpc == 'object' && typeof rpc.declare == 'function'
 	? rpc.declare({ object: 'easywrt.wifi', method: 'schedules', reject: true }) : null;
 const callSetSchedule = typeof rpc == 'object' && typeof rpc.declare == 'function'
@@ -254,7 +255,7 @@ return view.extend({
 					if (!s || !s.enabled)
 						return E('strong', {}, [ g.ssid ]);
 					return E('span', { 'class': 'u-wf-name' }, [
-						E('strong', {}, [ g.ssid ]), ' ',
+						E('strong', {}, [ g.ssid ]),
 						set.chip(s.paused ? _('Paused by schedule') : _('Scheduled'), s.paused ? 'off' : '')
 					]);
 				}, 'u-wfc-n' ],
@@ -707,7 +708,7 @@ return view.extend({
 
 		f.select('encryption', _('Security'), currentSecurity, securityChoices);
 		const curSched = g ? this.scheduleOf(g.ssid) : null;
-		if (this.schedAvailable) {
+		if (g && this.schedAvailable) {
 			if (this.readOnly) {
 				if (curSched?.enabled) {
 					f.head(_('Wi-Fi Schedule'));
@@ -717,7 +718,18 @@ return view.extend({
 			else {
 				const curDays = curSched?.days?.length ? curSched.days.map(String) : ALL_DAYS;
 				f.head(_('Wi-Fi Schedule'));
-				f.check('sched_enabled', _('Pause Schedule'), !!curSched?.enabled, _('Enable pause schedule'), { toggle: true });
+				f.check('sched_enabled', _('Pause Schedule'), !!curSched?.enabled, _('Enable pause schedule'), {
+					toggle: true,
+					validate: (v, all) => {
+						if (all.ssid == g.ssid)
+							return null;
+						if (curSched?.enabled)
+							return _('Turn off the pause schedule before renaming this WiFi network.');
+						if (v)
+							return _('Apply the WiFi name change first, then enable a pause schedule.');
+						return null;
+					}
+				});
 				f.multi('sched_days', _('Days'), curDays, WEEKDAYS, {
 					show: (v) => v.sched_enabled,
 					validate: (v, all) => all.sched_enabled && !v.length ? _('Select at least one day.') : null
@@ -737,7 +749,7 @@ return view.extend({
 						return null;
 					}
 				});
-				f.text('', set.info(_('Turns off this local router Wi-Fi during the chosen hours. Reloads the radio briefly at each change; remote access points are not affected.')), {
+				f.text('', set.info(_('Turns off this local router Wi-Fi during the chosen hours. Reloads the radio briefly at each change; remote access points are not affected. Schedule changes save immediately.')), {
 					show: (v) => v.sched_enabled
 				});
 				if (this.cronOk === false) {
@@ -837,63 +849,73 @@ return view.extend({
 			saved: () => { close(); this.list(); },
 			save: (v) => this.save(g, guest ? Object.assign({}, v, { network: gp.net }) : v, initial, guest ? gp : null),
 			remove: g ? async () => {
-				g.ifaces.forEach((s) => uci.remove('wireless', s['.name']));
 				if (this.schedAvailable && !this.readOnly && curSched && callDeleteSchedule) {
-					const res = await callDeleteSchedule(g.ssid).catch(() => null);
-					if (res?.ok && Array.isArray(res.schedules)) {
+					const res = await callDeleteSchedule(g.ssid);
+					if (!res?.ok)
+						throw new Error(res?.error || _('Could not remove Wi-Fi schedule.'));
+					if (Array.isArray(res.schedules)) {
 						this.schedules = res.schedules;
 						this.cronOk = res.cron_ok !== false;
 					}
 				}
+				g.ifaces.forEach((s) => uci.remove('wireless', s['.name']));
 			} : null,
 			removeLabel: _('Remove WiFi'),
-			removeText: _('Remove the WiFi network %s from every radio?').format(g?.ssid)
+			removeText: curSched?.enabled
+				? _('Remove the WiFi network %s from every radio? Its pause schedule will be removed immediately.').format(g?.ssid)
+				: _('Remove the WiFi network %s from every radio?').format(g?.ssid)
 		}));
 	},
 
 	async saveSchedule(g, v, initial) {
-		if (!this.schedAvailable || this.readOnly)
-			return;
+		if (!g || !this.schedAvailable || this.readOnly)
+			return false;
 
-		const curSched = g ? this.scheduleOf(g.ssid) : null;
+		const curSched = this.scheduleOf(g.ssid);
 		const wasEnabled = !!initial.sched_enabled;
 		const nowEnabled = !!v.sched_enabled;
-		const renamed = !!(g && v.ssid != g.ssid);
 		const daysChanged = JSON.stringify((v.sched_days || []).slice().sort()) != JSON.stringify((initial.sched_days || []).slice().sort());
 		const timeChanged = v.sched_start != initial.sched_start || v.sched_end != initial.sched_end;
+		let res = null;
 
 		if (nowEnabled) {
-			if (!wasEnabled || daysChanged || timeChanged || renamed || !curSched) {
-				const res = await callSetSchedule(v.ssid, true, (v.sched_days || []).map(Number), v.sched_start, v.sched_end);
+			if (!wasEnabled || daysChanged || timeChanged || !curSched) {
+				res = await callSetSchedule(g.ssid, true, (v.sched_days || []).map(Number), v.sched_start, v.sched_end);
 				if (!res?.ok)
 					throw new Error(res?.error || _('Could not save Wi-Fi schedule.'));
-				if (Array.isArray(res.schedules)) {
-					this.schedules = res.schedules;
-					this.cronOk = res.cron_ok !== false;
-				}
-				if (renamed && curSched && callDeleteSchedule) {
-					const del = await callDeleteSchedule(g.ssid).catch(() => null);
-					if (del?.ok && Array.isArray(del.schedules)) {
-						this.schedules = del.schedules;
-						this.cronOk = del.cron_ok !== false;
-					}
-				}
 			}
 		}
-		else if (curSched && callDeleteSchedule) {
-			const res = await callDeleteSchedule(g.ssid);
+		else if (wasEnabled && curSched && callDeleteSchedule) {
+			res = await callDeleteSchedule(g.ssid);
 			if (!res?.ok)
 				throw new Error(res?.error || _('Could not remove Wi-Fi schedule.'));
-			if (Array.isArray(res.schedules)) {
-				this.schedules = res.schedules;
-				this.cronOk = res.cron_ok !== false;
+		}
+
+		if (!res)
+			return false;
+
+		if (Array.isArray(res.schedules)) {
+			this.schedules = res.schedules;
+			this.cronOk = res.cron_ok !== false;
+		}
+		if (res.resumed) {
+			if (typeof uci.unload == 'function') {
+				uci.unload('wireless');
+				await uci.load('wireless').catch(() => null);
+			}
+			else {
+				g.ifaces.forEach((s) => uci.unset('wireless', s['.name'], 'disabled'));
 			}
 		}
+		return !!res.resumed;
 	},
 
 	async save(g, v, initial, guest) {
-		if (this.schedAvailable && !this.readOnly)
-			await this.saveSchedule(g, v, initial);
+		const resumed = g && this.schedAvailable && !this.readOnly ? await this.saveSchedule(g, v, initial) : false;
+		const wirelessChanged = !g || !!guest || Object.keys(v).some((k) =>
+			!SCHED_KEYS.has(k) && JSON.stringify(v[k]) != JSON.stringify(initial[k]));
+		if (!wirelessChanged)
+			return false;
 		if (guest)
 			this.stageGuestNetwork(guest.net, v.cidr);
 
@@ -939,7 +961,10 @@ return view.extend({
 			if (!ex || securityChanged || v.pmf != initial.pmf)
 				put('ieee80211w', v.encryption == 'none' || (ex?.ieee80211w == null && v.pmf == PMF[v.encryption]) ? null : v.pmf);
 			putChanged('dtim', 'dtim_period', v.dtim == DTIM_DEF ? null : v.dtim);
-			putChanged('enabled', 'disabled', v.enabled ? null : '1');
+			if (!ex)
+				put('disabled', (resumed && v.enabled == initial.enabled ? true : v.enabled) ? null : '1');
+			else if (v.enabled != initial.enabled)
+				put('disabled', v.enabled ? null : '1');
 			/* 802.11r with keys made on this router (no key exchange setup) */
 			if (v.ft != null && (!ex || v.ft != initial.ft || securityChanged)) {
 				const ft = v.ft && !open;
