@@ -1049,6 +1049,32 @@ class AddonsOpsTest(unittest.TestCase):
         self.assertNotEqual(pkg['state'], 'broken')
         self.assertFalse(pkg['can_remove'])
 
+    def test_inventory_blocks_removing_an_addon_another_installed_addon_needs(self):
+        self.fx.set_packages({'luci-theme-easywrt': '1.1.0-r19'})
+        self.fx.df_tool()
+        self.fx.write_catalog(self.fx.build_catalog(packages=('storage', 'cloud')))
+        self.fx.install_addon('storage')
+        inv = {p['id']: p for p in self.fx.run(self.exe, 'inventory')['packages']}
+        self.assertTrue(inv['storage']['can_remove'])
+        self.fx.install_addon('cloud')
+        inv = {p['id']: p for p in self.fx.run(self.exe, 'inventory')['packages']}
+        self.assertFalse(inv['storage']['can_remove'])
+        self.assertEqual(inv['storage']['remove_blocker'], 'Cloud History depends on Log Storage.')
+        self.assertTrue(inv['cloud']['can_remove'])
+        review = self.fx.run(self.exe, 'review', ids=['storage'], operation='remove')
+        self.assertIn('Cloud History depends on Log Storage.', review['blockers'])
+        self.assert_no_mutation()
+        # Log Storage removed outside EasyWRT: Cloud History says it cannot work.
+        packages = self.fx.packages()
+        del packages['easywrt-addon-storage']
+        self.fx.set_packages(packages)
+        for path in self.fx.addon_files['storage']:
+            path.unlink()
+        inv = {p['id']: p for p in self.fx.run(self.exe, 'inventory')['packages']}
+        self.assertEqual(inv['cloud']['action'], 'unavailable')
+        self.assertEqual(inv['cloud']['reason'], 'Needs Log Storage. Install it again in Settings > Add-ons.')
+        self.assertTrue(inv['cloud']['can_remove'])
+
     def test_signed_catalog_install_remove_happy_path_apk(self):
         self.ready()
         inv = self.fx.run(self.exe, 'inventory')
@@ -1283,6 +1309,13 @@ class AddonsOpsTest(unittest.TestCase):
         with self.subTest('apk package lock'):
             blocked_case(setup=lambda fx: fx.hold_apk_lock(),
                          expected='package manager is busy')
+            with tempfile.TemporaryDirectory() as folder:
+                fx = Fixture(Path(folder))
+                fx.hold_apk_lock()
+                fx.write_catalog(fx.build_catalog())
+                blockers = ' '.join(fx.run(self.exe, 'review', ids=['speedtest'], operation='install')['blockers'])
+                self.assertNotIn('core', blockers)
+                self.assertNotIn('Missing dependency', blockers)
 
         with self.subTest('update job conflict'):
             def setup(fx):
@@ -1441,7 +1474,7 @@ class AddonsOpsTest(unittest.TestCase):
         self.assertEqual(self.fx.state.read_bytes(), before_state)
         calls = self.fx.calls.read_text().splitlines()
         self.assertTrue(calls)
-        self.assertTrue(all(c.startswith(('info ', 'status ', '-Pk ')) for c in calls), calls)
+        self.assertTrue(all(c.startswith(('info ', 'list -I ', 'status ', '-Pk ')) for c in calls), calls)
         self.assert_no_mutation()
 
 
@@ -1855,7 +1888,7 @@ class AddonsOpsTest(unittest.TestCase):
                 self.assertFalse(fx.mutated.exists())
                 calls = fx.calls.read_text().splitlines()
                 for call in calls:
-                    self.assertTrue(call.startswith(('info ', 'status ', '-Pk ')), call)
+                    self.assertTrue(call.startswith(('info ', 'list -I ', 'status ', '-Pk ')), call)
                 self.assertEqual(calls[:len(calls_before.splitlines())] if calls_before else [], calls_before.splitlines() if calls_before else [])
 
     def test_adguard_and_usteer_partial_and_mismatched_states_refuse_mutation(self):
