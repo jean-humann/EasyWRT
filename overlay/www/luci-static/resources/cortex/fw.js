@@ -6,6 +6,7 @@
 'require cortex.data as data';
 'require cortex.set as set';
 'require cortex.ui as cui';
+// Modified by EasyWRT on 2026-12-28; based on luci-cortex by dtechterminal.
 
 /*
  * Policy Engine for the Cortex settings pages: UniFi-style zones, the zone
@@ -98,6 +99,61 @@ function family(a) {
 		return mask == null || /^(\d|[1-9]\d|1[01]\d|12[0-8])$/.test(mask) ? 6 : null;
 
 	return null;
+}
+
+/* "192.168.1.1/24" -> "192.168.1.0/24", IPv6 likewise; null when it is not
+   a subnet (a single address, everything, link-local) */
+function subnetOf(cidr) {
+	const parts = String(cidr).split('/');
+
+	if (parts.length != 2)
+		return null;
+
+	const [ ip, mask ] = parts;
+	const v4 = data.IP4.test(ip);
+	const bits = v4 ? set.mask2bits(mask) : /^\d+$/.test(mask) ? +mask : 0;
+
+	if (v4)
+		return bits > 0 && bits < 32 && (!data.IP4.test(mask) || set.bits2mask(bits) == mask) ? `${data.n2ip(data.netOf(ip, bits))}/${bits}` : null;
+
+	if (!data.isIp6(ip) || data.isLinkLocal(ip) || !(bits > 0 && bits < 128))
+		return null;
+
+	/* URL gives the short lower-case spelling, and throws on a malformed address */
+	try {
+		const short = (a) => new URL(`http://[${a}]/`).hostname.slice(1, -1);
+		const groups = data.v6expand(short(ip)).split(':').map((g, i) =>
+			(parseInt(g, 16) & (0xffff << Math.max(0, Math.min(16, 16 * (i + 1) - bits))) & 0xffff).toString(16));
+
+		return `${short(groups.join(':'))}/${bits}`;
+	}
+	catch {
+		return null;
+	}
+}
+
+/* the subnets of the local networks with a static address: [ cidr, label ];
+   networks that share a subnet share its entry */
+function networkChoices() {
+	const names = {};
+
+	set.lans().filter((s) => s.proto == 'static').forEach((s) => {
+		const v4 = list(s.ipaddr).map((a) => a.indexOf('/') > 0 ? a : `${a}/${s.netmask || '255.255.255.0'}`);
+
+		new Set(v4.concat(list(s.ip6addr)).map(subnetOf).filter(Boolean)).forEach((c) => (names[c] ??= []).push(data.netLabel(s['.name'])));
+	});
+
+	return Object.keys(names).map((c) => [ c, `${names[c].join(', ')} (${c})` ])
+		.sort((a, b) => a[1].localeCompare(b[1], undefined, { numeric: true }));
+}
+
+/* the known clients: [ mac, label ] */
+function deviceChoices(clients) {
+	return clients.map((c) => {
+		const mac = c.mac.toLowerCase();
+
+		return [ mac, c.display.toLowerCase() == mac ? mac : `${c.display} (${mac})` ];
+	}).sort((a, b) => a[1].localeCompare(b[1], undefined, { numeric: true }));
 }
 
 function vAddrs(v) {
@@ -701,7 +757,16 @@ return baseclass.extend({
 	},
 
 	/* fw4 rule; r: section or null; pre: { src, dest } for a new one */
-	editRule(root, m, r, pre, back) {
+	async editRule(root, m, r, pre, back) {
+		const turn = ++cui.drawerTurn;
+		const clients = await (m.clients ??= data.knownClients().catch(() => []));
+
+		/* failed requests also end up as an empty list: ask again next time */
+		if (!clients.length) m.clients = null;
+
+		/* another drawer was opened meanwhile */
+		if (turn != cui.drawerTurn) return;
+
 		const f = new set.Form();
 		const zones = m.order().map((n) => [ n, m.label(n) ]).concat([ [ ANY, _('Any Zone') ] ]);
 		const [ src0, dest0 ] = r ? m.ends(r) : [ pre?.src || 'lan', pre?.dest || 'wan' ];
@@ -713,7 +778,17 @@ return baseclass.extend({
 		const objs = uci.sections('firewall', 'ipset').map((x) => x.name).filter(Boolean);
 		const ob = (d) => so && !so.neg && so.dir == d;
 		const objChoices = objs.concat(so && objs.indexOf(so.name) < 0 ? [ so.name ] : []).map((n) => [ n, n ]);
-		const sk = ob('src') ? 'object' : list(r?.src_ip).length && list(r?.src_mac).length ? 'both' : list(r?.src_mac).length ? 'mac' : list(r?.src_ip).length ? 'ip' : 'any';
+		/* Device and Network are shown for one stored value that is exactly
+		   one of the choices; anything else stays under MAC or IP */
+		const devChoices = deviceChoices(clients);
+		const netChoices = networkChoices();
+		const only = (v, choices) => list(v).length == 1 ? choices.map(([ c ]) => c).filter((c) => c == list(v)[0].toLowerCase())[0] : null;
+		const srcDev = so?.dir != 'src' ? only(r?.src_mac, devChoices) : null;
+		const srcNet = so?.dir != 'src' ? only(r?.src_ip, netChoices) : null;
+		const destNet = so?.dir != 'dest' ? only(r?.dest_ip, netChoices) : null;
+		const netHelp = _('The policy keeps this subnet if the network changes later.');
+		const sk = ob('src') ? 'object' : list(r?.src_ip).length && list(r?.src_mac).length ? 'both' : list(r?.src_mac).length ? (srcDev ? 'device' : 'mac')
+			: list(r?.src_ip).length ? (srcNet ? 'network' : 'ip') : 'any';
 		/* a new policy matches every protocol, as UniFi's; fw4's own default for a rule without proto is TCP/UDP */
 		const pk = r ? protoKey(r) : 'all';
 		const sched = !r ? 'always' : (r.start_date || r.stop_date || list(r.monthdays).length || r.utc_time == '1') ? 'custom'
@@ -722,8 +797,8 @@ return baseclass.extend({
 
 		/* FP03: the 10.6 policy panel order: Name, Source Zone, Action,
 		   Destination Zone, then IP version, protocol and the conditions.
-		   Choices fw4 cannot match (devices, networks, apps, domains,
-		   regions, port lists) are shown disabled. */
+		   Choices fw4 cannot match (apps, domains, regions, port lists)
+		   are shown disabled; it matches a MAC only as the source. */
 		const NA = true;
 
 		f.input('name', _('Name'), r?.name || '', { validate: (v) => v ? null : _('Enter a name.') });
@@ -731,8 +806,11 @@ return baseclass.extend({
 
 		f.head(_('Source Zone'));
 		f.select('src', '', src0, zones);
-		f.radios('src_kind', '', sk, [ [ 'any', _('Any') ], [ 'device', _('Device'), NA ], [ 'network', _('Network'), NA ], [ 'ip', _('IP') ], [ 'mac', _('MAC') ],
+		f.radios('src_kind', '', sk, [ [ 'any', _('Any') ], [ 'device', _('Device'), !devChoices.length ], [ 'network', _('Network'), !netChoices.length ], [ 'ip', _('IP') ], [ 'mac', _('MAC') ],
 			[ 'object', _('Object'), !objChoices.length ] ].concat(sk == 'both' ? [ [ 'both', _('IP and MAC') ] ] : []));
+		f.select('src_dev', '', srcDev, devChoices, { show: (v) => v.src_kind == 'device',
+			validate: (v, all) => all.src == GW ? _('Choose a source zone other than Gateway for a device.') : null });
+		f.select('src_net', '', srcNet, netChoices, { show: (v) => v.src_kind == 'network', help: netHelp });
 		f.select('src_obj', '', ob('src') ? so.name : objs[0] || '', objChoices, { show: (v) => v.src_kind == 'object' });
 		f.input('src_ip', '', list(r?.src_ip).join(' '), { show: (v) => v.src_kind == 'ip' || v.src_kind == 'both', placeholder: '192.168.1.20 192.168.1.0/24',
 			validate: (v) => v ? vAddrs(v) : _('Enter one or more addresses.') });
@@ -751,8 +829,9 @@ return baseclass.extend({
 
 		f.head(_('Destination Zone'));
 		f.select('dest', '', dest0, zones, { validate: (v, all) => v == GW && all.src == GW ? _('Source and destination cannot both be the gateway.') : null });
-		f.radios('dest_kind', '', ob('dest') ? 'object' : list(r?.dest_ip).length ? 'ip' : 'any', [ [ 'any', _('Any') ], [ 'app', _('App'), NA ], [ 'ip', _('IP') ], [ 'domain', _('Domain'), NA ], [ 'region', _('Region'), NA ],
+		f.radios('dest_kind', '', ob('dest') ? 'object' : list(r?.dest_ip).length ? (destNet ? 'network' : 'ip') : 'any', [ [ 'any', _('Any') ], [ 'app', _('App'), NA ], [ 'network', _('Network'), !netChoices.length ], [ 'ip', _('IP') ], [ 'domain', _('Domain'), NA ], [ 'region', _('Region'), NA ],
 			[ 'object', _('Object'), !objChoices.length ] ], { validate: (v, a) => v == 'object' && a.src_kind == 'object' ? _('fw4 matches one object per policy: pick it for the source or the destination.') : null });
+		f.select('dest_net', '', destNet, netChoices, { show: (v) => v.dest_kind == 'network', help: netHelp });
 		f.select('dest_obj', '', ob('dest') ? so.name : objs[0] || '', objChoices, { show: (v) => v.dest_kind == 'object' });
 		f.input('dest_ip', '', list(r?.dest_ip).join(' '), { show: (v) => v.dest_kind == 'ip', placeholder: '192.168.1.20', validate: (v) => v ? vAddrs(v) : _('Enter one or more addresses.') });
 		f.radios('dest_pk', _('Port'), list(r?.dest_port).length ? 'specific' : 'any', [ [ 'any', _('Any') ], [ 'specific', _('Specific') ], [ 'list', _('List'), NA ] ], { show: tcpudp });
@@ -761,9 +840,9 @@ return baseclass.extend({
 		f.head('');
 		f.radios('family', _('IP Version'), r?.family || 'any', [ [ 'any', _('Both') ], [ 'ipv4', 'IPv4' ], [ 'ipv6', 'IPv6' ] ], {
 			validate: (v, all) => {
-				const fams = (k, on) => on ? list(all[k]).map(family) : [];
-				const s = fams('src_ip', all.src_kind == 'ip' || all.src_kind == 'both');
-				const d = fams('dest_ip', all.dest_kind == 'ip');
+				const fams = (kind, net, ip) => (kind == 'network' ? [ net ] : kind == 'ip' || kind == 'both' ? list(ip) : []).map(family);
+				const s = fams(all.src_kind, all.src_net, all.src_ip);
+				const d = fams(all.dest_kind, all.dest_net, all.dest_ip);
 				const both = s.concat(d);
 
 				if (v == 'ipv4' && both.indexOf(6) >= 0) return _('IPv6 addresses in an IPv4 policy.');
@@ -823,10 +902,10 @@ return baseclass.extend({
 					/* src unset = router; dest unset = router when src is set, else any */
 					put('src', v.src == GW ? null : v.src);
 					put('dest', v.dest == GW || (v.dest == ANY && v.src == GW && r && !r.src && !r.dest) ? null : v.dest);
-					put('src_ip', v.src_kind == 'ip' || v.src_kind == 'both' ? list(v.src_ip) : null);
-					put('src_mac', v.src_kind == 'mac' || v.src_kind == 'both' ? list(v.src_mac) : null);
+					put('src_ip', v.src_kind == 'network' ? [ v.src_net ] : v.src_kind == 'ip' || v.src_kind == 'both' ? list(v.src_ip) : null);
+					put('src_mac', v.src_kind == 'device' ? [ v.src_dev ] : v.src_kind == 'mac' || v.src_kind == 'both' ? list(v.src_mac) : null);
 					put('src_port', tu && v.src_pk == 'specific' ? list(v.src_port) : null);
-					put('dest_ip', v.dest_kind == 'ip' ? list(v.dest_ip) : null);
+					put('dest_ip', v.dest_kind == 'network' ? [ v.dest_net ] : v.dest_kind == 'ip' ? list(v.dest_ip) : null);
 					put('dest_port', tu && v.dest_pk == 'specific' ? list(v.dest_port) : null);
 					put('family', v.family == 'any' ? null : v.family);
 					set.put('firewall', sid, 'proto', pv);
