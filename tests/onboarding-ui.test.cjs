@@ -1161,6 +1161,35 @@ test('no missing-packages section when every installed plugin has its packages, 
 	assert.equal(off.document.querySelector('input[data-feature="measurements"]').disabled, true);
 });
 
+test('Configure Wi-Fi shows after a mode install even when the menu lags behind the rpcd reload', async () => {
+	/* BUG-A12-1: the first menu loads after the job still lack the new Wi-Fi page */
+	const inv = defaultInventory();
+	let installed = false, loadsAfter = 0;
+	const base = { onboarding: { satisfied: true }, internet: { satisfied: true }, management: { satisfied: true }, addons: { satisfied: true } };
+	const opts = { inventory: inv, jobPollMs: 1, onboarding: { state: 'in_progress', step: 3, mode: 'single', addons: [] },
+		modeReviewFn: (mode) => ({ ok: true, current: 'core', target: mode, can_apply: true,
+			items: [ { id: 'wifi', name: 'Wi-Fi', action: 'install', reason: null } ], install_ids: [ 'wifi' ], remove_ids: [], blockers: [], warnings: [], reason: null }),
+		modeApplyFn: (mode) => {
+			inv.mode = mode;
+			const p = inv.packages.find((x) => x.id === 'wifi');
+			p.installed = true; p.action = 'open'; p.state = 'installed';
+			installed = true;
+			return { ok: true };
+		} };
+	Object.defineProperty(opts, 'menuTree', { get() {
+		const ready = installed && ++loadsAfter > 3;
+		return { children: { admin: { children: { settings: { children: ready ? { ...base, wifi: { satisfied: true } } : base } } } } };
+	} });
+	const h = makeHarness(opts);
+	await h.run();
+	await h.click('Continue');
+	await h.click('Install 1 item');
+	for (let i = 0; i < 40 && !/Installation finished/.test(h.document.body.textContent); i++) await flush();
+	for (let i = 0; i < 20 && !h.stepLabels().includes('Configure Wi-Fi'); i++) await flush();
+	assert.match(h.document.body.textContent, /Installation finished/);
+	assert.ok(h.stepLabels().includes('Configure Wi-Fi'), h.stepLabels().join());
+});
+
 test('QA2 fixes: retry through the rpcd reload, plain session message, Wi-Fi step after a mode install, stale tab', async () => {
 	/* BUG-A2-3: the add-on call right after the mode job fails while rpcd reloads, then works */
 	const inv = defaultInventory();

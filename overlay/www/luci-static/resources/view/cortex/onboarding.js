@@ -977,12 +977,17 @@ return view.extend({
 		}
 	},
 
-	async refreshPermissions() {
+	/* after an install the router reloads rpcd, so new pages can be missing from the menu for a few seconds */
+	async refreshPermissions(retries = 0) {
 		try { if (typeof ui != 'undefined' && ui.menu && typeof ui.menu.flushCache === 'function') ui.menu.flushCache(); } catch (e) {}
 		if (typeof ui == 'undefined' || !ui.menu || typeof ui.menu.load != 'function') return true;
 		let tree = null;
 		try { tree = await ui.menu.load(); } catch (e) { tree = null; }
-		if (!tree) return false;
+		const again = async () => {
+			await new Promise((resolve) => setTimeout(resolve, this.jobPollMs ?? 1000));
+			return this.refreshPermissions(retries - 1);
+		};
+		if (!tree) return retries > 0 ? again() : false;
 		const nodeAt = (path) => path.reduce((n, k) => n?.children?.[k], tree);
 		const onboarding = nodeAt([ 'admin', 'settings', 'onboarding' ]);
 		if (!onboarding || onboarding.satisfied === false || onboarding.readonly === true) {
@@ -997,6 +1002,7 @@ return view.extend({
 			const node = nodeAt(path);
 			if (!node || node.satisfied === false) unavailable.add(p.route);
 		}
+		if (unavailable.size && retries > 0) return again();
 		this.unavailableRoutes = unavailable;
 		return true;
 	},
@@ -1157,7 +1163,7 @@ return view.extend({
 		this.focusAlert = false;
 		this.draw();
 		await this.executePlan(this.plan.slice());
-		await this.refreshPermissions();
+		await this.refreshPermissions(8);
 		this.applying = false;
 		this.jobProgress = null;
 		this.applyResult = this.buildApplyResult();
@@ -1211,7 +1217,7 @@ return view.extend({
 		}
 		this.draw();
 		await this.executePlan(items);
-		await this.refreshPermissions();
+		await this.refreshPermissions(8);
 		this.applying = false;
 		this.jobProgress = null;
 		this.applyResult = this.buildApplyResult();
