@@ -27,7 +27,8 @@ const callJobStatus = rpc.declare({ object: 'easywrt.addons', method: 'job_statu
 const FEATURE_NAMES = {
 	live: _('Live traffic stream'), clients: _('Client identification'), activity: _('Traffic accounting'),
 	history: _('Historical throughput'), measurements: _('Speed tests and latency'), channels: _('Channel AI'),
-	protection: _('AdGuard Home connection'), protection_pairing: _('AdGuard Home router sign-in')
+	protection: _('AdGuard Home connection'), protection_pairing: _('AdGuard Home router sign-in'),
+	vpn: _('VPN server')
 };
 
 const RELOAD_HINT = _('Run /etc/init.d/rpcd reload in a router terminal, or restart the router, then refresh this page.');
@@ -427,7 +428,7 @@ return view.extend({
 		for (const [ id, name ] of Object.entries(FEATURE_NAMES)) {
 			if (!this.featureVisible(id))
 				continue;
-			if ((id === 'protection' || id === 'protection_pairing') && !Object.prototype.hasOwnProperty.call(missing, id))
+			if ((id === 'protection' || id === 'protection_pairing' || id === 'vpn') && !Object.prototype.hasOwnProperty.call(missing, id))
 				continue;
 			const absent = missing[id];
 			const hasMissing = Array.isArray(absent) && absent.length > 0;

@@ -301,6 +301,7 @@ ADDON_PACKAGES = {
     'cloud': 'easywrt-addon-cloud',
     'storage': 'easywrt-addon-storage',
     'sqm': 'easywrt-addon-sqm',
+    'vpn': 'easywrt-addon-vpn',
 }
 ADDON_DEPENDS = {
     'speedtest': ['luci-theme-easywrt'],
@@ -318,6 +319,7 @@ ADDON_DEPENDS = {
     'cloud': ['luci-theme-easywrt', 'easywrt-addon-storage'],
     'storage': ['luci-theme-easywrt'],
     'sqm': ['luci-theme-easywrt'],
+    'vpn': ['luci-theme-easywrt'],
 }
 
 
@@ -524,6 +526,12 @@ class Fixture:
             self.www / 'cortex/sqm.js',
             self.rpcd / 'acl.d/easywrt-sqm.json',
         ]
+        self.vpn_files = [
+            self.usr_share / 'luci/menu.d/easywrt-vpn.json',
+            self.rpcd / 'acl.d/easywrt-vpn.json',
+            self.www / 'cortex/wg.js',
+            self.www / 'view/cortex/set/vpn.js',
+        ]
         self.addon_files = {
             'speedtest': self.integration_files,
             'adguard': self.adguard_files,
@@ -540,6 +548,7 @@ class Fixture:
             'cloud': self.cloud_files,
             'storage': self.storage_files,
             'sqm': self.sqm_files,
+            'vpn': self.vpn_files,
         }
         self._write_manager(self.apk, 'apk')
         self._write_manager(self.opkg, 'opkg')
@@ -2399,7 +2408,7 @@ class AddonsOpsTest(unittest.TestCase):
         inv = fx.run(self.exe, 'inventory')
         by_id = {p['id']: p for p in inv['packages']}
         self.assertEqual(set(by_id), set(all_ids))
-        for addon in ('traffic', 'latency', 'clientid', 'dns-activity', 'history', 'analytics', 'sqm'):
+        for addon in ('traffic', 'latency', 'clientid', 'dns-activity', 'history', 'analytics', 'sqm', 'vpn'):
             item = by_id[addon]
             self.assertTrue(item['available'], (addon, item))
             self.assertEqual(item['action'], 'install')
@@ -2490,7 +2499,7 @@ class AddonsOpsTest(unittest.TestCase):
         self.assertTrue(any('catalog is invalid' in b for b in r['blockers']))
 
     def test_new_module_install_remove_and_retained_config(self):
-        simple = ('traffic', 'latency', 'clientid', 'dns-activity', 'history', 'analytics', 'sqm')
+        simple = ('traffic', 'latency', 'clientid', 'dns-activity', 'history', 'analytics', 'sqm', 'vpn')
         fx = self.new_fixture(self.base_packages(), catalog_ids=tuple(ADDON_PACKAGES))
         for addon in simple:
             with self.subTest(addon=addon):

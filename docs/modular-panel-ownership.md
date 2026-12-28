@@ -18,6 +18,7 @@ are unchanged. Every overlay file has one package owner.
 | `cloud` | `easywrt-addon-cloud` | core, `easywrt-addon-storage` | Optional Cloudflare history upload and credentials |
 | `storage` | `easywrt-addon-storage` | core | Log storage destination, USB preparation and mount guards |
 | `sqm` | `easywrt-addon-sqm` | core | Smart Queue settings and dashboard/Internet integration |
+| `vpn` | `easywrt-addon-vpn` | core | WireGuard servers, their clients and client configurations; needs `luci-proto-wireguard` at runtime |
 
 Existing packages remain: core `luci-theme-easywrt`, `easywrt-wifi`,
 `easywrt-multiap`, `easywrt-addon-speedtest`, `easywrt-addon-adguard`,
@@ -119,6 +120,17 @@ independent; neither requires the other.
   dashboard widget helper)
 - new ACL `usr/share/rpcd/acl.d/easywrt-sqm.json`; `sqm` UCI grants leave the
   core ACL and are granted through the module ACL.
+
+### vpn
+- `usr/share/luci/menu.d/easywrt-vpn.json`
+- `usr/share/rpcd/acl.d/easywrt-vpn.json`
+- `www/luci-static/resources/cortex/wg.js`
+- `www/luci-static/resources/view/cortex/set/vpn.js`
+
+Servers are ordinary `network` and `firewall` settings, so removing the package
+leaves them running. `luci-proto-wireguard` and `wireguard-tools` are reported
+as missing packages, not package dependencies, so the offline full-set install
+still works without them.
 
 ## Explicit deferrals
 

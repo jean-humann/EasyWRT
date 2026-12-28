@@ -34,7 +34,10 @@ SPLIT_MODULES = {
     'cloud': ('easywrt-addon-cloud', [NAME, 'easywrt-addon-storage']),
     'storage': ('easywrt-addon-storage', [NAME]),
     'sqm': ('easywrt-addon-sqm', [NAME]),
+    'vpn': ('easywrt-addon-vpn', [NAME]),
 }
+# The first release that ships (and whose updater knows) easywrt-addon-vpn.
+VPN_SINCE = '1.1.0-r28'
 
 
 def version_key(v):
@@ -80,13 +83,18 @@ def module_package_name(pkg, version, kind):
     return f'{pkg}-{version}.apk' if kind == 'apk' else f'{pkg}_{version}_all.ipk'
 
 
-def split_set(version, folder):
+def split_set(version, folder, only=None):
     folder = Path(folder)
     version_key(version)
     result = {}
     for key, (pkg, depends) in SPLIT_MODULES.items():
+        if only and key != only:
+            continue
         # An r24 transition feed uses only the 16 packages known to r24.
         if key == 'analytics' and version_key(version) < version_key('1.1.0-r25') and not any(
+                (folder / module_package_name(pkg, version, kind)).exists() for kind in ('apk', 'ipk')):
+            continue
+        if key == 'vpn' and version_key(version) < version_key(VPN_SINCE) and not any(
                 (folder / module_package_name(pkg, version, kind)).exists() for kind in ('apk', 'ipk')):
             continue
         entry = {'package': pkg, 'version': version, 'depends': list(depends)}
@@ -142,15 +150,23 @@ def build_metadata(version, apk, ipk, changelog, existing=None, rollbacks=(), pa
     if version in sets_doc:
         # Bundled updaters ignore sets. Listing them would permit a core-only migration.
         releases = {v: entry for v, entry in releases.items() if v in sets_doc}
+    if len(releases) > 8:
+        keep = sorted(releases, key=version_key, reverse=True)[:8]
+        releases = {k: releases[k] for k in keep}
+        sets_doc = {k: v for k, v in sets_doc.items() if k in releases}
     # r23/r24 reject unknown IDs anywhere in the feed. Analytics remains
     # available through the upgraded catalog, not as part of this transition.
     if '1.1.0-r23' in sets_doc or '1.1.0-r24' in sets_doc:
         for entry in sets_doc.values():
             entry.pop('analytics', None)
-    if len(releases) > 8:
-        keep = sorted(releases, key=version_key, reverse=True)[:8]
-        releases = {k: releases[k] for k in keep}
-        sets_doc = {k: v for k, v in sets_doc.items() if k in releases}
+    if any(version_key(v) < version_key(VPN_SINCE) for v in sets_doc):
+        for entry in sets_doc.values():
+            entry.pop('vpn', None)
+    else:
+        # Earlier feeds omitted VPN even on supported rollback releases.
+        for v, entry in sets_doc.items():
+            if 'vpn' not in entry:
+                entry.update(split_set(v, packages_dir or Path(existing).parent, 'vpn'))
     text = Path(changelog).read_text()
     if not re.search(r'^##\s+\[?' + re.escape(version) + r'\]?(?:\(|\s|$)', text, re.M):
         raise ValueError(f'Changelog has no release heading for {version}')
