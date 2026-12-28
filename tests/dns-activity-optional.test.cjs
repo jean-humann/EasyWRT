@@ -35,7 +35,7 @@ function menuTree(settings = {}) {
   return { children: { admin: { children: { settings: { children: settings } } } } };
 }
 
-function activityView({ storageRoute = false, protectionRoute = false, adguard = true, source = 'dnsmasq', state, menuReject = false } = {}) {
+function activityView({ storageRoute = false, protectionRoute = false, adguard = true, source = 'dnsmasq', state, menuReject = false, uploaded } = {}) {
   const { window, document, E } = makeDom();
   const calls = { configure: 0 };
   const tree = menuTree({
@@ -59,6 +59,7 @@ function activityView({ storageRoute = false, protectionRoute = false, adguard =
     recognition: { ranking: () => [], app: () => E('span') },
     activity: {
       snapshot: async () => snap,
+      ...(uploaded ? { withUploaded: async () => ({ ...snap, ...uploaded }) } : {}),
       configure: async () => { calls.configure++; return { ok: true }; },
       message: () => 'ok'
     },
@@ -124,6 +125,13 @@ test('activity.js works without optional modules or L helpers', async () => {
   reject = false;
   assert.deepEqual(await activity.snapshot(), { enabled: false });
   assert.deepEqual(await activity.configure('off'), { ok: true, args: ['off'] });
+});
+
+test('DNS Activity shows uploaded Cloudflare history when the module provides it', async () => {
+  const local = activityView();
+  assert.match(local.view.render(await local.view.load()).textContent, /10 queries · 2 domains · since/);
+  const up = activityView({ uploaded: { uploaded: true, total: 900 } });
+  assert.match(up.view.render(await up.view.load()).textContent, /900 queries · last 24 hours, from Cloudflare history/);
 });
 
 test('DNS Activity hides absent storage and protection routes while keeping the AdGuard collector', async () => {
