@@ -60,7 +60,7 @@ wget -O /tmp/easywrt-install.sh https://raw.githubusercontent.com/wpfyorg/EasyWR
 
 Use this on a fresh router, bundled r19 or a complete modular r23–r26 installation. For r19, the installer prints a rollback command. Test before rebooting: the rollback files in `/tmp` disappear on reboot. For earlier bundled releases, [upgrade to r19 first](https://github.com/wpfyorg/EasyWRT/blob/v1.1.0-r19/README.md#install-or-upgrade).
 
-Fresh installs install the core interface and plugin catalog first, then ask which optional plugins to add. Enter numbers, ids, `all`, or press Enter for none. For scripts, set `EASYWRT_PLUGINS=history,adguard` (space- or comma-separated ids, or `all`/`none`); legacy `EASYWRT_FULL=1` selects all. Without a terminal, no plugins are selected. You can install or remove plugins later in **Settings → Add-ons**, or choose them in **Settings → Setup** during onboarding. If EasyWRT r27 is already installed, running the installer skips the download and opens plugin selection. The installer checks for an Internet default route before downloading and reports which device carries it.
+Fresh installs install the core interface and plugin catalog first, then ask which optional plugins to add. Enter numbers, ids, `all`, or press Enter for none. For scripts, set `EASYWRT_PLUGINS=history,adguard` (space- or comma-separated ids, or `all`/`none`); legacy `EASYWRT_FULL=1` selects all. Without a terminal, no plugins are selected. You can install or remove plugins later in **Settings → Add-ons**, or choose them in **Settings → Management → Guided setup** during onboarding. If EasyWRT r27 is already installed, running the installer skips the download and opens plugin selection. The installer checks for an Internet default route before downloading and reports which device carries it.
 
 Sign out, hard-refresh the router page and sign back in. You should see the EasyWRT dashboard. Your other apps are under **Settings → Advanced (LuCI)**.
 
@@ -68,7 +68,7 @@ If you get `Persistent storage required. Do not install in recovery mode.`, boot
 
 ### The dashboard loads, but the graphs are empty
 
-Choose the History plugin in the installer or later in **Settings → Add-ons** / **Settings → Setup**. The installer installs its statistics packages, adds the WAN device to collectd and checks for three recent samples. If history is unavailable, check **Settings → Management → EasyWRT feature dependencies** and **Advanced → Statistics**.
+Choose the History plugin in the installer or later in **Settings → Add-ons** / **Settings → Management → Guided setup**. The installer installs its statistics packages, adds the WAN device to collectd and checks for three recent samples. If history is unavailable, check **Settings → Management → EasyWRT feature dependencies** and **Advanced → Statistics**.
 
 Optional system packages are separate from the EasyWRT packages. On an existing r27 install the installer skips the download and installs only the chosen plugin and its feed packages:
 

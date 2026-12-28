@@ -1,6 +1,7 @@
 """Run the installer's actual logic against stubbed router tools."""
 import hashlib
 from pathlib import Path
+import os
 import subprocess
 import tempfile
 import unittest
@@ -35,7 +36,13 @@ def history_hook():
 HISTORY_STUBS = r'''
 ip() { echo "default via 192.0.2.1 dev $dev metric 10"; }
 ubus() { :; }
-jsonfilter() { case "$*" in *l3_device*) echo br-lan ;; *) echo "lan1 lan2" ;; esac; }
+jsonfilter() {
+    case "$*" in
+        *"@.interface[@.l3_device="*) [ -n "${iface_device:-}" ] && echo "$iface_device" ;;
+        *l3_device*) echo br-lan ;;
+        *) echo "lan1 lan2" ;;
+    esac
+}
 cat() { case "$1" in */lan1/carrier) echo 1 ;; */lan2/carrier) echo "$second" ;; esac; }
 uci() {
     case "$*" in
@@ -48,6 +55,8 @@ uci() {
         *collectd.Hostname*) echo "$collectd_host" ;;
         *@system*) echo "$system_host" ;;
         *DataDir*) echo "$datadir" ;;
+        *collectd_interface.enable*) echo "${interface_enable:-1}" ;;
+        *collectd_rrdtool.enable*) echo "${rrdtool_enable:-1}" ;;
         *enable*) echo 1 ;;
         *IgnoreSelected*) echo "$ignore" ;;
         *Interfaces) echo "$old" ;;
@@ -187,17 +196,21 @@ class History(unittest.TestCase):
         self.assertNotIn('add_list', result.stdout)
 
     def test_exclusion_list_and_empty_list_untouched(self):
-        for settings in ('ignore=1; old=wan', 'ignore=0; old='):
-            with self.subTest(settings=settings):
-                result = self.run_hook(
-                    f'ACTION=install; dev=wan; pending=; is_list=0; collectd_host=; '
-                    f'system_host=host; second=1; datadir=@DATADIR@; {settings}\n'
-                )
-                self.assertEqual(result.returncode, 0, result.stderr)
-                self.assertNotIn('delete luci_statistics', result.stdout)
-                self.assertNotIn('add_list', result.stdout)
-                self.assertNotIn('set luci_statistics', result.stdout)
-                self.assertNotIn('commit luci_statistics', result.stdout)
+        result = self.run_hook(
+            'ACTION=install; dev=wan; pending=; is_list=0; collectd_host=; '
+            'system_host=host; second=1; datadir=@DATADIR@; ignore=1; old=wan\n'
+        )
+        self.assertEqual(result.returncode, 1)
+        self.assertIn('History not verified: wan is excluded from interface collection in Statistics.', result.stdout)
+        for marker in ('delete luci_statistics', 'add_list', 'set luci_statistics', 'commit luci_statistics'):
+            self.assertNotIn(marker, result.stdout)
+        result = self.run_hook(
+            'ACTION=install; dev=wan; pending=; is_list=0; collectd_host=; '
+            'system_host=host; second=1; datadir=@DATADIR@; ignore=0; old=\n'
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        for marker in ('delete luci_statistics', 'add_list', 'set luci_statistics', 'commit luci_statistics'):
+            self.assertNotIn(marker, result.stdout)
 
     def test_pending_changes_message(self):
         result = self.run_hook(
@@ -272,6 +285,54 @@ class History(unittest.TestCase):
         self.assertEqual(result.returncode, 1)
         self.assertIn('History not verified: no recent traffic samples on wan.', result.stdout)
 
+    def test_disabled_statistics_reports_reason_on_install_only(self):
+        for settings, message in (
+            ('interface_enable=0',
+             'History not configured: interface collection is turned off in Statistics.'),
+            ('rrdtool_enable=0',
+             'History not configured: history storage (RRDtool) is turned off in Statistics.'),
+        ):
+            with self.subTest(settings=settings):
+                result = self.run_hook(
+                    'ACTION=install; dev=wan; old=wan; ignore=0; pending=; is_list=0; '
+                    f'collectd_host=; system_host=host; second=1; datadir=@DATADIR@; {settings}\n'
+                )
+                self.assertEqual(result.returncode, 1)
+                self.assertIn(message, result.stdout)
+                result = self.run_hook(
+                    'ACTION=ifup; dev=wan; old=wan; ignore=0; pending=; is_list=0; '
+                    f'collectd_host=; system_host=host; second=1; datadir=@DATADIR@; {settings}\n'
+                )
+                self.assertEqual((result.returncode, result.stdout), (1, ''))
+
+    def test_pppoe_adds_and_verifies_dashboard_device(self):
+        result = self.run_hook(
+            'ACTION=install; dev=pppoe-wan; old="br-lan"; ignore=0; pending=; is_list=0; '
+            'collectd_host=; system_host=host; second=1; iface_device=wan; datadir=@DATADIR@\n'
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('Interfaces=br-lan pppoe-wan wan\ncommit luci_statistics\nrestart', result.stdout)
+        self.assertIn('Checking traffic samples on wan...', result.stdout)
+        self.assertIn('Traffic history verified on wan.', result.stdout)
+        # Verification must fail when the dashboard device archive is missing, even if pppoe-wan exists.
+        result = self.run_hook(
+            'ACTION=install; dev=pppoe-wan; old="br-lan"; ignore=0; pending=; is_list=0; '
+            'collectd_host=; system_host=host; second=1; iface_device=wan; datadir=@DATADIR@\n',
+            ifaces=('pppoe-wan',),
+        )
+        self.assertEqual(result.returncode, 1)
+        self.assertIn('History not verified: RRD file missing for wan.', result.stdout)
+
+    def test_wifi_wan_device_not_duplicated(self):
+        result = self.run_hook(
+            'ACTION=install; dev=phy0-sta0; old="br-lan"; ignore=0; pending=; is_list=0; '
+            'collectd_host=; system_host=host; second=1; iface_device=phy0-sta0; datadir=@DATADIR@\n'
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('Interfaces=br-lan phy0-sta0\ncommit luci_statistics\nrestart', result.stdout)
+        self.assertNotIn('phy0-sta0 phy0-sta0', result.stdout)
+        self.assertIn('Traffic history verified on phy0-sta0.', result.stdout)
+
     def test_setup_history_always_writes_hook(self):
         with tempfile.TemporaryDirectory() as tmp:
             source = SOURCE.replace('/etc/hotplug.d', tmp + '/hotplug')
@@ -324,7 +385,7 @@ sleep() { :; }
         result = self.choose('', tty='1')
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn('SELECTED=\n', result.stdout)
-        self.assertIn('Settings > Setup or Settings > Add-ons', result.stdout)
+        self.assertIn('Settings > Management > Guided setup or Settings > Add-ons', result.stdout)
         result = self.choose('EASYWRT_FULL=0', tty='1')
         self.assertIn('SELECTED=\n', result.stdout)
 
@@ -385,6 +446,132 @@ job_json='{{"done":true,"ok":true,"result":{{"results":[{{"id":"speedtest","ok":
             self.assertIn('APPLY call easywrt.addons apply {"ids":["speedtest"],"operation":"install","confirm":true}', logged)
             self.assertNotIn('"ids":["speedtest","usteer"]', logged)
             self.assertIn('JOB call easywrt.addons job_status {"id":"job1"}', logged)
+
+    def test_review_retries_transient_and_rejects_malformed(self):
+        stubs = r'''
+installed() { return 1; }
+sleep() { echo SLEEP >> "$log"; }
+ubus() {
+    case "$*" in
+        *"easywrt.addons review"*)
+            n=0
+            [ -f "$state" ] && n=$(cat "$state")
+            n=$((n + 1))
+            echo "$n" > "$state"
+            echo "REVIEW $n" >> "$log"
+            if [ "$mode" = malformed ]; then
+                printf '%s\n' 'not json {{{'
+                return 0
+            fi
+            if [ "$n" -lt 3 ]; then return 0; fi
+            printf '%s\n' '{"items":[{"id":"speedtest","action":"install"}]}'
+            ;;
+        *"easywrt.addons apply"*)
+            echo "APPLY $*" >> "$log"
+            printf '%s\n' '{"ok":true,"job":{"id":"job1"}}' ;;
+        *"easywrt.addons job_status"*)
+            printf '%s\n' '{"done":true,"ok":true,"result":{"results":[{"id":"speedtest","ok":true}]}}' ;;
+        *) return 1 ;;
+    esac
+}
+jsonfilter() {
+    expr=
+    while [ $# -gt 0 ]; do
+        case "$1" in -e) expr=$2; shift 2 ;; *) shift ;; esac
+    done
+    data=$(cat)
+    case "$expr" in
+        '@.items')
+            case "$data" in *'"items"'*) echo ok ;; *) return 1 ;; esac ;;
+        '@.blockers[*]') : ;;
+        *"@.id='speedtest'].action"*) echo install ;;
+        *"@.id='speedtest'].reason"*) : ;;
+        '@.job.id') echo job1 ;;
+        '@.done') echo true ;;
+        *".ok") echo true ;;
+        *".error") : ;;
+        *) : ;;
+    esac
+}
+install_plugins speedtest
+'''
+        with tempfile.TemporaryDirectory() as tmp:
+            log = Path(tmp) / 'log'
+            setup = f'log={log}; mode=transient; state={tmp}/state1\n'
+            result = run_sh(SOURCE + setup + stubs)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn('EasyWRT: Installed Speed Test.', result.stdout)
+            lines = log.read_text().splitlines()
+            self.assertEqual(lines.count('SLEEP'), 2)
+            self.assertIn('APPLY call easywrt.addons apply {"ids":["speedtest"],"operation":"install","confirm":true}', lines)
+            log.unlink()
+            setup = f'log={log}; mode=malformed; state={tmp}/state2\n'
+            result = run_sh(SOURCE + setup + stubs)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn('EasyWRT: Could not review plugins. Install them later from Settings > Add-ons.', result.stderr)
+            lines = log.read_text().splitlines()
+            self.assertEqual(lines.count('SLEEP'), 4)
+            self.assertFalse(any(line.startswith('APPLY ') for line in lines))
+
+    def test_apply_retries_only_empty_response(self):
+        stubs = r'''
+installed() { return 1; }
+sleep() { echo SLEEP >> "$log"; }
+ubus() {
+    case "$*" in
+        *"easywrt.addons review"*) printf '%s\n' '{"items":[{"id":"speedtest","action":"install"}]}' ;;
+        *"easywrt.addons apply"*)
+            n=0
+            [ -f "$state" ] && n=$(cat "$state")
+            n=$((n + 1))
+            echo "$n" > "$state"
+            echo "APPLY $n" >> "$log"
+            if [ "$mode" = empty ] && [ "$n" -lt 2 ]; then return 0; fi
+            if [ "$mode" = busy ]; then printf '%s\n' '{"ok":false,"reason":"busy"}'; return 0; fi
+            printf '%s\n' '{"ok":true,"job":{"id":"job1"}}' ;;
+        *"easywrt.addons job_status"*)
+            printf '%s\n' '{"done":true,"ok":true,"result":{"results":[{"id":"speedtest","ok":true}]}}' ;;
+        *) return 1 ;;
+    esac
+}
+jsonfilter() {
+    expr=
+    while [ $# -gt 0 ]; do
+        case "$1" in -e) expr=$2; shift 2 ;; *) shift ;; esac
+    done
+    data=$(cat)
+    case "$expr" in
+        '@.items') echo ok ;;
+        '@.blockers[*]') : ;;
+        *"@.id='speedtest'].action"*) echo install ;;
+        *"@.id='speedtest'].reason"*) : ;;
+        '@.job.id') case "$data" in *'"job"'*) echo job1 ;; *) return 1 ;; esac ;;
+        '@.reason') case "$data" in *'"reason":"busy"'*) echo busy ;; esac ;;
+        '@.done') echo true ;;
+        *".ok") echo true ;;
+        *".error") : ;;
+        *) : ;;
+    esac
+}
+install_plugins speedtest
+'''
+        with tempfile.TemporaryDirectory() as tmp:
+            log = Path(tmp) / 'log'
+            setup = f'log={log}; mode=empty; state={tmp}/state1\n'
+            result = run_sh(SOURCE + setup + stubs)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn('EasyWRT: Installed Speed Test.', result.stdout)
+            lines = log.read_text().splitlines()
+            self.assertEqual(lines.count('SLEEP'), 1)
+            self.assertEqual(lines.count('APPLY 2'), 1)
+            log.unlink()
+            setup = f'log={log}; mode=busy; state={tmp}/state2\n'
+            result = run_sh(SOURCE + setup + stubs)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn('EasyWRT: Could not install Speed Test: busy', result.stderr)
+            lines = log.read_text().splitlines()
+            self.assertEqual(lines.count('SLEEP'), 0)
+            self.assertEqual(lines.count('APPLY 1'), 1)
 
     def test_job_polling_success_and_failure(self):
         stubs = r'''
@@ -751,6 +938,7 @@ uplink_devices
     def fresh_script(self, workdir, log):
         return f'''workdir='{workdir}'
 log='{log}'
+lock='{workdir}/install.lock'
 theme_current=0
 catalog_current=0
 preflight() {{ pm=apk; }}
@@ -784,6 +972,43 @@ sh() {{
 install_easywrt
 '''
 
+    def test_installer_lock_blocks_concurrent_run_and_is_released(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            lock = Path(tmp) / 'lock'
+            lock.mkdir()
+            # A live owner blocks; a lock left by a dead run is taken over.
+            (lock / 'pid').write_text(str(os.getpid()))
+            script = f'''lock='{lock}'
+preflight() {{ echo PREFLIGHT; }}
+installed_at() {{ return 0; }}
+extras() {{ :; }}
+install_easywrt
+'''
+            result = run_sh(SOURCE + script)
+            self.assertEqual(result.returncode, 1)
+            self.assertIn('Another EasyWRT installation is running. Wait for it to finish, then try again.', result.stderr)
+            self.assertNotIn('PREFLIGHT', result.stdout)
+            self.assertTrue(lock.exists())
+            version = subprocess.check_output(['sh', ROOT / 'install.sh', '--version'], text=True).strip()
+            self.assertEqual(version, '1.1.0-r27')
+            self.assertTrue(lock.exists())
+            (lock / 'pid').write_text('999999')
+            result = run_sh(SOURCE + script)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn('PREFLIGHT', result.stdout)
+            self.assertFalse(lock.exists())
+            for preflight in ('preflight() { :; }', "preflight() { fail 'preflight failed'; }"):
+                lock2 = Path(tmp) / ('lock2' if ':' in preflight else 'lock3')
+                script = f'''lock='{lock2}'
+{preflight}
+installed_at() {{ return 0; }}
+extras() {{ :; }}
+install_easywrt
+'''
+                result = run_sh(SOURCE + script)
+                self.assertEqual(result.returncode, 0 if ':' in preflight else 1, result.stderr)
+                self.assertFalse(lock2.exists())
+
     def test_fresh_install_uses_core_then_installs_catalog(self):
         with tempfile.TemporaryDirectory() as tmp:
             work = Path(tmp) / 'work'
@@ -810,6 +1035,7 @@ install_easywrt
             log = Path(tmp) / 'log'
             script = f'''workdir='{work}'
 log='{log}'
+lock='{work}/install.lock'
 theme_current=0
 catalog_current=0
 preflight() {{ pm=apk; }}
@@ -848,7 +1074,8 @@ install_easywrt
             self.assertIn('EXTRAS', lines)
 
     def test_already_at_version_skips_download(self):
-        script = '''preflight() { pm=apk; }
+        script = '''lock=/tmp/easywrt-test-lock-$$
+preflight() { pm=apk; }
 check_internet() { echo CHECK_INTERNET; }
 installed_at() { return 0; }
 download() { echo DOWNLOAD; }

@@ -3,6 +3,7 @@
 set -eu
 
 version=1.1.0-r27
+lock=/tmp/easywrt-install.lock
 if [ "${1:-}" = --version ]; then
     echo "$version"
     exit 0
@@ -325,6 +326,13 @@ setup_history() (
     devices=$( { printf '%s\n' $ipv4; printf '%s\n' $ipv6; } |
         awk 'NF && $1 != "lo" && !seen[$1]++ { printf "%s%s", sep, $1; sep = " " }')
     [ -n "$devices" ] || { echo 'EasyWRT: History not verified: no Internet route yet.'; exit 0; }
+    route_first=${devices%% *}
+    dashboard_device() {
+        dd=$(ubus call network.interface dump 2>/dev/null |
+            jsonfilter -e "@.interface[@.l3_device='$1'].device" 2>/dev/null | head -n 1) || dd=
+        case "$dd" in ''|@*|*[!a-zA-Z0-9_.-]*) dd= ;; esac
+        printf '%s' "${dd:-$1}"
+    }
     bridge=
     lan=$(ubus call network.interface.lan status 2>/dev/null | jsonfilter -e '@.l3_device' -e '@.device' 2>/dev/null | head -n 1) || lan=
     if [ -n "$lan" ] && [ "${devices%% *}" = "$lan" ]; then
@@ -346,15 +354,32 @@ setup_history() (
             bridge=$lan
         fi
     fi
+    # The dashboard reads the netifd interface device, which differs on PPPoE (wan vs pppoe-wan).
+    for dev in $devices; do
+        dash=$(dashboard_device "$dev")
+        case " $devices " in *" $dash "*) ;; *) devices="$devices $dash" ;; esac
+    done
     key=luci_statistics.collectd_interface
     if [ -n "$(uci changes luci_statistics 2>/dev/null)" ]; then
         [ "$ACTION" = install ] && echo 'EasyWRT: History not configured: luci_statistics has pending changes.'
         exit 1
     fi
-    [ "$(uci -q get "$key.enable")" = 1 ] || exit 1
-    [ "$(uci -q get luci_statistics.collectd_rrdtool.enable)" = 1 ] || exit 1
+    if [ "$(uci -q get "$key.enable")" != 1 ]; then
+        [ "$ACTION" = install ] && echo 'EasyWRT: History not configured: interface collection is turned off in Statistics.'
+        exit 1
+    fi
+    if [ "$(uci -q get luci_statistics.collectd_rrdtool.enable)" != 1 ]; then
+        [ "$ACTION" = install ] && echo 'EasyWRT: History not configured: history storage (RRDtool) is turned off in Statistics.'
+        exit 1
+    fi
     old=$(uci -q get "$key.Interfaces") || old=
     ignore=$(uci -q get "$key.IgnoreSelected") || ignore=0
+    excluded() {
+        case "$ignore" in 0|false|no|off) return 1 ;; esac
+        [ -n "$old" ] || return 1
+        case " $old " in *" $1 "*) return 0 ;; esac
+        return 1
+    }
     is_list=0
     if uci -q export luci_statistics 2>/dev/null | grep -Eq '^[[:space:]]*list[[:space:]]+Interfaces([[:space:]]|$)'; then
         is_list=1
@@ -388,6 +413,14 @@ setup_history() (
         echo 'EasyWRT: History not verified: collectd is not running.'
         exit 1
     fi
+    verify_first=$(dashboard_device "$first")
+    for dev in $route_first $verify_first $bridge; do
+        [ -n "$dev" ] || continue
+        if excluded "$dev"; then
+            echo "EasyWRT: History not verified: $dev is excluded from interface collection in Statistics."
+            exit 1
+        fi
+    done
     host=$(uci -q get luci_statistics.collectd.Hostname) || host=
     [ -n "$host" ] || host=$(uci -q get system.@system[0].hostname) || host=
     [ -n "$host" ] || host=$(uname -n)
@@ -399,21 +432,21 @@ setup_history() (
         rrdtool fetch "$datadir/$host/interface-$1/if_octets.rrd" AVERAGE -s -1h -r 60 2>/dev/null |
             awk -v now="$(date +%s)" '$1+0 >= now-180 && $2 ~ /^[0-9]/ && $3 ~ /^[0-9]/ {n++} END {exit n < 3}'
     }
-    echo "EasyWRT: Checking traffic samples on ${first}..."
+    echo "EasyWRT: Checking traffic samples on ${verify_first}..."
     for attempt in 1 2 3 4 5 6; do
-        if archive_ready "$first" && { [ -z "$bridge" ] || archive_ready "$bridge"; }; then
-            echo "EasyWRT: Traffic history verified on $first."
+        if archive_ready "$verify_first" && { [ -z "$bridge" ] || archive_ready "$bridge"; }; then
+            echo "EasyWRT: Traffic history verified on $verify_first."
             exit 0
         fi
         [ "$attempt" = 6 ] || sleep 30
     done
-    for dev in $first $bridge; do
+    for dev in $verify_first $bridge; do
         [ -f "$datadir/$host/interface-$dev/if_octets.rrd" ] || {
             echo "EasyWRT: History not verified: RRD file missing for $dev."
             exit 1
         }
     done
-    echo "EasyWRT: History not verified: no recent traffic samples on $first."
+    echo "EasyWRT: History not verified: no recent traffic samples on $verify_first."
     exit 1
 )
 HISTORY
@@ -560,7 +593,7 @@ choose_plugins() {
     elif [ "${EASYWRT_FULL:-0}" = 1 ]; then
         parse_plugin_selection all
     elif ! has_tty; then
-        echo 'EasyWRT: No terminal for plugin selection; no optional plugins selected. Choose plugins later in Settings > Setup or Settings > Add-ons.'
+        echo 'EasyWRT: No terminal for plugin selection; no optional plugins selected. Choose plugins later in Settings > Management > Guided setup or Settings > Add-ons.'
         return 0
     else
         menu_select_plugins
@@ -634,7 +667,15 @@ poll_job() {
 # The add-on manager installs one plugin per job.
 apply_plugin_ids() {
     for id in $1; do
-        resp=$(ubus call easywrt.addons apply "{\"ids\":[\"$id\"],\"operation\":\"install\",\"confirm\":true}" 2>/dev/null) || resp=
+        attempt=0
+        resp=
+        while [ "$attempt" -lt 5 ]; do
+            resp=$(ubus call easywrt.addons apply "{\"ids\":[\"$id\"],\"operation\":\"install\",\"confirm\":true}" 2>/dev/null) || resp=
+            [ -z "$resp" ] || break
+            attempt=$((attempt + 1))
+            [ "$attempt" -lt 5 ] || break
+            sleep 2
+        done
         job_id=$(printf '%s' "$resp" | jsonfilter -e '@.job.id' 2>/dev/null) || job_id=
         if [ -n "$job_id" ]; then
             poll_job "$job_id" "$id"
@@ -652,8 +693,19 @@ install_plugins() {
     for id in $ids; do
         json_ids="${json_ids:+$json_ids,}\"$id\""
     done
-    review=$(ubus call easywrt.addons review \
-        "{\"ids\":[$json_ids],\"operation\":\"install\"}" 2>/dev/null) || review=
+    attempt=0
+    review=
+    while [ "$attempt" -lt 5 ]; do
+        review=$(ubus call easywrt.addons review \
+            "{\"ids\":[$json_ids],\"operation\":\"install\"}" 2>/dev/null) || review=
+        if [ -n "$review" ] && printf '%s' "$review" | jsonfilter -e '@.items' >/dev/null 2>&1; then
+            break
+        fi
+        review=
+        attempt=$((attempt + 1))
+        [ "$attempt" -lt 5 ] || break
+        sleep 2
+    done
     if [ -z "$review" ]; then
         echo 'EasyWRT: Could not review plugins. Install them later from Settings > Add-ons.' >&2
         return 0
@@ -831,7 +883,7 @@ fetch_release() {
     fi
     check_internet
     dir=$(mktemp -d /tmp/easywrt.XXXXXX) || fail 'Cannot create temporary directory.'
-    trap 'rm -rf "$dir"' EXIT
+    trap 'rm -rf "$dir" "$lock"' EXIT
     download "$file" "$version" "$digest"
     tar -xzf "$dir/$file" -C "$dir"
     (cd "$dir" && sha256sum -c SHA256SUMS) || fail 'Package checksum mismatch.'
@@ -839,6 +891,17 @@ fetch_release() {
 }
 
 install_easywrt() {
+    if ! mkdir "$lock" 2>/dev/null; then
+        # A lock left by an interrupted run does not block the next one.
+        kill -0 "$(cat "$lock/pid" 2>/dev/null)" 2>/dev/null &&
+            fail 'Another EasyWRT installation is running. Wait for it to finish, then try again.'
+        rm -rf "$lock"
+        mkdir "$lock" || fail 'Cannot create the installer lock.'
+    fi
+    echo $$ > "$lock/pid"
+    trap 'rm -rf "$lock"' EXIT
+    trap 'exit 130' INT
+    trap 'exit 143' TERM
     preflight
     bundled=false
     mode=core
@@ -886,7 +949,7 @@ install_easywrt() {
     helper=$dir/stage-install.sh
     sh "$helper" stage --artifacts "$dir" --stage "$dir/stage" --mode "$mode" --pm "$pm" "$@"
     if [ "$bundled" = true ]; then
-        trap - EXIT
+        trap 'rm -rf "$lock"' EXIT
         echo "Before reboot, roll back to r19 with: sh $helper rollback-bundled --stage $dir/stage --pm $pm --confirm"
     fi
     sh "$helper" apply --stage "$dir/stage" --pm "$pm" --confirm
@@ -898,7 +961,7 @@ install_easywrt() {
     [ "$(uci -q get luci.main.mediaurlbase)" = /luci-static/easywrt ] || fail 'Theme not activated. See recovery instructions.'
     extras
     echo 'EasyWRT installed. Sign out and reload the router web interface.'
-    echo 'Manage plugins in Settings > Add-ons or Settings > Setup.'
+    echo 'Manage plugins in Settings > Add-ons or Settings > Management > Guided setup.'
 }
 
 install_easywrt
