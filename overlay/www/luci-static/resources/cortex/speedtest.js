@@ -263,7 +263,7 @@ return baseclass.extend({
 		btn.addEventListener('click', () => {
 			msg.className = 'u-ebar-msg';
 
-			if (!f.validate()) return;
+			if (!f.validate() || sched.damaged) return;
 
 			const v = f.values();
 
@@ -273,7 +273,13 @@ return baseclass.extend({
 			}
 
 			btn.disabled = true;
-			callSetSchedule(!!v.enabled, v.interval, +v.hours, v.time, +v.weekday).then((r) => {
+			/* do not overwrite a schedule saved in another tab or by someone else since this page loaded */
+			const keys = (o) => JSON.stringify([ !!o?.enabled, o?.interval, +o?.hours, o?.time, +o?.weekday ]);
+			callGetSchedule().then((now) => {
+				if (keys(now) != keys(sched))
+					throw new Error(_('The schedule was changed somewhere else. Reload the page to see it.'));
+				return callSetSchedule(!!v.enabled, v.interval, +v.hours, v.time, +v.weekday);
+			}).then((r) => {
 				if (!r?.ok) throw new Error(r?.error || _('The router refused the change.'));
 
 				dom.content(msg, _('Staged. Use Save & Apply to apply it.'));
@@ -290,6 +296,7 @@ return baseclass.extend({
 		const via = last ? path(last) : null;
 
 		return [
+			sched.damaged ? E('p', { 'class': 'u-bad' }, [ _('The Speed Test settings file /etc/config/cortex-speedtest cannot be read, so the defaults are shown and the schedule cannot be saved. Restore it from a backup, or delete it and reinstall Speed Test in Settings → Add-ons.') ]) : '',
 			set.info(via ?
 				_('Tests run on this router and measure its own path to the internet: last time out through %s. A slower link on that path (for example a 100 Mbit/s port) caps the result.').format(via) :
 				_('Tests run on this router and measure its own path to the internet, to the nearest speedtest.net server. A slower link on that path caps the result.')),
