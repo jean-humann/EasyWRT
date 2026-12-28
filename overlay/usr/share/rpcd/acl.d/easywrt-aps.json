@@ -32,6 +32,7 @@
 					"reboot",
 					"backup",
 					"rollback",
+					"kick_client",
 					"wifi_save",
 					"wifi_remove",
 					"group_save",

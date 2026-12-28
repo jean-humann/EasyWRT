@@ -70,6 +70,8 @@ function apError(code) {
 		save: _('Could not save the change.'), key: _('Enter a valid Wi-Fi password.'), limit: _('Too many entries.'),
 		too_large: _('The Wi-Fi configuration is too large.'), backup: _('Could not back up the AP first. Nothing was changed.'),
 		apply: _('The AP did not confirm the change. Use Rollback if needed.'), no_bands: _('No matching radio band on this AP.'),
+		keep: _('The AP did not confirm the new Wi-Fi settings and will roll back automatically.'),
+		helper_upgrade: _('Update the AP helper (v2) in Settings › Access Points to disconnect clients.'),
 		ssh: _('The AP did not answer over SSH.'), pending: _('This access point is still pending adoption.'),
 		offline: _('The access point is offline.'), permission: _('Allow device management for this AP first.'),
 		not_adopted: _('This is not a paired OpenWrt access point.')
@@ -585,12 +587,17 @@ return view.extend({
 			(r.ssids || []).length ? r.ssids.map((w) => w.ssid + (w.disabled ? ' (' + _('off') + ')' : '')).join(', ') : '-',
 			r.disabled ? '0' : String(radioClients(r))
 		]);
+		const showKick = canManage && !!this.manageAPs && !!apModule?.kickClient;
+		const ctl = ap.ctl || 1;
 		const clientRows = clients.map((c) => [
 			c.name || c.mac,
 			bandOf(c),
 			c.ssid || '-',
 			E('span', {}, [ (c.signal != null ? c.signal + ' dBm' : '-'), signalWord(c.signal) ? ' · ' + signalWord(c.signal) : '' ]),
-			rate(c)
+			rate(c),
+			...(showKick ? [ ctl >= 2
+				? E('button', { type: 'button', class: 'u-link', click: () => this.kickAPClient(d, c) }, [ _('Disconnect') ])
+				: E('button', { type: 'button', class: 'u-link', disabled: '', title: _('Update the AP helper (v2) in Settings › Access Points to disconnect clients.') }, [ _('Disconnect') ]) ] : [])
 		]);
 		const portRows = ports.map((p) => [
 			p.label || p.device,
@@ -643,8 +650,15 @@ return view.extend({
 				[ cui.note(_('This access point has not reported radios yet.')) ], { id: 'device.ap.radios' }),
 			cui.section(_('Clients'), [
 				clientHeading ? E('div', { class: 'u-ap-meta' }, [ clientHeading ]) : '',
-				clientRows.length ? apTable([ _('Client'), _('Band'), _('SSID'), _('Signal'), _('Link speed') ], clientRows) :
-					cui.note(d.online ? _('No clients connected.') : _('The access point is offline.'))
+				clientRows.length ? apTable(showKick
+					? [ _('Client'), _('Band'), _('SSID'), _('Signal'), _('Link speed'), '' ]
+					: [ _('Client'), _('Band'), _('SSID'), _('Signal'), _('Link speed') ], clientRows) :
+					cui.note(d.online ? _('No clients connected.') : _('The access point is offline.')),
+				showKick && ctl < 2 && clientRows.length ? E('p', { class: 'u-muted' }, [
+					_('Update the AP helper (v2) in '),
+					E('a', { href: L.url('admin/settings/accesspoints') }, [ _('Settings › Access Points') ]),
+					_(' to disconnect clients.')
+				]) : ''
 			], { id: 'device.ap.clients' }),
 			cui.section(_('Wired ports'), portRows.length ? apTable([ _('Port'), _('State'), _('Speed'), _('Received'), _('Sent') ], portRows) :
 				[ cui.note(d.online ? _('No Ethernet ports reported.') : _('The access point is offline.')) ],
@@ -706,6 +720,29 @@ return view.extend({
 			if (r?.error) throw new Error(apError(r.error));
 			out.textContent = _('Backup saved.');
 		}).catch((e) => { out.textContent = e.message || String(e); });
+	},
+
+	kickAPClient(d, client) {
+		const ap = d.ap;
+		const error = E('p', { role: 'alert', class: 'u-bad', style: 'display:none' });
+		const close = E('button', { type: 'button', class: 'btn', click: () => ui.hideModal() }, [ _('Cancel') ]);
+		const submit = E('button', { type: 'button', class: 'btn cbi-button-negative', click: async () => {
+			close.disabled = submit.disabled = true;
+			error.style.display = 'none';
+			try {
+				const r = await apModule.kickClient(ap.mac, client.mac);
+				if (r?.error) throw new Error(apError(r.error));
+				ui.hideModal();
+			} catch (e) {
+				error.textContent = e.message || String(e);
+				error.style.display = 'block';
+				close.disabled = submit.disabled = false;
+			}
+		} }, [ _('Disconnect') ]);
+		ui.showModal(_('Disconnect %s?').format(client.name || client.mac), [
+			E('p', {}, [ _('The device is disconnected from %s on %s now. It may reconnect straight away.').format(client.ssid || '-', d.name) ]),
+			error, E('div', { class: 'button-row' }, [ close, submit ])
+		]);
 	},
 
 	apWifi(d) {
@@ -921,7 +958,7 @@ return view.extend({
 				const r = await apModule.deployApply(args[0], args[1], args[2], true);
 				if (r?.error) throw new Error(apError(r.error));
 				dom.content(results, (r.results || []).map((x) => E('p', { class: x.ok ? '' : 'u-bad' }, [
-					x.name + ': ' + (x.ok ? _('Applied') + (x.backup ? ' · ' + _('backup saved') : '') : apError(x.error))
+					x.name + ': ' + (x.ok ? (x.confirmed ? _('Applied and confirmed') : _('Applied')) + (x.backup ? ' · ' + _('backup saved') : '') : apError(x.error))
 				])));
 				deploy.remove();
 				cancel.textContent = _('Close');

@@ -226,6 +226,7 @@ function list() {
 					ap.clients = ap.online ? r.clients : [];
 					ap.chanai = ap.online && r.chanai === true;
 					ap.manage = r.manage === true;
+					if (ap.manage) ap.ctl = type(r.ctl) == 'int' && r.ctl >= 1 ? r.ctl : 1;
 					ap.channels = ap.online ? (r.channels ?? []) : [];
 					if (ap.online && r.version) {
 						ap.version = r.version;
@@ -469,6 +470,21 @@ function rollback(req) {
 	if (!raw || trim(raw) != 'OK') return { error: 'ssh' };
 	return { ok: true };
 }
+function kickClient(req) {
+	let a = req.args || {}, id = idof(a.mac), client = a.client;
+	if (!id || type(client) != 'string' || !match(client, /^[0-9a-fA-F]{2}(:[0-9a-fA-F]{2}){5}$/) ||
+	    lc(client) == '00:00:00:00:00:00' || lc(client) == 'ff:ff:ff:ff:ff:ff')
+		return { error: 'invalid' };
+	let ap = findAp(id).ap;
+	if (!ap || ap.pending || !ap.online || !ap.manage) return { error: 'unavailable' };
+	if ((ap.ctl || 1) < 2) return { error: 'helper_upgrade', ctl: ap.ctl || 1, required: 2 };
+	let raw = pollRead('manage ' + id + ' kick ' + lc(client), 64);
+	if (!raw) return { error: 'ssh' };
+	let res = trim(raw);
+	if (res == 'KICKED') return { ok: true, kicked: true };
+	if (res == 'NOT_FOUND') return { ok: false, error: 'not_found' };
+	return { error: 'ssh' };
+}
 function resolveTargets(a) {
 	let defs = [], defIds = [];
 	for (let id in (type(a.defs) == 'array' ? a.defs : [])) {
@@ -532,6 +548,7 @@ function resolveTargets(a) {
 		}
 		push(targets, { id, mac: ap.mac, name: ap.name || ap.address || ap.mac, address: ap.address,
 			eligible, reason, online: !!ap.online, pending: !!ap.pending, source: ap.source,
+			ctl: ap.manage ? (ap.ctl || 1) : 0,
 			definitions: defsOut, sections, changes: { added, changed }, warnings,
 			deployed: deployed ? deployed.ts : null });
 	}
@@ -599,6 +616,15 @@ function deployApply(req) {
 			push(results, { id: t.id, mac: t.mac, name: t.name, ok: false, error: 'apply', backup: ts });
 			continue;
 		}
+		let confirmed = false;
+		if ((t.ctl || 1) >= 2) {
+			let keepOut = pollRead('manage ' + t.id + ' keep', 64);
+			if (!keepOut || trim(keepOut) != 'KEPT') {
+				push(results, { id: t.id, mac: t.mac, name: t.name, ok: false, error: 'keep', backup: ts });
+				continue;
+			}
+			confirmed = true;
+		}
 		let previous = readJson(base + '/' + t.id + '/deployed.json', null);
 		let merged = {};
 		if (previous && type(previous.sections) == 'array')
@@ -608,7 +634,9 @@ function deployApply(req) {
 		let kept = [];
 		for (let key in merged) push(kept, merged[key]);
 		writeJson(base + '/' + t.id + '/deployed.json', { ts: time(), sections: kept });
-		push(results, { id: t.id, mac: t.mac, name: t.name, ok: true, backup: ts, result: trim(out) });
+		let res = { id: t.id, mac: t.mac, name: t.name, ok: true, backup: ts, result: trim(out) };
+		if (confirmed) res.confirmed = true;
+		push(results, res);
 	}
 	let failed = length(filter(results, x => !x.ok));
 	return { ok: failed == 0, results, failed };
@@ -638,6 +666,7 @@ return { 'easywrt.aps': {
 	backup: { args: { mac: '' }, call: backup },
 	backups: { args: { mac: '' }, call: backups },
 	rollback: { args: { mac: '', ts: '', confirm: false }, call: rollback },
+	kick_client: { args: { mac: '', client: '' }, call: kickClient },
 	wifi_list: { call: wifiList },
 	wifi_save: { args: { id: '', name: '', ssid: '', encryption: '', key: '', network: '', bands: [] }, call: wifiSave },
 	wifi_remove: { args: { id: '' }, call: wifiRemove },

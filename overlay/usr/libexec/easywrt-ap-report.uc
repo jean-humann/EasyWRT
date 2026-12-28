@@ -218,7 +218,8 @@ function parseIface(line, report) {
 function metadata(lines, report) {
 	let keep = [];
 	for (let line in lines) {
-		if (line == 'CTL 1') { report.manage = true; continue; }
+		let ctl = match(line, /^CTL ([1-9][0-9]?)$/);
+		if (ctl) { report.manage = true; report.ctl = +ctl[1]; continue; }
 		if (match(line, /^S /)) { parseStats(line, report); continue; }
 		if (match(line, /^R /)) { parseRadio(line, report); continue; }
 		if (match(line, /^I /)) { parseIface(line, report); continue; }
