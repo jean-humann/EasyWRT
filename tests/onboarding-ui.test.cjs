@@ -382,7 +382,7 @@ test('fresh pending flow saves non-secret progress, reviews, installs in order, 
 	const inv = defaultInventory();
 	const h = makeHarness({
 		inventory: inv,
-		dependencies: { modules: { measurements: { missing: [ 'curl' ] } } },
+		dependencies: { missing: { measurements: [ 'curl' ] } },
 		modeReviewFn: (mode) => ({ ok: true, current: 'core', target: mode, can_apply: true,
 			items: [ { id: 'wifi', name: 'Wi-Fi', action: 'install', reason: null } ],
 			install_ids: [ 'wifi' ], remove_ids: [], blockers: [], warnings: [], reason: null }),
@@ -639,7 +639,7 @@ test('offline connection warns and skips OpenWrt feed packages without blocking 
 	const h = makeHarness({
 		inventory: inv,
 		onboarding: { state: 'in_progress', step: 1, mode: 'single', addons: [] },
-		dependencies: { modules: { measurements: { missing: [ 'curl' ] } } },
+		dependencies: { missing: { measurements: [ 'curl' ] } },
 		applyFn: (args) => {
 			const p = inv.packages.find((x) => x.id === args.ids[0]);
 			p.installed = true; p.action = 'open'; p.state = 'installed';
@@ -805,7 +805,7 @@ test('review fixes: dependency order, Wi-Fi from the mode change, kept Log Stora
 	const finv = installedInventory([ 'wifi' ], 'single');
 	let failSpeed = true;
 	const feat = makeHarness({ inventory: finv, onboarding: { state: 'in_progress', step: 3, mode: 'single', addons: [] },
-		dependencies: { modules: { measurements: { missing: [ 'curl' ] } } },
+		dependencies: { missing: { measurements: [ 'curl' ] } },
 		featureReviewFn: (feature) => ({ ok: true, feature, can_apply: true, missing: [ 'curl' ], blockers: [], warnings: [], reason: null }),
 		featureApplyFn: (feature) => ({ ok: true, feature, packages: [ 'curl' ] }),
 		applyFn: (args) => {
@@ -832,7 +832,7 @@ test('reviewed offline skip is honored even if the router comes back online', as
 			p.installed = true; p.action = 'open'; p.state = 'installed';
 			return { ok: true, operation: 'install', ids: args.ids };
 		},
-		dependencies: { modules: { measurements: { missing: [ 'curl' ] } } },
+		dependencies: { missing: { measurements: [ 'curl' ] } },
 		featureReviewFn: (feature) => ({ ok: true, feature, can_apply: true, missing: [ 'curl' ], blockers: [], warnings: [], reason: null }),
 		featureApplyFn: (feature) => ({ ok: true, feature, packages: [ 'curl' ] }) });
 	await h.run();
@@ -1094,7 +1094,7 @@ test('dead body.u-wizard CSS rules are removed', () => {
 
 test('plugin rows render their notes as text, never as [object ...]', async () => {
 	const h = makeHarness({ onboarding: { state: 'in_progress', step: 3, mode: 'router', addons: [] },
-		dependencies: { modules: { measurements: { missing: [ 'curl' ] } } } });
+		dependencies: { missing: { measurements: [ 'curl' ] } } });
 	await h.run();
 	assert.match(h.plugin('Speed Test').textContent, /OpenWrt packages will be downloaded: curl\./);
 	assert.doesNotMatch(h.document.body.textContent, /\[object /);
@@ -1119,4 +1119,44 @@ test('a few failed job status calls during the end-of-job rpcd reload do not fai
 	assert.equal(calls, 4);
 	assert.match(h.document.body.textContent, /Installation finished/);
 	assert.doesNotMatch(h.document.body.textContent, /Could not check the installation progress/);
+});
+
+test('missing OpenWrt packages of installed plugins are offered, can be unticked, and install after review', async () => {
+	const inv = installedInventory([ 'wifi', 'speedtest', 'adguard' ], 'single');
+	const deps = { missing: { measurements: [ 'curl' ], protection_pairing: [ 'python3-light', 'python3-bcrypt' ], activity: [ 'nlbwmon' ] } };
+	const h = makeHarness({ inventory: inv, onboarding: { state: 'in_progress', step: 3, mode: 'single', addons: [] }, dependencies: deps,
+		featureReviewFn: (feature) => ({ ok: true, feature, can_apply: true, missing: deps.missing[feature], blockers: [], warnings: [], reason: null }),
+		featureApplyFn: (feature) => ({ ok: true, feature, packages: deps.missing[feature] }) });
+	await h.run();
+	const text = h.document.body.textContent;
+	assert.match(text, /Missing OpenWrt packages/);
+	assert.match(text, /Speed tests and latency/);
+	assert.match(text, /Needed by Speed Test: curl\./);
+	assert.match(text, /AdGuard Home router sign-in/);
+	assert.match(text, /Needed by AdGuard Home: python3-light, python3-bcrypt\./);
+	/* Traffic is not installed, so its packages are not offered here */
+	assert.doesNotMatch(text, /Traffic accounting/);
+	const box = (f) => h.document.querySelector(`input[data-feature="${f}"]`);
+	assert.equal(box('measurements').checked, true);
+	box('protection_pairing').checked = false;
+	box('protection_pairing').dispatchEvent(new h.window.Event('change', { bubbles: true }));
+	await flush();
+	await h.click('Continue');
+	await h.click('Install 1 item');
+	assert.deepEqual(h.calls.feature_apply, [ { feature: 'measurements', confirm: true } ]);
+});
+
+test('no missing-packages section when every installed plugin has its packages, or offline shows them disabled', async () => {
+	const inv = installedInventory([ 'wifi', 'speedtest' ], 'single');
+	const ok = makeHarness({ inventory: inv, onboarding: { state: 'in_progress', step: 3, mode: 'single', addons: [] },
+		dependencies: { missing: { measurements: [] } } });
+	await ok.run();
+	assert.doesNotMatch(ok.document.body.textContent, /Missing OpenWrt packages/);
+	const offInv = installedInventory([ 'wifi', 'speedtest' ], 'single');
+	offInv.capabilities.offline = true;
+	const off = makeHarness({ inventory: offInv, onboarding: { state: 'in_progress', step: 3, mode: 'single', addons: [] },
+		dependencies: { missing: { measurements: [ 'curl' ] } } });
+	await off.run();
+	assert.match(off.document.body.textContent, /can be installed when the router is online/);
+	assert.equal(off.document.querySelector('input[data-feature="measurements"]').disabled, true);
 });

@@ -31,6 +31,13 @@ const FEATURE_BY_ADDON = {
 	traffic: 'activity', history: 'history', latency: 'measurements', clientid: 'clients',
 	chanai: 'channels', speedtest: 'measurements', adguard: 'protection'
 };
+/* AdGuard Home's router sign-in needs its own packages (python3, bcrypt) */
+const EXTRA_FEATURES = { adguard: [ 'protection_pairing' ] };
+const FEATURE_TITLE = {
+	activity: _('Traffic accounting'), history: _('Historical throughput'), measurements: _('Speed tests and latency'),
+	clients: _('Client identification'), channels: _('Channel AI'), protection: _('AdGuard Home connection'),
+	protection_pairing: _('AdGuard Home router sign-in')
+};
 const ADDON_DEPS = { usteer: [ 'wifi' ], chanai: [ 'wifi' ], cloud: [ 'storage' ] };
 const MODE_TITLE = { single: _('Single AP'), multiap: _('Multi AP'), router: _('Router only') };
 const ENC_LABEL = {
@@ -181,6 +188,7 @@ return view.extend({
 		this.state = this.onboarding.state || 'none';
 		this.mode = this.defaultMode();
 		this.autoAdded = new Set();
+		this.skipDeps = new Set();
 		const saved = Array.isArray(this.onboarding.addons) ? this.onboarding.addons : [];
 		this.addons = unique(saved).filter((id) => this.optionalIds().includes(id) && !this.isBroken(id) &&
 			!this.isInstalled(id) && !this.depBlockedReason(id));
@@ -386,9 +394,8 @@ return view.extend({
 	},
 
 	featureMissing(feature, addonIds) {
-		const mod = this.deps?.modules?.[feature];
-		if (Array.isArray(mod?.missing)) return mod.missing.slice();
-		if (Array.isArray(mod?.packages_missing)) return mod.packages_missing.slice();
+		const list = this.deps?.missing?.[feature];
+		if (Array.isArray(list)) return list.slice();
 		if (feature === 'protection') {
 			const installed = (addonIds || []).some((id) => this.isInstalled(id));
 			if (installed || this.deps?.modules?.protection?.installed === true) return [];
@@ -484,6 +491,22 @@ return view.extend({
 		}
 	},
 
+	/* OpenWrt packages that installed plugins still miss: [ { feature, packages, ids } ] */
+	missingDeps() {
+		const out = [];
+		for (const p of (this.inv?.packages || [])) {
+			if (!p?.id || !this.isInstalled(p.id)) continue;
+			for (const f of [ this.featureFor(p.id), ...(EXTRA_FEATURES[p.id] || []) ].filter(Boolean)) {
+				const missing = this.featureMissing(f, [ p.id ]);
+				if (!Array.isArray(missing) || !missing.length) continue;
+				const row = out.find((r) => r.feature === f);
+				if (row) row.ids.push(p.id);
+				else out.push({ feature: f, packages: missing, ids: [ p.id ] });
+			}
+		}
+		return out;
+	},
+
 	featureIds() {
 		const out = [];
 		for (const id of this.addons) {
@@ -491,10 +514,18 @@ return view.extend({
 			const f = this.featureFor(id);
 			if (f && !out.includes(f)) out.push(f);
 		}
+		/* missing packages of installed plugins, unless the user unticked them */
+		for (const d of this.missingDeps())
+			if (!this.skipDeps.has(d.feature) && !out.includes(d.feature)) out.push(d.feature);
 		return out;
 	},
 
 	featureName(feature, addonIds) {
+		if (!addonIds?.length) {
+			const d = this.missingDeps().find((r) => r.feature === feature);
+			if (d) addonIds = d.ids;
+		}
+		if (FEATURE_TITLE[feature] && EXTRA_FEATURES.adguard.includes(feature)) return FEATURE_TITLE[feature];
 		const names = (addonIds || []).map((id) => this.pkg(id)?.name || id);
 		return names.length ? _('OpenWrt packages for %s').format(names.join(', ')) : _('OpenWrt packages');
 	},
@@ -971,7 +1002,8 @@ return view.extend({
 				this.draw();
 				continue;
 			}
-			if (item.kind === 'feature' && !Object.keys(FEATURE_BY_ADDON).some((id) => FEATURE_BY_ADDON[id] === item.id && this.isInstalled(id))) {
+			if (item.kind === 'feature' && !Object.keys(FEATURE_BY_ADDON).some((id) => this.isInstalled(id) &&
+				(FEATURE_BY_ADDON[id] === item.id || (EXTRA_FEATURES[id] || []).includes(item.id)))) {
 				item.result = { ok: true, skipped: true, noConsumer: true, reason: _('Skipped because no plugin that needs these packages is installed.'), warnings: [] };
 				results[item.key] = item.result;
 				this.draw();
@@ -1494,6 +1526,28 @@ return view.extend({
 		}).filter(Boolean);
 		const list = rows.length ? E('div', { class: 'u-wiz-plugins' }, rows)
 			: E('p', { class: 'u-muted' }, [ _('No optional plugins are available to choose.') ]);
+		const deps = this.missingDeps();
+		const depList = deps.length ? [
+			E('div', { class: 'u-fhead' }, [ _('Missing OpenWrt packages') ]),
+			E('p', { class: 'u-muted' }, [ offline
+				? _('Some installed plugins are missing OpenWrt packages. They can be installed when the router is online.')
+				: _('Some installed plugins are missing OpenWrt packages. Ticked ones are installed after you review them.') ]),
+			E('div', { class: 'u-wiz-plugins' }, deps.map((d) => E('label', { class: `u-wiz-plugin${offline ? ' is-off' : ''}` }, [
+				E('input', { type: 'checkbox', checked: !offline && !this.skipDeps.has(d.feature) ? '' : null,
+					disabled: offline ? '' : null, 'data-feature': d.feature,
+					change: (ev) => {
+						if (ev.currentTarget.checked) this.skipDeps.delete(d.feature);
+						else this.skipDeps.add(d.feature);
+						this.review = null;
+						this.reviewSeq = (this.reviewSeq || 0) + 1;
+						this.draw();
+					} }),
+				E('div', {}, [
+					E('div', { class: 'u-wiz-phead' }, [ E('strong', {}, [ FEATURE_TITLE[d.feature] || d.feature ]) ]),
+					E('p', {}, [ _('Needed by %s: %s.').format(d.ids.map((id) => this.pkg(id)?.name || id).join(', '), d.packages.join(', ')) ])
+				])
+			])))
+		] : [];
 		const count = this.addons.filter((id) => !this.isInstalled(id)).length;
 		const summary = count
 			? _('%d plugin%s selected.').format(count, count === 1 ? '' : 's')
@@ -1514,9 +1568,9 @@ return view.extend({
 		return {
 			title: _('Choose plugins'),
 			subtitle: _('All plugins are optional. Pick only what you need now; you can add or remove them later in Settings → Add-ons.'),
-			body: [ banner, list,
+			body: [ banner, list ].concat(depList, [
 				E('p', { class: 'u-muted' }, [ [ summary, free ].filter(Boolean).join(' ') ])
-			],
+			]),
 			actions: this.actionBar(actions)
 		};
 	},

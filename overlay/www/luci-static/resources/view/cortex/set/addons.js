@@ -758,10 +758,11 @@ return view.extend({
 				if (fr && fr.ok === false)
 					packagesNote = str(fr.reason) || _('Its OpenWrt packages could not be checked.');
 				else if (fr && fr.can_apply === true) {
-					status.textContent = _('Installing OpenWrt packages for %s…').format(pkg.name);
+					const pkgBusy = _('Installing OpenWrt packages for %s…').format(pkg.name);
+					status.textContent = pkgBusy;
 					const fa = await callFeatureApply(feature, true).catch(() => null);
 					const fj = fa && fa.accepted === true && str(fa.job?.id) ? await waitForJob(fa.job.id, (j) => {
-						if (status.isConnected) status.textContent = jobProgressText(j, status.textContent);
+						if (status.isConnected) status.textContent = jobProgressText(j, pkgBusy);
 					}) : fa;
 					if (!fj || fj.ok !== true)
 						packagesNote = jobFailureText(fj, _('Its OpenWrt packages could not be installed.'));

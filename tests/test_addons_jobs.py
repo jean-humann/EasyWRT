@@ -183,8 +183,11 @@ class AddonsJobsTest(unittest.TestCase):
         started = fx.run(self.exe, 'mode_apply', mode='multiap', confirm=True, wait=False)
         self.assertTrue(started['accepted'], started)
         self.assertEqual(started['job']['kind'], 'mode')
+        # A list, not NaN: ucode's `array + array` is NaN, which broke the JSON reply on the router.
+        self.assertEqual(started['job']['ids'], ['wifi', 'multiap'])
         done = self.wait_job(fx, started['job']['id'])
         self.assertTrue(done['ok'], done)
+        self.assertEqual(done['ids'], ['wifi', 'multiap'])
         self.assertTrue(done['result']['applied'])
         self.assertEqual(done['result']['current'], 'multiap')
         self.assertEqual([r['id'] for r in done['result']['results']], ['wifi', 'multiap'])

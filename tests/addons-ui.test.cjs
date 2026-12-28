@@ -1005,8 +1005,10 @@ test('installing an add-on also installs the OpenWrt packages it needs, and a pa
 	const review = async () => ({ ok: true, ids: ['traffic'], items: [{ id: 'traffic', name: 'Traffic Analytics', action: 'install' }],
 		blockers: [], warnings: [], can_apply: true, reason: '' });
 	const apply = async () => ({ ok: true, operation: 'install', ids: ['traffic'], applied: true });
+	let seen = 0, document_ = null;
 	const run = async (handlers) => {
 		const m = await mount(Object.assign({ review, apply }, handlers), inv());
+		document_ = m.document;
 		filter(m.root, 'available').click();
 		button(m.root.querySelector('[data-addon="traffic"]'), 'Install').click();
 		await tick();
@@ -1017,8 +1019,14 @@ test('installing an add-on also installs the OpenWrt packages it needs, and a pa
 	const ok = await run({
 		feature_review: async (f) => ({ ok: true, feature: f, can_apply: true, missing: ['nlbwmon'] }),
 		feature_apply: async () => ({ ok: true, accepted: true, job: { id: 'f1' } }),
-		job_status: async (id) => ({ id, done: true, ok: true })
+		job_status: (() => { let n = 0; return async (id) => {
+			/* progress text is rebuilt each poll, not appended to */
+			const status = document_?.getElementById('test-modal')?.querySelector('[role="status"]');
+			if (status) seen = Math.max(seen, (status.textContent.match(/Refresh package feeds/g) || []).length);
+			return { id, done: ++n > 3, ok: n > 3, steps: [ { id: 'feeds', text: 'Refresh package feeds', status: n > 3 ? 'ok' : 'running' } ] };
+		}; })()
 	});
+	assert.equal(seen, 1);
 	assert.deepEqual(ok.calls.filter((c) => c[0].startsWith('feature_')), [ [ 'feature_review', 'activity' ], [ 'feature_apply', 'activity', true ] ]);
 	assert.doesNotMatch(ok.document.body.textContent, /OpenWrt packages were not installed/);
 

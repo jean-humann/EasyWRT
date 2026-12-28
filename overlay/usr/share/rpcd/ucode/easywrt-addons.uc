@@ -2839,7 +2839,7 @@ function start_mode_apply(args) {
 	let job = {
 		schema: 1, id: job_id, kind: 'mode', operation: 'mode',
 		service: null, action: target, mode: target, current: current,
-		ids: slice(plan.install_ids) + slice(plan.remove_ids),
+		ids: [ ...plan.install_ids, ...plan.remove_ids ],
 		t0: time(), t1: null, done: false, ok: null, error: null, reason: null,
 		blockers: [], warnings: pre.warnings, steps: steps, result: null,
 		pid: null, owner: token
@@ -2920,7 +2920,7 @@ function run_mode_job(job) {
 		push(steps, { id: id, action: 'remove', text: 'Remove ' + def.name, status: 'pending', detail: null });
 	}
 	job.steps = steps;
-	job.ids = slice(plan.install_ids) + slice(plan.remove_ids);
+	job.ids = [ ...plan.install_ids, ...plan.remove_ids ];
 	job.current = current;
 	write_job_record(job.id, job);
 
