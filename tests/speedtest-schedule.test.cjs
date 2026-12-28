@@ -79,4 +79,5 @@ test('a damaged settings file is reported and Save does not stage over it', asyn
   nodes.find((n) => n && n.querySelector && n.querySelector('button')).querySelector('button').click();
   await flush(); await flush();
   assert.equal(t.staged.length, 0);
+  assert.match(nodes.find((n) => n && n.querySelector && n.querySelector('button')).textContent, /cannot be saved/);
 });

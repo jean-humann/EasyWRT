@@ -263,7 +263,13 @@ return baseclass.extend({
 		btn.addEventListener('click', () => {
 			msg.className = 'u-ebar-msg';
 
-			if (!f.validate() || sched.damaged) return;
+			if (!f.validate()) return;
+
+			if (sched.damaged) {
+				dom.content(msg, _('The settings file cannot be read, so the schedule cannot be saved.'));
+				msg.className = 'u-ebar-msg u-bad';
+				return;
+			}
 
 			const v = f.values();
 
