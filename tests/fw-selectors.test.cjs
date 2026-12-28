@@ -118,6 +118,9 @@ test('a device policy stores src_mac and reopens as the same device', async () =
   assert.equal(d.field('src_dev').row.hidden, false);
   assert.equal(d.field('src_net').row.hidden, true);
   d.choose('src_dev', TV);
+  d.choose('src', '@gw');
+  assert.match(d.error('src_dev'), /Gateway/);
+  d.choose('src', 'lan');
   const rule = await d.save();
   assert.deepEqual(rule.src_mac, [ TV ]);
   assert.equal('src_ip' in rule || 'ipset' in rule, false);

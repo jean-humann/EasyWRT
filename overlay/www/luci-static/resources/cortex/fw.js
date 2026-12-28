@@ -803,7 +803,8 @@ return baseclass.extend({
 		f.select('src', '', src0, zones);
 		f.radios('src_kind', '', sk, [ [ 'any', _('Any') ], [ 'device', _('Device'), !devChoices.length ], [ 'network', _('Network'), !netChoices.length ], [ 'ip', _('IP') ], [ 'mac', _('MAC') ],
 			[ 'object', _('Object'), !objChoices.length ] ].concat(sk == 'both' ? [ [ 'both', _('IP and MAC') ] ] : []));
-		f.select('src_dev', '', srcDev, devChoices, { show: (v) => v.src_kind == 'device' });
+		f.select('src_dev', '', srcDev, devChoices, { show: (v) => v.src_kind == 'device',
+			validate: (v, all) => all.src == GW ? _('Choose a source zone other than Gateway for a device.') : null });
 		f.select('src_net', '', srcNet, netChoices, { show: (v) => v.src_kind == 'network', help: netHelp });
 		f.select('src_obj', '', ob('src') ? so.name : objs[0] || '', objChoices, { show: (v) => v.src_kind == 'object' });
 		f.input('src_ip', '', list(r?.src_ip).join(' '), { show: (v) => v.src_kind == 'ip' || v.src_kind == 'both', placeholder: '192.168.1.20 192.168.1.0/24',
