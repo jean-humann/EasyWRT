@@ -275,22 +275,28 @@ test('set.freeSubnet avoids LAN, static/live WAN, VPN addresses, routes and supe
     },
     ifaces: [
       { interface: 'wan', 'ipv4-address': [{ address: '192.168.11.42', mask: 24 }] },
+      { interface: 'wg_site', route: [{ target: '0.0.0.0', mask: 0 }, { target: '192.168.15.0', mask: 24 }] },
     ],
   });
 
-  const used = h.set.usedSubnets([{ interface: 'wan', 'ipv4-address': [{ address: '192.168.11.42', mask: 24 }] }]);
+  const live = [
+    { interface: 'wan', 'ipv4-address': [{ address: '192.168.11.42', mask: 24 }] },
+    { interface: 'wg_site', route: [{ target: '0.0.0.0', mask: 0 }, { target: '192.168.15.0', mask: 24 }] },
+  ];
+  const used = h.set.usedSubnets(live);
   assert.ok(used.includes('192.168.1.0/24'));
   assert.ok(used.includes('192.168.10.0/24'));
   assert.ok(used.includes('192.168.11.0/24'));
   assert.ok(used.includes('192.168.12.0/24'));
   assert.ok(used.includes('192.168.13.0/25'));
   assert.ok(used.includes('192.168.14.0/24'));
+  assert.ok(used.includes('192.168.15.0/24'), 'live interface routes (e.g. WireGuard allowed_ips) are tracked');
   assert.equal(used.includes('127.0.0.0/8'), false);
   assert.equal(used.includes('0.0.0.0/0'), false);
 
   assert.equal(
-    h.set.freeSubnet([{ interface: 'wan', 'ipv4-address': [{ address: '192.168.11.42', mask: 24 }] }]),
-    '192.168.15.1/24',
+    h.set.freeSubnet(live),
+    '192.168.16.1/24',
   );
 
   // If all of 192.168.0.0/16 is taken, falls back cleanly to 172.16.x.1/24
@@ -325,9 +331,7 @@ test('Guest preset stages network, bridge, DHCP, isolated fw4 zone and Guest Wi-
   assert.equal(h.drawer.title, 'Create Guest Network');
 
   const note = h.drawer.box.querySelector('.u-sinfo')?.textContent || '';
-  assert.match(note, /isolated local Guest network on this router/i);
-  assert.match(note, /per radio and SSID, not across separate APs/i);
-  assert.match(note, /remote APs need this network configured on them first/i);
+  assert.equal(note, 'Set up on this router only. Other access points need this network added separately.');
 
   const ssidInput = h.drawer.box.querySelector('input[aria-label="WiFi Name"]');
   const passInput = h.drawer.box.querySelector('input[aria-label="Password"]');
@@ -423,6 +427,23 @@ test('Guest preset stages network, bridge, DHCP, isolated fw4 zone and Guest Wi-
     assert.equal(w.encryption, 'sae-mixed');
     assert.equal(w.key, 'guestpass123');
     assert.equal(w.isolate, '1');
+    assert.equal(w.bridge_isolate, '1');
+  }
+
+  // Disabling Client Device Isolation later clears both isolate and bridge_isolate
+  const guestGroup = h.wifi.groups().find((g) => g.ssid === 'Guest');
+  h.wifi.edit(guestGroup);
+  const editIso = [...h.drawer.box.querySelectorAll('.u-frow')]
+    .find((row) => row.textContent.includes('Client Device Isolation'))
+    .querySelector('input[type="checkbox"]');
+  editIso.checked = false;
+  editIso.dispatchEvent(new h.window.Event('change', { bubbles: true }));
+  findButton(h.drawer.box, 'Save for Later').click();
+  await tick();
+  await tick();
+  for (const w of h.uci.sections('wireless', 'wifi-iface').filter((x) => x.ssid === 'Guest')) {
+    assert.equal(w.isolate, undefined);
+    assert.equal(w.bridge_isolate, undefined);
   }
 
   // Verify vlan.unisolate cleans up the Guest firewall zone cleanly (as networks.js remove() does)
@@ -541,7 +562,8 @@ test('Guest preset falls back to WPA2 without SAE and avoids 6 GHz conflict on t
   });
 
   await h.mount();
-  assert.equal(h.drawer.title, 'Create Guest Network', '#guest deep link opens Guest drawer');
+  findButton(h.document.body, 'Create Guest Network').click();
+  assert.equal(h.drawer.title, 'Create Guest Network');
 
   setInput(h.drawer.box.querySelector('input[aria-label="Password"]'), 'wpa2guest99');
   findButton(h.drawer.box, 'Create').click();
@@ -551,5 +573,96 @@ test('Guest preset falls back to WPA2 without SAE and avoids 6 GHz conflict on t
   assert.equal(h.uci.saves, 1);
   const wifs = h.uci.sections('wireless', 'wifi-iface').filter((w) => w.ssid === 'Guest');
   assert.deepEqual(wifs.map((w) => w.device).sort(), ['radio0', 'radio1'], '6 GHz excluded by default for WPA2/WPA3 compatibility');
-  assert.ok(wifs.every((w) => w.encryption === 'psk2' && w.isolate === '1'));
+  assert.ok(wifs.every((w) => w.encryption === 'psk2' && w.isolate === '1' && w.bridge_isolate === '1'));
+});
+
+test('Guest preset avoids reusing bridges with wired ports, stale zone/WiFi names, and gates on wan zone', async () => {
+  // 1. Existing br-guest with a wired port must NOT be reused
+  const hPort = makeHarness({
+    uciData: {
+      network: [
+        { '.type': 'device', '.name': 'br_lan_dev', name: 'br-lan', type: 'bridge', ports: ['lan1', 'lan2', 'lan3'] },
+        { '.type': 'device', '.name': 'br_guest_wired', name: 'br-guest', type: 'bridge', ports: ['lan4'] },
+        { '.type': 'interface', '.name': 'lan', device: 'br-lan', proto: 'static', ipaddr: '192.168.1.1', netmask: '255.255.255.0' },
+        { '.type': 'interface', '.name': 'wan', device: 'eth0', proto: 'dhcp' },
+      ],
+      dhcp: [],
+      firewall: [
+        { '.type': 'zone', '.name': 'z_lan', name: 'lan', network: ['lan'], input: 'ACCEPT', output: 'ACCEPT', forward: 'ACCEPT' },
+        { '.type': 'zone', '.name': 'z_wan', name: 'wan', network: ['wan'], input: 'REJECT', output: 'ACCEPT', forward: 'REJECT' },
+      ],
+      wireless: [
+        { '.type': 'wifi-device', '.name': 'radio0', type: 'mac80211', band: '2g' },
+      ],
+    },
+  });
+  const rootPort = await hPort.mount();
+  findButton(rootPort, 'Create Guest Network').click();
+  setInput(hPort.drawer.box.querySelector('input[aria-label="Password"]'), 'portpass123');
+  findButton(hPort.drawer.box, 'Create').click();
+  await tick();
+  await tick();
+  assert.equal(hPort.uci.get('network', 'guest').device, 'br-guest2', 'skipped br-guest that holds lan4');
+  assert.deepEqual(hPort.uci.get('network', 'br_guest_wired').ports, ['lan4'], 'existing bridge untouched');
+
+  // 2. Stale firewall zone listing 'guest' skips 'guest' name
+  const hZone = makeHarness({
+    uciData: {
+      network: [
+        { '.type': 'interface', '.name': 'lan', device: 'br-lan', proto: 'static', ipaddr: '192.168.1.1', netmask: '255.255.255.0' },
+        { '.type': 'interface', '.name': 'wan', device: 'eth0', proto: 'dhcp' },
+      ],
+      dhcp: [],
+      firewall: [
+        { '.type': 'zone', '.name': 'z_lan', name: 'lan', network: ['lan', 'guest'], input: 'ACCEPT', output: 'ACCEPT', forward: 'ACCEPT' },
+        { '.type': 'zone', '.name': 'z_wan', name: 'wan', network: ['wan'], input: 'REJECT', output: 'ACCEPT', forward: 'REJECT' },
+      ],
+      wireless: [
+        { '.type': 'wifi-device', '.name': 'radio0', type: 'mac80211', band: '2g' },
+      ],
+    },
+  });
+  await hZone.mount();
+  assert.equal(hZone.wifi.guestDefaults().net, 'guest2', 'stale zone reference prevents reusing guest');
+
+  // 3. Stale wifi-iface still referencing 'guest' skips 'guest' name
+  const hWifi = makeHarness({
+    uciData: {
+      network: [
+        { '.type': 'interface', '.name': 'lan', device: 'br-lan', proto: 'static', ipaddr: '192.168.1.1', netmask: '255.255.255.0' },
+        { '.type': 'interface', '.name': 'wan', device: 'eth0', proto: 'dhcp' },
+      ],
+      dhcp: [],
+      firewall: [
+        { '.type': 'zone', '.name': 'z_lan', name: 'lan', network: ['lan'], input: 'ACCEPT', output: 'ACCEPT', forward: 'ACCEPT' },
+        { '.type': 'zone', '.name': 'z_wan', name: 'wan', network: ['wan'], input: 'REJECT', output: 'ACCEPT', forward: 'REJECT' },
+      ],
+      wireless: [
+        { '.type': 'wifi-device', '.name': 'radio0', type: 'mac80211', band: '2g' },
+        { '.type': 'wifi-iface', '.name': 'old_guest', device: 'radio0', mode: 'ap', network: 'guest', ssid: 'OldGuest', encryption: 'psk2', key: 'oldpass123' },
+      ],
+    },
+  });
+  await hWifi.mount();
+  assert.equal(hWifi.wifi.guestDefaults().net, 'guest2', 'stale wifi-iface reference prevents reusing guest');
+
+  // 4. Missing wan zone hides Create Guest Network button and refuses preset
+  const hNoWan = makeHarness({
+    uciData: {
+      network: [
+        { '.type': 'interface', '.name': 'lan', device: 'br-lan', proto: 'static', ipaddr: '192.168.1.1', netmask: '255.255.255.0' },
+      ],
+      dhcp: [],
+      firewall: [
+        { '.type': 'zone', '.name': 'z_lan', name: 'lan', network: ['lan'], input: 'ACCEPT', output: 'ACCEPT', forward: 'ACCEPT' },
+      ],
+      wireless: [
+        { '.type': 'wifi-device', '.name': 'radio0', type: 'mac80211', band: '2g' },
+      ],
+    },
+  });
+  const rootNoWan = await hNoWan.mount();
+  assert.equal(findButton(rootNoWan, 'Create Guest Network'), undefined, 'hidden without wan zone');
+  hNoWan.wifi.edit(null, 'guest');
+  assert.equal(hNoWan.drawer, null, 'direct guest preset call refused without wan zone');
 });

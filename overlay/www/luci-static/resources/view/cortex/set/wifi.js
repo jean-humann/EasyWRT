@@ -141,7 +141,6 @@ return view.extend({
 		this.list();
 		if (m) this.editRadio(m[1]);
 		else if (hash == '#new') this.edit(null);
-		else if (hash == '#guest') this.edit(null, 'guest');
 
 		if (hash == '#plan')
 			requestAnimationFrame(() => document.getElementById('u-plan')?.scrollIntoView());
@@ -232,7 +231,7 @@ return view.extend({
 				[ _('Security'), (g) => g.mode == 'ap' ? (SEC_NAME[enc(g.ifaces[0])] || enc(g.ifaces[0])) :
 					g.mode == 'sta' ? (g.ifaces.some((x) => x['.name'] == repeater.find()?.sid) ? _('WiFi Repeater') : _('Internet connection')) : `${_('Mode')}: ${g.mode}`, 'u-wfc-s' ]
 			], groups, (g) => g.mode == 'ap' ? this.edit(g) : location.href = g.mode == 'sta' ? `${L.url('admin/settings/internet')}#wifi` : L.url('admin/network/wireless'),
-			devs.length ? _('No WiFi networks yet.') : _('This router has no WiFi radios.')), [ devs.length && [ _('Create New'), () => this.edit(null) ], devs.length && [ _('Create Guest Network'), () => this.edit(null, 'guest') ], devs.some((d) => d.band == '2g') && [ _('Create IoT Network'), () => this.edit(null, 'iot') ], [ _('Manage'), L.url('admin/network/wireless') ] ].filter(Boolean)),
+			devs.length ? _('No WiFi networks yet.') : _('This router has no WiFi radios.')), [ devs.length && [ _('Create New'), () => this.edit(null) ], devs.length && set.wanZone() && [ _('Create Guest Network'), () => this.edit(null, 'guest') ], devs.some((d) => d.band == '2g') && [ _('Create IoT Network'), () => this.edit(null, 'iot') ], [ _('Manage'), L.url('admin/network/wireless') ] ].filter(Boolean)),
 			devs.length ? this.plan(devs.filter((d) => d.type == 'mac80211' && [ '2g', '5g' ].includes(d.band))) : '',
 			devs.length ? this.globals(devs) : '',
 			set.links([ [ _('Advanced WiFi settings (LuCI)'), L.url('admin/network/wireless') ] ])
@@ -491,7 +490,8 @@ return view.extend({
 		for (let i = 2; ssids.has(ssid); i++)
 			ssid = `Guest ${i}`;
 
-		const taken = (n) => !!uci.get('network', n) || set.dhcpsOf(n).length > 0;
+		const taken = (n) => !!uci.get('network', n) || set.dhcpsOf(n).length > 0 || set.zonesOf(n).length > 0 ||
+			uci.sections('wireless', 'wifi-iface').some((w) => data.splitList(w.network).includes(n));
 		const net = !taken('guest') ? 'guest' : set.nextIfName('guest', { has: taken }, 2);
 
 		return { ssid, net, cidr: set.freeSubnet(this.snap?.ifaces) || '' };
@@ -513,7 +513,7 @@ return view.extend({
 
 			const ex = devs.find((d) => d.name == name);
 
-			if (ex && ex.type != 'bridge')
+			if (ex && (ex.type != 'bridge' || L.toArray(ex.ports).length))
 				continue;
 
 			const sid = ex ? ex['.name'] : uci.add('network', 'device');
@@ -559,6 +559,8 @@ return view.extend({
 			return this.list();
 
 		const guest = !g && preset == 'guest';
+		if (guest && !set.wanZone())
+			return this.list();
 		const gp = guest ? this.guestDefaults() : null;
 		const usedSubnets = guest ? set.usedSubnets(this.snap?.ifaces) : [];
 		const source = g?.ifaces[0];
@@ -583,7 +585,7 @@ return view.extend({
 		const baseRadios = enabledRadios.length ? enabledRadios : devs;
 		const guestRadios = baseRadios.filter((d) => d.band != '6g');
 		const selected = g ? g.ifaces.map((s) => s.device) :
-			(guest && guestRadios.length && ![ 'sae', 'owe' ].includes(currentSecurity) ? guestRadios : baseRadios).map((d) => d['.name']);
+			(guest && guestRadios.length ? guestRadios : baseRadios).map((d) => d['.name']);
 		const addsRadio = (radios) => radios.some((radio) => !selected.includes(radio));
 		const netSummary = guest ? E('span') : null;
 		const updateNetSummary = (cidrVal) => {
@@ -744,7 +746,7 @@ return view.extend({
 		cui.drawer(g ? g.ssid : guest ? _('Create Guest Network') : _('Create WiFi Network'), (close) => set.editor({
 			creating: !g,
 			applyLabel: !g ? _('Create') : null,
-			note: guest ? _('Creates an isolated local Guest network on this router. Client isolation applies per radio and SSID, not across separate APs; remote APs need this network configured on them first.') : null,
+			note: guest ? _('Set up on this router only. Other access points need this network added separately.') : null,
 			form: f,
 			back: () => { close(); this.list(); },
 			saved: () => { close(); this.list(); },
@@ -793,6 +795,10 @@ return view.extend({
 				put('key', open ? null : v.key);
 			putChanged('hidden', 'hidden', v.hidden ? '1' : null);
 			putChanged('isolate', 'isolate', v.isolate ? '1' : null);
+			if (guest && v.isolate)
+				put('bridge_isolate', '1');
+			else if (!v.isolate && (!ex || v.isolate != initial.isolate))
+				put('bridge_isolate', null);
 			if (!ex || securityChanged || v.pmf != initial.pmf)
 				put('ieee80211w', v.encryption == 'none' || (ex?.ieee80211w == null && v.pmf == PMF[v.encryption]) ? null : v.pmf);
 			putChanged('dtim', 'dtim_period', v.dtim == DTIM_DEF ? null : v.dtim);

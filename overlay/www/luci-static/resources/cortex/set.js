@@ -758,15 +758,16 @@ return baseclass.extend({
 		(ifaces || []).forEach((i) => {
 			if (i?.interface == 'loopback') return;
 			(i?.['ipv4-address'] || []).forEach((a) => add(a?.address, a?.mask));
+			(i?.route || []).forEach((r) => add(r?.target, r?.mask));
 		});
 
 		return out;
 	},
 
 	/* a free RFC 1918 /24 gateway address ("a.b.c.1/24") that overlaps none
-	   of the router's configured/live subnets or avoid, or null if full */
-	freeSubnet(ifaces, avoid) {
-		const taken = this.usedSubnets(ifaces).concat(avoid || []);
+	   of the router's configured/live subnets, or null if full */
+	freeSubnet(ifaces) {
+		const taken = this.usedSubnets(ifaces);
 		const free = (a, b, c) => !taken.some((t) => this.overlaps(t, `${a}.${b}.${c}.0/24`));
 		const order = (lo, hi, start) => {
 			const out = [];
