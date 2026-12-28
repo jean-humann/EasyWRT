@@ -2,6 +2,7 @@
 'use strict';
 import * as fs from 'fs';
 import { storage } from 'cortex.storage';
+import { usage_sync } from 'cortex.cloud';
 
 // Independent of the reader: a slow HTTPS request never stalls log ingestion.
 let stopping = false;
@@ -11,5 +12,6 @@ if (!fs.access('/etc/easywrt-cloud/config.json')) exit(0);
 while (!stopping && fs.access('/etc/easywrt-cloud/config.json')) {
 	let result = storage('sync');
 	if (result.ok && result.pending && !stopping) storage('sync');
+	if (!stopping) usage_sync();
 	for (let n = 0; n < 60 && !stopping && fs.access('/etc/easywrt-cloud/config.json'); n++) sleep(1000);
 }

@@ -182,3 +182,21 @@ test('archived rows stay for 365 days and older R2 archives are pruned in bounde
   await cron();
   assert.equal([...objects.keys()].filter(key => key.startsWith('windows/2020-01-02/')).length, 0);
 });
+
+test('data usage sums segments of a period, keeps the newest totals and can exclude one segment', async () => {
+  const { call } = setup();
+  const a = crypto.randomUUID(), b = crypto.randomUUID();
+  const put = body => call('usage', { method: 'PUT', body: JSON.stringify(body) });
+  const get = q => call('usage?' + q).then(r => r.json());
+  assert.deepEqual(await (await put({ period: '2026-12-01', segment: a, at, rx: 100, tx: 10 })).json(), { ok: true });
+  await put({ period: '2026-12-01', segment: a, at: at - 5, rx: 1, tx: 1 });
+  await put({ period: '2026-12-01', segment: b, at, rx: 50, tx: 5 });
+  await put({ period: '2026-11-01', segment: b, at, rx: 7, tx: 7 });
+  assert.deepEqual(await get('period=2026-12-01'), { period: '2026-12-01', segments: 2, rx: 150, tx: 15 });
+  assert.deepEqual(await get('period=2026-12-01&exclude=' + b), { period: '2026-12-01', segments: 1, rx: 100, tx: 10 });
+  for (const bad of [{ period: '2026-12', segment: a, at, rx: 1, tx: 1 }, { period: '2026-12-01', segment: 'x', at, rx: 1, tx: 1 },
+    { period: '2026-12-01', segment: a, at, rx: -1, tx: 1 }, { period: '2026-12-01', segment: a, at: at + 999, rx: 1, tx: 1 },
+    { period: '2026-12-01', segment: a, at, rx: 1, tx: 1, extra: 1 }])
+    assert.equal((await put(bad)).status, 400);
+  assert.equal((await call('usage?period=bad')).status, 400);
+});

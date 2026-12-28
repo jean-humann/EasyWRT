@@ -3,6 +3,7 @@
 'require rpc';
 
 const read = rpc.declare({ object: 'easywrt.activity', method: 'snapshot', reject: true });
+const readUploaded = rpc.declare({ object: 'easywrt.activity', method: 'uploaded', reject: true });
 const write = rpc.declare({ object: 'easywrt.activity', method: 'configure', params: ['source'], reject: true });
 const share = (value, total) => total > 0 && Number.isFinite(value) ? Math.round(value / total * 100) + '%' : '';
 return baseclass.extend({
@@ -26,6 +27,15 @@ return baseclass.extend({
 		return E('div', { class: 'ew-totals' }, totals);
 	},
 	snapshot() { return Promise.resolve().then(read).catch(() => null); },
+	/* after a restart the local log starts again from zero; with Cloudflare
+	   history, the dashboard ranks the last uploaded day while it has more */
+	async withUploaded() {
+		const [ local, up ] = await Promise.all([ this.snapshot(), Promise.resolve().then(readUploaded).catch(() => null) ]);
+		if (!local?.available || local.stale || local.unavailable || !up?.available || !(up.total > (local.total || 0)) ||
+		    !Array.isArray(up.domains) || !up.domains.length || !Array.isArray(up.apps) || !Array.isArray(up.sites))
+			return local;
+		return { ...local, apps: up.apps, sites: up.sites, domains: up.domains, total: up.total, matched: up.matched, uploaded: true };
+	},
 	configure: write,
 	message(s, key) {
 		if (!s) return _('DNS activity unavailable');

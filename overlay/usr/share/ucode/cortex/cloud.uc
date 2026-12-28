@@ -5,11 +5,14 @@ const FILE = DIR + '/config.json';
 const CURL = '/usr/bin/curl';
 const DAY = 86400;
 const TOTALS_MARKER = '{"scope":"totals"}';
+const USAGE_TABLE = "CREATE TABLE IF NOT EXISTS usage (period TEXT NOT NULL CHECK (period GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]'), segment TEXT NOT NULL, at INTEGER NOT NULL, rx INTEGER NOT NULL CHECK (rx >= 0), tx INTEGER NOT NULL CHECK (tx >= 0), PRIMARY KEY (period, segment)) STRICT";
 const SCHEMA = [
 	"CREATE TABLE IF NOT EXISTS snapshots (id TEXT PRIMARY KEY NOT NULL, since INTEGER NOT NULL, at INTEGER NOT NULL CHECK (at >= since), domains TEXT NOT NULL CHECK (json_type(domains) = 'object'), total INTEGER NOT NULL CHECK (total >= 0), dropped INTEGER NOT NULL CHECK (dropped >= 0), archived INTEGER NOT NULL DEFAULT 0 CHECK (archived IN (0, 1))) STRICT",
 	"CREATE INDEX IF NOT EXISTS snapshots_at ON snapshots(at)",
-	"CREATE INDEX IF NOT EXISTS pending ON snapshots(at) WHERE archived = 0"
+	"CREATE INDEX IF NOT EXISTS pending ON snapshots(at) WHERE archived = 0",
+	USAGE_TABLE
 ];
+const USAGE_UPSERT = "INSERT INTO usage(period, segment, at, rx, tx) VALUES (?, ?, ?, ?, ?) ON CONFLICT(period, segment) DO UPDATE SET at=excluded.at, rx=excluded.rx, tx=excluded.tx WHERE excluded.at > usage.at";
 const UPSERT = "INSERT INTO snapshots(id, since, at, domains, total, dropped) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET since=excluded.since, at=excluded.at, domains=excluded.domains, total=excluded.total, dropped=excluded.dropped, archived=0 WHERE excluded.at > snapshots.at OR (excluded.at = snapshots.at AND (excluded.total > snapshots.total OR (excluded.total = snapshots.total AND excluded.domains != snapshots.domains)))";
 
 function interval_ok(n) {
@@ -88,6 +91,23 @@ function save(c, id) {
 	if (write_private(tmp, sprintf('%J', normalized(c))) && fs.rename(tmp, FILE)) return true;
 	fs.unlink(tmp);
 	return false;
+}
+
+const PERIOD = /^[0-9]{4}-[0-9]{2}-[0-9]{2}$/;
+const UUID = /^[0-9a-f]{8}-([0-9a-f]{4}-){3}[0-9a-f]{12}$/;
+
+/* fixed commands only; no uci module, so the host tests need just fs */
+function uci_get(opt) {
+	let p = fs.popen("uci -q get 'nlbwmon.@nlbwmon[0]." + opt + "' 2>/dev/null", 'r');
+	if (!p) return null;
+	let v = trim(p.read('all') || '');
+	p.close();
+	return length(v) ? v : null;
+}
+
+function cursor_nlbwmon() {
+	if (!fs.access('/etc/config/nlbwmon')) return null;
+	return { interval: uci_get('database_interval') ?? '1', dir: uci_get('database_directory') ?? '/var/lib/nlbwmon' };
 }
 
 function count_ok(n) {
@@ -189,8 +209,8 @@ function cell_text(c) {
 }
 
 function turso_connect_ok(reply) {
-	if (!results_ok(reply, 5)) return { error: 'invalid_response' };
-	let rows = reply.results[3].response.result.rows;
+	if (!results_ok(reply, 6)) return { error: 'invalid_response' };
+	let rows = reply.results[4].response.result.rows;
 	if (type(rows) != 'array' || length(rows) != 1 || type(rows[0]) != 'array' ||
 	    length(rows[0]) < 1 || cell_int(rows[0][0]) == null) return { error: 'invalid_response' };
 	return { ok: true };
@@ -218,6 +238,44 @@ function turso_history_body(days, now) {
 		stmt("SELECT j.key AS name, sum(j.value) AS queries FROM snapshots s, json_each(s.domains) j WHERE s.at >= ? AND j.type = 'integer' GROUP BY j.key ORDER BY queries DESC, name LIMIT 50", [int_arg(cutoff)])
 	];
 	return pipeline(req);
+}
+
+function turso_usage_put_body(u, now) {
+	let req = [
+		stmt(USAGE_TABLE),
+		stmt(USAGE_UPSERT, [
+			text_arg(u.period), text_arg(u.segment), int_arg(u.at), int_arg(u.rx), int_arg(u.tx)
+		]),
+		stmt('DELETE FROM usage WHERE at < ?', [int_arg(now - 400 * DAY)])
+	];
+	return pipeline(req);
+}
+
+function turso_usage_put_ok(reply) {
+	return results_ok(reply, 4) ? { ok: true } : { error: 'invalid_response' };
+}
+
+function turso_usage_get_body(period, exclude) {
+	return pipeline([
+		stmt('SELECT count(*), coalesce(sum(rx),0), coalesce(sum(tx),0) FROM usage WHERE period = ? AND segment != ?',
+			[text_arg(period), text_arg(exclude)])
+	]);
+}
+
+function turso_usage_get(reply, period) {
+	if (!results_ok(reply, 2)) return { error: 'invalid_response' };
+	let rows = reply.results[0].response.result.rows;
+	if (type(rows) != 'array' || length(rows) != 1 || type(rows[0]) != 'array' || length(rows[0]) < 3)
+		return { error: 'invalid_response' };
+	let segments = cell_int(rows[0][0]), rx = cell_int(rows[0][1]), tx = cell_int(rows[0][2]);
+	if (segments == null || rx == null || tx == null) return { error: 'invalid_response' };
+	return { period, segments, rx, tx };
+}
+
+function usage_reply(reply, period) {
+	return type(reply) == 'object' && reply.period == period && count_ok(reply.segments) &&
+		count_ok(reply.rx) && count_ok(reply.tx)
+		? { period: reply.period, segments: reply.segments, rx: reply.rx, tx: reply.tx } : { error: 'invalid_response' };
 }
 
 function turso_history(reply, days) {
@@ -310,6 +368,26 @@ export function cloud(action, args) {
 			path = '/v2/pipeline';
 			method = 'POST';
 		} else path = '/v1/history?days=' + days;
+	} else if (action == 'usage_put') {
+		let u = args?.usage;
+		if (type(u) != 'object' || !match(u.period || '', PERIOD) || !match(u.segment || '', UUID) ||
+		    !count_ok(u.rx) || !count_ok(u.tx) || !count_ok(u.at)) return { error: 'invalid_usage' };
+		if (c?.provider == 'turso') {
+			body = turso_usage_put_body(u, time());
+			path = '/v2/pipeline';
+			method = 'POST';
+		} else {
+			body = sprintf('%J', { period: u.period, segment: u.segment, at: u.at, rx: u.rx, tx: u.tx });
+			path = '/v1/usage';
+			method = 'PUT';
+		}
+	} else if (action == 'usage_get') {
+		if (!match(args?.period || '', PERIOD) || !match(args?.exclude || '', UUID)) return { error: 'invalid_usage' };
+		if (c?.provider == 'turso') {
+			body = turso_usage_get_body(args.period, args.exclude);
+			path = '/v2/pipeline';
+			method = 'POST';
+		} else path = '/v1/usage?period=' + args.period + '&exclude=' + args.exclude;
 	} else return { error: 'invalid_action' };
 	if (!c) return { error: 'not_configured' };
 	if (!curl) return { error: 'curl_missing' };
@@ -320,6 +398,9 @@ export function cloud(action, args) {
 	if (result.ok) {
 		let reply = decode(tmp + '/reply', 600000);
 		if (action == 'history') result = c.provider == 'turso' ? turso_history(reply, days) : history(reply, days);
+		else if (action == 'usage_get') result = c.provider == 'turso' ? turso_usage_get(reply, args.period) : usage_reply(reply, args.period);
+		else if (action == 'usage_put') result = c.provider == 'turso' ? turso_usage_put_ok(reply) :
+			(type(reply) == 'object' && reply.ok === true ? { ok: true } : { error: 'invalid_response' });
 		else if (action == 'connect') result = c.provider == 'turso' ? turso_connect_ok(reply) :
 			(type(reply) == 'object' && reply.ok === true ? { ok: true } : { error: 'invalid_response' });
 		else result = c.provider == 'turso' ? turso_upload_ok(reply) :
@@ -329,4 +410,114 @@ export function cloud(action, args) {
 	fs.rmdir(tmp);
 	if (result.ok && action == 'connect' && !save(c, id)) return { error: 'storage' };
 	return result;
+};
+
+/*
+ * Data usage (nlbwmon) upload. Each counting segment (a boot, or a counter
+ * reset) uploads its own totals for the accounting period; the cloud adds
+ * the segments up. A database kept on storage already includes earlier
+ * boots, so its segment starts from the counts it had at boot.
+ */
+const NLBW = '/usr/sbin/nlbw';
+const USAGE_STATE = '/tmp/easywrt-cloud-usage.json';
+
+function day(ts) {
+	let t = localtime(ts);
+	return sprintf('%04d-%02d-%02d', t.year, t.mon, t.mday);
+}
+
+/* the start of the nlbwmon accounting period, as its database_interval sets it */
+function usage_period(interval, now) {
+	let t = localtime(now), m;
+	if ((m = match(interval ?? '1', /^(-?[0-9]+)$/))) {
+		let d = +m[1];
+		if (d == 0 || d > 31 || d < -31) return null;
+		let at = (y, mon) => timelocal({ year: y, mon: d > 0 ? mon : mon + 1, mday: d > 0 ? d : d + 1, hour: 0, min: 0, sec: 0 });
+		let start = at(t.year, t.mon);
+		if (start > now) start = at(t.year, t.mon - 1);
+		return day(start);
+	}
+	if ((m = match(interval, /^([0-9]{4})-([0-9]{2})-([0-9]{2})\/([0-9]+)$/)) && +m[4] > 0) {
+		let base = timelocal({ year: +m[1], mon: +m[2], mday: +m[3], hour: 0, min: 0, sec: 0 }), step = +m[4] * 86400;
+		if (base > now) return null;
+		return day(base + int((now - base) / step) * step);
+	}
+	return null;
+}
+
+function usage_totals() {
+	if (!fs.access(NLBW, 'x')) return null;
+	let p = fs.popen(NLBW + ' -c json -g mac 2>/dev/null', 'r');
+	if (!p) return null;
+	let out = p.read('all');
+	p.close();
+	let doc;
+	try { doc = json(out); } catch (e) { return null; }
+	let cols = doc?.columns, rx = index(cols, 'rx_bytes'), tx = index(cols, 'tx_bytes');
+	if (type(doc?.data) != 'array' || rx < 0 || tx < 0) return null;
+	let sum = { rx: 0, tx: 0 };
+	for (let row in doc.data) {
+		if (!count_ok(row?.[rx]) || !count_ok(row?.[tx])) return null;
+		sum.rx += row[rx];
+		sum.tx += row[tx];
+	}
+	return sum;
+}
+
+function usage_state() {
+	let st = decode(USAGE_STATE, 1024);
+	return type(st) == 'object' && match(st.segment || '', UUID) && match(st.period || '', PERIOD) &&
+		count_ok(st.base_rx) && count_ok(st.base_tx) && count_ok(st.last_rx) && count_ok(st.last_tx) &&
+		count_ok(st.last_upload) ? st : null;
+}
+
+function save_usage_state(st) {
+	let tmp = USAGE_STATE + '.' + fs.readfile('/proc/sys/kernel/random/uuid', 36);
+	if (write_private(tmp, sprintf('%J', st)) && fs.rename(tmp, USAGE_STATE)) return true;
+	fs.unlink(tmp);
+	return false;
+}
+
+export function usage_sync(now) {
+	now ??= time();
+	let c = load_config();
+	if (!c) return { idle: true };
+	let u = cursor_nlbwmon();
+	let period = u ? usage_period(u.interval, now) : null;
+	let cur = period ? usage_totals() : null;
+	if (!cur) return { idle: true };
+	/* only the stock RAM paths; a USB drive can be mounted under /tmp */
+	let ram = !!match(u.dir, /^\/(var|tmp)\/lib\/nlbwmon\/?$/);
+	let st = usage_state();
+	let fresh = !st, changed = false;
+	/* new boot or first upload, new period, or counters that went back (a reset) */
+	if (fresh || st.period != period || cur.rx < st.last_rx || cur.tx < st.last_tx) {
+		let zero = ram && (fresh || st.period == period);
+		st = { segment: trim(fs.readfile('/proc/sys/kernel/random/uuid', 36) || ''), period,
+			base_rx: zero ? 0 : cur.rx, base_tx: zero ? 0 : cur.tx, last_upload: 0 };
+		if (!match(st.segment, UUID)) return { error: 'storage' };
+		changed = true;
+	}
+	st.last_rx = cur.rx;
+	st.last_tx = cur.tx;
+	let due = changed || st.last_upload > now || now - st.last_upload >= c.interval * 60;
+	if (!due) return save_usage_state(st) ? { idle: true } : { error: 'storage' };
+	if (!save_usage_state(st)) return { error: 'storage' };
+	let r = cloud('usage_put', { usage: { period, segment: st.segment, at: now,
+		rx: cur.rx - st.base_rx, tx: cur.tx - st.base_tx } });
+	if (r.ok) {
+		st.last_upload = now;
+		if (!save_usage_state(st)) return { error: 'storage' };
+	}
+	return r;
+};
+
+/* bytes this period from earlier segments that the local counters no longer include */
+export function usage_extra() {
+	let st = usage_state();
+	if (!st) return { error: 'not_ready' };
+	let r = cloud('usage_get', { period: st.period, exclude: st.segment });
+	if (!r.ok && r.error) return r;
+	let extra = r.rx + r.tx - st.base_rx - st.base_tx;
+	return { period: st.period, segments: r.segments, extra: extra > 0 ? extra : 0 };
 };

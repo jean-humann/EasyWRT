@@ -84,6 +84,36 @@ async function history(url, db) {
   return reply(200, { days, ...summary.results[0], domains: hosts.results });
 }
 
+const UUID = /^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/;
+const PERIOD = /^\d{4}-\d{2}-\d{2}$/;
+
+async function usagePut(request, db) {
+  let data;
+  try {
+    const text = await request.text();
+    if (text.length > 1000) return reply(413);
+    data = JSON.parse(text);
+  } catch { return reply(400); }
+  const { period, segment, at, rx, tx } = data ?? {};
+  if (Object.keys(data ?? {}).length !== 5 || typeof period !== 'string' || !PERIOD.test(period) ||
+      typeof segment !== 'string' || !UUID.test(segment) || !Number.isSafeInteger(at) ||
+      at < now() - 40 * DAY || at > now() + 300 ||
+      !Number.isSafeInteger(rx) || rx < 0 || !Number.isSafeInteger(tx) || tx < 0) return reply(400);
+  await db.prepare(`INSERT INTO usage(period, segment, at, rx, tx) VALUES (?, ?, ?, ?, ?)
+    ON CONFLICT(period, segment) DO UPDATE SET at=excluded.at, rx=excluded.rx, tx=excluded.tx
+    WHERE excluded.at > usage.at`).bind(period, segment, at, rx, tx).run();
+  return ok();
+}
+
+async function usageGet(url, db) {
+  const period = url.searchParams.get('period') ?? '';
+  const exclude = url.searchParams.get('exclude') ?? '';
+  if (!PERIOD.test(period) || (exclude && !UUID.test(exclude))) return reply(400);
+  const row = await db.prepare(`SELECT count(*) AS segments, coalesce(sum(rx),0) AS rx, coalesce(sum(tx),0) AS tx
+    FROM usage WHERE period = ? AND segment != ?`).bind(period, exclude).first();
+  return reply(200, { period, ...row });
+}
+
 async function route(request, env) {
   const url = new URL(request.url);
   if (url.protocol !== 'https:') return reply(403);
@@ -96,6 +126,8 @@ async function route(request, env) {
       return ok();
     case 'PUT /v1/snapshots': return ingest(request, DB);
     case 'GET /v1/history': return history(url, DB);
+    case 'PUT /v1/usage': return usagePut(request, DB);
+    case 'GET /v1/usage': return usageGet(url, DB);
     default: return reply(404);
   }
 }
@@ -125,6 +157,7 @@ async function archive({ DB, ARCHIVE }) {
     await DB.prepare('UPDATE snapshots SET archived=1 WHERE id=? AND at=?').bind(row.id, row.at).run();
   }
   await DB.prepare('DELETE FROM snapshots WHERE archived=1 AND at < ?').bind(time - 365 * DAY).run();
+  await DB.prepare('DELETE FROM usage WHERE at < ?').bind(time - 400 * DAY).run();
 }
 
 // Remove expired R2 archive objects, bounded per scheduled run.
