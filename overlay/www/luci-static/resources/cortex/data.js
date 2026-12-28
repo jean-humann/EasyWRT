@@ -1158,13 +1158,24 @@ return baseclass.extend({
 			return (clients[mac] ??= { mac: mac, ipaddrs: [], ip6addrs: [], wireless: null, lease: null });
 		};
 
+		/* A dotted FQDN returned by getHostHints for multiple distinct MACs
+		 * is a shared wildcard reverse-DNS PTR (e.g. an ISP IPv6 prefix PTR),
+		 * not a unique host name. */
+		const hintFqdns = {};
+		Object.keys(d.hints || {}).forEach((mac) => {
+			const n = String(d.hints[mac]?.name || '').trim().toLowerCase();
+			if (n.indexOf('.') > 0) (hintFqdns[n] ??= new Set()).add(upper(mac));
+		});
+
 		Object.keys(d.hints || {}).forEach((mac) => {
 			const h = d.hints[mac];
 			const c = touch(mac);
 
 			if (!c) return;
 
-			c.name = c.name || h.name;
+			const hn = String(h.name || '').trim();
+			const sharedPtr = hn.indexOf('.') > 0 && hintFqdns[hn.toLowerCase()]?.size > 1;
+			if (hn && !sharedPtr) c.name = c.name || hn;
 			addAddrs(c.ipaddrs, h.ipaddrs);
 			addAddrs(c.ip6addrs, h.ip6addrs);
 			/* A static DHCP host entry is a hint with a name and no
@@ -1179,7 +1190,8 @@ return baseclass.extend({
 			if (!c) return;
 
 			c.lease = l;
-			c.name = c.name || l.hostname;
+			// Don't overwrite a real hint with an Android identifier discarded below.
+			if (l.hostname && !/^android[-_][a-f0-9]{16,}$/i.test(l.hostname)) c.name = l.hostname;
 
 			if (l.ipaddr && c.ipaddrs.indexOf(l.ipaddr) < 0)
 				c.ipaddrs.unshift(l.ipaddr);

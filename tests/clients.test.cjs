@@ -235,3 +235,18 @@ test('the client panel shows a head with live facts, the connection path and fol
 	}
 	finally { delete globalThis.L; delete globalThis.fs; String.prototype.format = format; }
 });
+
+test('adopted APs and their mesh/port MACs are excluded from Clients', async () => {
+	const snap = { clients: [
+		{ mac: '02:00:00:00:00:10', display: '192.168.1.2', online: true, port: 'lan1' },
+		{ mac: '02:00:00:00:00:14', display: '192.168.1.2', online: true, port: 'lan1' },
+		{ mac: '02:00:00:00:00:20', display: '192.168.1.3', online: true, port: 'lan1' },
+		{ mac: '02:00:00:00:00:A1', display: 'Laptop', online: true, port: 'lan2' }
+	] };
+	const { view } = await clients(() => ({ aps: [
+		{ id: 'ap1', mac: '02:00:00:00:00:10', mesh_macs: ['02:00:00:00:00:14'], ports: [{ mac: '02:00:00:00:00:11' }],
+			online: true, name: 'AP-1', clients: [ { mac: '02:00:00:00:00:20' }, { mac: '02:00:00:00:00:B1', name: 'Phone' } ] },
+		{ id: 'ap2', mac: '02:00:00:00:00:20', online: false, name: 'AP-2', clients: [] }
+	] }), { snap });
+	assert.deepEqual(view.table.rows.map(c => c.mac), [ '02:00:00:00:00:A1', '02:00:00:00:00:B1' ]);
+});
