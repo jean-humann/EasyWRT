@@ -353,6 +353,47 @@ esac
 
 
 @unittest.skipUnless(BINS, 'requires local ucode builds with fs.so')
+class ReadyCacheTest(unittest.TestCase):
+    def test_ready_cache(self):
+        with tempfile.TemporaryDirectory() as folder:
+            tmp = Path(folder)
+            base, cache, counter = tmp / 'base', tmp / 'cache', tmp / 'count'
+            cache.mkdir()
+            keygen, ssh = tmp / 'ssh-keygen', tmp / 'ssh'
+            keygen.write_text('#!/bin/sh\nexit 0\n')
+            keygen.chmod(0o700)
+            ssh.write_text(f'#!/bin/sh\necho x >> {counter}\necho OpenSSH_9.0 >&2\n')
+            ssh.chmod(0o700)
+            template = tmp / 'ssh.template'
+            template.write_text(ssh.read_text())
+            source = (SHARE / 'rpcd/ucode/easywrt-aps.uc').read_text()
+            source = source.replace('/etc/easywrt-aps', str(base)).replace('/tmp/easywrt-aps', str(cache))  # noqa: S108 - replace router path with fixture
+            source = source.replace('/usr/bin/ssh-keygen', str(keygen)).replace('/usr/bin/ssh', str(ssh))
+            source = source.replace('/bin/ping', 'false')
+            source = source.replace('system(', 'counted(')
+            source = source.replace("import * as fs from 'fs';",
+                "import * as fs from 'fs';\nconst realSystem = system;\nlet spawns = 0;\n"
+                "function counted(cmd) { spawns++; return realSystem(cmd); }", 1)
+            source = source.replace("return { 'easywrt.aps':", "const obj = { 'easywrt.aps':")
+            script = tmp / 'ready.uc'
+            script.write_text(source + f'''
+let out = [];
+for (let i = 0; i < 3; i++) {{ let r = obj['easywrt.aps'].list.call({{args:{{}}}}); push(out, [r.ready, spawns]); }}
+fs.unlink({json.dumps(str(ssh))});
+for (let i = 0; i < 2; i++) {{ let r = obj['easywrt.aps'].list.call({{args:{{}}}}); push(out, [r.ready, spawns]); }}
+fs.writefile({json.dumps(str(ssh))}, fs.readfile({json.dumps(str(template))}));
+fs.chmod({json.dumps(str(ssh))}, 0o700);
+for (let i = 0; i < 2; i++) {{ let r = obj['easywrt.aps'].list.call({{args:{{}}}}); push(out, [r.ready, spawns]); }}
+print(sprintf('%J\\n', out));
+''')
+            out = json.loads(subprocess.check_output(
+                [str(BINS[-1]), '-L', str(BINS[-1].parent / '*.so'), str(script)]))
+            self.assertEqual(out, [[True, 1], [True, 1], [True, 1],
+                                   [False, 2], [False, 3],
+                                   [True, 4], [True, 4]])
+
+
+@unittest.skipUnless(BINS, 'requires local ucode builds with fs.so')
 class ReportParserTest(unittest.TestCase):
     def test_stats_radios_manage_and_client_rates(self):
         with tempfile.TemporaryDirectory() as folder:
