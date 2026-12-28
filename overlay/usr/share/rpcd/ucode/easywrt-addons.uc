@@ -2140,6 +2140,9 @@ function run_apply_job(job) {
 		return;
 	}
 	if (step) { step.status = 'ok'; step.detail = null; }
+	/* History: add the Internet device to collectd now (best effort, no sample wait) */
+	if (id == 'history' && operation != 'remove' && access(HISTORY_HOOK, 'r'))
+		sh('ACTION=ifupdate /bin/sh ' + shq(HISTORY_HOOK) + ' >/dev/null 2>&1');
 	finish_job(job, {
 		ok: true, error: null, reason: null, blockers: [], warnings: [],
 		operation: operation, ids: [ id ], applied: true,

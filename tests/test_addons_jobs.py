@@ -120,6 +120,20 @@ class AddonsJobsTest(unittest.TestCase):
         self.assertTrue(missing['done'])
         self.assertFalse(missing['ok'])
 
+    def test_history_install_runs_the_history_hook_without_waiting(self):
+        class HookFixture(Fixture):
+            def source(self):
+                return super().source().replace("'/etc/hotplug.d/iface/95-easywrt-history'",
+                                                "'" + str(self.tmp / 'history-hook') + "'")
+        fx = self.new_fixture(packages={CORE: VERSION}, catalog_ids=('history', 'speedtest'), cls=HookFixture)
+        marker = fx.tmp / 'hook-ran'
+        (fx.tmp / 'history-hook').write_text(f'echo "$ACTION" >> {marker}\nexit 1\n')
+        for addon in ('speedtest', 'history'):
+            started = fx.run(self.exe, 'apply', ids=[addon], confirm=True, wait=False)
+            self.assertTrue(self.wait_job(fx, started['job']['id'])['ok'])
+        # Only History runs it, as an interface update (no sample wait), and a hook failure is not a job failure.
+        self.assertEqual(marker.read_text(), 'ifupdate\n')
+
     def test_apply_failure_and_permission_confirm_gates(self):
         fx = self.new_fixture(packages={CORE: VERSION}, catalog_ids=('speedtest',))
         for args in ({'ids': ['speedtest']}, {'ids': ['speedtest'], 'confirm': False}):

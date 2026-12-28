@@ -378,6 +378,9 @@ class AdguardLifecycleTest(unittest.TestCase):
         self.assertIn('No trusted package feeds are configured.', blocked['blockers'])
         feeds = self.fx.root / 'etc/apk/repositories.d'
         feeds.mkdir()
+        (feeds / 'customfeeds.list').write_text('# Add your custom feeds here\n\n')
+        r = self.fx.review('install', None, {})
+        self.assertIn('No trusted package feeds are configured.', r['blockers'])
         (feeds / 'distfeeds.list').write_text('https://downloads.openwrt.org/releases/25.12.7/packages/x86_64/base/packages.adb\n')
         r = self.fx.review('install', None, {})
         self.assertNotIn('No trusted package feeds are configured.', r['blockers'])

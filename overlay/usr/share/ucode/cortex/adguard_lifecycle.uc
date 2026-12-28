@@ -312,7 +312,10 @@ function feeds_ready() {
 		let st = fs.lstat(p);
 		if (!st || st.type != 'file' || !fs.access(p, 'r')) continue;
 		let text = read_text(p, 65536);
-		if (text != null && length(trim(text))) return true;
+		for (let line in split(text ?? '', '\n')) {
+			line = trim(line);
+			if (length(line) && substr(line, 0, 1) != '#') return true;
+		}
 	}
 	return false;
 }
