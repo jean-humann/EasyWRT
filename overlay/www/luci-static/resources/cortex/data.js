@@ -829,7 +829,8 @@ return baseclass.extend({
 	devStatus(name) { return quiet(callDevStatus(name), null); },
 	/* luci-rpc network devices and DHCP leases, file.exec (raw: the caller handles errors) */
 	netDevices: () => quiet(shared('devices', callDevices), {}),
-	leases: () => quiet(shared('leases', callLeases), {}),
+	leases: (polling = false) => snapshotField('leases', () => shared('leases', callLeases), polling, {}),
+	hints: (polling = false) => snapshotField('hints', () => shared('hints', callHints), polling, {}),
 	exec: (cmd, args) => callExec(cmd, args),
 	/* cortex.isp status, or dflt when it fails */
 	isp: (dflt) => quiet(callIsp(), dflt),
@@ -956,8 +957,8 @@ return baseclass.extend({
 	},
 
 	/* Radio and association data, also used by Settings without client details. */
-	wireless() {
-		return quiet(shared('wireless', callWireless), {}).then((w) => Object.keys(w || {}).length ? w : quiet(callWirelessNetifd(), {})).then((wireless) => {
+	wireless(polling = false) {
+		return snapshotField('wireless', () => quiet(shared('wireless', callWireless), {}).then((w) => Object.keys(w || {}).length ? w : quiet(callWirelessNetifd(), {})).then((wireless) => {
 			const radios = [];
 			const wifaces = [];
 
@@ -1027,7 +1028,7 @@ return baseclass.extend({
 
 				return { radios, wifaces };
 			});
-		});
+		}), polling, { radios: [], wifaces: [] });
 	},
 
 	/*
@@ -1039,7 +1040,7 @@ return baseclass.extend({
 		/* the bridge tables go out with the first batch, for the bridges seen last time */
 		const guess = memo('bridges') || [ 'br-lan' ];
 		const fdbCache = {};
-		const fdbGuess = quiet(this.loadFdb(guess, fdbCache), {});
+		const fdbGuess = snapshotField('fdb:' + guess.join(','), () => this.loadFdb(guess, fdbCache), polling, {});
 		const [ trafficOk, clientidOk ] = await Promise.all([ hasModule('cortex.nlbw'), hasClientid() ]);
 		/* the client list carries the collector's nlbwmon rates */
 		const identP = clientidOk ? quiet(shared('ident', callIdent), null) : Promise.resolve(null);
@@ -1049,12 +1050,14 @@ return baseclass.extend({
 			this.info(),
 			quiet(shared('ifaces', callIfaces), []),
 			this.netDevices(),
-			this.wireless(),
-			quiet(shared('hints', callHints), {}),
-			this.leases(),
+			this.wireless(polling),
+			this.hints(polling),
+			this.leases(polling),
 			snapshotField('ports', () => shared('ports', callPorts), polling, []),
-			quiet(callUci('network'), {}),
-			bandwidth && trafficOk ? identP.then((ident) => this.loadNlbwState(ident, bandwidth === 'collector')) : null,
+			snapshotField('netcfg', () => shared('uci-network', () => callUci('network')), polling, {}),
+			bandwidth && trafficOk ? identP.then((ident) => ident?.rates && typeof ident.rates == 'object'
+				? this.loadNlbwState(ident, bandwidth === 'collector')
+				: snapshotField('nlbw-result', () => this.loadNlbwState(ident, bandwidth === 'collector'), polling, null)) : null,
 			identP,
 			clientidOk ? this.deviceIcons() : Promise.resolve(false)
 		]).then(([ board, info, ifaces, devices, { radios, wifaces }, hints, leases, ports, netcfg, nlbwInfo, ident ]) => {
@@ -1064,7 +1067,7 @@ return baseclass.extend({
 
 			if (!same) memo('bridges', bridges);
 
-			return (same ? fdbGuess : quiet(this.loadFdb(bridges, fdbCache), {})).then((fdb) =>
+			return (same ? fdbGuess : snapshotField('fdb:' + bridges.join(','), () => this.loadFdb(bridges, fdbCache), polling, {})).then((fdb) =>
 				this.build({ board, info, ifaces, devices, radios, wifaces, hints, leases, ports, fdb, netcfg,
 					nlbw: nlbwInfo?.map || null, nlbwState: nlbwInfo, ident,
 					clientidAvailable: clientidOk }));
@@ -1075,7 +1078,7 @@ return baseclass.extend({
 	 * the radio, bridge and traffic requests of load(). */
 	async knownClients() {
 		const [ ifaces, devices, hints, leases, netcfg, ident ] = await Promise.all([ this.ifaces(), this.netDevices(),
-			quiet(shared('hints', callHints), {}), this.leases(), quiet(callUci('network'), {}),
+			this.hints(), this.leases(), snapshotField('netcfg', () => shared('uci-network', () => callUci('network')), false, {}),
 			hasClientid().then((ok) => ok ? quiet(shared('ident', callIdent), null) : null) ]);
 
 		return this.build({ ifaces, devices, hints, leases, netcfg, ident, wifaces: [], fdb: {} }).clients;
