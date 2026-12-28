@@ -957,8 +957,8 @@ return baseclass.extend({
 	},
 
 	/* Radio and association data, also used by Settings without client details. */
-	wireless(polling = false) {
-		return snapshotField('wireless', () => quiet(shared('wireless', callWireless), {}).then((w) => Object.keys(w || {}).length ? w : quiet(callWirelessNetifd(), {})).then((wireless) => {
+	wireless() {
+		return quiet(shared('wireless', callWireless), {}).then((w) => Object.keys(w || {}).length ? w : quiet(callWirelessNetifd(), {})).then((wireless) => {
 			const radios = [];
 			const wifaces = [];
 
@@ -1028,7 +1028,7 @@ return baseclass.extend({
 
 				return { radios, wifaces };
 			});
-		}), polling, { radios: [], wifaces: [] });
+		});
 	},
 
 	/*
@@ -1040,7 +1040,7 @@ return baseclass.extend({
 		/* the bridge tables go out with the first batch, for the bridges seen last time */
 		const guess = memo('bridges') || [ 'br-lan' ];
 		const fdbCache = {};
-		const fdbGuess = snapshotField('fdb:' + guess.join(','), () => this.loadFdb(guess, fdbCache), polling, {});
+		const fdbGuess = quiet(this.loadFdb(guess, fdbCache), {});
 		const [ trafficOk, clientidOk ] = await Promise.all([ hasModule('cortex.nlbw'), hasClientid() ]);
 		/* the client list carries the collector's nlbwmon rates */
 		const identP = clientidOk ? quiet(shared('ident', callIdent), null) : Promise.resolve(null);
@@ -1050,14 +1050,12 @@ return baseclass.extend({
 			this.info(),
 			quiet(shared('ifaces', callIfaces), []),
 			this.netDevices(),
-			this.wireless(polling),
+			this.wireless(),
 			this.hints(polling),
 			this.leases(polling),
 			snapshotField('ports', () => shared('ports', callPorts), polling, []),
 			snapshotField('netcfg', () => shared('uci-network', () => callUci('network')), polling, {}),
-			bandwidth && trafficOk ? identP.then((ident) => ident?.rates && typeof ident.rates == 'object'
-				? this.loadNlbwState(ident, bandwidth === 'collector')
-				: snapshotField('nlbw-result', () => this.loadNlbwState(ident, bandwidth === 'collector'), polling, null)) : null,
+			bandwidth && trafficOk ? identP.then((ident) => this.loadNlbwState(ident, bandwidth === 'collector')) : null,
 			identP,
 			clientidOk ? this.deviceIcons() : Promise.resolve(false)
 		]).then(([ board, info, ifaces, devices, { radios, wifaces }, hints, leases, ports, netcfg, nlbwInfo, ident ]) => {
@@ -1067,7 +1065,7 @@ return baseclass.extend({
 
 			if (!same) memo('bridges', bridges);
 
-			return (same ? fdbGuess : snapshotField('fdb:' + bridges.join(','), () => this.loadFdb(bridges, fdbCache), polling, {})).then((fdb) =>
+			return (same ? fdbGuess : quiet(this.loadFdb(bridges, fdbCache), {})).then((fdb) =>
 				this.build({ board, info, ifaces, devices, radios, wifaces, hints, leases, ports, fdb, netcfg,
 					nlbw: nlbwInfo?.map || null, nlbwState: nlbwInfo, ident,
 					clientidAvailable: clientidOk }));
