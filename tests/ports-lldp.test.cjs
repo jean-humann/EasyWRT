@@ -48,15 +48,17 @@ function makeDom(url = 'https://router.test/admin/ports#ports') {
   return { window, document, E, content, svgEl };
 }
 
-function makeTable(E, content) {
+function makeTable(E, content, store) {
   return class Table {
     constructor(cols, opts = {}) {
       this.cols = cols; this.opts = opts; this.rows = [];
+      this.shown = store ? store(`cortex.cols.${this.opts.id}`) : null;
+      this.pickerClosed = 0;
       this.node = E('div', { class: 'u-tbl-wrap' });
       this.foot = E('div');
       this.status = E('div');
     }
-    visible(c) { return c.fixed || !c.hidden; }
+    visible(c) { return c.fixed || (this.shown ? this.shown.includes(c.key) : !c.hidden); }
     value(c, r) {
       const v = c.value ? c.value(r) : r[c.key];
       return (v == null || v === '') ? null : v;
@@ -64,14 +66,18 @@ function makeTable(E, content) {
     update(rows, filtered = false) {
       this.rows = rows; this.filtered = filtered;
       const cols = this.cols.filter((c) => this.visible(c));
-      const head = E('tr', {}, cols.map((c) => E('th', { 'data-col': c.key }, [c.title || ''])));
+      const head = E('tr', {}, cols.map((c) => E('th', {
+        'data-col': c.key,
+        'style': c.w ? `width:${c.w}px;min-width:${c.w}px` : null
+      }, [c.title || ''])));
       const body = rows.map((r) => E('tr', { 'data-key': r[this.opts.rowKey || 'id'] }, cols.map((c) => {
         const v = c.render ? c.render(r) : this.value(c, r);
-        return E('td', { 'data-col': c.key }, [v == null || v === '' ? '-' : v]);
+        return E('td', { 'data-col': c.key, 'style': c.w ? `max-width:${c.w}px` : null }, [v == null || v === '' ? '-' : v]);
       })));
       content(this.node, E('table', { class: 'u-tbl' }, [E('thead', {}, head), E('tbody', {}, body)]));
     }
     customize() {}
+    closePicker() { this.pickerClosed++; }
     select(k) { this.selected = k; }
   };
 }
@@ -90,14 +96,18 @@ function makePanel(E, content) {
   };
 }
 
-function makeCui(env) {
+function makeCui(env, storage = {}) {
   const { E, content } = env;
+  function store(k, v) {
+    if (arguments.length > 1) { storage[k] = v; return v; }
+    return Object.prototype.hasOwnProperty.call(storage, k) ? storage[k] : null;
+  }
   return {
-    store: () => null,
+    store,
     svgEl: env.svgEl,
     icon: () => env.svgEl('svg'),
     client: (c) => E('span', {}, [c.display || c.mac]),
-    Table: makeTable(E, content),
+    Table: makeTable(E, content, store),
     Panel: makePanel(E, content),
     side: (items) => E('div', { class: 'u-side-inline' }, items),
     links: (items) => E('div', {}, items.filter(Boolean).map(([label]) => E('button', {}, [label]))),
@@ -174,6 +184,11 @@ async function mountPorts(opts = {}) {
       throw new Error('missing ' + name);
     }
   };
+  const pollers = [];
+  let loadCalls = 0;
+  let savedHandler = null;
+  let currentSnap = opts.snap || baseSnap();
+  let currentLldp = opts.lldp;
   const data = {
     svgEl,
     useStyles: async () => {},
@@ -184,12 +199,16 @@ async function mountPorts(opts = {}) {
     ago: () => 'just now',
     rrdPath: (h, d) => `/rrd/${h}/${d}`,
     devStatus: async () => null,
-    load: async () => opts.snap || baseSnap(),
-    poll: () => {}
+    load: async () => { loadCalls++; return typeof currentSnap === 'function' ? currentSnap() : currentSnap; },
+    poll: (fn) => { pollers.push(fn); }
   };
-  const cui = makeCui(env);
+  const cui = makeCui(env, opts.storage ? { ...opts.storage } : {});
   const chart = { card: () => { const el = E('div'); el.resume = () => {}; return el; }, rrd: async () => null };
-  const vui = { fromSnap: () => ({ bridge: { ports: [] } }), summary: () => null, portForm: () => E('div') };
+  const vui = {
+    fromSnap: () => ({ bridge: { ports: [] } }),
+    summary: () => null,
+    portForm: (cfg) => { savedHandler = cfg.saved; return E('div'); }
+  };
   const ui = { menu: { load: async () => routeTree() } };
   const viewEnv = {
     view: { extend: (o) => o },
@@ -201,14 +220,21 @@ async function mountPorts(opts = {}) {
   const root = view.render(loaded);
   document.body.append(root, view.panel.node);
   await tick();
-  return { view, root, document, lldpCalls, rpcDeclared };
+  return {
+    view, root, window, document, lldpCalls, rpcDeclared,
+    get loadCalls() { return loadCalls; },
+    get savedHandler() { return savedHandler; },
+    setSnap(next) { currentSnap = next; },
+    setLldp(next) { currentLldp = next; opts.lldp = next; },
+    async poll() { for (const fn of pollers) await fn(); await tick(); }
+  };
 }
 
 test('declares cortex.hw lldp RPC and hides Neighbor column & drawer block when unavailable', async () => {
   const { view, root, rpcDeclared } = await mountPorts({
     lldp: { available: false, neighbors: {} }
   });
-  assert.deepEqual(rpcDeclared, [{ object: 'cortex.hw', method: 'lldp', expect: {} }]);
+  assert.deepEqual(rpcDeclared, [{ object: 'cortex.hw', method: 'lldp', expect: { '': {} } }]);
   assert.equal(root.querySelector('th[data-col="lldp"]'), null);
   assert.equal(root.textContent.includes('Neighbor'), false);
 
@@ -403,4 +429,223 @@ test('does NOT leak main-router LLDP neighbors onto paired AP ports with matchin
   await tick();
   assert.ok(root.querySelector('th[data-col="lldp"]'));
   assert.match(root.textContent, /MainRouterSwitch/);
+});
+
+function freezeNow(start = 2000000) {
+  const real = Date.now;
+  let now = start;
+  Date.now = () => now;
+  return {
+    advance(ms) { now += ms; },
+    restore() { Date.now = real; }
+  };
+}
+
+test('throttles cortex.hw lldp RPC to 20s while ports refresh every 5s and skips AP scope polls', async () => {
+  const clock = freezeNow();
+  try {
+    const ctx = await mountPorts({
+      lldp: {
+        available: true,
+        neighbors: {
+          lan1: [{
+            sysname: 'switch-alpha',
+            sysdescr: '',
+            chassis_id: 'aa:bb:cc:dd:ee:01',
+            port_id: 'Gi1/0/1',
+            port_desc: 'Uplink',
+            mgmt_ips: ['10.0.0.2'],
+            capabilities: ['Bridge']
+          }]
+        }
+      },
+      aps: [{
+        id: 'ap-office',
+        name: 'Office AP',
+        online: true,
+        pending: false,
+        ports: [{ device: 'lan1', label: 'LAN 1', up: true, speed: 1000, duplex: 'full', rx_bytes: 10, tx_bytes: 20 }]
+      }]
+    });
+
+    assert.equal(ctx.loadCalls, 1);
+    assert.equal(ctx.lldpCalls.length, 1);
+    assert.match(ctx.root.textContent, /switch-alpha/);
+
+    // 5s poll: ports refresh, LLDP stays throttled.
+    clock.advance(5000);
+    ctx.setLldp({
+      available: true,
+      neighbors: {
+        lan1: [{
+          sysname: 'switch-beta',
+          sysdescr: '',
+          chassis_id: 'aa:bb:cc:dd:ee:02',
+          port_id: 'Gi1/0/2',
+          port_desc: 'Gi1/0/2',
+          mgmt_ips: ['10.0.0.3'],
+          capabilities: ['Bridge']
+        }]
+      }
+    });
+    const nextSnap = baseSnap();
+    nextSnap.ports[0].stats.tx_bytes += 1250000;
+    ctx.setSnap(nextSnap);
+    await ctx.poll();
+    assert.equal(ctx.loadCalls, 2);
+    assert.equal(ctx.lldpCalls.length, 1, 'cortex.hw lldp must be throttled to 20s');
+    assert.match(ctx.root.textContent, /switch-alpha/);
+
+    // 15s more (20s elapsed): LLDP refreshes on main router.
+    clock.advance(15000);
+    ctx.view.open('lan1', false, 'overview');
+    await tick();
+    await ctx.poll();
+    assert.equal(ctx.loadCalls, 3);
+    assert.equal(ctx.lldpCalls.length, 2, 'cortex.hw lldp refreshes after 20s');
+    assert.match(ctx.root.textContent, /switch-beta/);
+    assert.match(ctx.view.panel.node.textContent, /switch-beta/);
+    assert.equal(ctx.view.panel.node.textContent.includes('Gi1/0/2 · Gi1/0/2'), false);
+
+    // Polling while viewing a paired AP does NOT call cortex.hw lldp even after 20s.
+    ctx.view.setScope('ap-office');
+    await tick();
+    clock.advance(25000);
+    ctx.setLldp({
+      available: true,
+      neighbors: {
+        lan1: [{
+          sysname: 'switch-gamma',
+          sysdescr: '',
+          chassis_id: 'aa:bb:cc:dd:ee:03',
+          port_id: 'Gi1/0/3',
+          port_desc: '',
+          mgmt_ips: [],
+          capabilities: ['Bridge']
+        }]
+      }
+    });
+    await ctx.poll();
+    assert.equal(ctx.lldpCalls.length, 2, 'AP scope poll must not call main-router lldp');
+
+    // Switching back to Main after 20s refreshes LLDP cleanly without zeroing existing port rates.
+    const rateBefore = ctx.view.rates.lan1?.[0];
+    ctx.view.setScope(null);
+    await tick();
+    assert.equal(ctx.lldpCalls.length, 3, 'returning to Main after TTL expiry refreshes lldp');
+    assert.match(ctx.root.textContent, /switch-gamma/);
+    assert.equal(ctx.view.rates.lan1?.[0], rateBefore);
+  } finally {
+    clock.restore();
+  }
+});
+
+test('Neighbor column uses visible two-line classes with width cap and no hidden .u-sub', async () => {
+  const { root } = await mountPorts({
+    lldp: {
+      available: true,
+      neighbors: {
+        lan1: [{
+          sysname: 'switch-very-long-hostname-for-narrow-screens',
+          sysdescr: '',
+          chassis_id: 'aa:bb:cc:dd:ee:01',
+          port_id: 'Gi1/0/1',
+          port_desc: 'Uplink to Lab',
+          mgmt_ips: [],
+          capabilities: ['Bridge']
+        }]
+      }
+    }
+  });
+  const th = root.querySelector('th[data-col="lldp"]');
+  const td = root.querySelector('tr[data-key="lan1"] td[data-col="lldp"]');
+  assert.match(th.getAttribute('style') || '', /width:180px/);
+  assert.match(td.getAttribute('style') || '', /max-width:180px/);
+  assert.equal(td.querySelector('.u-sub'), null, 'must not use .u-sub which is display:none in app.css');
+  assert.ok(td.querySelector('.u-cl-two'), 'must use visible .u-cl-two stack');
+  assert.equal(td.querySelector('.u-cl-sub')?.textContent, 'Gi1/0/1 · Uplink to Lab');
+
+  const css = read('cortex/app.css');
+  assert.match(css, /\.u-cl-two\s*\{[^}]*max-width:\s*100%/);
+});
+
+test('hash navigation to AP and back isolates LLDP state, closes picker, and VLAN save preserves LLDP', async () => {
+  const ctx = await mountPorts({
+    lldp: {
+      available: true,
+      neighbors: {
+        lan1: [{
+          sysname: 'MainSwitch',
+          sysdescr: '',
+          chassis_id: 'aa:bb:cc:dd:ee:01',
+          port_id: 'Gi1/0/1',
+          port_desc: 'Gi1/0/1',
+          mgmt_ips: ['10.0.0.2'],
+          capabilities: ['Bridge']
+        }]
+      }
+    },
+    aps: [{
+      id: 'ap-lab',
+      name: 'Lab AP',
+      online: true,
+      pending: false,
+      ports: [{ device: 'lan1', label: 'LAN 1', up: true, speed: 1000, duplex: 'full', rx_bytes: 1, tx_bytes: 2 }]
+    }]
+  });
+
+  // Open Main port settings so portManager registers saved handler.
+  ctx.view.open('lan1', false, 'settings');
+  await tick();
+  assert.equal(typeof ctx.savedHandler, 'function');
+  await ctx.savedHandler();
+  await tick();
+  assert.ok(ctx.root.querySelector('th[data-col="lldp"]'), 'VLAN save must preserve LLDP column');
+  assert.match(ctx.root.textContent, /MainSwitch/);
+
+  // Navigate via hash to AP with same port device name `lan1`.
+  ctx.window.history.replaceState(null, '', '#ports&ap=ap-lab&port=lan1');
+  ctx.view.onHashChange();
+  await tick();
+  assert.ok(ctx.view.table.pickerClosed >= 1, 'scope change closes column picker');
+  assert.equal(ctx.root.querySelector('th[data-col="lldp"]'), null);
+  assert.equal(ctx.root.textContent.includes('MainSwitch'), false);
+  assert.equal(ctx.view.panel.node.textContent.includes('LLDP Neighbor'), false);
+  assert.match(ctx.view.panel.node.textContent, /AP port · Read only/);
+
+  // Navigate back to Main via hash.
+  ctx.window.history.replaceState(null, '', '#ports&port=lan1&tab=overview');
+  ctx.view.onHashChange();
+  await tick();
+  assert.ok(ctx.root.querySelector('th[data-col="lldp"]'));
+  assert.match(ctx.view.panel.node.textContent, /LLDP Neighbor/);
+  assert.equal(ctx.view.panel.node.textContent.includes('Gi1/0/1 · Gi1/0/1'), false);
+});
+
+test('migrates older saved Ports column lists once to include lldp while respecting explicit hide', async () => {
+  const neighborPayload = {
+    available: true,
+    neighbors: {
+      lan1: [{
+        sysname: 'CoreSw',
+        sysdescr: '',
+        chassis_id: 'aa:bb:cc:dd:ee:01',
+        port_id: 'p1',
+        port_desc: '',
+        mgmt_ips: [],
+        capabilities: ['Bridge']
+      }]
+    }
+  };
+  const migrated = await mountPorts({
+    lldp: neighborPayload,
+    storage: { 'cortex.cols.ports': ['name', 'conn', 'speed'], 'cortex.cols.ports.v2': 1 }
+  });
+  assert.ok(migrated.root.querySelector('th[data-col="lldp"]'), 'older saved column list should be migrated once to include lldp');
+
+  const hiddenByUser = await mountPorts({
+    lldp: neighborPayload,
+    storage: { 'cortex.cols.ports': ['name', 'conn', 'speed'], 'cortex.cols.ports.v2': 1, 'cortex.cols.ports.v3': 1 }
+  });
+  assert.equal(hiddenByUser.root.querySelector('th[data-col="lldp"]'), null, 'explicit user choice to hide lldp after v3 must be respected');
 });

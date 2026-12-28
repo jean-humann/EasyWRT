@@ -13,8 +13,28 @@ let apModule = null;
 let hwModule = null;
 
 const callLldp = typeof rpc != 'undefined' && typeof rpc.declare == 'function'
-	? rpc.declare({ object: 'cortex.hw', method: 'lldp', expect: {} })
+	? rpc.declare({ object: 'cortex.hw', method: 'lldp', expect: { '': {} } })
 	: () => Promise.resolve({ available: false, neighbors: {} });
+
+const LLDP_TTL = 20000;
+const lldpCache = { at: -Infinity, value: { available: false, neighbors: {} }, pending: null };
+
+function loadLldp() {
+	if (Date.now() - lldpCache.at < LLDP_TTL)
+		return Promise.resolve(lldpCache.value);
+	if (lldpCache.pending)
+		return lldpCache.pending;
+	lldpCache.pending = L.resolveDefault(Promise.resolve().then(() => callLldp()), { available: false, neighbors: {} })
+		.catch(() => ({ available: false, neighbors: {} }))
+		.then(normalizeLldp)
+		.then((value) => {
+			lldpCache.at = Date.now();
+			lldpCache.value = value;
+			lldpCache.pending = null;
+			return value;
+		});
+	return lldpCache.pending;
+}
 
 function normalizeLldp(res) {
 	const available = !!(res && typeof res == 'object' && res.available === true);
@@ -52,7 +72,10 @@ function lldpValue(p) {
 function lldpSearchText(p) {
 	if (p.remote || !Array.isArray(p.lldp) || !p.lldp.length)
 		return '';
-	return p.lldp.map((n) => [ n.sysname, n.chassis_id, n.port_id, n.port_desc ].filter(Boolean).join(' ')).join(' ');
+	return p.lldp.map((n) => [
+		n.sysname, n.chassis_id, n.port_id, n.port_desc,
+		...(Array.isArray(n.mgmt_ips) ? n.mgmt_ips : [])
+	].filter(Boolean).join(' ')).join(' ');
 }
 
 function lldpCell(p) {
@@ -66,9 +89,10 @@ function lldpCell(p) {
 	const extra = p.lldp.length > 1 ? ` +${p.lldp.length - 1}` : '';
 	const primary = (name || port) + extra;
 	const sub = name && port ? port : '';
-	return E('span', { 'class': 'u-name-t' }, [
+	const tip = [ primary, sub ].filter(Boolean).join(' · ');
+	return E('span', { 'class': 'u-cl-two', 'title': tip }, [
 		E('span', {}, [ primary ]),
-		sub ? E('span', { 'class': 'u-sub' }, [ sub ]) : ''
+		sub ? E('span', { 'class': 'u-cl-sub' }, [ sub ]) : ''
 	]);
 }
 
@@ -145,7 +169,7 @@ async function snapshot(refresh, withHardware = true, prev = null) {
 	else jobs.push(prev?.storage ?? null);
 	jobs.push(withHardware && hwModule?.loadProcesses ? hwModule.loadProcesses() : null);
 	jobs.push(withHardware
-		? L.resolveDefault(callLldp(), { available: false, neighbors: {} }).then(normalizeLldp)
+		? loadLldp()
 		: (prev?.lldp ?? { available: false, neighbors: {} }));
 	const [ snap, inventory, hardware, storage, processes, lldp ] = await Promise.all(jobs);
 	return { ...snap, aps: inventory?.aps || [], hardware, storage, processes, lldp };
@@ -185,14 +209,21 @@ return view.extend({
 		this.selectionStatus = E('span', { 'class': 'u-tbl-note', 'role': 'status' });
 		this.take(snap);
 
-		/* Add Name once for older saved column lists. */
-		const saved = cui.store('cortex.cols.ports');
-		if (Array.isArray(saved) && !cui.store('cortex.cols.ports.v2') && !saved.includes('name'))
-			cui.store('cortex.cols.ports', saved.concat('name'));
+		/* Add Name and Neighbor once for older saved column lists. */
+		let saved = cui.store('cortex.cols.ports');
+		if (Array.isArray(saved) && !cui.store('cortex.cols.ports.v2') && !saved.includes('name')) {
+			saved = saved.concat('name');
+			cui.store('cortex.cols.ports', saved);
+		}
 		cui.store('cortex.cols.ports.v2', 1);
+		if (Array.isArray(saved) && !cui.store('cortex.cols.ports.v3') && !saved.includes('lldp')) {
+			saved = saved.concat('lldp');
+			cui.store('cortex.cols.ports', saved);
+		}
+		cui.store('cortex.cols.ports.v3', 1);
 
 		/* For a switch port, what the port transmits goes to the client. */
-		this.lldpCol = { key: 'lldp', title: _('Neighbor'), value: (p) => lldpValue(p), render: (p) => lldpCell(p) };
+		this.lldpCol = { key: 'lldp', w: 180, title: _('Neighbor'), value: (p) => lldpValue(p), render: (p) => lldpCell(p) };
 		this.baseCols = [
 			{ key: 'select', title: '', cls: 'u-c-select', fixed: true, render: (p) => p.remote ? null : E('input', {
 				'type': 'checkbox', 'aria-label': _('Select %s').format(p.label),
@@ -317,10 +348,13 @@ return view.extend({
 			this.scope = scope;
 			this.selectedPort = null;
 			this.filters = {};
+			this.table.closePicker?.();
 			this.table.select(null);
 			if (this.panel.isOpen)
 				this.panel.close();
 			this.draw();
+			if (this.scope === null)
+				this.refreshHardware();
 		}
 		const port = params.get('port');
 		if (port)
@@ -339,6 +373,7 @@ return view.extend({
 		this.filters = {};
 		this.selection.clear();
 		this.updateSelection();
+		this.table.closePicker?.();
 		this.table.select(null);
 		history.replaceState(null, '', this.fragment());
 		this.draw();
@@ -346,19 +381,37 @@ return view.extend({
 			this.refreshHardware();
 	},
 
-	refreshHardware() {
-		if (!hwModule?.loadLocal)
+	applyLldp(lldp) {
+		if (!this.snap)
 			return;
-		Promise.all([
-			Promise.resolve().then(() => hwModule.loadLocal()).catch(() => null),
-			hwModule.loadStorage ? Promise.resolve().then(() => hwModule.loadStorage()).catch(() => null) : null
-		]).then(([ hardware, storage ]) => {
+		this.snap.lldp = lldp;
+		const lldpMap = lldp?.available ? (lldp.neighbors || {}) : {};
+		if (Array.isArray(this.localPorts)) {
+			this.localPorts.forEach((p) => {
+				p.lldp = Array.isArray(lldpMap[p.device]) && lldpMap[p.device].length ? lldpMap[p.device] : null;
+			});
+		}
+	},
+
+	refreshHardware() {
+		const jobs = [
+			hwModule?.loadLocal ? Promise.resolve().then(() => hwModule.loadLocal()).catch(() => null) : null,
+			hwModule?.loadStorage ? Promise.resolve().then(() => hwModule.loadStorage()).catch(() => null) : null,
+			loadLldp()
+		];
+		Promise.all(jobs).then(([ hardware, storage, lldp ]) => {
 			if (!this.snap)
 				return;
-			this.snap.hardware = hardware;
-			this.snap.storage = storage;
-			if (this.scope === null)
-				this.drawHardware();
+			if (hwModule?.loadLocal)
+				this.snap.hardware = hardware;
+			if (hwModule?.loadStorage)
+				this.snap.storage = storage;
+			this.applyLldp(lldp);
+			if (this.scope === null) {
+				this.draw();
+				if (this.panel.isOpen && this.table.selected && this.panel.active != 'settings')
+					this.open(this.table.selected, true);
+			}
 		});
 	},
 
@@ -708,7 +761,7 @@ return view.extend({
 		return this.pm[p.device] ??= cui.card([ vui.portForm({
 			port: p.device,
 			snap: this.snap,
-			saved: () => data.load(false, { bandwidth: false }).then((s) => { this.take(s); this.draw(); })
+			saved: () => data.load(false, { bandwidth: false }).then((s) => { this.take({ ...this.snap, ...s }); this.draw(); })
 		}) ], 'u-pm-card');
 	},
 

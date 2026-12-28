@@ -4,7 +4,7 @@
 // Licensed to the public under the Apache License 2.0.
 'use strict';
 
-import { access, popen } from 'fs';
+import { access, popen, stat } from 'fs';
 import { valid_netdev } from 'cortex.netdev';
 
 export const LLDPCLI_PATHS = [ '/usr/sbin/lldpcli', '/usr/bin/lldpcli' ];
@@ -42,7 +42,7 @@ export function sanitize_text(s, max_len) {
 	s = replace(s, /[\x01-\x1f\x7f]+/g, '');
 	s = trim(s);
 	if (max_len > 0 && length(s) > max_len)
-		s = substr(s, 0, max_len);
+		s = trim(substr(s, 0, max_len));
 	return s;
 };
 
@@ -180,7 +180,7 @@ export function parse_lldp(raw) {
 export function find_lldpcli(paths) {
 	const list = type(paths) == 'array' ? paths : LLDPCLI_PATHS;
 	for (let p in list) {
-		if (type(p) == 'string' && length(p) && access(p, 'x'))
+		if (type(p) == 'string' && length(p) && stat(p)?.type == 'file' && access(p, 'x'))
 			return p;
 	}
 	return null;

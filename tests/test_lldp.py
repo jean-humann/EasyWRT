@@ -19,15 +19,17 @@ ACL = ROOT / 'overlay/usr/share/rpcd/acl.d/luci-app-cortex.json'
 def discover_bins():
     found = []
     seen = set()
-    for p in sorted((ROOT / '.work').glob('ctest*/ucode'), reverse=True):
-        if p.is_file() and (p.parent / 'fs.so').is_file():
-            found.append(p)
-            seen.add(str(p))
+    candidates = list(sorted((ROOT / '.work').glob('ctest*/ucode'), reverse=True))
+    candidates.append(ROOT / '.work/ucode-src/build/ucode')
     which_bin = shutil.which('ucode')
     if which_bin:
-        p = Path(which_bin)
-        if p.is_file() and (p.parent / 'fs.so').is_file() and str(p) not in seen:
-            found.append(p)
+        candidates.append(Path(which_bin))
+    for p in candidates:
+        if p.is_file() and (p.parent / 'fs.so').is_file():
+            key = str(p.resolve())
+            if key not in seen:
+                found.append(p)
+                seen.add(key)
     return found
 
 
@@ -37,7 +39,7 @@ ALLOWED_KEYS = {'sysname', 'sysdescr', 'chassis_id', 'port_id', 'port_desc', 'mg
 
 def make_mod_dir(tmp):
     mod = Path(tmp) / 'mod'
-    (mod / 'cortex').mkdir(parents=True)
+    (mod / 'cortex').mkdir(parents=True, exist_ok=True)
     (mod / 'cortex/netdev.uc').write_text(NETDEV_MOD.read_text())
     (mod / 'cortex/lldp.uc').write_text(LLDP_MOD.read_text())
     return mod
@@ -77,10 +79,12 @@ def run_hw_lldp(exe, tmp, sbin_path, bin_path, extra_env=None):
         capture_output=True, text=True, timeout=15, env=env)
     if res.returncode != 0:
         raise AssertionError(f'{exe}: {res.stderr}\n{res.stdout}')
+    if res.stderr:
+        raise AssertionError(f'unexpected stderr from {exe}: {res.stderr!r}')
     return json.loads(res.stdout)
 
 
-def write_fake_lldpcli(path, stdout='', rc=0, marker=None, expect_args=('-f', 'json', 'show', 'neighbors')):
+def write_fake_lldpcli(path, stdout='', stderr='', rc=0, marker=None, expect_args=('-f', 'json', 'show', 'neighbors')):
     body = [
         '#!' + sys.executable,
         'import sys',
@@ -89,6 +93,8 @@ def write_fake_lldpcli(path, stdout='', rc=0, marker=None, expect_args=('-f', 'j
         body.append(f'open({str(marker)!r}, "w").write(" ".join(sys.argv[1:]))')
     if expect_args is not None:
         body.append(f'if tuple(sys.argv[1:]) != {tuple(expect_args)!r}: sys.exit(99)')
+    if stderr:
+        body.append(f'sys.stderr.write({stderr!r})')
     if stdout:
         body.append(f'sys.stdout.write({stdout!r})')
     body.append(f'sys.exit({rc})')
@@ -317,7 +323,7 @@ class LldpUcodeTest(unittest.TestCase):
                 })
 
     def test_empty_neighbors_reports_available_true(self):
-        for payload in ('{"lldp": {}}', '{"lldp": {"interface": []}}', '{"lldp": [{}]}'):
+        for payload in ('{"lldp": {}}', '{"lldp": {"interface": []}}', '{"lldp": {"interface": {}}}', '{"lldp": [{}]}'):
             for exe in BINS:
                 with self.subTest(binary=exe, payload=payload), tempfile.TemporaryDirectory() as tmp:
                     base = Path(tmp)
@@ -399,6 +405,77 @@ class LldpUcodeTest(unittest.TestCase):
                         self.assertFalse(any(ord(ch) < 32 or ord(ch) == 127 for ch in item[field]),
                                          f'control char remained in {field}: {item[field]!r}')
 
+
+    def test_directory_at_lldpcli_path_is_ignored(self):
+        for exe in BINS:
+            with self.subTest(binary=exe), tempfile.TemporaryDirectory() as tmp:
+                base = Path(tmp)
+                fake_dir = base / 'lldpcli'
+                fake_dir.mkdir()
+                fake_dir.chmod(0o755)
+                res = run_hw_lldp(exe, base, fake_dir, base / 'missing-bin')
+                self.assertEqual(res, {'available': False, 'neighbors': {}})
+
+    def test_stopped_lldpd_stderr_is_suppressed_and_reports_unavailable(self):
+        err_msg = 'Unable to connect to socket /var/run/lldpd.socket: No such file or directory\n'
+        for exe in BINS:
+            with self.subTest(binary=exe), tempfile.TemporaryDirectory() as tmp:
+                base = Path(tmp)
+                fake = write_fake_lldpcli(base / 'lldpcli', stdout='', stderr=err_msg, rc=1)
+                res = run_hw_lldp(exe, base, fake, base / 'no-bin')
+                self.assertEqual(res, {'available': False, 'neighbors': {}})
+
+                # Warning on stderr with rc=0 and valid JSON on stdout must not corrupt stdout.
+                warn = write_fake_lldpcli(
+                    base / 'lldpcli-warn',
+                    stdout='{"lldp": {"interface": []}}',
+                    stderr='lldpcli: warning: minor socket retry\n',
+                    rc=0,
+                )
+                res_ok = run_hw_lldp(exe, base, warn, base / 'no-bin')
+                self.assertEqual(res_ok, {'available': True, 'neighbors': {}})
+
+    def test_disabled_capabilities_excluded_and_identical_port_fields_preserved(self):
+        payload = json.dumps({
+            'lldp': {
+                'interface': {
+                    'lan1': {
+                        'chassis': {
+                            'switch-1': {
+                                'id': {'type': 'mac', 'value': 'aa:bb:cc:dd:ee:01'},
+                                'descr': 'Managed Switch',
+                                'mgmt-ip': ['10.0.0.2'],
+                                'capability': [
+                                    {'type': 'Bridge', 'enabled': True},
+                                    {'type': 'Router', 'enabled': False},
+                                    {'type': 'Station', 'enabled': 'off'},
+                                    {'type': 'Docsis', 'enabled': 'false'},
+                                    {'type': 'Repeater', 'enabled': 0},
+                                    {'type': 'Other'},
+                                    {'type': 'WLAN', 'enabled': 'on'},
+                                    {'type': 'Tel', 'enabled': 'true'},
+                                ],
+                            }
+                        },
+                        'port': {
+                            'id': {'type': 'ifname', 'value': 'Gi1/0/1'},
+                            'descr': 'Gi1/0/1',
+                        },
+                    }
+                }
+            }
+        })
+        for exe in BINS:
+            with self.subTest(binary=exe), tempfile.TemporaryDirectory() as tmp:
+                base = Path(tmp)
+                fake = write_fake_lldpcli(base / 'lldpcli', stdout=payload, rc=0)
+                res = run_hw_lldp(exe, base, fake, base / 'no-bin')
+                self.assertTrue(res['available'])
+                n = res['neighbors']['lan1'][0]
+                self.assertEqual(n['capabilities'], ['Bridge', 'WLAN', 'Tel'])
+                self.assertEqual(n['port_id'], 'Gi1/0/1')
+                self.assertEqual(n['port_desc'], 'Gi1/0/1')
+                self.assertEqual(n['mgmt_ips'], ['10.0.0.2'])
 
 if __name__ == '__main__':
     unittest.main()
