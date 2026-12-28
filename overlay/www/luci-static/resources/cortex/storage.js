@@ -75,7 +75,7 @@ function modeOf(state) {
 
 function consequence(current, nextMode) {
 	if (current.mode === nextMode) return '';
-	if (current.mode === 'cloud') return _('Uploads will stop and the Worker token will be removed. Uploaded history stays on Cloudflare.');
+	if (current.mode === 'cloud') return _('Uploads will stop and the cloud token will be removed. Uploaded history stays in the cloud.');
 	if (modeOf(current) === 'usb' && !current.choices?.[current.mode])
 		return _('The old copy may remain on the disconnected drive. Delete it before reusing that drive.');
 	return current.saved ? _('This removes the previous saved copy. Current counts stay in memory.') : '';
@@ -137,7 +137,7 @@ function editor(state, modal = false) {
 			else if (['busy', 'changed'].includes(result?.error)) failure = _('The drive changed or is busy. Check its contents and verify the drive again.');
 			else if (result?.error && !['wipe', 'format'].includes(result.error)) failure = _('Check the drive, formatting tools and ext4 support before starting another scan.');
 		} else if (rescan && result?.error === 'changed') failure = _('The drive changed during setup. Check its name, format and size before applying.');
-		if (result?.error === 'credentials') failure = _('The location changed, but the Worker token could not be removed. Check Cloudflare settings.');
+		if (result?.error === 'credentials') failure = _('The location changed, but the cloud token could not be removed. Check cloud settings.');
 		if (result?.error === 'service') failure = _('Uploads could not start. The previous saved copy may have been removed. Check the current location.');
 		const cleanup = result?.orphan ? warn(_('Your new location is saved. Delete the old copy from the previous drive before reusing it.')) : null;
 		const previous = state.mode;
@@ -161,7 +161,7 @@ function editor(state, modal = false) {
 			['ram', _('Temporary memory'), _('Lost on restart')],
 			['flash', _('Internal storage'), _('Saved hourly on the router')],
 			['usb', _('USB drive'), _('Saved hourly while connected')],
-			...(cloudModule ? [['cloud', _('Cloudflare'), _('Uploaded every 5 minutes')]] : [])
+			...(cloudModule ? [['cloud', _('Cloud'), _('Uploaded on a schedule')]] : [])
 		];
 		root.replaceChildren();
 		if (message) root.append(message);
@@ -171,7 +171,7 @@ function editor(state, modal = false) {
 			root.append(paused);
 		}
 		if (state.mode === 'online') root.append(warn(_('Manual uploads have ended. Counts stay in memory until you choose a location.')));
-		if (current === 'cloud' && !cloudModule) root.append(warn(_('Cloudflare is the current destination, but the Cloud module is unavailable.')));
+		if (current === 'cloud' && !cloudModule) root.append(warn(_('Cloud is the current destination, but the Cloud module is unavailable.')));
 		if (current === 'usb' && !state.choices?.[state.mode]) root.append(warn(_('USB drive disconnected. New counts stay in memory until you reconnect. Nothing is saved to internal storage.')));
 		if (state.managed && !activeMount())
 			root.append(el('div', 'ew-between', [note(_('A USB drive is still mounted. Disconnect it before unplugging.')), disconnectButton()]));
@@ -216,14 +216,14 @@ function editor(state, modal = false) {
 		panel.replaceChildren();
 		if (mode === 'cloud') {
 			if (!cloudModule) {
-				panel.append(warn(_('Cloudflare controls are unavailable because the Cloud module is not installed.')));
+				panel.append(warn(_('Cloud controls are unavailable because the Cloud module is not installed.')));
 				return;
 			}
-			panel.append(note(_('Checking Cloudflare settings…')));
+			panel.append(note(_('Checking cloud settings…')));
 			cloudModule.status().catch(() => null).then(info => {
 				if (generation !== scan) return;
 				if (!info || info.error) {
-					panel.replaceChildren(warn(_('Could not check Cloudflare settings.'), true), button(_('Try again'), () => select(mode)));
+					panel.replaceChildren(warn(_('Could not check cloud settings.'), true), button(_('Try again'), () => select(mode)));
 					return;
 				}
 				panel.replaceChildren(cloudModule.render(state, info, commit, () => select(mode), {
@@ -258,7 +258,7 @@ function editor(state, modal = false) {
 		const label = ram ? _('Use temporary memory') : _('Use internal storage');
 		panel.append(button(label, async () => {
 			const warning = consequence(state, mode);
-			const title = state.mode === 'cloud' ? _('Stop Cloudflare uploads?') : state.saved ? _('Delete the previous saved copy?') : _('Change storage location?');
+			const title = state.mode === 'cloud' ? _('Stop cloud uploads?') : state.saved ? _('Delete the previous saved copy?') : _('Change storage location?');
 			if (warning && !await approve(title, [warn(warning)], label, !!state.saved)) return;
 			commit(() => save(mode), _('Saving your choice…'), _('Could not confirm the change. Check your permissions and available storage.'));
 		}, primary));
@@ -522,7 +522,7 @@ function editor(state, modal = false) {
 		render();
 		loadCloud().then(() => {
 			if (rendered && cloudModule && !options.querySelector('[value="cloud"]'))
-				options.append(choice('activity-storage', 'cloud', _('Cloudflare'), _('Uploaded every 5 minutes'), false,
+				options.append(choice('activity-storage', 'cloud', _('Cloud'), _('Uploaded on a schedule'), false,
 					() => { touched = true; select('cloud'); }, ''));
 		});
 	} else if (state?.mode && !state.error) {

@@ -396,3 +396,13 @@ test('Devices only loads and calls Channel AI when the wifi/chanai routes are pe
   assert.equal(present.view.chanaiRoute, true);
   assert.equal(present.chanaiCalls.length, 1);
 });
+
+test('guided setup gets the full-screen kind and no settings sidebar', () => {
+  assert.match(header, /else if \(p1 == 'settings' && p2 == 'onboarding'\)\s*\n\s*kind = 'wiz';/);
+  assert.match(header, /\{% if \(kind != 'wiz'\): %\}\s*\n\s*<nav id="u-rail"/);
+  assert.match(header, /\{% if \(kind == 'set'\): %\}\s*\n\s*<aside id="u-side" class="u-snav"/);
+  assert.doesNotMatch(header, /kind == 'wiz'.*u-snav/);
+  const css = read('www/luci-static/easywrt/cascade.css');
+  assert.match(css, /body\.u-k-wiz \{[^}]*--u-rail-w: 0px;[^}]*--u-side-w: 0px;/);
+  assert.match(css, /body\.u-k-wiz #maincontent \{ padding: 0; \}/);
+});

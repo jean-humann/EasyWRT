@@ -8,7 +8,7 @@
 'require rpc';
 'require fs';
 'require cortex.chart as chart';
-// Modified by EasyWRT on 2026-12-24; based on luci-cortex by dtechterminal.
+// Modified by EasyWRT on 2026-12-28; based on luci-cortex by dtechterminal.
 
 let apModule = null;
 let apWritable = false;
@@ -233,12 +233,13 @@ async function snapshot(refresh) {
 			const local = rows.get(mac) || hidden.get(mac);
 			if (local?.gateway || local?.wireless) continue;
 			const name = ap.name || ap.mac || ap.id;
+			const band = sta.band === '2g' ? '2.4 GHz' : sta.band === '5g' ? '5 GHz' : sta.band === '6g' ? '6 GHz' : null;
 			const c = {
 				mac, kind: 'generic', display: sta.name || mac, ipaddrs: [], ip6addrs: [],
 				...local, online: true, llonly: false, port: null, tech: null,
 				ap: name, apMac: ap.mac || null, apManage: !!ap.manage, apCtl: ap.manage ? (ap.ctl || 1) : 0,
 				via: [ name, sta.ssid ].filter(Boolean).join(' · '),
-				signal: sta.signal, wireless: { sta, iface: { ssid: sta.ssid, radio: { channel: sta.channel } } }
+				signal: sta.signal, wireless: { sta, iface: { ssid: sta.ssid, radio: { band, bandId: sta.band, channel: sta.channel } } }
 			};
 			c.experience = data.experience(c);
 			rows.set(mac, c);
@@ -1036,13 +1037,19 @@ return view.extend({
 			E('div', { 'class': 'right' }, [
 				E('button', { 'class': 'btn', 'click': ui.hideModal }, [ _('Cancel') ]), ' ',
 				E('button', { 'class': 'btn cbi-button-negative important', 'click': () => {
+					const first = uci.sections('firewall', 'rule')[0];
 					const sid = uci.add('firewall', 'rule');
 
 					uci.set('firewall', sid, 'name', `Block ${String(c.display).slice(0, 40)}`);
 					uci.set('firewall', sid, 'src', '*');
 					uci.set('firewall', sid, 'src_mac', c.mac);
 					uci.set('firewall', sid, 'dest', '*');
+					/* fw4 takes only TCP and UDP when proto is unset */
+					uci.set('firewall', sid, 'proto', 'all');
 					uci.set('firewall', sid, 'target', 'REJECT');
+					/* the first matching rule wins, so go before any that accept */
+					if (first)
+						uci.move('firewall', sid, first['.name'], false);
 					ui.hideModal();
 
 					return stage(_('Block rule staged.'));

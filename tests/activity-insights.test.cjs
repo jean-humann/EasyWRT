@@ -188,7 +188,7 @@ async function setupInsights(opts = {}) {
 		side: children => E('div', {}, children),
 		cap: () => E('div'),
 		Table,
-		toggle: (label, value) => E('button', {}, [label]),
+		toggle: (label, _value) => E('button', {}, [label]),
 		group: (id, title, body) => E('section', {}, [title, body]),
 		links: items => E('div', { class: 'u-side-links' }, items.filter(Boolean).map(([label, fn]) => E('button', { type: 'button', click: fn }, [label]))),
 		empty: (icon, title, text) => E('div', { class: 'u-empty' }, [E('strong', {}, [title]), text ? E('span', {}, [text]) : '']),
@@ -899,4 +899,20 @@ test('Live connections render client art and country names and skip nonpublic lo
 	assert.equal(ctx.root.querySelector('.ew-conn-provider .u-service').title, 'Cloudflare');
 	assert.equal(ctx.root.querySelector('.ew-conn-c-country .u-country-flag').textContent, '🇦🇺');
 	assert.equal(ctx.root.querySelector('.ew-conn-ip').textContent, '1.1.1.1');
+});
+
+test('Dashboard Data Usage adds bytes from cloud segments and ignores other periods', async () => {
+	let ctx = await setupDashboard({
+		missing: {},
+		snap: snapWith([client({ rx_bytes: 100, tx_bytes: 20 })]),
+		exec: args => args[0] === 'periods' ? { periods: [] } : { columns: ['proto', 'port', 'rx_bytes', 'tx_bytes'], data: [] }
+	});
+	ctx.view.periodStart = new Date(2026, 11, 1).getTime();
+	ctx.view.cloudUse = { period: '2026-12-01', segments: 2, extra: 500 };
+	ctx.view.updateUsage();
+	assert.equal(ctx.view.usageEl.textContent, '620 B');
+	assert.match(ctx.view.usageEl.getAttribute('data-tip'), /earlier restarts/);
+	ctx.view.cloudUse = { period: '2026-11-01', segments: 2, extra: 500 };
+	ctx.view.updateUsage();
+	assert.equal(ctx.view.usageEl.textContent, '120 B');
 });

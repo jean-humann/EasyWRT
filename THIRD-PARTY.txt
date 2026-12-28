@@ -30,6 +30,8 @@ branding, navigation, hardware checks, services, RPC permissions, defaults,
 and feature availability. Modified files carry dated notices. LuCI menu
 JSON is route data and cannot carry comments; see the file-specific list
 in overlay/usr/share/easywrt/theme-notices.txt.
+overlay/etc/init.d/cortex-block is adapted from luci-app-cortex at commit
+380e4cf3d90f5f99cc245714e3a757414c0d3e60 (Apache-2.0).
 LuCI templates adapted from OpenWrt LuCI.
 cortex-common, cortex-clientid, cortex-speedtest, cortex-latency and
 cortex-chanai: GPL-2.0-only (overlay/usr/share/easywrt/GPL-2.0.txt).

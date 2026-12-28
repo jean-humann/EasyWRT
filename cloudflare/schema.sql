@@ -9,3 +9,13 @@ CREATE TABLE IF NOT EXISTS snapshots (
 ) STRICT;
 CREATE INDEX IF NOT EXISTS snapshots_at ON snapshots(at);
 CREATE INDEX IF NOT EXISTS pending ON snapshots(at) WHERE archived = 0;
+-- Data usage: one row per router counting segment (a boot, or a counter reset)
+-- in an accounting period. Each row holds that segment's latest totals.
+CREATE TABLE IF NOT EXISTS usage (
+  period TEXT NOT NULL CHECK (period GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]'),
+  segment TEXT NOT NULL,
+  at INTEGER NOT NULL,
+  rx INTEGER NOT NULL CHECK (rx >= 0),
+  tx INTEGER NOT NULL CHECK (tx >= 0),
+  PRIMARY KEY (period, segment)
+) STRICT;

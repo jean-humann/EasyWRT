@@ -130,6 +130,7 @@ def plugin_source(tmp):
         "'/proc/stat'": repr(str(tmp / 'stat')),
         "'/proc/meminfo'": repr(str(tmp / 'meminfo')),
         "'/proc/loadavg'": repr(str(tmp / 'loadavg')),
+        "'/proc/swaps'": repr(str(tmp / 'swaps')),
         "'/proc'": repr(str(tmp / 'proc')),
         "'/etc/openwrt_release'": repr(str(tmp / 'openwrt_release')),
         "'/etc/os-release'": repr(str(tmp / 'osrelease')),
@@ -200,6 +201,18 @@ class CortexHwHardwareTest(unittest.TestCase):
                 (base / 'net/wan/statistics/rx_crc_errors').unlink()
                 data = self.run_plugin(exe, base, mod, empty_bin, empty_path=True)
                 self.assertEqual(data, {})
+
+    def test_swap_is_zram_only_when_every_device_is(self):
+        head = 'Filename\t\t\t\tType\t\tSize\t\tUsed\t\tPriority\n'
+        zram = '/dev/zram0                              partition\t241660\t\t9216\t\t100\n'
+        disk = '/dev/sda2                               partition\t524284\t\t0\t\t-2\n'
+        for exe in BINS:
+            with self.subTest(binary=exe), tempfile.TemporaryDirectory() as tmp:
+                base, mod, bin_dir = make_fixture(tmp)
+                for swaps, expected in [(head + zram, True), (head + zram + disk, None), (head + disk, None),
+                                        (head + '/mnt/dev/zram0 file 1 0 -2\n', None), (head, None), ('', None)]:
+                    (base / 'swaps').write_text(swaps)
+                    self.assertEqual(self.run_plugin(exe, base, mod, bin_dir).get('swapZram'), expected, swaps)
 
     def test_capped_command_output_omits_partial_metrics(self):
         table = dict(IW)
