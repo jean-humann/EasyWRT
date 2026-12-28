@@ -1,6 +1,7 @@
 'use strict';
 'require baseclass';
 'require dom';
+'require rpc';
 'require uci';
 'require ui';
 'require cortex.data as data';
@@ -30,6 +31,9 @@
 
 const GW = '@gw';	/* the router itself */
 const ANY = '*';
+const callCounters = rpc.declare({ object: 'cortex.fw', method: 'counters', expect: { '': {} } });
+const fw4Name = (s, type, idx) =>
+	(s?.name || (s?.['.anonymous'] === false && s['.name'] ? s['.name'] : `@${type}[${idx}]`)).replace(/"/g, "'");
 
 const VERDICTS = [ [ 'ACCEPT', _('Allow') ], [ 'REJECT', _('Reject') ], [ 'DROP', _('Block') ] ];
 const ACTION = { ACCEPT: _('Allow'), REJECT: _('Reject'), DROP: _('Block'), DNAT: _('Forward'), SNAT: _('Translate'), MARK: _('Mark'), NOTRACK: _('No tracking'), HELPER: _('Helper'), DSCP: 'DSCP', NONE: _('Count only') };
@@ -185,8 +189,58 @@ function confirmRisk(text) {
 }
 
 const Model = baseclass.extend({
-	__init__(ifaces) {
+	__init__(ifaces, counters, pending) {
+		this.pendingFirewall = pending;
 		this.ifaces = ifaces || [];
+		this.counters = counters && counters.available === true && counters.counters && typeof counters.counters == 'object'
+			? { available: true, map: counters.counters }
+			: { available: false, map: {} };
+	},
+
+	/* enabled, counted fw4 sections sharing each !fw4: comment name, to avoid
+	   misleading double-attribution when two UCI policies share a name */
+	counterNameCounts() {
+		const counts = new Map();
+
+		for (const kind of [ 'rule', 'redirect', 'nat' ]) {
+			uci.sections('firewall', kind).forEach((s, i) => {
+				if (!on(s) || s.counter == '0') return;
+				const k = fw4Name(s, kind, i);
+				counts.set(k, (counts.get(k) || 0) + 1);
+			});
+		}
+
+		return counts;
+	},
+
+	hitCounter(key, enabled, counterOn, counts) {
+		if (!key)
+			return null;
+
+		if (!this.counters?.available)
+			return { state: 'unavailable' };
+
+		if (enabled === false || counterOn === false)
+			return { state: 'off' };
+
+		if (this.pendingFirewall && /^@(rule|redirect|nat)\[\d+\]$/.test(key))
+			return { state: 'pending' };
+
+		const map = this.counters.map || {};
+		const entry = Object.prototype.hasOwnProperty.call(map, key) ? map[key] : null;
+		const count = (counts || this.counterNameCounts()).get(key) || 0;
+
+		if (count > 1) {
+			if (entry)
+				return { state: 'shared', packets: +entry.packets || 0, bytes: +entry.bytes || 0, rules: +entry.rules || 0, count };
+
+			return { state: 'pending' };
+		}
+
+		if (entry)
+			return { state: 'ok', packets: +entry.packets || 0, bytes: +entry.bytes || 0, rules: +entry.rules || 0 };
+
+		return { state: 'pending' };
 	},
 
 	zones() {
@@ -331,16 +385,19 @@ const Model = baseclass.extend({
 			out.push({ kind: 'rule', s: r, sid: r['.name'], id: i + 1, name: r.name || r['.name'], action: (r.target || 'NONE').toUpperCase(),
 				fam: r.family || 'any', proto: protoKey(r), protoText: this.protoText(r), src, dest,
 				srcAddr: list(r.src_ip).concat(list(r.src_mac), obj('src')), srcPort: list(r.src_port), destAddr: list(r.dest_ip).concat(obj('dest')), destPort: list(r.dest_port),
-				sched: this.schedText(r), enabled: on(r) });
+				sched: this.schedText(r), enabled: on(r), counterKey: fw4Name(r, 'rule', i), counterOn: r.counter != '0' });
 		});
 
-		uci.sections('firewall', 'redirect').filter((r) => (r.target || 'DNAT').toUpperCase() == 'DNAT').forEach((r) => {
+		uci.sections('firewall', 'redirect').forEach((r, i) => {
+			if ((r.target || 'DNAT').toUpperCase() != 'DNAT')
+				return;
+
 			const [ src, dest ] = this.redirectEnds(r);
 
 			out.push({ kind: 'redirect', s: r, sid: r['.name'], name: r.name || _('Port forward'), action: 'DNAT', fam: r.family || 'any',
 				proto: protoKey(r), protoText: this.protoText(r), src, dest, srcAddr: list(r.src_ip), srcPort: list(r.src_port),
 				destAddr: list(r.dest_ip), destPort: list(r.src_dport).map((p) => r.dest_port && r.dest_port != p ? `${p} → ${r.dest_port}` : p),
-				sched: this.schedText(r), enabled: on(r) });
+				sched: this.schedText(r), enabled: on(r), counterKey: fw4Name(r, 'redirect', i), counterOn: r.counter != '0' });
 		});
 
 		const bi = (src, dest, verdict, name, why) => out.push({ kind: 'builtin', name, action: verdict, fam: 'any', proto: 'all', protoText: _('All'),
@@ -397,9 +454,59 @@ return baseclass.extend({
 	protoKey: protoKey,
 	protoVal: protoVal,
 	on: on,
+	fw4Name: fw4Name,
 
 	load() {
-		return Promise.all([ set.useStyles(), uci.load([ 'firewall', 'network' ]), set.ifaces() ]).then(([ , , ifaces ]) => new Model(ifaces));
+		return Promise.all([
+			set.useStyles(),
+			uci.load([ 'firewall', 'network' ]),
+			set.ifaces(),
+			L.resolveDefault(callCounters(), null),
+			set.pending([ 'firewall' ])
+		]).then(([ , , ifaces, counters, pending ]) => new Model(ifaces, counters, pending));
+	},
+
+	hitsHead() {
+		return E('span', {
+			'data-tip': _('Packets and bytes matched since the last firewall reload (primarily new connections for allow rules and port forwards, since established/related packets match earlier).')
+		}, [ _('Hits') ]);
+	},
+
+	hitsCell(m, r, counts) {
+		if (!r?.counterKey)
+			return '—';
+
+		const h = m.hitCounter(r.counterKey, r.enabled, r.counterOn, counts);
+
+		if (!h)
+			return '—';
+
+		if (h.state == 'ok') {
+			const pkts = h.packets.toLocaleString();
+			const bytes = data.fmtBytes(h.bytes);
+
+			return E('span', {
+				'class': 'u-fw-hits',
+				'data-tip': _('%s packets (%s) since the last firewall reload.').format(pkts, bytes)
+			}, [ pkts, ' ', E('span', { 'class': 'u-muted' }, [ `(${bytes})` ]) ]);
+		}
+
+		if (h.state == 'shared') {
+			const pkts = h.packets.toLocaleString();
+			const bytes = data.fmtBytes(h.bytes);
+
+			return E('span', {
+				'class': 'u-muted',
+				'data-tip': _('Shared name: %s packets (%s) combined across %d policies. Give each policy a unique name for separate counts.').format(pkts, bytes, h.count)
+			}, [ _('Shared') ]);
+		}
+
+		const tip = h.state == 'unavailable' ? _('Hit counters are unavailable.')
+			: h.state == 'pending' ? _('Hit counting is enabled; apply changes to start counting.')
+			: r.enabled === false ? _('Policy is disabled.')
+			: _('Hit counting is off for this policy.');
+
+		return E('span', { 'class': 'u-muted', 'data-tip': tip }, [ '—' ]);
 	},
 
 	stage() {
@@ -502,6 +609,7 @@ return baseclass.extend({
 		const mv = (p, dir, icon, label) => E('button', { 'type': 'button', 'class': 'u-icon-btn', 'aria-label': label,
 			'disabled': ruleRows[ruleRows.indexOf(p) + dir] ? null : '', 'click': (ev) => { ev.stopPropagation(); move(p, dir); } }, [ data.icon(icon) ]);
 
+		const counts = m.counterNameCounts();
 		const cols = [
 			o.order ? [ '', (p) => p.kind == 'rule' ? E('span', { 'class': 'u-mv', 'data-rule-order': p.sid }, [
 				mv(p, -1, 'chevron-up', _('Move up')), mv(p, 1, 'chevron-down', _('Move down'))
@@ -521,8 +629,7 @@ return baseclass.extend({
 			[ _('Dst. Zone'), (p) => this.zoneChip(m, p.dest) ],
 			[ _('Dst.'), (p) => addr(p.destAddr) ],
 			[ _('Dst. Port'), (p) => addr(p.destPort) ],
-			[ _('Hits'), () => '—' ],
-			[ _('Last Hit'), () => '—' ],
+			[ this.hitsHead(), (p) => this.hitsCell(m, p, counts), 'u-fw-hits-col' ],
 			[ _('ID'), (p) => p.id ? String(p.id) : '' ]
 		].filter(Boolean);
 
@@ -868,6 +975,8 @@ return baseclass.extend({
 		ipsec.row.querySelector('input').disabled = true;
 		ipsec.row.querySelector('label').classList.add('u-fdis');
 		f.check('log', _('Syslog Logging'), r?.log == '1', _('Log matching packets'));
+		f.check('counter', _('Hit Counter'), r?.counter != '0', _('Count matching packets'),
+			{ help: _('Counts packets and bytes matched since the last firewall reload.') });
 
 		f.radios('sched', _('Schedule'), sched, [ [ 'always', _('Always') ], [ 'daily', _('Daily') ], [ 'weekly', _('Weekly') ] ].concat(sched == 'custom' ? [ [ 'custom', _('Custom (kept as is)') ] ] : []));
 		f.multi('weekdays', _('Days'), list(r?.weekdays), DAYS, { show: (v) => v.sched == 'weekly', validate: (v) => v.length ? null : _('Pick at least one day.') });
@@ -927,6 +1036,7 @@ return baseclass.extend({
 					}
 
 					put('log', v.log ? '1' : null);
+					put('counter', v.counter ? (r?.counter == '1' ? '1' : null) : '0');
 				});
 			},
 			remove: r ? () => uci.remove('firewall', r['.name']) : null,

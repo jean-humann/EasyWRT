@@ -107,7 +107,9 @@
 .ew-activity .u-stbl td { height: 38px; vertical-align: middle; }
 .u-stbl { width: 100%; border-collapse: collapse; font-size: 13px; }
 .u-stbl th { height: 32px; padding: 0 8px; border-bottom: 1px solid var(--u-div); color: var(--u-t1); font-weight: 600; line-height: 16px; text-align: left; white-space: nowrap; }
+.u-stbl th [data-tip] { text-decoration: underline dotted var(--u-t4); text-underline-offset: 3px; }
 .u-stbl td { height: 32px; padding: 2px 8px; border-bottom: 1px solid var(--u-div); color: var(--u-t2); white-space: nowrap; }
+.u-fw-hits-col { font-variant-numeric: tabular-nums; }
 @media (min-width: 769px) {
 	.u-sbox:not(:has(> .u-sbox-h)) { padding-top: 16px; }
 	.u-set > .u-stabs:first-child { margin-left: -16px; }
