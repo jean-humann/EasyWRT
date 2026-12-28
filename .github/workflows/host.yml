@@ -55,4 +55,4 @@ jobs:
             "$d/ucode" -L "$PWD/$d/*.so" -L "$PWD/overlay/usr/share/ucode/*.uc" tests/identity.uc
           done
           npm install --prefix .work/tests --no-save --ignore-scripts --no-audit jsdom@26.1.0
-          NODE_PATH=.work/tests/node_modules node --test tests/*.test.cjs cloudflare/worker.test.mjs
+          NODE_PATH=.work/tests/node_modules node --test --test-reporter=spec tests/*.test.cjs cloudflare/worker.test.mjs

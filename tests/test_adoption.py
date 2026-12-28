@@ -199,7 +199,9 @@ SSH_ORIGINAL_COMMAND=$arg exec sh {tmp}/forced
                 forced = lines[1].split('"')[1]
                 helper = tmp / 'easywrt-report-02aabbccddee'
                 helper.write_text(helper.read_text().replace('/bin/ubus', 'true').replace('/sys/class/net', str(net))
-                                  .replace('/proc/net/arp', str(tmp / 'arp')))
+                                  .replace('/proc/net/arp', str(tmp / 'arp'))
+                                  .replace('/proc/', str(tmp / 'proc') + '/')
+                                  .replace('/sys/class/', str(tmp / 'sys') + '/'))
                 ip = tmp / 'ip'
                 ip.write_text('#!/bin/sh\necho default via 192.168.1.1 dev br-lan\n')
                 ip.chmod(0o700)
