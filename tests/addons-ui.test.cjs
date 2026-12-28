@@ -998,3 +998,31 @@ test('AdGuard integration install and remove use real package payloads and hones
 	assert.match(remove.root.textContent, /AdGuard Home integration removed/);
 	assert.match(remove.root.textContent, /Any existing service and its settings were left unchanged\./);
 });
+
+test('installing an add-on also installs the OpenWrt packages it needs, and a package failure leaves the add-on installed', async () => {
+	const inv = () => fixture([ { id: 'traffic', name: 'Traffic Analytics', summary: 'Usage by device.', installed: false, available: true,
+		state: 'available', version: '1.1.0-r27', action: 'install' } ]);
+	const review = async () => ({ ok: true, ids: ['traffic'], items: [{ id: 'traffic', name: 'Traffic Analytics', action: 'install' }],
+		blockers: [], warnings: [], can_apply: true, reason: '' });
+	const apply = async () => ({ ok: true, operation: 'install', ids: ['traffic'], applied: true });
+	const run = async (handlers) => {
+		const m = await mount(Object.assign({ review, apply }, handlers), inv());
+		filter(m.root, 'available').click();
+		button(m.root.querySelector('[data-addon="traffic"]'), 'Install').click();
+		await tick();
+		button(m.document.getElementById('test-modal'), 'Install Traffic Analytics').click();
+		for (let i = 0; i < 20; i++) await tick();
+		return m;
+	};
+	const ok = await run({
+		feature_review: async (f) => ({ ok: true, feature: f, can_apply: true, missing: ['nlbwmon'] }),
+		feature_apply: async () => ({ ok: true, accepted: true, job: { id: 'f1' } }),
+		job_status: async (id) => ({ id, done: true, ok: true })
+	});
+	assert.deepEqual(ok.calls.filter((c) => c[0].startsWith('feature_')), [ [ 'feature_review', 'activity' ], [ 'feature_apply', 'activity', true ] ]);
+	assert.doesNotMatch(ok.document.body.textContent, /OpenWrt packages were not installed/);
+
+	const offline = await run({ feature_review: async () => ({ ok: false, reason: 'Router is offline.', blockers: ['Router is offline.'] }) });
+	assert.equal(offline.calls.some((c) => c[0] === 'feature_apply'), false);
+	assert.match(offline.document.body.textContent, /Its OpenWrt packages were not installed: Router is offline\. Install them later in Settings → Management\./);
+});

@@ -16,6 +16,14 @@ const callReview = rpc.declare({ object: 'easywrt.addons', method: 'review', par
 const callApply = rpc.declare({ object: 'easywrt.addons', method: 'apply', params: [ 'ids', 'operation', 'confirm' ], reject: true });
 const callJobStatus = rpc.declare({ object: 'easywrt.addons', method: 'job_status', params: [ 'id' ], reject: true });
 const callAdguardState = rpc.declare({ object: 'easywrt.addons', method: 'adguard_service_state', reject: true });
+const callFeatureReview = rpc.declare({ object: 'easywrt.addons', method: 'feature_review', params: [ 'feature' ], reject: true });
+const callFeatureApply = rpc.declare({ object: 'easywrt.addons', method: 'feature_apply', params: [ 'feature', 'confirm' ], reject: true });
+
+/* the OpenWrt packages an add-on needs (as in guided setup) */
+const FEATURE_BY_ADDON = {
+	traffic: 'activity', history: 'history', latency: 'measurements', clientid: 'clients',
+	chanai: 'channels', speedtest: 'measurements', adguard: 'protection'
+};
 
 const JOB_POLL_MS = 800;
 const JOB_MAX_POLLS = 150;
@@ -742,6 +750,23 @@ return view.extend({
 					return;
 				}
 			}
+			/* then the OpenWrt packages it needs; a failure here leaves the add-on installed */
+			let packagesNote = '';
+			const feature = operation === 'install' ? FEATURE_BY_ADDON[pkg.id] : null;
+			if (feature) {
+				const fr = await callFeatureReview(feature).catch(() => null);
+				if (fr && fr.ok === false)
+					packagesNote = str(fr.reason) || _('Its OpenWrt packages could not be checked.');
+				else if (fr && fr.can_apply === true) {
+					status.textContent = _('Installing OpenWrt packages for %s…').format(pkg.name);
+					const fa = await callFeatureApply(feature, true).catch(() => null);
+					const fj = fa && fa.accepted === true && str(fa.job?.id) ? await waitForJob(fa.job.id, (j) => {
+						if (status.isConnected) status.textContent = jobProgressText(j, status.textContent);
+					}) : fa;
+					if (!fj || fj.ok !== true)
+						packagesNote = jobFailureText(fj, _('Its OpenWrt packages could not be installed.'));
+				}
+			}
 			const routesChanged = () => beforeRoutes !== this.routeSignature();
 			this.busy = null;
 			await this.refresh();
@@ -757,7 +782,8 @@ return view.extend({
 						: _('The add-on was removed from the router.'))
 					: (adguard
 						? _('The add-on files were installed. Open %s to install or set up the service.').format(pkg.name)
-						: _('The add-on was installed on the router.'))
+						: _('The add-on was installed on the router.')) +
+					(packagesNote ? ' ' + _('Its OpenWrt packages were not installed: %s Install them later in Settings → Management.').format(packagesNote) : '')
 			};
 			this.actionOutcome = outcome;
 			this.applying = false;

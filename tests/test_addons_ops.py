@@ -1049,6 +1049,22 @@ class AddonsOpsTest(unittest.TestCase):
         self.assertNotEqual(pkg['state'], 'broken')
         self.assertFalse(pkg['can_remove'])
 
+    def test_inventory_blocks_removing_an_addon_another_installed_addon_needs(self):
+        self.fx.set_packages({'luci-theme-easywrt': '1.1.0-r19'})
+        self.fx.df_tool()
+        self.fx.write_catalog(self.fx.build_catalog(packages=('storage', 'cloud')))
+        self.fx.install_addon('storage')
+        inv = {p['id']: p for p in self.fx.run(self.exe, 'inventory')['packages']}
+        self.assertTrue(inv['storage']['can_remove'])
+        self.fx.install_addon('cloud')
+        inv = {p['id']: p for p in self.fx.run(self.exe, 'inventory')['packages']}
+        self.assertFalse(inv['storage']['can_remove'])
+        self.assertEqual(inv['storage']['remove_blocker'], 'Cloud History depends on Log Storage.')
+        self.assertTrue(inv['cloud']['can_remove'])
+        review = self.fx.run(self.exe, 'review', ids=['storage'], operation='remove')
+        self.assertIn('Cloud History depends on Log Storage.', review['blockers'])
+        self.assert_no_mutation()
+
     def test_signed_catalog_install_remove_happy_path_apk(self):
         self.ready()
         inv = self.fx.run(self.exe, 'inventory')

@@ -1316,6 +1316,17 @@ function build_inventory(cat) {
 		});
 	}
 
+	/* like the removal review: an add-on another installed add-on needs stays */
+	for (let p in packages) {
+		if (!p.can_remove) continue;
+		for (let q in packages)
+			if (q.id != p.id && q.installed && index(q.dependencies, p.id) >= 0) {
+				p.can_remove = false;
+				p.remove_blocker = q.name + ' depends on ' + p.name + '.';
+				break;
+			}
+	}
+
 	let mode = installed_by_id.multiap ? 'multiap' : installed_by_id.wifi ? 'wifi' : 'core';
 	let storage = storage_path();
 	return {
