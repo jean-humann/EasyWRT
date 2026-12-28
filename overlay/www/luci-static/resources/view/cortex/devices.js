@@ -547,8 +547,7 @@ return view.extend({
 			const onChannel = (x) => c.channel != null && (x.channel != null ? +x.channel === +c.channel : inBand(x.band, +c.channel));
 			return one(active.filter((x) => onChannel(x) && hasSsid(x))) ||
 				one(active.filter((x) => hasSsid(x))) ||
-				one(active.filter((x) => onChannel(x) &&
-					!(x.ssids || []).some((w) => w.ssid === c.ssid && w.disabled)));
+				one(active.filter((x) => onChannel(x) && (!c.ssid || !x.ssids?.length)));
 		};
 		const radioClients = (r) => clients.filter((c) => radioOf(c) === r).length;
 		const rate = (c) => {

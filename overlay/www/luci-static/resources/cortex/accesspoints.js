@@ -23,7 +23,7 @@ function clientBand(radios, c) {
 	if (c.band) return c.band;
 	const enabled = (radios || []).filter(r => !r.disabled && r.band);
 	const bySsid = enabled.filter(r => hasSsid(r, c.ssid));
-	const active = bySsid.length ? bySsid : enabled.filter(r => !(r.ssids || []).some(w => w.ssid === c.ssid));
+	const active = bySsid.length ? bySsid : enabled.filter(r => !r.ssids?.length && c.channel != null);
 	const ch = c.channel != null ? +c.channel : null;
 	if (!active.length) return bandOf(null, ch);
 	const match = ch != null ? active.filter(r => r.channel != null ? +r.channel === ch : inBand(r.band, ch)) : active;
