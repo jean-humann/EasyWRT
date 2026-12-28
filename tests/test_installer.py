@@ -181,6 +181,18 @@ class History(unittest.TestCase):
                 )
                 self.assertEqual(result.stdout, '')
 
+    def test_setup_action_enables_service_without_verification_wait(self):
+        hook = history_hook().replace('/etc/init.d/collectd running', 'false')
+        result = self.run_hook(
+            'ACTION=setup; dev=wan; old=wan; ignore=0; pending=; is_list=0; '
+            'collectd_host=; system_host=host; second=1; datadir=@DATADIR@\n',
+            hook=hook,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('enabled', result.stdout)
+        self.assertNotIn('Checking traffic samples', result.stdout)
+        self.assertNotIn('History not verified', result.stdout)
+
     def test_list_vs_option_interfaces(self):
         base = ('ACTION=ifup; dev=wan; old="br-lan eth1"; ignore=0; pending=; '
                 'collectd_host=; system_host=host; second=1; datadir=@DATADIR@\n')
@@ -617,6 +629,31 @@ poll_job job1 speedtest
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertIn('EasyWRT: Could not install Speed Test: package not found', result.stdout)
 
+    def test_job_polling_stops_when_job_is_missing(self):
+        stubs = r'''
+sleep() { echo sleep; }
+ubus() { printf '%s\n' "{\"done\":true,\"ok\":false,\"error\":\"$job_error\"}"; }
+jsonfilter() {
+    expr=
+    while [ $# -gt 0 ]; do
+        case "$1" in -e) expr=$2; shift 2 ;; *) shift ;; esac
+    done
+    data=$(cat)
+    case "$expr" in
+        '@.error') case "$data" in *'"error":"not_found"'*) echo not_found ;; *'"error":"invalid_id"'*) echo invalid_id ;; esac ;;
+        '@.done') echo true ;;
+        *) : ;;
+    esac
+}
+poll_job job1 speedtest
+'''
+        for error in ('not_found', 'invalid_id'):
+            with self.subTest(error=error):
+                result = run_sh(SOURCE + f"job_error={error}\n" + stubs)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn('EasyWRT: Plugin installation status is unavailable. Check Settings > Add-ons.', result.stderr)
+                self.assertNotIn('sleep', result.stdout)
+
     def test_feed_packages_only_for_installed_plugins(self):
         stubs = r'''
 installed() { case " ${present:-} " in *" $1 "*) return 0 ;; *) return 1 ;; esac; }
@@ -640,7 +677,11 @@ install_plugin_feed_packages
                 result = run_sh(SOURCE + f"pm={pm}; present=' easywrt-addon-history '; feeds_refreshed=0\n" + stubs)
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertEqual(result.stdout.count(f'{pm} update'), 1)
-                self.assertIn(f'{pm} {verb} luci-app-statistics rrdtool1 collectd-mod-interface collectd-mod-rrdtool', result.stdout)
+                if pm == 'apk':
+                    for pkg in ('luci-app-statistics', 'rrdtool1', 'collectd-mod-interface', 'collectd-mod-rrdtool'):
+                        self.assertIn(f'apk add {pkg}\n', result.stdout)
+                else:
+                    self.assertIn(f'opkg {verb} luci-app-statistics rrdtool1 collectd-mod-interface collectd-mod-rrdtool', result.stdout)
                 self.assertNotIn('adguardhome', result.stdout)
                 self.assertNotIn('nlbwmon', result.stdout)
                 self.assertNotIn('ucode-mod-socket', result.stdout)
@@ -648,7 +689,28 @@ install_plugin_feed_packages
         self.assertNotIn('adguardhome', result.stdout)
         self.assertNotIn('python3-light', result.stdout)
         result = run_sh(SOURCE + "pm=apk; present=' easywrt-addon-traffic '; feeds_refreshed=0\n" + stubs)
-        self.assertIn('apk add nlbwmon luci-app-nlbwmon', result.stdout)
+        self.assertIn('apk add nlbwmon\n', result.stdout)
+        self.assertIn('apk add luci-app-nlbwmon\n', result.stdout)
+
+    def test_apk_plugin_packages_install_one_at_a_time_and_report_failures(self):
+        stubs = r'''
+installed() { case " ${present:-} " in *" $1 "*) return 0 ;; *) return 1 ;; esac; }
+sleep() { :; }
+ubus() { return 1; }
+apk() {
+    echo "apk $*"
+    if [ "$1" = add ] && [ "$2" = rrdtool1 ]; then return 1; fi
+    if [ "$1" = add ]; then present="$present $2 "; fi
+    return 0
+}
+install_plugin_feed_packages
+'''
+        result = run_sh(SOURCE + "pm=apk; present=' easywrt-addon-history '; feeds_refreshed=0\n" + stubs)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        for pkg in ('luci-app-statistics', 'rrdtool1', 'collectd-mod-interface', 'collectd-mod-rrdtool'):
+            self.assertIn(f'apk add {pkg}\n', result.stdout)
+        self.assertIn('EasyWRT: Some plugin packages could not be installed: rrdtool1', result.stderr)
+        self.assertNotIn('luci-app-statistics\n', result.stderr.split('could not be installed: ')[1])
 
     def test_dependency_report_missing_packages_and_fallback(self):
         stubs = r'''
@@ -685,7 +747,8 @@ install_plugin_feed_packages
             'ubus() { printf \'%s\\n\' \'{"modules":{"history":{"installed":true,"missing":["luci-app-statistics"]}}}\'; }',
             'ubus() { return 1; }',
         ))
-        self.assertIn('apk add luci-app-statistics rrdtool1 collectd-mod-interface collectd-mod-rrdtool', result.stdout)
+        for pkg in ('luci-app-statistics', 'rrdtool1', 'collectd-mod-interface', 'collectd-mod-rrdtool'):
+            self.assertIn(f'apk add {pkg}', result.stdout)
 
 
 class CoreProvisioning(unittest.TestCase):
@@ -835,7 +898,8 @@ ubus() {
         result = self.run_script('EASYWRT_PLUGINS=history\nextras', pm='apk', present=CORE_PACKAGES)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stdout.count('apk update'), 1)
-        self.assertIn('apk add luci-app-statistics rrdtool1 collectd-mod-interface collectd-mod-rrdtool', result.stdout)
+        for pkg in ('luci-app-statistics', 'rrdtool1', 'collectd-mod-interface', 'collectd-mod-rrdtool'):
+            self.assertIn(f'apk add {pkg}', result.stdout)
         self.assertNotIn('nlbwmon', result.stdout)
         self.assertNotIn('adguardhome', result.stdout)
         self.assertIn('services-start\nrpcd-reload\n', result.stdout)
@@ -846,10 +910,8 @@ ubus() {
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stdout.count('apk update'), 1)
         self.assertIn('apk add ucode-mod-socket', result.stdout)
-        add_line = next(line for line in result.stdout.splitlines()
-                        if line.startswith('apk add ') and 'nlbwmon' in line)
         for pkg in ('nlbwmon', 'luci-app-nlbwmon', 'luci-app-statistics'):
-            self.assertIn(pkg, add_line)
+            self.assertIn(f'apk add {pkg}', result.stdout)
         self.assertNotIn('adguardhome', result.stdout)
         self.assertNotIn('apk add ucode-mod-uloop', result.stdout)
 
@@ -867,7 +929,8 @@ ubus() {
     def test_one_bad_feed_still_installs_plugin_packages(self):
         result = self.run_script('EASYWRT_PLUGINS=history\nextras', pm='apk', present=CORE_PACKAGES, online='no')
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn('apk add luci-app-statistics rrdtool1 collectd-mod-interface collectd-mod-rrdtool', result.stdout)
+        for pkg in ('luci-app-statistics', 'rrdtool1', 'collectd-mod-interface', 'collectd-mod-rrdtool'):
+            self.assertIn(f'apk add {pkg}', result.stdout)
         self.assertNotIn('Missing plugin packages', result.stderr)
 
 
@@ -975,9 +1038,8 @@ install_easywrt
     def test_installer_lock_blocks_concurrent_run_and_is_released(self):
         with tempfile.TemporaryDirectory() as tmp:
             lock = Path(tmp) / 'lock'
-            lock.mkdir()
+            lock.symlink_to(str(os.getpid()))
             # A live owner blocks; a lock left by a dead run is taken over.
-            (lock / 'pid').write_text(str(os.getpid()))
             script = f'''lock='{lock}'
 preflight() {{ echo PREFLIGHT; }}
 installed_at() {{ return 0; }}
@@ -988,11 +1050,12 @@ install_easywrt
             self.assertEqual(result.returncode, 1)
             self.assertIn('Another EasyWRT installation is running. Wait for it to finish, then try again.', result.stderr)
             self.assertNotIn('PREFLIGHT', result.stdout)
-            self.assertTrue(lock.exists())
+            self.assertTrue(lock.is_symlink())
             version = subprocess.check_output(['sh', ROOT / 'install.sh', '--version'], text=True).strip()
             self.assertEqual(version, '1.1.0-r27')
-            self.assertTrue(lock.exists())
-            (lock / 'pid').write_text('999999')
+            self.assertTrue(lock.is_symlink())
+            lock.unlink()
+            lock.symlink_to('999999')
             result = run_sh(SOURCE + script)
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertIn('PREFLIGHT', result.stdout)
@@ -1012,31 +1075,39 @@ install_easywrt
     def test_installer_lock_requires_owner_pid_and_only_removes_own_lock(self):
         with tempfile.TemporaryDirectory() as tmp:
             lock = Path(tmp) / 'lock'
-            lock.mkdir()
             script = f'''lock='{lock}'
 preflight() {{ echo PREFLIGHT; }}
 installed_at() {{ return 0; }}
 extras() {{ :; }}
 install_easywrt
 '''
-            # an unreadable owner id blocks
-            (lock / 'pid').write_text('bad')
+            # a non-numeric owner id blocks
+            lock.symlink_to('bad')
             result = run_sh(SOURCE + script)
             self.assertEqual(result.returncode, 1)
             self.assertIn('Another EasyWRT installation is running.', result.stderr)
             self.assertNotIn('PREFLIGHT', result.stdout)
-            self.assertTrue(lock.exists())
-            # no pid even after the grace second: the owner was killed before writing it
-            (lock / 'pid').unlink()
-            result = run_sh(SOURCE + script)
-            self.assertIn('PREFLIGHT', result.stdout, result.stderr)
-            lock.mkdir(exist_ok=True)
-            (lock / 'pid').write_text('12345')
+            self.assertTrue(lock.is_symlink())
+            # release_lock leaves a link owned by another pid
+            lock.unlink()
+            lock.symlink_to('12345')
             result = run_sh(SOURCE + f'''lock='{lock}'
 release_lock
 ''')
             self.assertEqual(result.returncode, 0, result.stderr)
-            self.assertTrue(lock.exists())
+            self.assertTrue(lock.is_symlink())
+            # a lock path that cannot be created fails instead of looping
+            missing = Path(tmp) / 'missing' / 'lock'
+            script = f'''lock='{missing}'
+preflight() {{ echo PREFLIGHT; }}
+installed_at() {{ return 0; }}
+extras() {{ :; }}
+install_easywrt
+'''
+            result = run_sh(SOURCE + script)
+            self.assertEqual(result.returncode, 1)
+            self.assertIn('Cannot create the installer lock.', result.stderr)
+            self.assertNotIn('PREFLIGHT', result.stdout)
 
     def test_fresh_install_uses_core_then_installs_catalog(self):
         with tempfile.TemporaryDirectory() as tmp:

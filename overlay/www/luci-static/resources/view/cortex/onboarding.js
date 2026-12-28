@@ -680,6 +680,8 @@ return view.extend({
 		this.message = '';
 		this.messageBad = false;
 		try {
+			const ch = typeof uci.changes === 'function' ? await uci.changes().catch(() => null) : null;
+			if (!this.basicsApplyPending && ch?.system?.length) this.basicsApplyPending = true;
 			if (wantPw) {
 				const ok = await Promise.resolve(set.setPassword('root', pv.pw)).catch(() => false);
 				if (!ok) {
@@ -710,13 +712,13 @@ return view.extend({
 			if (!(await this.persistProgress(2))) { this.busy = false; this.draw(); return; }
 			if (this.applying) { this.busy = false; return; }
 			this.busy = false;
-			await this.showStep(2);
-			/* last: LuCI reloads the page once the change is applied, which resumes at step 2 */
+			/* LuCI reloads the page once the change is applied, which resumes at step 2 */
 			if (this.basicsApplyPending) {
 				await ui.changes.init();
 				ui.changes.apply(true);
 				this.basicsApplyPending = false;
 			}
+			await this.showStep(2);
 		} catch {
 			this.basicsDraft = { hostname: v.hostname, zonename: v.zonename };
 			this.message = _('Could not save these settings. Try again.');
@@ -1004,6 +1006,7 @@ return view.extend({
 		const onboarding = nodeAt([ 'admin', 'settings', 'onboarding' ]);
 		if (!onboarding || onboarding.satisfied === false || onboarding.readonly === true) {
 			if (retries > 0 && !onboarding?.readonly) return again();
+			if (this.applying && onboarding?.readonly !== true) return false;
 			this.readOnly = true;
 			this.permissionNotice = _('Changing setup requires administrator write access. Ask an administrator to finish or skip setup.');
 			return false;
@@ -1099,7 +1102,7 @@ return view.extend({
 						reason: _('The router did not switch to %s.').format(MODE_TITLE[item.mode || this.mode] || _('the selected mode')) };
 				}
 			} else if (item.kind === 'addon') {
-				await this.refreshInventory();
+				await this.refreshInventory(5);
 				if (r.ok === true && this.isBroken(item.id)) {
 					r = { ok: false, error: 'broken',
 						reason: _('%s is installed but needs repair before it can be used.').format(this.pkg(item.id)?.name || item.id) };
@@ -1237,7 +1240,7 @@ return view.extend({
 			it.progress = null;
 		}
 		this.draw();
-		await this.refreshInventory();
+		await this.refreshInventory(5);
 		await this.executePlan(items);
 		await this.refreshPermissions(8);
 		this.applying = false;

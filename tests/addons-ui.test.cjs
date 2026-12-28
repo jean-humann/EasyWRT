@@ -1054,6 +1054,38 @@ test('add-on install reports when its OpenWrt packages could not be checked', as
 	}
 });
 
+test('add-on install retries the feature review and apply after the rpcd reload', async () => {
+	const inv = () => fixture([ { id: 'traffic', name: 'Traffic Analytics', summary: 'Usage by device.', installed: false, available: true,
+		state: 'available', version: '1.1.0-r27', action: 'install' } ]);
+	let reviewCalls = 0, applyCalls = 0;
+	const m = await mount({
+		review: async () => ({ ok: true, ids: ['traffic'], items: [{ id: 'traffic', name: 'Traffic Analytics', action: 'install' }],
+			blockers: [], warnings: [], can_apply: true, reason: '' }),
+		apply: async () => ({ ok: true, operation: 'install', ids: ['traffic'], applied: true }),
+		feature_review: async (f) => {
+			reviewCalls++;
+			if (reviewCalls <= 2) throw new Error('rpc failed');
+			return { ok: true, feature: f, can_apply: true, missing: ['nlbwmon'] };
+		},
+		feature_apply: async () => {
+			applyCalls++;
+			if (applyCalls <= 2) throw new Error('rpc failed');
+			return { ok: true, accepted: true, job: { id: 'f1' } };
+		},
+		job_status: async (id) => ({ id, done: true, ok: true })
+	}, inv());
+	filter(m.root, 'available').click();
+	button(m.root.querySelector('[data-addon="traffic"]'), 'Install').click();
+	await tick();
+	button(m.document.getElementById('test-modal'), 'Install Traffic Analytics').click();
+	for (let i = 0; i < 40; i++) await tick();
+	assert.match(m.root.textContent, /Traffic Analytics installed/);
+	assert.doesNotMatch(m.root.textContent, /could not be checked/i);
+	assert.doesNotMatch(m.root.textContent, /OpenWrt packages were not installed/);
+	assert.equal(reviewCalls, 3);
+	assert.equal(applyCalls, 3);
+});
+
 test('add-on install keeps warnings from a successful OpenWrt package job', async () => {
 	const inv = () => fixture([ { id: 'history', name: 'History', summary: 'Long-term history.', installed: false, available: true,
 		state: 'available', version: '1.1.0-r27', action: 'install' } ]);

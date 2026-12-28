@@ -81,6 +81,18 @@ async function waitForJob(id, onProgress) {
 		reason: _('The change is still running. Refresh the add-ons list to check the result.') };
 }
 
+async function callFeatureRetry(call, ...args) {
+	let last;
+	for (let attempt = 0; attempt < 5; attempt++) {
+		try { return await call(...args); }
+		catch (e) {
+			last = e;
+			if (attempt < 4) await new Promise((resolve) => window.setTimeout(resolve, JOB_POLL_MS));
+		}
+	}
+	throw last;
+}
+
 function routeParts(route) {
 	const raw = str(route).replace(/^\/+/, '');
 	if (!raw) return null;
@@ -755,7 +767,7 @@ return view.extend({
 			let packageWarnings = [];
 			const feature = operation === 'install' ? FEATURE_BY_ADDON[pkg.id] : null;
 			if (feature) {
-				const fr = await callFeatureReview(feature).catch(() => null);
+				const fr = await callFeatureRetry(callFeatureReview, feature).catch(() => null);
 				if (!fr || typeof fr !== 'object')
 					packagesNote = _('They could not be checked.');
 				else if (fr.ok === false)
@@ -763,7 +775,7 @@ return view.extend({
 				else if (fr.can_apply === true) {
 					const pkgBusy = _('Installing OpenWrt packages for %s…').format(pkg.name);
 					status.textContent = pkgBusy;
-					const fa = await callFeatureApply(feature, true).catch(() => null);
+					const fa = await callFeatureRetry(callFeatureApply, feature, true).catch(() => null);
 					const fj = fa && fa.accepted === true && str(fa.job?.id) ? await waitForJob(fa.job.id, (j) => {
 						if (status.isConnected) status.textContent = jobProgressText(j, pkgBusy);
 					}) : fa;

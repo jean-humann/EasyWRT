@@ -3,7 +3,7 @@
 set -eu
 
 version=1.1.0-r27
-lock=/tmp/easywrt-install.lock
+lock=/tmp/easywrt-install.pid
 if [ "${1:-}" = --version ]; then
     echo "$version"
     exit 0
@@ -12,8 +12,8 @@ fi
 fail() { echo "EasyWRT: $*" >&2; exit 1; }
 
 release_lock() {
-    if [ "$(cat "$lock/pid" 2>/dev/null || :)" = "$$" ]; then
-        rm -rf "$lock"
+    if [ "$(readlink "$lock" 2>/dev/null)" = "$$" ]; then
+        rm -f "$lock"
     fi
 }
 
@@ -291,7 +291,7 @@ setup_history() (
     cat > "$tmp" <<'HISTORY' || return 1
 # Managed by EasyWRT
 (
-    case "${ACTION:-}" in install|ifup|ifupdate|ifdown) ;; *) exit 0 ;; esac
+    case "${ACTION:-}" in install|setup|ifup|ifupdate|ifdown) ;; *) exit 0 ;; esac
     [ -f /www/luci-static/resources/cortex/history.js ] || exit 0
     service=/etc/init.d/luci_statistics
     [ -x "$service" ] || exit 0
@@ -414,8 +414,9 @@ setup_history() (
     elif [ "$ACTION" = install ] && ! /etc/init.d/collectd running; then
         "$service" start || :
     fi
-    [ "$ACTION" = install ] || exit 0
+    [ "$ACTION" = install ] || [ "$ACTION" = setup ] || exit 0
     "$service" enabled || "$service" enable || :
+    [ "$ACTION" = install ] || exit 0
     if ! /etc/init.d/collectd running; then
         echo 'EasyWRT: History not verified: collectd is not running.'
         exit 1
@@ -660,6 +661,12 @@ poll_job() {
     attempt=0
     while [ "$attempt" -lt 300 ]; do
         st=$(ubus call easywrt.addons job_status "{\"id\":\"$job_id\"}" 2>/dev/null) || st=
+        job_error=$(printf '%s' "$st" | jsonfilter -e '@.error' 2>/dev/null) || job_error=
+        case "$job_error" in
+            not_found|invalid_id)
+                echo 'EasyWRT: Plugin installation status is unavailable. Check Settings > Add-ons.' >&2
+                return 0 ;;
+        esac
         done_val=$(printf '%s' "$st" | jsonfilter -e '@.done' 2>/dev/null) || done_val=
         if [ "$done_val" = true ]; then
             report_job "$st" "$ids"
@@ -777,8 +784,16 @@ install_plugin_feed_packages() {
         "$pm" update || echo "EasyWRT: Some $pm feeds could not be refreshed. Trying the plugin packages anyway." >&2
         feeds_refreshed=1
     fi
-    if [ "$pm" = apk ]; then apk add $missing; else opkg install $missing; fi ||
-        echo "EasyWRT: Some plugin packages could not be installed: $missing" >&2
+    failed=
+    if [ "$pm" = apk ]; then
+        for pkg in $missing; do
+            apk add "$pkg" || failed="${failed:+$failed }$pkg"
+        done
+    else
+        opkg install $missing || failed=$missing
+    fi
+    [ -z "$failed" ] ||
+        echo "EasyWRT: Some plugin packages could not be installed: $failed" >&2
     left=$(missing_packages $missing)
     if [ -n "$left" ]; then
         echo "EasyWRT: Missing plugin packages: $left" >&2
@@ -902,23 +917,23 @@ fetch_release() {
 }
 
 install_easywrt() {
-    while ! mkdir "$lock" 2>/dev/null; do
-        pid=$(cat "$lock/pid" 2>/dev/null || :)
-        # a new owner writes its pid right after mkdir; give it a moment
-        [ -n "$pid" ] || { sleep 1; pid=$(cat "$lock/pid" 2>/dev/null || :); }
-        case "$pid" in
-            *[!0-9]*)
-                fail 'Another EasyWRT installation is running. Wait for it to finish, then try again.' ;;
-        esac
-        # no pid after the wait: the owner was killed before writing it
-        [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null &&
+    tries=0
+    while ! ln -s "$$" "$lock" 2>/dev/null; do
+        tries=$((tries + 1))
+        [ "$tries" -le 3 ] || fail 'Cannot create the installer lock.'
+        owner=$(readlink "$lock" 2>/dev/null) || continue
+        case "$owner" in ''|*[!0-9]*) fail 'Another EasyWRT installation is running. Wait for it to finish, then try again.' ;; esac
+        kill -0 "$owner" 2>/dev/null && fail 'Another EasyWRT installation is running. Wait for it to finish, then try again.'
+        # the owner is gone: move its link aside and delete it only if it is still that owner's
+        mv "$lock" "$lock.$$" 2>/dev/null || continue
+        if [ "$(readlink "$lock.$$" 2>/dev/null)" != "$owner" ]; then
+            # a new installer took the lock meanwhile: put it back and stop
+            ln -s "$(readlink "$lock.$$")" "$lock" 2>/dev/null || :
+            rm -f "$lock.$$"
             fail 'Another EasyWRT installation is running. Wait for it to finish, then try again.'
-        # The recorded owner is gone; move its lock aside before taking over.
-        if mv "$lock" "$lock.dead.$$" 2>/dev/null; then
-            rm -rf "$lock.dead.$$"
         fi
+        rm -f "$lock.$$"
     done
-    echo $$ > "$lock/pid"
     trap 'release_lock' EXIT
     trap 'exit 130' INT
     trap 'exit 143' TERM

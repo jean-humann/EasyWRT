@@ -2461,7 +2461,7 @@ function run_feature_job(job) {
 	feature_set_reload_pending(feature, false);
 	let warnings = feed_step.detail ? [ feed_step.detail ] : [];
 	if (feature == 'history' && access(HISTORY_HOOK, 'r')) {
-		let hr = sh('ACTION=install /bin/sh ' + shq(HISTORY_HOOK) + ' 2>&1');
+		let hr = sh('ACTION=setup /bin/sh ' + shq(HISTORY_HOOK) + ' 2>&1');
 		if (hr.rc != 0) {
 			let out = trim(hr.out ?? '');
 			push(warnings, 'Traffic history setup hook failed (exit ' + hr.rc + ')' + (out ? ': ' + out : '.'));

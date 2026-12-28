@@ -110,7 +110,8 @@ function makeHarness(opts = {}) {
 		save: async () => {
 			calls.uciSaves.push(JSON.parse(JSON.stringify(uciData)));
 			if (opts.uciSaveFails) throw new Error('save failed');
-		}
+		},
+		changes: async () => opts.uciChanges || {}
 	};
 
 	const saveResult = (args, record = true) => {
@@ -1291,6 +1292,16 @@ test('a failed review check explains why nothing was installed on Done', async (
 	assert.match(h.document.body.textContent, /Nothing was installed: Could not check what will be installed/);
 });
 
+test('staged system changes from an earlier run are applied when Get started is pressed with unchanged fields', async () => {
+	const h = makeHarness({ uciChanges: { system: [ { '.name': 'system', hostname: 'Staged' } ] } });
+	await h.run();
+	await h.click('Get started');
+	assert.equal(h.calls.uciSaves.length, 0);
+	assert.equal(h.calls.changesInit, 1);
+	assert.deepEqual(h.calls.changesApply, [ true ]);
+	assert.equal(h.view.step, 2);
+});
+
 test('a failed progress save still applies staged router basics on retry', async () => {
 	let failSave = true;
 	const h = makeHarness({
@@ -1358,6 +1369,24 @@ test('a transient menu miss after install does not make setup read-only, and a l
 	assert.equal(g.view.readOnly, false);
 	g.view.draw();
 	assert.doesNotMatch(g.document.body.textContent, /Changing setup requires administrator write access/);
+});
+
+test('a menu miss during install does not switch setup to read-only', async () => {
+	let unsatisfied = false;
+	const opts = { jobPollMs: 1 };
+	Object.defineProperty(opts, 'menuTree', { get() {
+		return { children: { admin: { children: { settings: { children: {
+			onboarding: { satisfied: !unsatisfied }, wifi: { satisfied: true }, internet: { satisfied: true },
+			management: { satisfied: true }, addons: { satisfied: true }
+		} } } } } };
+	} });
+	const h = makeHarness(opts);
+	await h.run();
+	unsatisfied = true;
+	h.view.applying = true;
+	await h.view.refreshPermissions(1);
+	assert.equal(h.view.readOnly, false);
+	assert.doesNotMatch(h.document.body.textContent, /Changing setup requires administrator write access/);
 });
 
 test('a mode install retries inventory refresh before showing Configure Wi-Fi and reports a lasting failure', async () => {
