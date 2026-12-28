@@ -1,0 +1,16 @@
+{
+	"admin/settings/vpn": {
+		"title": "VPN",
+		"order": 7,
+		"action": {
+			"type": "view",
+			"path": "cortex/set/vpn"
+		},
+		"depends": {
+			"acl": [
+				"luci-app-cortex",
+				"easywrt-vpn"
+			]
+		}
+	}
+}

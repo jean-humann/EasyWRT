@@ -22,6 +22,7 @@ FEATURE_PACKAGES = {
     'channels': ['ucode-mod-uloop', 'ucode-mod-nl80211'],
     'protection': ['ucode-mod-socket'],
     'protection_pairing': ['python3-light', 'python3-bcrypt', 'coreutils-stat', 'curl'],
+    'vpn': ['luci-proto-wireguard', 'wireguard-tools'],
 }
 
 

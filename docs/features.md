@@ -19,6 +19,16 @@ AdGuard Home and uSteer follow the same ownership rules. New installations are m
 
 After manually installing modules, reboot or run `/usr/libexec/easywrt-services start && /etc/init.d/rpcd reload`. Missing hardware or a stopped collector can still prevent readings even if the files are installed.
 
+## VPN server
+
+Settings → VPN runs WireGuard servers for remote devices. It is the `easywrt-addon-vpn` add-on, which is newer than the published r27 release. It needs `luci-proto-wireguard` and `wireguard-tools`: install them from **Settings → Management → Feature dependencies**, then restart the router so OpenWrt loads the protocol.
+
+- A server joins the firewall zone you choose. Clients get the same access as devices in that zone; the default is LAN. EasyWRT adds a rule named `Allow-WireGuard-<name>` that opens the server's UDP port on the WAN, and turns it off while the server is disabled.
+- A client's configuration and QR code are shown once, when you create it. The router does not keep the client's private key. If a device loses its configuration, remove the client and create it again.
+- Clients send all their traffic through the VPN. The tunnel is IPv4 only, so their IPv6 traffic is blocked rather than sent outside it.
+- If the WAN address is private or behind CGNAT, the page says so and asks for a public address or host name.
+- Removing the add-on hides the page. Existing servers keep running and can be managed in LuCI under Network → Interfaces.
+
 ## Access points
 
 **No Lookout, usteer, agent or additional web service is required for adoption.** Use a trusted HTTPS or SSH-forwarded LuCI session. On the controller only, install `openssh-client openssh-keygen` with APK or OPKG. This can switch the system's default SSH/SCP clients; EasyWRT never does this automatically.

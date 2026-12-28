@@ -35,6 +35,7 @@ NEW_MODULES = {
     'cloud': ('easywrt-addon-cloud', [CORE, 'easywrt-addon-storage']),
     'storage': ('easywrt-addon-storage', [CORE]),
     'sqm': ('easywrt-addon-sqm', [CORE]),
+    'vpn': ('easywrt-addon-vpn', [CORE]),
 }
 ALL_MODULES = {**MODULES, **NEW_MODULES}
 V19 = '1.1.0-r19'
@@ -1424,7 +1425,7 @@ fi
             changelog.write_text(f'## {new}\n')
             for version in (old, new):
                 for pkg in [CORE, *(pkg for pkg, _ in ALL_MODULES.values())]:
-                    if version == old and pkg == 'easywrt-addon-analytics':
+                    if version == old and pkg in ('easywrt-addon-analytics', 'easywrt-addon-vpn'):
                         continue
                     for kind in ('apk', 'ipk'):
                         write_pkg(base / pkg_name(pkg, version, kind), pkg, version)
@@ -1435,9 +1436,31 @@ fi
                                              sets=[(old, base), (new, base)])
             self.assertEqual(set(feed['releases']), {old, new})
             for version in (old, new):
-                self.assertEqual(set(feed['sets'][version]), set(ALL_MODULES) - {'analytics'})
+                self.assertEqual(set(feed['sets'][version]), set(ALL_MODULES) - {'analytics', 'vpn'})
             full = release['build_metadata'](*args, sets=[(new, base)])
             self.assertIn('analytics', full['sets'][new])
+            self.assertNotIn('vpn', full['sets'][new])
+
+    def test_feed_names_vpn_only_when_every_listed_updater_knows_it(self):
+        import runpy
+        release = runpy.run_path(str(ROOT / 'packaging/release-update.py'))
+        old, first, later = '1.1.0-r27', '1.1.0-r28', '1.1.0-r29'
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            changelog = base / 'CHANGELOG.md'
+            changelog.write_text(f'## {later}\n')
+            for version in (old, first, later):
+                for pkg in [CORE, *(pkg for pkg, _ in ALL_MODULES.values())]:
+                    if version == old and pkg == 'easywrt-addon-vpn':
+                        continue
+                    for kind in ('apk', 'ipk'):
+                        write_pkg(base / pkg_name(pkg, version, kind), pkg, version)
+            args = (later, base / pkg_name(CORE, later, 'apk'), base / pkg_name(CORE, later, 'ipk'), changelog)
+            for previous, listed in ((old, False), (first, True)):
+                feed = release['build_metadata'](*args, rollbacks=[previous], packages_dir=base,
+                                                 sets=[(previous, base), (later, base)])
+                for version in (previous, later):
+                    self.assertEqual('vpn' in feed['sets'][version], listed, (previous, version))
 
     def test_release_tool_adds_and_preserves_split_sets(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -1457,7 +1480,7 @@ fi
                 folder.mkdir()
                 for kind in ('apk', 'ipk'):
                     for key_id, (pkg, _) in ALL_MODULES.items():
-                        if version == V19 and key_id == 'analytics':
+                        if version == V19 and key_id in ('analytics', 'vpn'):
                             continue
                         write_pkg(folder / pkg_name(pkg, version, kind), pkg, version)
                 write_pkg(pkgdir / pkg_name(CORE, version, 'apk'), CORE, version)
@@ -1483,7 +1506,7 @@ fi
             self.assertEqual(wifi['ipk']['sha256'],
                              hashlib.sha256((base / f'split-{V20}' /
                                              pkg_name('easywrt-wifi', V20, 'ipk')).read_bytes()).hexdigest())
-            self.assertEqual(set(doc['sets'][V20]), set(ALL_MODULES))
+            self.assertEqual(set(doc['sets'][V20]), set(ALL_MODULES) - {'vpn'})
             self.assertEqual(doc['sets'][V20]['chanai']['depends'], [CORE, 'easywrt-wifi'])
             self.assertEqual(doc['sets'][V20]['cloud']['depends'], [CORE, 'easywrt-addon-storage'])
             # A later release without new split artifacts preserves prior sets.

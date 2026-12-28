@@ -84,6 +84,15 @@ class OverlayTest(unittest.TestCase):
         sqm = json.loads((acl_dir / 'easywrt-sqm.json').read_text())['easywrt-sqm']
         self.assertEqual(sqm['read'], {'uci': ['sqm']})
         self.assertEqual(sqm['write'], {'uci': ['sqm']})
+        vpn_menu = json.loads((menu_dir / 'easywrt-vpn.json').read_text())
+        self.assertNotIn('admin/settings/vpn', core)
+        self.assertEqual(vpn_menu['admin/settings/vpn']['depends']['acl'],
+                         ['luci-app-cortex', 'easywrt-vpn'])
+        vpn = json.loads((acl_dir / 'easywrt-vpn.json').read_text())['easywrt-vpn']
+        self.assertEqual(vpn['read']['ubus'], {'luci.wireguard': ['getWgInstances']})
+        self.assertEqual(set(vpn['write']['ubus']['luci.wireguard']),
+                         {'generateKeyPair', 'generatePsk', 'getPublicAndPrivateKeyFromPrivate'})
+        self.assertNotIn('luci.wireguard', json.dumps(core_acl))
         storage_acl = json.loads((acl_dir / 'easywrt-storage.json').read_text())['easywrt-storage']
         cloud = json.loads((acl_dir / 'easywrt-cloud.json').read_text())['easywrt-cloud']
         storage_methods = storage_acl['write']['ubus']['easywrt.storage']
