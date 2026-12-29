@@ -83,7 +83,7 @@ function parse_ipv6_wan(t, iface, msg, source) {
 	    match(low, /(^|[^a-z0-9_])(lost ((ipv6|delegated) )?prefix|dhcpv6:? lease lost|no usable ipv6 prefix)([^a-z0-9_]|$)/))) {
 		const cm = index(low, '/') >= 0 ? match(low, /(^|[ \t,(])([0-9a-f:]+)\/([0-9]+)([ \t,;)]|\.[ \t]|\.$|$)/) : null;
 		const cidr = cm ? ip6_cidr(cm[2], cm[3]) : null;
-		if (expired && index(low, '/') >= 0 && !cidr) return null;
+		if (expired && !cidr && match(low, /\/[0-9]+/)) return null;
 		return ev(t, 'internet', iface, 'IPv6 prefix lost', cidr || '', null, source);
 	}
 	if (index(low, '/') < 0) return null;
@@ -335,7 +335,7 @@ function parse(line) {
 		if (index(low, 'connection terminated') >= 0 || index(low, 'lcp terminated by peer') >= 0 ||
 		    index(low, 'link terminated') >= 0 ||
 		    (index(low, 'padt') >= 0 && match(low, /(^|[^a-z0-9_])((received|sent)[ \t]+padt|padt[ \t]+(received|sent))([^a-z0-9_]|$)/)) ||
-		    (pppoe && index(low, 'disconnect') >= 0 && match(low, /(^|[^a-z0-9_])disconnect(ed|ing)?([^a-z0-9_]|$)/)) ||
+		    (pppoe && index(low, 'disconnect') >= 0 && match(low, /(^|[^a-z0-9_])disconnect(ed|ing)([^a-z0-9_]|$)/)) ||
 		    (index(low, 'echo-requests') >= 0 && match(low, /no response to [0-9]+ echo-requests/)) ||
 		    (index(low, 'peer') >= 0 && index(low, 'disconnect') >= 0 && match(low, /peer.*disconnect/)))
 			return ev(t, 'internet', dev, `${proto} disconnected`, '', null, 'pppd');

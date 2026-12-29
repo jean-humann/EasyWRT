@@ -139,6 +139,7 @@ class TimelineWanTest(unittest.TestCase):
                     'Mon Jan  2 11:00:18 2026 daemon.info odhcp6c[512]: lan: Got prefix 2001:db8:9::/64',
                     "Mon Jan  2 11:00:19 2026 daemon.notice netifd: Interface 'lan' updated prefix 2001:db8:9::/64",
                     'Mon Jan  2 11:00:36 2026 daemon.info odhcp6c[512]: wwan-secret: Got prefix 2001:db8:9::/64',
+                    'Mon Jan  2 11:00:40 2026 daemon.info odhcp6c[512]: DHCPv6: prefix expired on eth0/wan6',
                     # Noise / negative / error / removal phrasing must not emit delegated or assigned
                     'Mon Jan  2 11:00:20 2026 daemon.info odhcp6c[512]: Sending SOLICIT on eth1',
                     'Mon Jan  2 11:00:21 2026 daemon.info odhcp6c[512]: Failed to assign prefix 2001:db8:8::/56',
@@ -172,6 +173,7 @@ class TimelineWanTest(unittest.TestCase):
                     (23, 'internet', 'wan6', 'IPv6 prefix delegated', 'fd00:1234::/48', 'odhcp6c'),
                     (24, 'internet', 'wan6', 'IPv6 prefix lost', '2001:db8:1::/56', 'odhcp6c'),
                     (25, 'internet', 'wan6', 'IPv6 prefix lost', '', 'odhcp6c'),
+                    (40, 'internet', 'wan6', 'IPv6 prefix lost', '', 'odhcp6c'),
                 ])
 
     def test_iface_category_wan_variants(self):
@@ -220,6 +222,8 @@ class TimelineWanTest(unittest.TestCase):
                     'Mon Jan  2 13:00:16 2026 daemon.info pppd[700]: pppoe-wan: local  IP address 198.51.100.8',
                     'Mon Jan  2 13:00:17 2026 daemon.info pppd[700]: PPPoE disconnected',
                     # Startup/negotiation noise must be suppressed
+                    'Mon Jan  2 13:00:20 2026 daemon.info pppd[700]: PPPoE: remote disconnect disabled',
+                    'Mon Jan  2 13:00:21 2026 daemon.info pppd[700]: pppoe auto-disconnect timeout 0',
                     'Mon Jan  2 13:00:18 2026 daemon.info pppd[700]: Plugin rp-pppoe.so loaded.',
                     'Mon Jan  2 13:00:19 2026 daemon.info pppd[700]: PPP session is 42',
                     # Invalid or unspecified IPv4 rejected
