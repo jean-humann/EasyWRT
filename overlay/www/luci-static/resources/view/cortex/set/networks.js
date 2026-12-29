@@ -258,7 +258,7 @@ return view.extend({
 				[ _('Available'), (s) => { const p = this.pool(s, set.dhcpOf(s['.name'])); return p ? String(p.size - p.used) : null; }, 'u-nwc-a' ]
 			].filter(Boolean), this.nets(), (s) => this.edit(s), _('No local networks.')), [ [ _('Create New'), () => this.edit(null) ], [ _('Manage'), L.url('admin/network/network') ] ]),
 			vm && !vm.filtering && vids ? set.info(_('VLAN filtering is off on the LAN bridge, so every port carries every VLAN. The first change in a port profile turns it on.')) : '',
-			this.globals(),
+			this.bridgeSaving ? this.root.querySelector('.u-nw-glob') : this.globals(),
 			set.links([
 				vm ? [ _('Manage port VLAN assignments'), L.url('admin/ports') ] : null,
 				[ _('Interfaces (LuCI)'), L.url('admin/network/network') ],
@@ -311,7 +311,7 @@ return view.extend({
 			jumboRow = row(_('Jumbo Frames'), check(initMtu.jumbo, lockedTip, initMtu.raw ? `MTU ${initMtu.raw}` : 'MTU 1500'));
 		}
 		else {
-			let saving = false;
+			let needsReload = false;
 			const offMtuText = () => !initMtu.jumbo && initMtu.raw ? `MTU ${initMtu.raw}` : 'MTU 1500';
 			const stpInputs = [ [ 'stp', _('STP'), false, null ], [ 'rstp', _('RSTP'), true, rstpTip ], [ 'off', _('Disabled'), false, null ] ].map(([ v, t, d, tip ]) => {
 				const inp = E('input', { 'type': 'radio', 'name': 'nw-stp', 'value': v, 'disabled': d ? '' : null, 'checked': v == initStp ? '' : null });
@@ -356,6 +356,7 @@ return view.extend({
 			};
 			const sync = (clearMsg) => {
 				const on = jumboCheck.checked;
+				const saving = !!this.bridgeSaving || needsReload;
 
 				mtuWrap.hidden = !on;
 				mtuText.hidden = on;
@@ -394,7 +395,7 @@ return view.extend({
 			});
 
 			saveBtn.addEventListener('click', async () => {
-				if (saving || !isDirty())
+				if (this.bridgeSaving || needsReload || !isDirty())
 					return;
 
 				const nextStp = curStp();
@@ -426,7 +427,7 @@ return view.extend({
 					return;
 				}
 
-				saving = true;
+				this.bridgeSaving = true;
 				sync(true);
 				const prevStp = uci.get('network', br['.name'], 'stp');
 				const prevMtu = uci.get('network', br['.name'], 'mtu');
@@ -453,15 +454,17 @@ return view.extend({
 					}
 				}
 				catch (e) {
-					if (stpChanged)
+					// LuCI may have staged a subset of the changes or unloaded its cache.
+					needsReload = !uci.get('network', br['.name']);
+					if (stpChanged && !needsReload)
 						set.put('network', br['.name'], 'stp', prevStp);
-					if (mtuChanged)
+					if (mtuChanged && !needsReload)
 						set.put('network', br['.name'], 'mtu', prevMtu);
-					dom.content(msg, e?.message || String(e));
+					dom.content(msg, (e?.message || String(e)) + ' ' + _('Some changes may have been saved. Reload this page and check Unsaved Changes before applying.'));
 					msg.className = 'u-ebar-msg u-bad';
 				}
 				finally {
-					saving = false;
+					this.bridgeSaving = false;
 					sync(false);
 				}
 			});

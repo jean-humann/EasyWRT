@@ -667,6 +667,19 @@ test('failed uci.save rolls back in-memory UCI mutations and retries cleanly', a
   assert.equal(h.statusMsg().classList.contains('u-ok'), true);
 });
 
+test('a failed reload after staging cannot retry against an unloaded network', async () => {
+  const h = await makeHarness({ onSave: async () => {
+    h.uci.store.network = [];
+    throw new Error('reload failed');
+  } });
+  selectRadio(h.stpRadio('stp'), h.window);
+  h.saveBtn().click();
+  await tick();
+  assert.match(h.statusMsg().textContent, /Reload this page and check Unsaved Changes/);
+  assert.equal(h.stpRadio('stp').disabled, true);
+  assert.equal(h.saveBtn().disabled, true);
+});
+
 test('disables editable controls while save is in flight and keeps RSTP disabled afterward', async () => {
   let releaseSave;
   const h = await makeHarness({
@@ -684,6 +697,8 @@ test('disables editable controls while save is in flight and keeps RSTP disabled
   assert.equal(h.jumboCheck().disabled, true);
   assert.equal(h.mtuInput().disabled, true);
 
+  h.netView.list();
+  assert.equal(h.stpRadio('off').disabled, true);
   releaseSave();
   await tick();
 
