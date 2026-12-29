@@ -117,7 +117,7 @@ async function setup(opts = {}) {
 		v6expand: s => s.replace('::', ':0:0:0:0:0:'),
 		load: async () => snap,
 		poll: (fn, interval) => polls.push({ fn, interval }),
-		icon: (name) => E('i', { class: `icon ${name}` }),
+		icon: (name, cls = '') => E('i', { class: `icon ${name} ${cls}`.trim() }),
 		portLabel: (dev) => /^lan(\d+)$/.test(String(dev)) ? 'LAN ' + String(dev).slice(3) : String(dev),
 		linkSpeed: (mbps) => mbps >= 1000 ? `${mbps / 1000} Gbps` : `${mbps} Mbps`,
 		fmtDuration: (s) => `${Math.floor(s / 3600)}h ${Math.floor(s / 60) % 60}m`
@@ -558,6 +558,10 @@ test('one reconnect keeps all nine steps, both filters, links and expansion on r
 	assert.equal(root.ownerDocument.activeElement, current);
 	const steps = root.querySelectorAll('.ew-tl-steps > div');
 	assert.deepEqual(Array.from(steps, s => s.children[1].textContent), reconnect);
+	assert.deepEqual(Array.from(steps, s => s.querySelector('.ew-tl-step-action i').classList[1]),
+		['wifi-off', 'wifi-off', 'wifi', 'key-round', 'plug', 'arrow-up', 'arrow-up', 'arrow-down', 'circle-check']);
+	assert.ok(steps[0].querySelector('i.wifi-off.warn'));
+	assert.ok(steps[8].querySelector('i.circle-check.ok'));
 	assert.match(steps[8].textContent, /10:00:08.*192.168.1.50 on br-lan/);
 	current.click();
 	assert.equal(root.querySelector('.ew-tl-steps').hidden, true);
@@ -599,6 +603,7 @@ test('earlier offline history preserves expansion and focus on duplicate disconn
 	assert.equal(current.getAttribute('aria-expanded'), 'true');
 	assert.equal(ctx.root.ownerDocument.activeElement, current);
 	assert.equal(ctx.root.querySelectorAll('.ew-tl-steps > div').length, 3);
+	assert.ok(ctx.root.querySelector('.ew-tl-step-action i.power.warn'));
 });
 
 test('initial handshakes, duplicate disconnects and near-simultaneous sessions stay distinct', async () => {
@@ -623,6 +628,49 @@ test('same-second RPC ordering, band changes and independent lease renewals', as
 	const { view } = await setup({ events: { events }, changes });
 	assert.deepEqual(view.dayEvents().map(e => e.action), ['Address assigned', 'Address requested', 'Band changed']);
 	assert.equal(view.dayEvents()[2].steps.length, 10);
+});
+
+test('a confirmed move to another AP includes recent disconnects and a simultaneous band change', async () => {
+	const events = handshake(['Disconnected', 'Disconnected']);
+	const mac = events[0].device, time = events[0].time + 5;
+	const band = { kind: 'band', mac, time, band: '2.4' };
+	const roam = { kind: 'roamed', mac, time, from: 'Router', to: 'Garage' };
+	for (const items of [[band, roam], [roam, band]]) {
+		const { root, view } = await setup({ events: { events }, changes: { items } });
+		assert.deepEqual(view.dayEvents().map(e => e.action), ['Roamed']);
+		root.querySelector('.ew-tl-toggle').click();
+		assert.equal(root.querySelectorAll('.ew-tl-steps > div').length, 4);
+		assert.ok(root.querySelector('.ew-tl-step-action i.arrow-down-up.info'));
+		assert.ok(root.querySelector('.ew-tl-step-action i.radio-tower.info'));
+	}
+	const { view } = await setup({ events: { events }, changes: { items: [{ ...roam, time: time + 6 }] } });
+	assert.deepEqual(view.dayEvents().map(e => e.action), ['Roamed', 'Disconnected']);
+});
+
+test('only complete DHCP handshakes with matching addresses compact, not renewals', async () => {
+	const lease = ['Address requested', 'Address offered', 'Address requested', 'Address assigned'];
+	const events = handshake([...lease, 'Address requested', 'Address assigned', ...lease]);
+	events[0].detail = '';
+	events[9].detail = '192.168.1.99 on br-lan';
+	const { view } = await setup({ events: { events } });
+	const list = view.dayEvents();
+	assert.equal(list.length, 7);
+	assert.equal(list[6].action, 'Address assigned');
+	assert.deepEqual(list[6].steps.map(e => e.action), lease);
+	assert.ok(list.slice(0, 6).every(e => !e.steps));
+});
+
+test('authentication bursts keep the warning and count without crossing radios or successes', async () => {
+	const failed = 'Authentication failed';
+	const events = handshake([failed, failed, failed, failed, failed, 'Connected', failed]);
+	events[4].detail = 'phy0-ap1';
+	const { root, view } = await setup({ events: { events } });
+	assert.deepEqual(view.dayEvents().map(e => e.action), [failed, 'Connected', failed, failed]);
+	const burst = rows(root)[3];
+	assert.equal(burst.querySelector('.ew-tl-act.warn').textContent, failed);
+	assert.match(burst.textContent, /4 attempts/);
+	burst.querySelector('button').click();
+	assert.equal(burst.querySelectorAll('.ew-tl-steps i.circle-x.warn').length, 4);
 });
 
 test('failures, incomplete joins, unkeyed devices and expired attempts remain visible', async () => {
