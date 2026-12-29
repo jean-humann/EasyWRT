@@ -441,7 +441,7 @@ export function prune(doc, limit) {
 		}
 		doc.last = length(doc.d) ? doc.d[length(doc.d) - 1].t : doc.first;
 	}
-}
+};
 
 export function capture(now) {
 	if (!on()) return false;
@@ -512,7 +512,7 @@ export function capture(now) {
 	doc.last = now;
 	doc = prune(doc, store.limit('states'));
 	return store.write('states', doc);
-}
+};
 
 export function state(args) {
 	let req = type(args) == 'object' && args ? args.time : null;
@@ -536,7 +536,7 @@ export function state(args) {
 	for (let id, a in s.aps) push(aps, { id, name: a.name, online: !!a.online });
 	sort(aps, (a, b) => a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
 	return { time: t != null ? t : doc.last, first: doc.first, last: doc.last, clients, aps };
-}
+};
 
 export function changes(args) {
 	let a = type(args) == 'object' && args ? args : {};
@@ -601,7 +601,7 @@ export function changes(args) {
 	});
 	if (length(items) > MAX_ITEMS) items = slice(items, 0, MAX_ITEMS);
 	return { first: doc.first, last: doc.last, items };
-}
+};
 
 // Add recorded context to Wi-Fi events without changing existing fields.
 export function enrich(events) {
@@ -641,4 +641,4 @@ export function enrich(events) {
 		}
 	}
 	return events;
-}
+};
