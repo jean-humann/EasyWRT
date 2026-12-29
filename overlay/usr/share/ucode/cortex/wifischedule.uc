@@ -8,6 +8,7 @@
 'use strict';
 
 import * as common from 'cortex.common';
+import * as fs from 'fs';
 
 export const TAG = '# easywrt-wifi-schedule';
 export const CONF = 'easywrt-wifi';
@@ -16,6 +17,18 @@ export const CRONTAB_LOCK = common.CRONTAB_LOCK;
 export const CMD = '/usr/sbin/easywrt-wifi-schedule apply >/dev/null 2>&1';
 export const MAX_SCHEDULES = 32;
 export const MIN_VALID_TIME = 1577836800; /* 2020-01-01T00:00:00Z */
+
+export function acquire_lock() {
+	const path = '/var/lock/easywrt-wifi.lock';
+	const lock = fs.open(path, 'ae', 0600);
+	if (!lock || !lock.lock('xn') || fs.access(path + '.removing'))
+		return null;
+	return lock;
+};
+
+export function pending_changes(c) {
+	return length(c.changes('wireless') ?? {}) || length(c.changes(CONF) ?? {});
+};
 
 /* True when Unix timestamp `ts` looks like a valid wall-clock time (>= 2020) */
 export function clock_valid(ts) {
@@ -294,7 +307,7 @@ export function plan_apply(ifaces, schedules, now_tm, paused_ifaces, resume_only
 			continue;
 
 		if (!exists(desired, s.ssid))
-			desired[s.ssid] = is_paused(s, now_tm);
+			desired[s.ssid] = now_tm == null || is_paused(s, now_tm);
 	}
 
 	const tracked = {};

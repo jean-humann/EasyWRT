@@ -487,6 +487,17 @@ test('Turning off a currently paused schedule resumes wireless state in UI witho
   assert.equal(guestAfter.querySelector('td.u-wfc-b .u-chip')?.classList.contains('off'), false);
 });
 
+test('another SSID resuming does not override a manually disabled network', async () => {
+  const h = makeHarness({
+    schedules: [{ ssid: 'Guest', enabled: true, days: [1], pause_start: '22:00', pause_end: '08:00', paused: false }],
+    deleteScheduleHandler: async () => ({ ok: true, resumed: true, schedules: [] }),
+  });
+  await h.mount();
+  const guest = h.wifi.groups().find((g) => g.ssid === 'Guest');
+  assert.equal(await h.wifi.saveSchedule(guest, { sched_enabled: false }, { sched_enabled: true }), false);
+  assert.equal(h.uci.get('wireless', 'wif_guest', 'disabled'), '1');
+});
+
 test('Simultaneous SSID rename and schedule change is blocked; Cancel leaves both untouched', async () => {
   const h = makeHarness({
     schedules: [

@@ -693,6 +693,8 @@ return view.extend({
 			validate: (v, all) => {
 				if (!v.length)
 					return _('Select at least one WiFi band.');
+				if (g && this.scheduleOf(g.ssid)?.paused && all.sched_enabled && addsRadio(v))
+					return _('Resume this WiFi network before adding a band.');
 				if ((!g || addsRadio(v) || all.encryption != currentSecurity) &&
 					devs.some((d) => d.band == '6g' && v.includes(d['.name'])) &&
 					![ 'sae', 'owe' ].includes(all.encryption))
@@ -898,16 +900,13 @@ return view.extend({
 			this.schedules = res.schedules;
 			this.cronOk = res.cron_ok !== false;
 		}
-		if (res.resumed) {
-			if (typeof uci.unload == 'function') {
-				uci.unload('wireless');
-				await uci.load('wireless').catch(() => null);
-			}
-			else {
-				g.ifaces.forEach((s) => uci.unset('wireless', s['.name'], 'disabled'));
-			}
-		}
-		return !!res.resumed;
+		if (!res.resumed) return false;
+		uci.unload('wireless');
+		await uci.load('wireless');
+		return !!curSched?.paused && g.ifaces.some((s) => {
+			const iface = uci.get('wireless', s['.name']);
+			return iface?.ssid == g.ssid && !on(iface.disabled);
+		});
 	},
 
 	async save(g, v, initial, guest) {

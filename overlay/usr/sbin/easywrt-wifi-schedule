@@ -89,10 +89,12 @@ function cmd_sync(o) {
 	return 0;
 }
 
-function save_paused_state(c, paused) {
-	if (length(paused)) {
+function save_paused_state(c, paused, pending) {
+	if (length(paused) || pending) {
 		c.set(CONF, 'state', 'state');
 		c.set(CONF, 'state', 'paused_ifaces', join(' ', paused));
+		if (pending) c.set(CONF, 'state', 'reload_pending', '1');
+		else c.delete(CONF, 'state', 'reload_pending');
 	}
 	else if (c.get(CONF, 'state') != null) {
 		c.delete(CONF, 'state');
@@ -103,6 +105,10 @@ function save_paused_state(c, paused) {
 
 function cmd_apply(o) {
 	const c = cursor();
+	if (ws.pending_changes(c)) {
+		print(sprintf('%J\n', { ok: false, error: 'Apply or revert pending Wi-Fi changes first.', changed: 0, reloaded: false }));
+		return 1;
+	}
 	const schedules = read_schedules(c);
 	const prev_paused = ws.parse_iface_list(c.get(CONF, 'state', 'paused_ifaces'));
 	const ifaces = [];
@@ -123,12 +129,13 @@ function cmd_apply(o) {
 		return 0;
 	}
 
-	const now_tm = localtime(epoch);
+	const now_tm = ws.clock_valid(epoch) ? localtime(epoch) : null;
 	const plan = ws.plan_apply(ifaces, schedules, now_tm, prev_paused, !!o['resume-only']);
 	const changes = plan.changes;
 	const paused_changed = join(' ', prev_paused) != join(' ', plan.paused);
 
-	if (!length(changes)) {
+	const pending = c.get(CONF, 'state', 'reload_pending') == '1';
+	if (!length(changes) && !pending) {
 		if (paused_changed && !save_paused_state(c, plan.paused)) {
 			system("logger -t easywrt-wifi-schedule 'could not save Wi-Fi schedule state' 2>/dev/null");
 			print(sprintf('%J\n', { ok: false, error: 'could not save Wi-Fi schedule state', changed: 0, reloaded: false }));
@@ -138,6 +145,13 @@ function cmd_apply(o) {
 		return 0;
 	}
 
+	// Record ownership before disabling an AP, and keep it until resume succeeds.
+	const held = ws.parse_iface_list([ ...prev_paused, ...plan.paused ]);
+	if (length(changes) && !save_paused_state(c, held, true)) {
+		print(sprintf('%J\n', { ok: false, error: 'could not save Wi-Fi schedule state', changed: 0, reloaded: false }));
+		return 1;
+	}
+
 	for (let ch in changes) {
 		if (ch.disabled)
 			c.set('wireless', ch.name, 'disabled', '1');
@@ -145,15 +159,10 @@ function cmd_apply(o) {
 			c.delete('wireless', ch.name, 'disabled');
 	}
 
-	if (!c.commit('wireless')) {
+	if (length(changes) && !c.commit('wireless')) {
+		save_paused_state(c, prev_paused, pending);
 		system("logger -t easywrt-wifi-schedule 'could not commit wireless configuration' 2>/dev/null");
 		print(sprintf('%J\n', { ok: false, error: 'could not commit wireless configuration', changed: 0, reloaded: false }));
-		return 1;
-	}
-
-	if (paused_changed && !save_paused_state(c, plan.paused)) {
-		system("logger -t easywrt-wifi-schedule 'could not save Wi-Fi schedule state' 2>/dev/null");
-		print(sprintf('%J\n', { ok: false, error: 'could not save Wi-Fi schedule state', changed: length(changes), reloaded: false, changes: changes }));
 		return 1;
 	}
 
@@ -162,6 +171,11 @@ function cmd_apply(o) {
 	if (rc != 0) {
 		system("logger -t easywrt-wifi-schedule 'wireless reload failed after schedule change' 2>/dev/null");
 		print(sprintf('%J\n', { ok: false, error: 'wireless reload failed', changed: length(changes), reloaded: false, changes: changes }));
+		return 1;
+	}
+
+	if (!save_paused_state(c, plan.paused)) {
+		print(sprintf('%J\n', { ok: false, error: 'could not save Wi-Fi schedule state', changed: length(changes), reloaded: true, changes }));
 		return 1;
 	}
 
@@ -178,6 +192,11 @@ if (o.error) {
 }
 
 const cmd = o._[0];
+const lock = ws.acquire_lock();
+if (!lock) {
+	print(sprintf('%J\n', { ok: false, error: 'Wi-Fi scheduler is busy' }));
+	exit(1);
+}
 
 if (cmd == 'sync')
 	exit(cmd_sync(o));

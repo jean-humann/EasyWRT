@@ -23,9 +23,12 @@ init="$ROOT/etc/init.d/easywrt-wifi-schedule"
 sched="$ROOT/usr/sbin/easywrt-wifi-schedule"
 config="$ROOT/etc/config/easywrt-wifi"
 crontab_file="$ROOT/etc/crontabs/root"
+removing="$ROOT/var/lock/easywrt-wifi.lock.removing"
 
 paused_ifaces() {
     if [ -z "$ROOT" ] && command -v uci >/dev/null 2>&1; then
+        [ -f "$config" ] || return 0
+        uci -q show easywrt-wifi >/dev/null 2>&1 || return 1
         uci -q get easywrt-wifi.state.paused_ifaces 2>/dev/null || :
         return 0
     fi
@@ -130,6 +133,7 @@ remove_cron_tag() {
 }
 
 activate() {
+    rm -f "$removing"
     mode=$1
     if [ -x "$init" ]; then
         "$init" enable >/dev/null 2>&1 || say 'Wi-Fi schedule service could not be enabled'
@@ -143,15 +147,25 @@ activate() {
 }
 
 remove_addon() {
-    check_removal || return 1
-    status=0
+    # Mark removal while holding the scheduler lock so queued invocations cannot pause an AP.
+    if [ -z "$ROOT" ] && [ -x "$sched" ]; then
+        ucode -e 'import { acquire_lock } from "cortex.wifischedule"; import { writefile } from "fs";
+            const lock = acquire_lock();
+            exit(lock && writefile("/var/lock/easywrt-wifi.lock.removing", "1") == 1 ? 0 : 1);' || {
+            say 'cannot remove the Wi-Fi add-on while the scheduler is busy'
+            return 1
+        }
+    fi
+    if ! check_removal || ! remove_cron_tag; then
+        rm -f "$removing"
+        return 1
+    fi
     if [ -x "$init" ]; then
         "$init" stop >/dev/null 2>&1 || :
         "$init" disable >/dev/null 2>&1 || :
     fi
-    remove_cron_tag || status=1
     reload_luci
-    return "$status"
+    return 0
 }
 
 case "$action" in

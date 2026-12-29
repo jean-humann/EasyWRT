@@ -96,7 +96,7 @@ function run_cli(args, fallback_error) {
 function run_resume_if_paused(c) {
 	const paused = ws.parse_iface_list(c.get(CONF, 'state', 'paused_ifaces'));
 
-	if (!length(paused))
+	if (!length(paused) && c.get(CONF, 'state', 'reload_pending') != '1')
 		return { ok: true, changed: 0 };
 
 	return run_cli('apply --resume-only', 'could not resume paused Wi-Fi');
@@ -135,9 +135,20 @@ const methods = {
 			if (v.error)
 				return { ok: false, error: v.message, field: v.error };
 
+			const lock = ws.acquire_lock();
+			if (!lock) return { ok: false, error: 'Wi-Fi scheduler is busy' };
 			ensure_config();
 
 			const c = cursor();
+			if (ws.pending_changes(c))
+				return { ok: false, error: 'Apply or revert pending Wi-Fi changes first.' };
+			let has_ap = false;
+			c.foreach('wireless', 'wifi-iface', (s) => {
+				if (s.mode == 'ap' && s.ssid == v.ssid) has_ap = true;
+			});
+			if (!has_ap)
+				return { ok: false, error: 'Apply the Wi-Fi network before scheduling it.', field: 'ssid' };
+
 			const existing = [];
 			const used_ids = {};
 			let distinct = 0;
@@ -182,6 +193,7 @@ const methods = {
 
 			if (!c.commit(CONF))
 				return { ok: false, error: 'could not save Wi-Fi schedule' };
+			lock.close();
 
 			const synced = run_cli('sync', 'could not update root crontab');
 
@@ -215,7 +227,11 @@ const methods = {
 			if (!ws.valid_ssid(a.ssid))
 				return { ok: false, error: 'ssid must be 1 to 32 bytes without control characters', field: 'ssid' };
 
+			const lock = ws.acquire_lock();
+			if (!lock) return { ok: false, error: 'Wi-Fi scheduler is busy' };
 			const c = cursor();
+			if (ws.pending_changes(c))
+				return { ok: false, error: 'Apply or revert pending Wi-Fi changes first.' };
 			const matches = [];
 
 			c.foreach(CONF, 'schedule', (s) => {
@@ -230,6 +246,7 @@ const methods = {
 				if (!c.commit(CONF))
 					return { ok: false, error: 'could not remove Wi-Fi schedule' };
 			}
+			lock.close();
 
 			const synced = run_cli('sync', 'could not update root crontab');
 
