@@ -181,6 +181,20 @@ class RbacAclTest(unittest.TestCase):
         for forbidden in ('uci', 'cgi-io', 'file'):
             self.assertNotIn(f'"{forbidden}"', serialized)
 
+    def test_ssh_rpcs_are_strictly_administrator_only(self):
+        ssh_rpcs = {'ssh_get', 'ssh_key_add', 'ssh_key_delete', 'ssh_settings_set'}
+        admins_acl = load_acl('easywrt-admins.json')
+        self.assertIn('ssh_get', admins_acl['read']['ubus']['easywrt.admins'])
+        self.assertTrue({'ssh_key_add', 'ssh_key_delete', 'ssh_settings_set'}.issubset(
+            set(admins_acl['write']['ubus']['easywrt.admins'])
+        ))
+        self.assertNotIn('dropbear', admins_acl['read'].get('uci', []))
+        self.assertNotIn('dropbear', admins_acl['write'].get('uci', []))
+        for non_admin in ('easywrt-monitoring.json', 'easywrt-network.json', 'easywrt-self.json'):
+            raw = (ACL_DIR / non_admin).read_text()
+            for method in ssh_rpcs:
+                self.assertNotIn(method, raw, f'{non_admin} must not expose {method}')
+
     def test_legacy_luci_app_cortex_acl_preserved(self):
         acl = load_acl('luci-app-cortex.json')
         self.assertIn('read', acl)

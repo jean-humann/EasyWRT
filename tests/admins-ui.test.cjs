@@ -64,6 +64,7 @@ async function mountAdminsView({
 	readonly = false,
 	accounts,
 	sessions,
+	ssh,
 	currentUser = 'root',
 	sessionTimeout = 3600,
 	handlers = {}
@@ -92,6 +93,19 @@ async function mountAdminsView({
 			{ session_ref: 's_0123456789abcdef', username: currentUser, role: 'admin', role_label: 'Administrator', timeout: sessionTimeout, expires: 3540, is_current: true },
 			{ session_ref: 's_fedcba9876543210', username: 'alice', role: 'network_admin', role_label: 'Network Admin', timeout: sessionTimeout, expires: 725, is_current: false }
 		],
+		ssh: ssh || {
+			installed: true,
+			available: true,
+			keys: [],
+			settings: {
+				enable: true,
+				password_auth: true,
+				root_password_auth: true,
+				lan_only: false,
+				interface: '',
+				port: 22
+			}
+		},
 		currentUser,
 		sessionTimeout
 	};
@@ -139,6 +153,9 @@ async function mountAdminsView({
 					session_timeout: state.sessionTimeout,
 					sessions: state.sessions
 				};
+			}
+			if (method === 'ssh_get') {
+				return Object.assign({ ok: true }, state.ssh);
 			}
 			return { ok: true };
 		}
@@ -503,8 +520,148 @@ test('Sessions tab shows only truthful fields, never leaks session_ref, revokes 
 	assert.equal(timeoutMsg.textContent, 'Saved.');
 });
 
-test('Read-only ACL mode shows read-only notice and hides all mutators across Accounts and Sessions tabs', async () => {
-	const h = await mountAdminsView({ readonly: true });
+test('SSH Access tab renders unavailable notice with zero broken buttons when Dropbear is not installed', async () => {
+	const h = await mountAdminsView({
+		url: 'https://router.test/cgi-bin/luci/admin/admins#ssh',
+		ssh: { installed: false, available: false, keys: [], settings: null }
+	});
+	const notice = h.root.querySelector('[data-ssh-unavailable="1"]');
+	assert.ok(notice);
+	assert.match(notice.textContent, /Dropbear SSH server is not installed on this router\./);
+	assert.equal(h.root.querySelector('[data-action="add-ssh-key"]'), null);
+	assert.equal(h.root.querySelector('[data-action="save-ssh-settings"]'), null);
+	assert.equal(h.root.querySelector('[data-action="delete-ssh-key"]'), null);
+});
+
+test('SSH Access tab manages keys, enforces 0-key and last-key anti-lockout guards, and saves hardening settings with step-up', async () => {
+	const fp1 = 'SHA256:0123456789abcdefghijklmnopqrstuvwxyzABCDEFG';
+	const fp2 = 'SHA256:AbCdEfGhIjKlMnOpQrStUvWxYz0123456789+/ABCDE';
+	const sampleKey1 = 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8= work@laptop';
+	const sampleKey2 = 'ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAAAgQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA backup@host';
+
+	const h = await mountAdminsView({
+		url: 'https://router.test/cgi-bin/luci/admin/admins#ssh',
+		handlers: {
+			ssh_key_add: (args, state) => {
+				if (args[2] !== 'RootPass123!') return { ok: false, error: 'invalid_password' };
+				const isFirst = args[0].startsWith('ssh-ed25519');
+				const entry = isFirst
+					? { type: 'ssh-ed25519', comment: args[1] || 'work@laptop', fingerprint: fp1 }
+					: { type: 'ssh-rsa', comment: args[1] || '', fingerprint: fp2 };
+				state.ssh.keys.push(entry);
+				return { ok: true, key: entry, count: state.ssh.keys.length };
+			},
+			ssh_key_delete: (args, state) => {
+				if (args[1] !== 'RootPass123!') return { ok: false, error: 'invalid_password' };
+				state.ssh.keys = state.ssh.keys.filter((k) => k.fingerprint !== args[0]);
+				return { ok: true, deleted: args[0], count: state.ssh.keys.length };
+			},
+			ssh_settings_set: (args, state) => {
+				if (args[4] !== 'RootPass123!') return { ok: false, error: 'invalid_password' };
+				state.ssh.settings = {
+					enable: args[0],
+					password_auth: args[1],
+					root_password_auth: args[2],
+					lan_only: args[3],
+					interface: args[3] ? 'lan' : '',
+					port: 22
+				};
+				return { ok: true, settings: state.ssh.settings };
+			}
+		}
+	});
+
+	const submit = (form) => form.dispatchEvent(new h.window.Event('submit', { cancelable: true }));
+
+	// With 0 keys: password_auth and root_password_auth cannot be unchecked and inline notice is shown.
+	assert.match(h.root.textContent, /No authorized SSH keys/);
+	const noKeysNote = h.root.querySelector('[data-lockout-note="no-keys"]');
+	assert.ok(noKeysNote);
+	assert.match(noKeysNote.textContent, /Add at least one SSH public key before disabling password authentication/);
+	assert.equal(h.root.querySelector('input[name="password_auth"]').disabled, true);
+	assert.equal(h.root.querySelector('input[name="root_password_auth"]').disabled, true);
+	assert.equal(h.root.querySelector('input[name="enable"]').disabled, false);
+	assert.equal(h.root.querySelector('input[name="lan_only"]').disabled, false);
+
+	// Add SSH key modal: reject invalid key client-side, then wrong password, then succeed.
+	h.root.querySelector('[data-action="add-ssh-key"]').click();
+	let modal = h.getModal();
+	assert.ok(modal);
+	modal.querySelector('textarea[name="key"]').value = 'command="/bin/sh" ' + sampleKey1;
+	modal.querySelector('input[name="current_password"]').value = 'RootPass123!';
+	submit(modal.querySelector('form'));
+	assert.equal(modal.querySelector('.u-pw-err').hidden, false);
+	assert.equal(h.rpcCalls.filter((c) => c.method === 'ssh_key_add').length, 0);
+
+	modal.querySelector('textarea[name="key"]').value = sampleKey1;
+	modal.querySelector('input[name="current_password"]').value = 'WrongPass!';
+	submit(modal.querySelector('form'));
+	await flush();
+	assert.ok(h.getModal());
+	assert.equal(modal.querySelector('.u-pw-err').textContent, 'Current password is incorrect.');
+
+	modal.querySelector('input[name="current_password"]').value = 'RootPass123!';
+	submit(modal.querySelector('form'));
+	await flush();
+	assert.equal(h.getModal(), null);
+	assert.ok(h.root.textContent.includes('ssh-ed25519'));
+	assert.ok(h.root.textContent.includes('work@laptop'));
+	assert.ok(h.root.textContent.includes(fp1));
+	assert.equal(h.root.querySelector('[data-lockout-note="no-keys"]'), null);
+
+	// With 1 key: password auth checkboxes are enabled -> disable both + enable LAN only and save.
+	const sshForm = h.root.querySelector('form[data-form="ssh-settings"]');
+	assert.equal(sshForm.querySelector('input[name="password_auth"]').disabled, false);
+	assert.equal(sshForm.querySelector('input[name="root_password_auth"]').disabled, false);
+	sshForm.querySelector('input[name="password_auth"]').checked = false;
+	sshForm.querySelector('input[name="root_password_auth"]').checked = false;
+	sshForm.querySelector('input[name="lan_only"]').checked = true;
+	sshForm.querySelector('input[name="current_password"]').value = 'RootPass123!';
+	submit(sshForm);
+	await flush();
+	const setCall = h.rpcCalls.find((c) => c.method === 'ssh_settings_set');
+	assert.deepEqual(setCall.args, [true, false, false, true, 'RootPass123!']);
+
+	// Now with 1 key + password auth off: Remove button is disabled with anti-lockout note!
+	const delBtnLocked = h.root.querySelector(`[data-action="delete-ssh-key"][data-fp="${fp1}"]`);
+	assert.equal(delBtnLocked.disabled, true);
+	assert.ok(h.root.querySelector('[data-lockout-note="last-key"]'));
+
+	// Add a 2nd key (with empty comment -> shows '—') -> Remove becomes enabled!
+	h.root.querySelector('[data-action="add-ssh-key"]').click();
+	modal = h.getModal();
+	modal.querySelector('textarea[name="key"]').value = sampleKey2;
+	modal.querySelector('input[name="current_password"]').value = 'RootPass123!';
+	submit(modal.querySelector('form'));
+	await flush();
+	assert.ok(h.root.textContent.includes(fp2));
+	assert.ok(h.root.textContent.includes('—'));
+
+	const delBtn1 = h.root.querySelector(`[data-action="delete-ssh-key"][data-fp="${fp1}"]`);
+	assert.equal(delBtn1.disabled, false);
+	delBtn1.click();
+	modal = h.getModal();
+	assert.ok(modal);
+	assert.ok(modal.textContent.includes(fp1));
+	modal.querySelector('input[name="current_password"]').value = 'RootPass123!';
+	submit(modal.querySelector('form'));
+	await flush();
+	assert.equal(h.getModal(), null);
+	assert.deepEqual(h.rpcCalls.find((c) => c.method === 'ssh_key_delete').args, [fp1, 'RootPass123!']);
+	assert.equal(h.root.textContent.includes(fp1), false);
+});
+
+test('Read-only ACL mode shows read-only notice and hides all mutators across Accounts, Sessions, and SSH Access tabs', async () => {
+	const fp1 = 'SHA256:0123456789abcdefghijklmnopqrstuvwxyzABCDEFG';
+	const h = await mountAdminsView({
+		readonly: true,
+		ssh: {
+			installed: true,
+			available: true,
+			keys: [ { type: 'ssh-ed25519', comment: 'work@laptop', fingerprint: fp1 } ],
+			settings: { enable: true, password_auth: false, root_password_auth: false, lan_only: true, interface: 'lan', port: 22 }
+		}
+	});
 	assert.ok(h.root.querySelector('[data-readonly-note="1"]'));
 	assert.equal(h.root.querySelector('[data-action="add-admin"]'), null);
 	assert.equal(h.root.querySelector('[data-action="edit"]'), null);
@@ -518,6 +675,16 @@ test('Read-only ACL mode shows read-only notice and hides all mutators across Ac
 	assert.equal(h.root.querySelector('[data-action="revoke-session"]'), null);
 	assert.equal(h.root.querySelector('[data-action="save-timeout"]'), null);
 	assert.equal(h.root.querySelector('input[name="timeout_minutes"]').disabled, true);
+
+	h.root.querySelector('[data-tab="ssh"]').click();
+	await flush();
+	assert.ok(h.root.textContent.includes(fp1));
+	assert.equal(h.root.querySelector('[data-action="add-ssh-key"]'), null);
+	assert.equal(h.root.querySelector('[data-action="delete-ssh-key"]'), null);
+	assert.equal(h.root.querySelector('[data-action="save-ssh-settings"]'), null);
+	assert.equal(h.root.querySelector('input[name="current_password"]'), null);
+	for (const name of ['enable', 'password_auth', 'root_password_auth', 'lan_only'])
+		assert.equal(h.root.querySelector(`input[name="${name}"]`).disabled, true);
 });
 
 async function mountMenu({ includeAdminsRoute, dispatchpath = ['admin', 'admins'] }) {

@@ -11,14 +11,28 @@ import * as fs from 'fs';
 
 const ADMINS_CONF = 'easywrt-admins';
 const RPCD_CONF = 'rpcd';
+const DROPBEAR_CONF = 'dropbear';
 const ADMINS_PATH = '/etc/config/easywrt-admins';
 const RPCD_PATH = '/etc/config/rpcd';
+const AUTHORIZED_KEYS_PATH = '/etc/dropbear/authorized_keys';
 
 export const MIN_PASSWORD_LEN = 8;
 export const MAX_PASSWORD_LEN = 128;
 export const MIN_TIMEOUT = 300;
 export const MAX_TIMEOUT = 86400;
 export const DEFAULT_TIMEOUT = 3600;
+export const MAX_SSH_KEY_BLOB = 16384;
+export const MAX_SSH_COMMENT_LEN = 128;
+
+export const SSH_KEY_TYPES = {
+	'ssh-ed25519': true,
+	'ssh-rsa': true,
+	'ecdsa-sha2-nistp256': true,
+	'ecdsa-sha2-nistp384': true,
+	'ecdsa-sha2-nistp521': true,
+	'sk-ssh-ed25519@openssh.com': true,
+	'sk-ecdsa-sha2-nistp256@openssh.com': true
+};
 
 const ZERO_SID = '00000000000000000000000000000000';
 const SALT_ALPHABET = './0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz';
@@ -135,7 +149,7 @@ function rotr32(x, n) {
 	return ((v >> n) | ((v << (32 - n)) & 0xffffffff)) & 0xffffffff;
 }
 
-export function sha256_hex(msg) {
+function sha256_words(msg) {
 	let s = type(msg) == 'string' ? msg : '';
 	let len = length(s);
 	let bytes = [];
@@ -179,7 +193,28 @@ export function sha256_hex(msg) {
 		h4 = (h4 + e) & 0xffffffff; h5 = (h5 + f) & 0xffffffff;
 		h6 = (h6 + g) & 0xffffffff; h7 = (h7 + h) & 0xffffffff;
 	}
-	return sprintf('%08x%08x%08x%08x%08x%08x%08x%08x', h0, h1, h2, h3, h4, h5, h6, h7);
+	return [ h0, h1, h2, h3, h4, h5, h6, h7 ];
+}
+
+export function sha256_hex(msg) {
+	let h = sha256_words(msg);
+	return sprintf('%08x%08x%08x%08x%08x%08x%08x%08x', h[0], h[1], h[2], h[3], h[4], h[5], h[6], h[7]);
+};
+
+export function sha256_raw(msg) {
+	let h = sha256_words(msg);
+	let out = '';
+	for (let i = 0; i < 8; i++) {
+		let w = h[i];
+		out += chr((w >> 24) & 0xff) + chr((w >> 16) & 0xff) + chr((w >> 8) & 0xff) + chr(w & 0xff);
+	}
+	return out;
+};
+
+export function ssh_fingerprint(blob) {
+	if (type(blob) != 'string' || !length(blob))
+		return '';
+	return 'SHA256:' + replace(b64enc(sha256_raw(blob)), /=+$/, '');
 };
 
 export function make_session_ref(sid) {
@@ -213,6 +248,89 @@ function has_forbidden_ctrl(s) {
 	}
 	return false;
 }
+
+function has_any_ctrl(s) {
+	for (let i = 0; i < length(s); i++) {
+		let c = ord(s, i);
+		if (c < 0x20 || c === 0x7f)
+			return true;
+	}
+	return false;
+}
+
+export function clean_ssh_comment(val) {
+	if (type(val) != 'string')
+		return '';
+	let out = '';
+	for (let i = 0; i < length(val); i++) {
+		let c = ord(val, i);
+		if (c < 0x20 || c > 0x7e)
+			continue;
+		out += substr(val, i, 1);
+		if (length(out) >= MAX_SSH_COMMENT_LEN)
+			break;
+	}
+	return trim(out);
+};
+
+export function validate_ssh_fingerprint(val) {
+	if (type(val) != 'string' || !length(val) || has_any_ctrl(val))
+		return { ok: false, error: 'invalid_fingerprint' };
+	let m = match(val, /^SHA256:[A-Za-z0-9+\/]{43}$/);
+	if (!m || m[0] != val)
+		return { ok: false, error: 'invalid_fingerprint' };
+	return { ok: true, value: val };
+};
+
+export function parse_ssh_public_key(raw_line, comment_override) {
+	if (type(raw_line) != 'string' || !length(raw_line) || has_any_ctrl(raw_line))
+		return { ok: false, error: 'invalid_ssh_key' };
+	let s = trim(raw_line);
+	if (!length(s))
+		return { ok: false, error: 'invalid_ssh_key' };
+	let m = match(s, /^([^ ]+) +([^ ]+)( +(.*))?$/);
+	if (!m || m[0] != s)
+		return { ok: false, error: 'invalid_ssh_key' };
+	let key_type = m[1];
+	let blob_b64 = m[2];
+	let inline_comment = m[4] ?? '';
+
+	if (!SSH_KEY_TYPES[key_type])
+		return { ok: false, error: 'invalid_ssh_key' };
+
+	let blen = length(blob_b64);
+	if (blen < 20 || blen > 21848 || (blen % 4) != 0)
+		return { ok: false, error: 'invalid_ssh_key' };
+	let bm = match(blob_b64, /^[A-Za-z0-9+\/]+={0,2}$/);
+	if (!bm || bm[0] != blob_b64)
+		return { ok: false, error: 'invalid_ssh_key' };
+
+	let blob = b64dec(blob_b64);
+	if (type(blob) != 'string' || length(blob) < 24 || length(blob) > MAX_SSH_KEY_BLOB)
+		return { ok: false, error: 'invalid_ssh_key' };
+	if (b64enc(blob) != blob_b64)
+		return { ok: false, error: 'invalid_ssh_key' };
+
+	let tlen = (ord(blob, 0) << 24) | (ord(blob, 1) << 16) | (ord(blob, 2) << 8) | ord(blob, 3);
+	if (tlen != length(key_type) || 4 + tlen + 8 > length(blob))
+		return { ok: false, error: 'invalid_ssh_key' };
+	if (substr(blob, 4, tlen) != key_type)
+		return { ok: false, error: 'invalid_ssh_key' };
+
+	let comment = (type(comment_override) == 'string' && length(trim(comment_override)))
+		? clean_ssh_comment(comment_override)
+		: clean_ssh_comment(inline_comment);
+	let fp = ssh_fingerprint(blob);
+	let line = length(comment) ? (key_type + ' ' + blob_b64 + ' ' + comment) : (key_type + ' ' + blob_b64);
+	return {
+		ok: true,
+		type: key_type,
+		blob_b64: blob_b64,
+		comment: comment,
+		fingerprint: fp,
+		line: line
+	};
+};
 
 export function validate_username(val, allow_root) {
 	if (type(val) != 'string' || !length(val) || has_forbidden_ctrl(val))
@@ -317,6 +435,15 @@ function default_reload_rpcd() {
 		system('/etc/init.d/rpcd reload >/dev/null 2>&1 </dev/null &');
 }
 
+function default_dropbear_installed() {
+	return !!(fs.access('/etc/init.d/dropbear', 'x') || fs.access('/usr/sbin/dropbear', 'x'));
+}
+
+function default_reload_dropbear() {
+	if (fs.access('/etc/init.d/dropbear', 'x'))
+		system('/etc/init.d/dropbear reload >/dev/null 2>&1 </dev/null &');
+}
+
 function clean_audit_line(val) {
 	if (type(val) != 'string')
 		return '';
@@ -368,6 +495,11 @@ function resolve_deps(overrides) {
 		}),
 		set_system_password: d.set_system_password ?? default_set_system_password,
 		reload_rpcd: d.reload_rpcd ?? default_reload_rpcd,
+		reload_dropbear: d.reload_dropbear ?? default_reload_dropbear,
+		authorized_keys_path: d.authorized_keys_path ?? AUTHORIZED_KEYS_PATH,
+		dropbear_installed: type(d.dropbear_installed) == 'function'
+			? d.dropbear_installed
+			: (d.dropbear_installed != null ? (() => !!d.dropbear_installed) : default_dropbear_installed),
 		chmod_config: d.chmod_config ?? default_chmod_config,
 		audit: (msg) => {
 			let clean = clean_audit_line(msg);
@@ -1135,4 +1267,308 @@ export function set_timeout(args, overrides) {
 
 	d.audit('session_timeout_changed actor=' + auth.caller.username + ' timeout=' + tv.value);
 	return { ok: true, timeout: tv.value };
+};
+
+// ---- Dropbear SSH keys & hardening ----
+
+function parse_uci_bool(v, def) {
+	if (v == null || v === '')
+		return def;
+	if (v === true || v === 1)
+		return true;
+	if (v === false || v === 0)
+		return false;
+	let s = lc(trim('' + v));
+	if (s == '1' || s == 'on' || s == 'true' || s == 'yes')
+		return true;
+	if (s == '0' || s == 'off' || s == 'false' || s == 'no')
+		return false;
+	return def;
+}
+
+function parse_port(v) {
+	if (type(v) == 'int')
+		return (v >= 1 && v <= 65535) ? v : 22;
+	if (type(v) == 'string' && !has_any_ctrl(v)) {
+		let m = match(v, /^[0-9]{1,5}$/);
+		if (m && m[0] == v) {
+			let n = +v;
+			if (n >= 1 && n <= 65535)
+				return n;
+		}
+	}
+	return 22;
+}
+
+function read_authorized_keys(path) {
+	if (type(path) != 'string' || !length(path) || !fs.access(path))
+		return [];
+	let raw = fs.readfile(path);
+	if (type(raw) != 'string' || !length(raw))
+		return [];
+	let out = [];
+	let seen = {};
+	for (let line in split(raw, '\n')) {
+		let clean = trim(replace(line, /\r$/, ''));
+		if (!length(clean) || substr(clean, 0, 1) == '#')
+			continue;
+		let parsed = parse_ssh_public_key(clean);
+		if (!parsed.ok || seen[parsed.blob_b64])
+			continue;
+		seen[parsed.blob_b64] = true;
+		push(out, parsed);
+	}
+	return out;
+}
+
+function ensure_parent_dir(dir) {
+	if (type(dir) != 'string' || !length(dir))
+		return false;
+	if (fs.access(dir))
+		return true;
+	let parent = fs.dirname(dir);
+	if (parent && parent != dir && !fs.access(parent)) {
+		if (!ensure_parent_dir(parent))
+			return false;
+	}
+	if (!fs.mkdir(dir, 0o700))
+		return false;
+	if (type(fs.chmod) == 'function')
+		fs.chmod(dir, 0o700);
+	return true;
+}
+
+function write_authorized_keys(path, entries, d) {
+	let dir = fs.dirname(path);
+	if (!ensure_parent_dir(dir))
+		return false;
+	let raw = d.urandom(8);
+	let suffix = '';
+	if (type(raw) == 'string' && length(raw) == 8) {
+		for (let i = 0; i < 8; i++)
+			suffix += sprintf('%02x', ord(raw, i));
+	} else {
+		suffix = '' + d.now();
+	}
+	let tmp_path = dir + '/.authorized_keys.tmp.' + suffix;
+	let f = fs.open(tmp_path, 'wx', 0o600);
+	if (!f)
+		return false;
+	let payload = '';
+	for (let k in entries)
+		payload += k.line + '\n';
+	let ok = true;
+	if (length(payload) > 0) {
+		let wrote = f.write(payload);
+		if (wrote != length(payload))
+			ok = false;
+	}
+	if (!f.close())
+		ok = false;
+	if (!ok) {
+		fs.unlink(tmp_path);
+		return false;
+	}
+	if (type(fs.chmod) == 'function')
+		fs.chmod(tmp_path, 0o600);
+	if (!fs.rename(tmp_path, path)) {
+		fs.unlink(tmp_path);
+		return false;
+	}
+	return true;
+}
+
+function load_dropbear_settings(c) {
+	let sec = null;
+	c.foreach(DROPBEAR_CONF, 'dropbear', (s) => {
+		if (!sec) sec = s;
+	});
+	let iface = (type(sec?.Interface) == 'string' && !has_any_ctrl(sec.Interface))
+		? trim(sec.Interface) : '';
+	return {
+		sec_name: sec?.['.name'] ?? null,
+		enable: parse_uci_bool(sec?.enable, true),
+		password_auth: parse_uci_bool(sec?.PasswordAuth, true),
+		root_password_auth: parse_uci_bool(sec?.RootPasswordAuth, true),
+		lan_only: iface == 'lan',
+		interface: iface,
+		port: parse_port(sec?.Port)
+	};
+}
+
+function public_ssh_settings(s) {
+	return {
+		enable: s.enable,
+		password_auth: s.password_auth,
+		root_password_auth: s.root_password_auth,
+		lan_only: s.lan_only,
+		interface: s.interface,
+		port: s.port
+	};
+}
+
+function public_ssh_key(k) {
+	return {
+		type: k.type,
+		comment: k.comment,
+		fingerprint: k.fingerprint
+	};
+}
+
+export function ssh_get(args, overrides) {
+	let d = resolve_deps(overrides);
+	let c = d.cursor();
+	let auth = require_admin(args, d, c);
+	if (!auth.ok)
+		return { ok: false, error: auth.error };
+	if (!d.dropbear_installed())
+		return { ok: true, installed: false, available: false, keys: [], settings: null };
+	let entries = read_authorized_keys(d.authorized_keys_path);
+	let settings = load_dropbear_settings(c);
+	return {
+		ok: true,
+		installed: true,
+		available: true,
+		keys: map(entries, public_ssh_key),
+		settings: public_ssh_settings(settings)
+	};
+};
+
+export function ssh_key_add(args, overrides) {
+	let d = resolve_deps(overrides);
+	let c = d.cursor();
+	let auth = require_admin(args, d, c);
+	if (!auth.ok)
+		return { ok: false, error: auth.error };
+	if (!d.dropbear_installed())
+		return { ok: false, error: 'dropbear_not_installed' };
+	if (!verify_password(auth.caller.username, args?.current_password, auth.login, auth.meta, d))
+		return { ok: false, error: 'invalid_password' };
+
+	let parsed = parse_ssh_public_key(args?.key, args?.comment);
+	if (!parsed.ok)
+		return { ok: false, error: parsed.error };
+
+	let entries = read_authorized_keys(d.authorized_keys_path);
+	for (let existing in entries) {
+		if (existing.blob_b64 == parsed.blob_b64 || existing.fingerprint == parsed.fingerprint)
+			return { ok: false, error: 'duplicate_key' };
+	}
+
+	push(entries, parsed);
+	if (!write_authorized_keys(d.authorized_keys_path, entries, d))
+		return { ok: false, error: 'write_failed' };
+
+	d.audit('ssh_key_added actor=' + auth.caller.username + ' type=' + parsed.type + ' fp=' + parsed.fingerprint);
+	return {
+		ok: true,
+		key: public_ssh_key(parsed),
+		count: length(entries)
+	};
+};
+
+export function ssh_key_delete(args, overrides) {
+	let d = resolve_deps(overrides);
+	let c = d.cursor();
+	let auth = require_admin(args, d, c);
+	if (!auth.ok)
+		return { ok: false, error: auth.error };
+	if (!d.dropbear_installed())
+		return { ok: false, error: 'dropbear_not_installed' };
+	if (!verify_password(auth.caller.username, args?.current_password, auth.login, auth.meta, d))
+		return { ok: false, error: 'invalid_password' };
+
+	let fv = validate_ssh_fingerprint(args?.fingerprint);
+	if (!fv.ok)
+		return { ok: false, error: fv.error };
+
+	let entries = read_authorized_keys(d.authorized_keys_path);
+	let idx = -1;
+	for (let i = 0; i < length(entries); i++) {
+		if (entries[i].fingerprint == fv.value) {
+			idx = i;
+			break;
+		}
+	}
+	if (idx < 0)
+		return { ok: false, error: 'not_found' };
+
+	let settings = load_dropbear_settings(c);
+	if (length(entries) <= 1 && settings.enable && (!settings.password_auth || !settings.root_password_auth))
+		return { ok: false, error: 'ssh_lockout_last_key' };
+
+	let removed = entries[idx];
+	splice(entries, idx, 1);
+	if (!write_authorized_keys(d.authorized_keys_path, entries, d))
+		return { ok: false, error: 'write_failed' };
+
+	d.audit('ssh_key_deleted actor=' + auth.caller.username + ' type=' + removed.type + ' fp=' + removed.fingerprint);
+	return {
+		ok: true,
+		deleted: removed.fingerprint,
+		count: length(entries)
+	};
+};
+
+export function ssh_settings_set(args, overrides) {
+	let d = resolve_deps(overrides);
+	let c = d.cursor();
+	let auth = require_admin(args, d, c);
+	if (!auth.ok)
+		return { ok: false, error: auth.error };
+	if (!d.dropbear_installed())
+		return { ok: false, error: 'dropbear_not_installed' };
+	if (!verify_password(auth.caller.username, args?.current_password, auth.login, auth.meta, d))
+		return { ok: false, error: 'invalid_password' };
+
+	let cur = load_dropbear_settings(c);
+	let next_enable = args?.enable != null ? parse_uci_bool(args.enable, cur.enable) : cur.enable;
+	let next_pw = args?.password_auth != null ? parse_uci_bool(args.password_auth, cur.password_auth) : cur.password_auth;
+	let next_root_pw = args?.root_password_auth != null ? parse_uci_bool(args.root_password_auth, cur.root_password_auth) : cur.root_password_auth;
+	let next_lan_only = args?.lan_only != null ? parse_uci_bool(args.lan_only, cur.lan_only) : cur.lan_only;
+
+	if (!next_pw || !next_root_pw) {
+		let entries = read_authorized_keys(d.authorized_keys_path);
+		if (length(entries) == 0)
+			return { ok: false, error: 'ssh_lockout_no_keys' };
+	}
+
+	let sec_name = cur.sec_name;
+	if (!sec_name)
+		sec_name = c.add(DROPBEAR_CONF, 'dropbear');
+	c.set(DROPBEAR_CONF, sec_name, 'enable', next_enable ? '1' : '0');
+	c.set(DROPBEAR_CONF, sec_name, 'PasswordAuth', next_pw ? 'on' : 'off');
+	c.set(DROPBEAR_CONF, sec_name, 'RootPasswordAuth', next_root_pw ? 'on' : 'off');
+
+	let next_iface = cur.interface;
+	if (args?.lan_only != null) {
+		if (next_lan_only) {
+			c.set(DROPBEAR_CONF, sec_name, 'Interface', 'lan');
+			next_iface = 'lan';
+		} else {
+			c.delete(DROPBEAR_CONF, sec_name, 'Interface');
+			next_iface = '';
+		}
+	}
+
+	if (!c.commit(DROPBEAR_CONF))
+		return { ok: false, error: 'commit_failed' };
+	d.reload_dropbear();
+
+	d.audit('ssh_settings_updated actor=' + auth.caller.username +
+		' enable=' + (next_enable ? '1' : '0') +
+		' password_auth=' + (next_pw ? '1' : '0') +
+		' root_password_auth=' + (next_root_pw ? '1' : '0') +
+		' lan_only=' + (next_lan_only ? '1' : '0'));
+	return {
+		ok: true,
+		settings: {
+			enable: next_enable,
+			password_auth: next_pw,
+			root_password_auth: next_root_pw,
+			lan_only: next_iface == 'lan',
+			interface: next_iface,
+			port: cur.port
+		}
+	};
 };

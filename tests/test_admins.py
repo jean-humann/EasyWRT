@@ -1,10 +1,12 @@
 """Comprehensive tests for easywrt-addon-admins backend, RBAC roles, and lifecycle hook."""
+import base64
 import hashlib
 import json
 import os
 from pathlib import Path
 import shutil
 import stat
+import struct
 import subprocess
 import tempfile
 import unittest
@@ -155,6 +157,7 @@ function make_env(opts) {
 	};
 	let destroyed = [];
 	let reloads = 0;
+	let dropbear_reloads = 0;
 	let chmods = [];
 	let audits = [];
 	let sys_pw = [];
@@ -196,11 +199,19 @@ function make_env(opts) {
 			return true;
 		},
 		reload_rpcd: () => { reloads++; },
+		reload_dropbear: () => { dropbear_reloads++; },
+		dropbear_installed: opts.dropbear_installed ?? true,
+		authorized_keys_path: opts.authorized_keys_path ?? '/nonexistent/authorized_keys',
 		chmod_config: (path) => { push(chmods, path); },
 		audit: (msg) => { push(audits, msg); },
 		now: () => 1700000000
 	};
-	return { store, shadow, sessions, destroyed, get_reloads: () => reloads, chmods, audits, sys_pw, deps };
+	return {
+		store, shadow, sessions, destroyed,
+		get_reloads: () => reloads,
+		get_dropbear_reloads: () => dropbear_reloads,
+		chmods, audits, sys_pw, deps
+	};
 }
 '''
 
@@ -985,6 +996,7 @@ print(sprintf('%J', {
             'whoami', 'change_my_password', 'list', 'create', 'update',
             'reset_password', 'delete', 'sessions', 'revoke_session',
             'revoke_other_sessions', 'set_timeout',
+            'ssh_get', 'ssh_key_add', 'ssh_key_delete', 'ssh_settings_set',
         })
 
     def test_root_password_stdin_pipe_never_leaks_argv(self):
@@ -1026,6 +1038,357 @@ print(sprintf('%J', res));
             self.assertEqual(argv_log.read_text().strip(), 'root')
             self.assertNotIn('Super$ecret', argv_log.read_text())
             self.assertEqual(stdin_log.read_text(), 'Super$ecret;rm -rf /\nSuper$ecret;rm -rf /\n')
+
+    @staticmethod
+    def _ssh_str(data):
+        if isinstance(data, str):
+            data = data.encode('ascii')
+        return struct.pack('>I', len(data)) + data
+
+    def _make_ssh_key(self, key_type, seed=1, comment='admin@laptop'):
+        if key_type == 'ssh-ed25519':
+            blob = self._ssh_str(key_type) + self._ssh_str(bytes([(seed * 31 + i) & 0xff for i in range(32)]))
+        elif key_type == 'ssh-rsa':
+            exp = b'\x01\x00\x01'
+            mod = b'\x00' + bytes([(seed * 17 + i) & 0xff for i in range(128)])
+            blob = self._ssh_str(key_type) + self._ssh_str(exp) + self._ssh_str(mod)
+        elif key_type.startswith('ecdsa-sha2-'):
+            curve = key_type.split('-', 2)[2]
+            point = b'\x04' + bytes([(seed * 13 + i) & 0xff for i in range(64)])
+            blob = self._ssh_str(key_type) + self._ssh_str(curve) + self._ssh_str(point)
+        elif key_type == 'sk-ssh-ed25519@openssh.com':
+            blob = self._ssh_str(key_type) + self._ssh_str(bytes([(seed * 23 + i) & 0xff for i in range(32)])) + self._ssh_str('ssh:')
+        else:
+            point = b'\x04' + bytes([(seed * 19 + i) & 0xff for i in range(64)])
+            blob = self._ssh_str(key_type) + self._ssh_str('nistp256') + self._ssh_str(point) + self._ssh_str('ssh:')
+        b64 = base64.b64encode(blob).decode('ascii')
+        fp = 'SHA256:' + base64.b64encode(hashlib.sha256(blob).digest()).decode('ascii').rstrip('=')
+        line = f'{key_type} {b64}' + (f' {comment}' if comment else '')
+        return {'type': key_type, 'blob': blob, 'b64': b64, 'fp': fp, 'line': line}
+
+    def test_ssh_key_parser_fingerprints_and_rejection_rules(self):
+        good_types = [
+            'ssh-ed25519',
+            'ssh-rsa',
+            'ecdsa-sha2-nistp256',
+            'ecdsa-sha2-nistp384',
+            'ecdsa-sha2-nistp521',
+            'sk-ssh-ed25519@openssh.com',
+            'sk-ecdsa-sha2-nistp256@openssh.com',
+        ]
+        samples = [self._make_ssh_key(t, seed=i + 1, comment=f'user{i}@host') for i, t in enumerate(good_types)]
+        ed = samples[0]
+        rsa = samples[1]
+        tiny_blob = base64.b64encode(self._ssh_str('ssh-ed25519') + b'1234').decode('ascii')
+        oversized_blob = base64.b64encode(self._ssh_str('ssh-ed25519') + b'A' * 17000).decode('ascii')
+        # Non-canonical base64 (trailing unused bit set in last char)
+        raw_51 = ed['blob']
+        non_canon_b64 = ed['b64'][:-1] + ('B' if ed['b64'][-1] == 'A' else 'A')
+        if base64.b64encode(base64.b64decode(non_canon_b64)).decode('ascii') == non_canon_b64:
+            non_canon_b64 = base64.b64encode(raw_51[:50]).decode('ascii')[:-2] + 'B='
+
+        bad_inputs = {
+            'empty': '',
+            'multiline': ed['line'] + '\n' + rsa['line'],
+            'trailing_nl': ed['line'] + '\n',
+            'cr': ed['line'] + '\r',
+            'nul': ed['line'] + '\x00extra',
+            'tab': 'ssh-ed25519\t' + ed['b64'],
+            'ctrl_esc': ed['line'] + '\x1b[31m',
+            'option_command': 'command="/bin/sh" ' + ed['line'],
+            'option_nopty': 'no-pty,no-port-forwarding ' + ed['line'],
+            'unsupported_dsa': 'ssh-dss ' + base64.b64encode(self._ssh_str('ssh-dss') + b'X' * 40).decode('ascii'),
+            'bad_b64_chars': 'ssh-ed25519 ' + '!' * 64,
+            'bad_b64_len': 'ssh-ed25519 ' + ed['b64'][:-1],
+            'tiny_blob': 'ssh-ed25519 ' + tiny_blob,
+            'oversized_blob': 'ssh-ed25519 ' + oversized_blob,
+            'mismatched_wire_type': 'ssh-ed25519 ' + rsa['b64'],
+            'missing_blob': 'ssh-ed25519',
+        }
+
+        payload = json.dumps({
+            'good': [{'type': s['type'], 'line': s['line'], 'fp': s['fp'], 'b64': s['b64']} for s in samples],
+            'bad': bad_inputs,
+            'long_comment': 'A' * 200,
+            'dirty_comment': 'laptop\n\r\x1b[31m-work\x7f',
+            'ed_line': ed['line'],
+        })
+        out = self.run_ucode(f'''
+let data = json({json.dumps(payload)});
+let good_res = [];
+for (let s in data.good) {{
+	let r = admins.parse_ssh_public_key(s.line);
+	push(good_res, {{ expected_fp: s.fp, expected_type: s.type, res: r }});
+}}
+let bad_res = {{}};
+for (let k, v in data.bad)
+	bad_res[k] = admins.parse_ssh_public_key(v);
+let override_long = admins.parse_ssh_public_key(data.ed_line, data.long_comment);
+let override_dirty = admins.parse_ssh_public_key(data.ed_line, data.dirty_comment);
+print(sprintf('%J', {{ good_res, bad_res, override_long, override_dirty }}));
+''')
+        for item in out['good_res']:
+            self.assertTrue(item['res']['ok'], item)
+            self.assertEqual(item['res']['type'], item['expected_type'])
+            self.assertEqual(item['res']['fingerprint'], item['expected_fp'])
+        for name, res in out['bad_res'].items():
+            self.assertFalse(res['ok'], f'expected rejection for {name}: {res}')
+            self.assertEqual(res['error'], 'invalid_ssh_key', name)
+        self.assertTrue(out['override_long']['ok'])
+        self.assertEqual(len(out['override_long']['comment']), 128)
+        self.assertTrue(out['override_dirty']['ok'])
+        self.assertEqual(out['override_dirty']['comment'], 'laptop[31m-work')
+
+    def test_ssh_keys_atomic_0600_hardening_anti_lockout_and_audit(self):
+        k1 = self._make_ssh_key('ssh-ed25519', seed=10, comment='work@laptop')
+        k2 = self._make_ssh_key('ssh-rsa', seed=20, comment='backup@desktop')
+        with tempfile.TemporaryDirectory() as tmp:
+            dropbear_dir = Path(tmp) / 'dropbear'
+            auth_keys_path = dropbear_dir / 'authorized_keys'
+            script_data = json.dumps({
+                'auth_keys_path': str(auth_keys_path),
+                'k1': k1['line'],
+                'k1_dup': f"{k1['type']} {k1['b64']} different-comment",
+                'k1_fp': k1['fp'],
+                'k1_b64': k1['b64'],
+                'k2': k2['line'],
+                'k2_fp': k2['fp'],
+                'k2_b64': k2['b64'],
+            })
+            out = self.run_ucode(f'''
+let cfg = json({json.dumps(script_data)});
+
+// 1. Dropbear not installed -> graceful read, error on mutations.
+let env_uninstalled = make_env({{ dropbear_installed: false, authorized_keys_path: cfg.auth_keys_path }});
+let get_uninstalled = admins.ssh_get({{ ubus_rpc_session: 'sid_root_main_000000000000000001' }}, env_uninstalled.deps);
+let add_uninstalled = admins.ssh_key_add({{
+	ubus_rpc_session: 'sid_root_main_000000000000000001',
+	current_password: 'RootPass123!',
+	key: cfg.k1
+}}, env_uninstalled.deps);
+let del_uninstalled = admins.ssh_key_delete({{
+	ubus_rpc_session: 'sid_root_main_000000000000000001',
+	current_password: 'RootPass123!',
+	fingerprint: cfg.k1_fp
+}}, env_uninstalled.deps);
+let set_uninstalled = admins.ssh_settings_set({{
+	ubus_rpc_session: 'sid_root_main_000000000000000001',
+	current_password: 'RootPass123!',
+	enable: false
+}}, env_uninstalled.deps);
+
+// 2. Installed Dropbear with custom interface & port, plus non-admin caller.
+let env = make_env({{
+	dropbear_installed: true,
+	authorized_keys_path: cfg.auth_keys_path,
+	uci: {{
+		rpcd: [
+			{{ '.name': 'root_login', '.type': 'login', username: 'root', password: '$p$root', read: ['*'], write: ['*'] }},
+			{{ '.name': 'net_login', '.type': 'login', username: 'netops', password: fake_crypt('NetPass123!', '$6$netsalt000000001$'), read: ['easywrt-network'], write: ['easywrt-network'] }}
+		],
+		'easywrt-admins': [
+			{{ '.name': 'm_net', '.type': 'account', username: 'netops', role: 'network_admin', disabled: '0' }}
+		],
+		dropbear: [
+			{{ '.name': 'db0', '.type': 'dropbear', PasswordAuth: 'on', RootPasswordAuth: 'on', Port: '2222', Interface: 'mgmt' }}
+		]
+	}},
+	sessions: {{
+		'sid_root': {{ timeout: 3600, expires: 3500, data: {{ username: 'root' }} }},
+		'sid_net': {{ timeout: 3600, expires: 3500, data: {{ username: 'netops' }} }}
+	}}
+}});
+
+let non_admin_get = admins.ssh_get({{ ubus_rpc_session: 'sid_net' }}, env.deps);
+let unauth_get = admins.ssh_get({{}}, env.deps);
+let initial_get = admins.ssh_get({{ ubus_rpc_session: 'sid_root' }}, env.deps);
+
+// Anti-lockout: cannot disable password_auth or root_password_auth with 0 keys.
+let lockout_pw = admins.ssh_settings_set({{
+	ubus_rpc_session: 'sid_root',
+	current_password: 'RootPass123!',
+	password_auth: false
+}}, env.deps);
+let lockout_root_pw = admins.ssh_settings_set({{
+	ubus_rpc_session: 'sid_root',
+	current_password: 'RootPass123!',
+	root_password_auth: false
+}}, env.deps);
+
+// Step-up password required on add/delete/settings.
+let bad_pw_add = admins.ssh_key_add({{
+	ubus_rpc_session: 'sid_root',
+	current_password: 'WrongPassword!',
+	key: cfg.k1
+}}, env.deps);
+let bad_pw_set = admins.ssh_settings_set({{
+	ubus_rpc_session: 'sid_root',
+	current_password: 'WrongPassword!',
+	lan_only: true
+}}, env.deps);
+
+// Add first key; duplicate key rejected.
+let add1 = admins.ssh_key_add({{
+	ubus_rpc_session: 'sid_root',
+	current_password: 'RootPass123!',
+	key: cfg.k1
+}}, env.deps);
+let add1_dup = admins.ssh_key_add({{
+	ubus_rpc_session: 'sid_root',
+	current_password: 'RootPass123!',
+	key: cfg.k1_dup
+}}, env.deps);
+
+// With >= 1 key, CAN disable password_auth, root_password_auth, and set lan_only.
+let harden_ok = admins.ssh_settings_set({{
+	ubus_rpc_session: 'sid_root',
+	current_password: 'RootPass123!',
+	enable: true,
+	password_auth: false,
+	root_password_auth: false,
+	lan_only: true
+}}, env.deps);
+let uci_after_harden = {{ ...env.store.data.dropbear[0] }};
+
+// Anti-lockout: cannot delete last remaining key while Dropbear enabled & password auth off!
+let lockout_last_key = admins.ssh_key_delete({{
+	ubus_rpc_session: 'sid_root',
+	current_password: 'RootPass123!',
+	fingerprint: cfg.k1_fp
+}}, env.deps);
+
+// Add second key -> now CAN delete first key.
+let add2 = admins.ssh_key_add({{
+	ubus_rpc_session: 'sid_root',
+	current_password: 'RootPass123!',
+	key: cfg.k2
+}}, env.deps);
+let del1_ok = admins.ssh_key_delete({{
+	ubus_rpc_session: 'sid_root',
+	current_password: 'RootPass123!',
+	fingerprint: cfg.k1_fp
+}}, env.deps);
+
+// Still cannot delete k2 (now the last key) while password auth is off.
+let lockout_k2 = admins.ssh_key_delete({{
+	ubus_rpc_session: 'sid_root',
+	current_password: 'RootPass123!',
+	fingerprint: cfg.k2_fp
+}}, env.deps);
+
+// Re-enable password auth and unset lan_only -> now CAN delete k2.
+let relax_ok = admins.ssh_settings_set({{
+	ubus_rpc_session: 'sid_root',
+	current_password: 'RootPass123!',
+	enable: true,
+	password_auth: true,
+	root_password_auth: true,
+	lan_only: false
+}}, env.deps);
+let uci_after_relax = {{ ...env.store.data.dropbear[0] }};
+let del2_ok = admins.ssh_key_delete({{
+	ubus_rpc_session: 'sid_root',
+	current_password: 'RootPass123!',
+	fingerprint: cfg.k2_fp
+}}, env.deps);
+let final_get = admins.ssh_get({{ ubus_rpc_session: 'sid_root' }}, env.deps);
+
+print(sprintf('%J', {{
+	get_uninstalled, add_uninstalled, del_uninstalled, set_uninstalled,
+	non_admin_get, unauth_get, initial_get,
+	lockout_pw, lockout_root_pw,
+	bad_pw_add, bad_pw_set,
+	add1, add1_dup,
+	harden_ok, uci_after_harden,
+	lockout_last_key,
+	add2, del1_ok, lockout_k2,
+	relax_ok, uci_after_relax, del2_ok,
+	final_get,
+	dropbear_reloads: env.get_dropbear_reloads(),
+	audits: env.audits
+}}));
+''')
+            self.assertEqual(out['get_uninstalled'], {
+                'ok': True, 'installed': False, 'available': False, 'keys': [], 'settings': None
+            })
+            for k in ('add_uninstalled', 'del_uninstalled', 'set_uninstalled'):
+                self.assertEqual(out[k], {'ok': False, 'error': 'dropbear_not_installed'}, k)
+
+            self.assertEqual(out['non_admin_get'], {'ok': False, 'error': 'forbidden'})
+            self.assertEqual(out['unauth_get'], {'ok': False, 'error': 'unauthenticated'})
+            self.assertTrue(out['initial_get']['ok'])
+            self.assertEqual(out['initial_get']['settings'], {
+                'enable': True,
+                'password_auth': True,
+                'root_password_auth': True,
+                'lan_only': False,
+                'interface': 'mgmt',
+                'port': 2222,
+            })
+
+            self.assertEqual(out['lockout_pw'], {'ok': False, 'error': 'ssh_lockout_no_keys'})
+            self.assertEqual(out['lockout_root_pw'], {'ok': False, 'error': 'ssh_lockout_no_keys'})
+            self.assertEqual(out['bad_pw_add'], {'ok': False, 'error': 'invalid_password'})
+            self.assertEqual(out['bad_pw_set'], {'ok': False, 'error': 'invalid_password'})
+
+            self.assertEqual(out['add1'], {
+                'ok': True,
+                'key': {'type': 'ssh-ed25519', 'comment': 'work@laptop', 'fingerprint': k1['fp']},
+                'count': 1,
+            })
+            self.assertEqual(out['add1_dup'], {'ok': False, 'error': 'duplicate_key'})
+
+            self.assertTrue(out['harden_ok']['ok'])
+            self.assertEqual(out['uci_after_harden']['enable'], '1')
+            self.assertEqual(out['uci_after_harden']['PasswordAuth'], 'off')
+            self.assertEqual(out['uci_after_harden']['RootPasswordAuth'], 'off')
+            self.assertEqual(out['uci_after_harden']['Interface'], 'lan')
+
+            self.assertEqual(out['lockout_last_key'], {'ok': False, 'error': 'ssh_lockout_last_key'})
+            self.assertTrue(out['add2']['ok'])
+            self.assertEqual(out['del1_ok'], {'ok': True, 'deleted': k1['fp'], 'count': 1})
+            self.assertEqual(out['lockout_k2'], {'ok': False, 'error': 'ssh_lockout_last_key'})
+
+            self.assertTrue(out['relax_ok']['ok'])
+            self.assertEqual(out['uci_after_relax']['PasswordAuth'], 'on')
+            self.assertEqual(out['uci_after_relax']['RootPasswordAuth'], 'on')
+            self.assertNotIn('Interface', out['uci_after_relax'])
+            self.assertEqual(out['del2_ok'], {'ok': True, 'deleted': k2['fp'], 'count': 0})
+            self.assertEqual(out['final_get']['keys'], [])
+            self.assertEqual(out['dropbear_reloads'], 2)
+
+            # Verify atomic 0600 file permissions, 0700 parent dir, and no leftover temp files.
+            self.assertTrue(auth_keys_path.is_file())
+            self.assertEqual(stat.S_IMODE(dropbear_dir.stat().st_mode), 0o700)
+            self.assertEqual(stat.S_IMODE(auth_keys_path.stat().st_mode), 0o600)
+            self.assertEqual([p.name for p in dropbear_dir.iterdir()], ['authorized_keys'])
+
+            # Audit log sanitization: exact expected entries, zero raw key blobs or passwords.
+            self.assertEqual(out['audits'], [
+                f"ssh_key_added actor=root type=ssh-ed25519 fp={k1['fp']}",
+                'ssh_settings_updated actor=root enable=1 password_auth=0 root_password_auth=0 lan_only=1',
+                f"ssh_key_added actor=root type=ssh-rsa fp={k2['fp']}",
+                f"ssh_key_deleted actor=root type=ssh-ed25519 fp={k1['fp']}",
+                'ssh_settings_updated actor=root enable=1 password_auth=1 root_password_auth=1 lan_only=0',
+                f"ssh_key_deleted actor=root type=ssh-rsa fp={k2['fp']}",
+            ])
+            audit_blob = '\n'.join(out['audits'])
+            for secret in (k1['b64'], k2['b64'], 'RootPass123!', 'WrongPassword!'):
+                self.assertNotIn(secret, audit_blob)
+
+    def test_ucode_2410_and_2512_export_function_syntax(self):
+        for rel in ('admins.uc', 'timeline.uc'):
+            lines = (CORTEX_DIR / rel).read_text().splitlines()
+            for i, line in enumerate(lines, 1):
+                if line.startswith('export function '):
+                    for j in range(i, len(lines)):
+                        if lines[j].startswith('}'):
+                            self.assertEqual(lines[j], '};', f'{rel}:{j + 1} missing trailing semicolon for {line}')
+                            break
+        for exe in BUILDS:
+            with self.subTest(ucode=str(exe)):
+                out = self.run_ucode('print(sprintf("%J", { ok: type(admins.ssh_get) == "function" }));', exe=exe)
+                self.assertTrue(out['ok'])
 
 
 class AdminsHookTest(unittest.TestCase):

@@ -419,6 +419,47 @@ class TimelineTest(unittest.TestCase):
                 self.assertEqual(by_time[ts(2026, 1, 1, 10, 0, 9)],
                                  ('Admin account deleted', 'alice by root'))
 
+    def test_easywrt_admins_ssh_audit_events_parsed_and_sanitized(self):
+        fp1 = 'SHA256:0123456789abcdefghijklmnopqrstuvwxyzABCDEFG'
+        fp2 = 'SHA256:AbCdEfGhIjKlMnOpQrStUvWxYz0123456789+/ABCDE'
+        for binary in BINS:
+            with self.subTest(binary=binary):
+                lines = [
+                    f'Mon Jan  1 10:10:00 2026 auth.notice easywrt-admins: ssh_key_added actor=root type=ssh-ed25519 fp={fp1}',
+                    f'Mon Jan  1 10:10:01 2026 auth.notice easywrt-admins: ssh_key_added actor=admin2 type=sk-ssh-ed25519@openssh.com fp={fp2}',
+                    f'Mon Jan  1 10:10:02 2026 auth.notice easywrt-admins: ssh_key_deleted actor=root type=ssh-ed25519 fp={fp1}',
+                    'Mon Jan  1 10:10:03 2026 auth.notice easywrt-admins: ssh_settings_updated actor=root enable=1 password_auth=0 root_password_auth=0 lan_only=1',
+                    'Mon Jan  1 10:10:04 2026 auth.notice easywrt-admins: ssh_settings_updated actor=admin2 enable=0 password_auth=1 root_password_auth=1 lan_only=0',
+                    # Malformed / unexpected / secret-bearing lines must be rejected.
+                    f'Mon Jan  1 10:10:05 2026 auth.notice easywrt-admins: ssh_key_added actor=root type=ssh-dss fp={fp1}',
+                    'Mon Jan  1 10:10:06 2026 auth.notice easywrt-admins: ssh_key_added actor=root type=ssh-ed25519 fp=SHA256:short',
+                    f'Mon Jan  1 10:10:07 2026 auth.notice easywrt-admins: ssh_key_added actor=root type=ssh-ed25519 fp={fp1} blob=AAAAB3SecretBlob',
+                    'Mon Jan  1 10:10:08 2026 auth.notice easywrt-admins: ssh_settings_updated actor=root enable=2 password_auth=0 root_password_auth=0 lan_only=1',
+                    'Mon Jan  1 10:10:09 2026 auth.notice easywrt-admins: ssh_settings_updated actor=root enable=1 password_auth=0',
+                ]
+                doc, _ = self.run_case(binary, lines)
+                events = [e for e in doc['events'] if e['source'] == 'easywrt-admins']
+                self.assertEqual(len(events), 5)
+                for e in events:
+                    self.assertEqual(e['category'], 'system')
+                    self.assertEqual(e['device'], 'admins')
+                    self.assertIsNone(e['signal'])
+                blob = json.dumps(doc)
+                self.assertNotIn('ssh-dss', blob)
+                self.assertNotIn('AAAAB3SecretBlob', blob)
+                self.assertNotIn('SHA256:short', blob)
+                by_time = {e['time']: (e['action'], e['detail']) for e in events}
+                self.assertEqual(by_time[ts(2026, 1, 1, 10, 10, 0)],
+                                 ('SSH key added', f'ssh-ed25519 ({fp1}) by root'))
+                self.assertEqual(by_time[ts(2026, 1, 1, 10, 10, 1)],
+                                 ('SSH key added', f'sk-ssh-ed25519@openssh.com ({fp2}) by admin2'))
+                self.assertEqual(by_time[ts(2026, 1, 1, 10, 10, 2)],
+                                 ('SSH key removed', f'ssh-ed25519 ({fp1}) by root'))
+                self.assertEqual(by_time[ts(2026, 1, 1, 10, 10, 3)],
+                                 ('SSH settings updated', 'SSH enabled, password auth off, root password off, LAN only by root'))
+                self.assertEqual(by_time[ts(2026, 1, 1, 10, 10, 4)],
+                                 ('SSH settings updated', 'SSH disabled by admin2'))
+
     def test_acl_only_reads_events(self):
         acl = json.loads((USR / 'share/rpcd/acl.d/easywrt-timeline.json').read_text())['easywrt-timeline']
         self.assertEqual(acl['read'], {'ubus': {'easywrt.timeline': ['events', 'state', 'changes']}})

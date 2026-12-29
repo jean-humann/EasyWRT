@@ -32,6 +32,7 @@ function dispatch(req, fn) {
 			let sessions_map = (rc_list == 0 && type(listed) == 'object') ? listed : {};
 			let destroys = [];
 			let need_reload = false;
+			let need_dropbear_reload = false;
 
 			let deps = {
 				ubus_call: (obj, method, params) => {
@@ -46,7 +47,8 @@ function dispatch(req, fn) {
 					}
 					return null;
 				},
-				reload_rpcd: () => { need_reload = true; }
+				reload_rpcd: () => { need_reload = true; },
+				reload_dropbear: () => { need_dropbear_reload = true; }
 			};
 
 			let result = fn(a, deps);
@@ -56,6 +58,8 @@ function dispatch(req, fn) {
 				req.reply(result);
 				if (need_reload)
 					system('(sleep 0; /etc/init.d/rpcd reload) >/dev/null 2>&1 </dev/null &');
+				if (need_dropbear_reload)
+					system('(sleep 0; /etc/init.d/dropbear reload) >/dev/null 2>&1 </dev/null &');
 			}
 
 			function drain() {
@@ -110,5 +114,20 @@ return { 'easywrt.admins': {
 	set_timeout: {
 		args: { timeout: 0 },
 		call: (req) => dispatch(req, (a, d) => admins.set_timeout(a, d))
+	},
+	ssh_get: {
+		call: (req) => dispatch(req, (a, d) => admins.ssh_get(a, d))
+	},
+	ssh_key_add: {
+		args: { key: '', comment: '', current_password: '' },
+		call: (req) => dispatch(req, (a, d) => admins.ssh_key_add(a, d))
+	},
+	ssh_key_delete: {
+		args: { fingerprint: '', current_password: '' },
+		call: (req) => dispatch(req, (a, d) => admins.ssh_key_delete(a, d))
+	},
+	ssh_settings_set: {
+		args: { enable: true, password_auth: true, root_password_auth: true, lan_only: false, current_password: '' },
+		call: (req) => dispatch(req, (a, d) => admins.ssh_settings_set(a, d))
 	}
 } };

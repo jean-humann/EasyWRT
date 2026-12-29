@@ -163,11 +163,37 @@ function wan_lease_iface(iface) {
 
 const ADMIN_ROLES = { admin: 'Administrator', network_admin: 'Network Admin', viewer: 'Viewer' };
 const ADMIN_FIELDS = { role: true, disabled: true, display_name: true };
-const ADMIN_KEYS = { actor: true, target: true, user: true, role: true, disabled: true, changed: true, mode: true, revoked: true, count: true, timeout: true };
+const ADMIN_KEYS = {
+	actor: true, target: true, user: true, role: true, disabled: true,
+	changed: true, mode: true, revoked: true, count: true, timeout: true,
+	type: true, fp: true, enable: true, password_auth: true,
+	root_password_auth: true, lan_only: true
+};
+const SSH_KEY_TYPES = {
+	'ssh-ed25519': true,
+	'ssh-rsa': true,
+	'ecdsa-sha2-nistp256': true,
+	'ecdsa-sha2-nistp384': true,
+	'ecdsa-sha2-nistp521': true,
+	'sk-ssh-ed25519@openssh.com': true,
+	'sk-ecdsa-sha2-nistp256@openssh.com': true
+};
 
 function admin_user(s) {
 	return type(s) == 'string' && length(s) >= 2 && length(s) <= 32 &&
 		match(s, /^[a-z][a-z0-9_-]+$/) ? s : null;
+};
+
+function ssh_fp(s) {
+	if (type(s) != 'string' || length(s) != 50) return null;
+	const m = match(s, /^SHA256:[A-Za-z0-9+\/]{43}$/);
+	return m && m[0] == s ? s : null;
+};
+
+function only_keys(kv, allowed) {
+	for (let k in keys(kv))
+		if (!allowed[k]) return false;
+	return true;
 };
 
 function parse_admins(t, msg) {
@@ -176,7 +202,7 @@ function parse_admins(t, msg) {
 	const kind = parts[0];
 	const kv = {};
 	for (let i = 1; i < length(parts); i++) {
-		const m = match(parts[i], /^([a-z_]+)=([A-Za-z0-9_,.-]+)$/);
+		const m = match(parts[i], /^([a-z_]+)=([A-Za-z0-9_,.:@+\/-]+)$/);
 		if (!m || !ADMIN_KEYS[m[1]]) return null;
 		kv[m[1]] = m[2];
 	}
@@ -245,6 +271,29 @@ function parse_admins(t, msg) {
 		if (sec < 300 || sec > 86400) return null;
 		const dur = (sec % 60) == 0 ? `${sec / 60} min` : `${sec}s`;
 		return ev(t, 'system', 'admins', 'Session timeout updated', `${dur} by ${actor}`, null, 'easywrt-admins');
+	}
+	if (kind == 'ssh_key_added' || kind == 'ssh_key_deleted') {
+		if (!only_keys(kv, { actor: true, type: true, fp: true })) return null;
+		const fp = ssh_fp(kv.fp);
+		if (!actor || !SSH_KEY_TYPES[kv.type] || !fp) return null;
+		const action = kind == 'ssh_key_added' ? 'SSH key added' : 'SSH key removed';
+		return ev(t, 'system', 'admins', action, `${kv.type} (${fp}) by ${actor}`, null, 'easywrt-admins');
+	}
+	if (kind == 'ssh_settings_updated') {
+		if (!only_keys(kv, { actor: true, enable: true, password_auth: true, root_password_auth: true, lan_only: true }))
+			return null;
+		if (!actor) return null;
+		for (let f in [ 'enable', 'password_auth', 'root_password_auth', 'lan_only' ])
+			if (kv[f] != '0' && kv[f] != '1') return null;
+		const summary = kv.enable == '0'
+			? 'SSH disabled'
+			: join(', ', [
+				'SSH enabled',
+				kv.password_auth == '1' ? 'password auth on' : 'password auth off',
+				kv.root_password_auth == '1' ? 'root password on' : 'root password off',
+				kv.lan_only == '1' ? 'LAN only' : 'all interfaces'
+			]);
+		return ev(t, 'system', 'admins', 'SSH settings updated', `${summary} by ${actor}`, null, 'easywrt-admins');
 	}
 	return null;
 };
