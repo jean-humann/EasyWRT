@@ -1,10 +1,12 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const { execFileSync } = require('node:child_process');
 const fs = require('node:fs');
 const path = require('node:path');
 const { JSDOM } = require('jsdom');
 
 const root = path.resolve(__dirname, '..');
+execFileSync('python3', ['demo/build.py'], { cwd: root });
 const dist = path.join(root, 'dist/demo');
 const htmlSource = fs.readFileSync(path.join(root, 'demo/index.html'), 'utf8')
   .replace(/<script[^>]*src="(theme|demo)\.js"[^>]*><\/script>/g, '');
