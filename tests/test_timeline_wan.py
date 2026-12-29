@@ -110,10 +110,12 @@ class TimelineWanTest(unittest.TestCase):
                     'Mon Jan  2 11:00:06 2026 daemon.notice netifd: wan6 (512): Prefix 2001:0db8:0001::/56 expired',
                     'Mon Jan  2 11:00:07 2026 daemon.notice netifd: wan6 (512): DHCPv6 lease lost',
                     'Mon Jan  2 11:00:08 2026 daemon.info odhcp6c[512]: No usable IPv6 prefix',
-                    'Mon Jan  2 11:00:09 2026 daemon.info odhcp6c[512]: Got address 2001:0db8::0001/128',
+                    'Mon Jan  2 11:00:09 2026 daemon.info odhcp6c[512]: 2001:0db8::0001 preferred 3600 valid 7200',
+                    'Mon Jan  2 11:00:41 2026 daemon.info odhcp6c[512]: 2001:db8::1/56 preferred 0 valid 0',
+                    'Mon Jan  2 11:00:42 2026 daemon.info odhcp6c[512]: failed 2001:db8::1/56 preferred 3600 valid 7200',
                     'Mon Jan  2 11:00:10 2026 daemon.notice netifd: wan_6 (513): Address 2001:db8::2/64 preferred 1800',
                     # Uncompressed IPv6, ULA, trailing period, and delegated prefix loss
-                    'Mon Jan  2 11:00:22 2026 daemon.info odhcp6c[512]: Got prefix 2001:0db8:0001:0002:0000:0000:0000:0000/56.',
+                    'Mon Jan  2 11:00:22 2026 daemon.info odhcp6c[512]: 2001:0db8:0001:0002:0000:0000:0000:0000/56 preferred 3600 valid 7200',
                     'Mon Jan  2 11:00:23 2026 daemon.info odhcp6c[512]: Got prefix fd00:1234::/48',
                     'Mon Jan  2 11:00:24 2026 daemon.info odhcp6c[512]: Lost delegated prefix 2001:db8:1::/56',
                     'Mon Jan  2 11:00:25 2026 daemon.info odhcp6c[512]: Lost prefix foo2001:db8::/56',
@@ -240,7 +242,7 @@ class TimelineWanTest(unittest.TestCase):
                 got = [(e['time'] - ts(2026, 1, 2, 13, 0, 0), e['category'], e['device'], e['action'], e['detail'], e['source'])
                        for e in reversed(doc['events'])]
                 self.assertEqual(got, [
-                    (1, 'internet', 'ppp', 'WAN IP assigned', '198.51.100.7', 'pppd'),
+                    (1, 'internet', 'ppp', 'PPP IP assigned', '198.51.100.7', 'pppd'),
                     (3, 'internet', 'ppp', 'PPP disconnected', '', 'pppd'),
                     (4, 'internet', 'ppp', 'PPP disconnected', '', 'pppd'),
                     (5, 'internet', 'ppp', 'PPP disconnected', '', 'pppd'),

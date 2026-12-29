@@ -75,9 +75,13 @@ const V6_REJECT = /(^|[^a-z0-9_])(fail(ed|ing|ure)?|error|unable|cannot|can't|de
 
 function parse_ipv6_wan(t, iface, msg, source) {
 	const low = lc(msg);
+	let m;
+	if (source == 'odhcp6c' && (m = match(low, /^([0-9a-f:]+)(\/([0-9]+))? preferred (-1|[0-9]+) valid (-1|[1-9][0-9]*)$/))) {
+		const cidr = ip6_cidr(m[1], m[3] || '128');
+		return cidr ? ev(t, 'internet', iface, m[3] ? 'IPv6 prefix delegated' : 'WAN IPv6 assigned', cidr, null, source) : null;
+	}
 	if (index(low, 'prefix') < 0 && index(low, 'address') < 0 && index(low, 'dhcpv6') < 0)
 		return null;
-	let m;
 	const expired = index(low, 'expired') >= 0 && match(low, /(^|[^a-z0-9_])prefix[ \t]+.*expired([^a-z0-9_]|$)/);
 	if (expired || ((index(low, 'lost') >= 0 || index(low, 'no usable') >= 0) &&
 	    match(low, /(^|[^a-z0-9_])(lost ((ipv6|delegated) )?prefix|dhcpv6:? lease lost|no usable ipv6 prefix)([^a-z0-9_]|$)/))) {
@@ -324,7 +328,8 @@ function parse(line) {
 		if (index(msg, 'IP address') >= 0 &&
 		    (m = match(msg, /(^|[ \t])local[ \t]+IP address[ \t]+([0-9.]+)([ \t]|$)/))) {
 			const addr = ipv4(m[2]);
-			if (addr) return ev(t, 'internet', dev, 'WAN IP assigned', addr, null, 'pppd');
+			const wan = match(low, /^(pppoe-|ppp-)?wan[0-9_]*:/);
+			if (addr) return ev(t, 'internet', dev, wan ? 'WAN IP assigned' : `${proto} IP assigned`, addr, null, 'pppd');
 		}
 		if (index(low, 'authentication failed') >= 0 &&
 		    match(low, /(^|[^a-z0-9_])(pap|chap|pppoe)[ \t]+authentication failed([^a-z0-9_]|$)/))

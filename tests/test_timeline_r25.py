@@ -210,7 +210,7 @@ class TimelineTest(unittest.TestCase):
                 ]
                 doc, _ = self.run_case(binary, lines)
                 internet = [e for e in doc['events'] if e['category'] == 'internet']
-                assigned = [e for e in internet if e['action'] == 'WAN IP assigned']
+                assigned = [e for e in internet if e['action'] == 'PPP IP assigned']
                 disconnected = [e for e in internet if e['action'] == 'PPP disconnected']
                 self.assertEqual([(e['device'], e['detail'], e['time']) for e in assigned],
                                  [('ppp', '100.64.0.5', ts(2026, 1, 5, 8, 0, 0))])
