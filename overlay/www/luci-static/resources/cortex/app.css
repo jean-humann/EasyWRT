@@ -185,7 +185,7 @@ body:not(.u-k-side) .u-fold-btn { display: none; }
 .u-cl-quick { max-width: 100%; }
 .u-cl-quick .u-cap { flex-wrap: wrap; }
 .u-cl-totals { display: flex; gap: 16px; margin-left: auto; color: var(--u-t2); font-variant-numeric: tabular-nums; }
-.u-cl-two { display: inline-flex; flex-direction: column; min-width: 0; vertical-align: middle; line-height: 16px; }
+.u-cl-two { display: inline-flex; flex-direction: column; max-width: 100%; min-width: 0; vertical-align: middle; line-height: 16px; }
 .u-cl-two > * { overflow: hidden; text-overflow: ellipsis; }
 .u-cl-sub { color: var(--u-t3); font-size: 11px; }
 .u-cl-live { display: inline-flex; align-items: center; gap: 8px; font-variant-numeric: tabular-nums; }

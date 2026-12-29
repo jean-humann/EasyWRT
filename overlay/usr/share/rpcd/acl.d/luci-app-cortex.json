@@ -59,7 +59,8 @@
 				"cortex.hw": [
 					"offload",
 					"hardware",
-					"processes"
+					"processes",
+					"lldp"
 				],
 				"cortex.health": [
 					"status"
