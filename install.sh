@@ -275,15 +275,15 @@ check_internet() {
     echo "EasyWRT: Internet connection via $routes."
 }
 
-# Keep the standalone installer usable with existing History packages too.
-setup_history() (
-    hook=/etc/hotplug.d/iface/95-easywrt-history
-    if [ -e "$hook" ] && ! grep -qx '# Managed by EasyWRT' "$hook"; then
+# Also embedded in the History package by packaging/build-pilot.py.
+write_history_hook() (
+    hook=$1/iface/95-easywrt-history
+    if [ -L "$hook" ] || { [ -e "$hook" ] && ! grep -qx '# Managed by EasyWRT' "$hook"; }; then
         echo "EasyWRT: History hook not updated: $hook is not managed by EasyWRT." >&2
         return 1
     fi
-    mkdir -p /etc/hotplug.d/iface 2>/dev/null || :
-    tmp=$(mktemp /etc/hotplug.d/.history.XXXXXX) || {
+    mkdir -p "$1/iface" 2>/dev/null || :
+    tmp=$(mktemp "$1/.history.XXXXXX") || {
         echo 'EasyWRT: Could not write the history hook.' >&2
         return 1
     }
@@ -467,6 +467,11 @@ HISTORY
             return 1
         }
     fi
+)
+
+setup_history() (
+    write_history_hook /etc/hotplug.d || return 1
+    hook=/etc/hotplug.d/iface/95-easywrt-history
     if installed easywrt-addon-history &&
         [ -z "$(missing_packages $(feature_packages history))" ]; then
         ACTION=install sh "$hook" || return 1

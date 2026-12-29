@@ -332,6 +332,10 @@ def hook_body(hook=HOOK):
     text = hook.read_text()
     if text.startswith('#!'):
         text = text.split('\n', 1)[1]
+    if hook == HISTORY_HOOK:
+        installer = (ROOT / 'install.sh').read_text()
+        writer = installer[installer.index('write_history_hook() ('):installer.index('\nsetup_history() (')]
+        text = text.replace('# EASYWRT_EMBED_HISTORY', writer)
     if '# EASYWRT_PILOT_EMBED_LIB' in text:
         lib = HOOK_LIB.read_text()
         if lib.startswith('#!'):
