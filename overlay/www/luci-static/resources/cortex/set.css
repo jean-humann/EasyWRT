@@ -59,7 +59,7 @@
 .ew-list-controls { gap: 20px; justify-content: space-between; }
 .ew-list-controls .u-dot { width: 7px; height: 7px; margin-right: 3px; }
 .ew-list-controls .u-dot:not(.ok) { background: var(--u-t2); }
-.ew-protection .u-link { min-height: 32px; font-size: 13px; font-weight: 500; }
+.ew-protection .u-link { display: inline-flex; align-items: center; min-height: 32px; font-size: 13px; font-weight: 500; }
 .ew-protection textarea { font-family: monospace; }
 @container (max-width: 700px) {
 	.ew-protection .ew-totals:has(> :nth-child(4)) { grid-template-columns: repeat(2, minmax(0, 1fr)); }

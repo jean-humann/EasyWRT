@@ -81,6 +81,7 @@ build_split() {
         return 0
     fi
     tmp=$(mktemp -d)
+    trap 'rm -rf "$tmp"' EXIT
     mkdir -p "$tmp/packaging"
     cp -R "$root/overlay" "$tmp/overlay"
     cp -R "$root/packaging/pilot" "$tmp/packaging/pilot"
@@ -103,11 +104,16 @@ PY
     else
         (cd "$tmp" && env -u APK python3 packaging/build-pilot.py --output "$target" >/dev/null)
     fi
-    rm -rf "$tmp"
 }
-trap 'rm -rf "${tmp:-}"' EXIT
-build_split 19
-build_split 20
-build_split 21
-trap - EXIT
+# Each revision has its own snapshot and output. Reap every build even on failure.
+pids=()
+for n in 19 20 21; do
+    build_split "$n" &
+    pids+=("$!")
+done
+status=0
+for pid in "${pids[@]}"; do
+    wait "$pid" || status=1
+done
+exit "$status"
 fi

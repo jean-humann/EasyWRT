@@ -87,7 +87,8 @@ class NotifyTest(unittest.TestCase):
 
         def rewrite(source):
             text = source.read_text()
-            for prefix in ('/etc/', '/tmp/', '/var/', '/sbin/', '/usr/bin/curl', '/usr/share/'):
+            # Rewrite /tmp first so Linux's own temporary path isn't prefixed twice.
+            for prefix in ('/tmp/', '/etc/', '/var/', '/sbin/', '/usr/bin/curl', '/usr/share/'):
                 text = text.replace(f"'{prefix}", f"'{self.root}{prefix}")
             return (text.replace("PROC = '/proc'", f"PROC = '{self.root}/proc'")
                     .replace('st.uid == 0', f'st.uid == {os.getuid()}')
@@ -305,6 +306,15 @@ exec "{CURL}" "$@"''')
         self.set_log(wan(NOW + 1, 'is now up'), wan(NOW + 40, 'has lost the connection'), wan(NOW + 55, 'is now up'))
         self.tick(NOW + 60)
         self.assertEqual(self.hook.events, ['wan_restored'])
+
+    def test_wwan_backup_outage_triggers_wan_restored(self):
+        self.enable()
+        self.tick()
+        self.set_log(wan(NOW + 10, 'is now down', 'wwan_backup'), wan(NOW + 40, 'is now up', 'wwan_backup'))
+        self.tick(NOW + 50)
+        self.assertEqual(self.hook.events, ['wan_restored'])
+        doc = json.loads(self.hook.requests[0][2])
+        self.assertEqual(doc['details'], {'interface': 'wwan_backup', 'outage_seconds': 30})
 
     def test_access_point_needs_two_fresh_failures(self):
         self.enable()
