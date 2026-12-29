@@ -41,7 +41,7 @@ function loadSqm() {
 	const loader = getLoader();
 	if (!loader) return Promise.resolve(null);
 	let pending;
-	try { pending = loader.require('cortex.sqm'); } catch (e) { return Promise.resolve(null); }
+	try { pending = loader.require('cortex.sqm'); } catch { return Promise.resolve(null); }
 	return Promise.resolve(pending).catch(() => null).then((mod) => mod &&
 		typeof mod.load == 'function' && typeof mod.netIface == 'function' &&
 		typeof mod.netExtras == 'function' && typeof mod.netFields == 'function' &&
@@ -126,50 +126,36 @@ return view.extend({
 
 		const lanBr = vm?.bridge.name || vlan.lanBridge(vui.io)?.name || vlan.LAN_BRIDGE;
 
-		if (brd.name == lanBr || hasTokens(brd.ports))
+		if (brd.name == lanBr || brd.bridge_empty != '1' || hasTokens(brd.ports) ||
+			Object.keys(brd).some((k) => !k.startsWith('.') && ![ 'name', 'type', 'bridge_empty', 'ports', 'igmp_snooping', 'multicast_querier' ].includes(k)))
 			return null;
 
-		const n = s['.name'];
-		const ifs = uci.sections('network', 'interface');
-		const devs = uci.sections('network', 'device');
-		const bvs = uci.sections('network', 'bridge-vlan');
-
-		if (ifs.some((x) => x['.name'] != n && (x.device == brd.name || ifnamesOf(x).includes(brd.name) ||
-			(x.type == 'bridge' && !hasTokens(x.device) && `br-${x['.name']}`.slice(0, 15) == brd.name))))
-			return null;
-
-		if (bvs.some((bv) => bv.device == brd.name))
-			return null;
-
-		if (devs.some((d) => d['.name'] != brd['.name'] && d.ifname == brd.name))
-			return null;
-
-		return brd;
+		return this.bridgeInUse(brd.name, s['.name']) ? null : brd;
 	},
 
-	/* create or reuse an empty bridge device so a WiFi-only network has a real Linux device to shape */
+	bridgeInUse(bridge, name) {
+		const uses = (dev) => dev == bridge || String(dev).startsWith(bridge + '.');
+		return uci.sections('network', 'interface').some((s) => s['.name'] != name &&
+			(uses(s.device) || ifnamesOf(s).some(uses) ||
+			(s.type == 'bridge' && !hasTokens(s.device) && `br-${s['.name']}`.slice(0, 15) == bridge))) ||
+			uci.sections('network', 'bridge-vlan').some((bv) => uses(bv.device)) ||
+			uci.sections('network', 'device').some((d) => ifnamesOf(d).some(uses) || toList(d.ports).some(uses));
+	},
+
+	/* Give a WiFi-only network a free bridge device to shape. */
 	ensureBridge(name) {
 		const devs = uci.sections('network', 'device');
-		const ifs = uci.sections('network', 'interface');
 		const lanBr = vlan.lanBridge(vui.io)?.name || vlan.LAN_BRIDGE;
-		const used = (d) => d == lanBr || ifs.some((i) => i['.name'] != name && (
-			i.device == d || ifnamesOf(i).includes(d) ||
-			(i.type == 'bridge' && !hasTokens(i.device) && `br-${i['.name']}`.slice(0, 15) == d)));
 		const base = `br-${name}`.slice(0, 15);
 
 		for (let i = 1; ; i++) {
 			const suf = i == 1 ? '' : String(i);
 			const dev = `${base.slice(0, 15 - suf.length)}${suf}`;
 
-			if (used(dev))
+			if (dev == lanBr || devs.some((d) => d.name == dev) || this.bridgeInUse(dev, name))
 				continue;
 
-			const ex = devs.find((d) => d.name == dev);
-
-			if (ex && (ex.type != 'bridge' || hasTokens(ex.ports)))
-				continue;
-
-			const sid = ex ? ex['.name'] : uci.add('network', 'device');
+			const sid = uci.add('network', 'device');
 
 			set.put('network', sid, 'name', dev);
 			set.put('network', sid, 'type', 'bridge');
@@ -601,7 +587,7 @@ return view.extend({
 			if (!dev && v.bwLimit && this.isUnbound(cur))
 				dev = this.ensureBridge(name);
 
-			this.sqm.netSave(name, dev, v, bwBefore);
+			this.sqm.netSave(name, dev, v, bwBefore, oldEmptyBridge?.name);
 		}
 
 		let d = set.dhcpOf(name);

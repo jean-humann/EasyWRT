@@ -109,7 +109,7 @@ function makeBaseclass() {
   return {
     extend(proto) {
       if (typeof proto.__init__ === 'function') {
-        function Ctor(...args) { proto.__init__.apply(this, args); }
+        const Ctor = function (...args) { proto.__init__.apply(this, args); };
         Object.assign(Ctor.prototype, proto);
         return Ctor;
       }
@@ -200,7 +200,7 @@ function makeHarness({
   const L = {
     env: { sessionid: 'test', token: 'tok', resource: '/luci-static/resources' },
     url: (s) => `/cgi-bin/luci/${s}`,
-    toArray: (v) => (v == null ? [] : Array.isArray(v) ? v : [v]),
+    toArray: (v) => [v ?? []].flat(),
     resolveDefault: (p, fb) => Promise.resolve(p).catch(() => fb),
     require(name) {
       calls.required.push(name);
@@ -302,7 +302,7 @@ test('networks.js has no top-level cortex.sqm import and compiles when sqm.js is
     const netSource = fs.readFileSync(path.join(copy, 'view/cortex/set/networks.js'), 'utf8');
     assert.doesNotThrow(() => Function(netSource));
     for (const match of netSource.matchAll(/'require (cortex\.[^']+?)(?: as [^']+)?'/g)) {
-      assert.ok(fs.existsSync(path.join(copy, match[1].replaceAll('.', '/') + '.js')), `missing ${match[1]}`);
+      assert.ok(fs.existsSync(path.join(copy, `${match[1].replaceAll('.', '/')}.js`)), `missing ${match[1]}`);
     }
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
@@ -793,6 +793,54 @@ test('WiFi-only networks (new, existing, or VLAN cleared) stage a real empty bri
   assert.equal(hClear.uci.get('sqm', 'br_lan_20', 'enabled'), '1');
 });
 
+test('moving a capped VLAN keeps the source queue for other networks', async () => {
+  const h = makeHarness();
+  h.uci.store.network.push({ '.type': 'interface', '.name': 'iot2', device: 'br-lan.20', proto: 'static' });
+  const source = { '.type': 'queue', '.name': 'shared', interface: 'br-lan.20', enabled: '1', upload: '20000', download: '5000' };
+  h.uci.store.sqm = [{ ...source }];
+  await h.mount();
+  h.networks.edit(h.uci.get('network', 'iot'));
+  setInput(findRow(h.drawer.box, 'VLAN ID').querySelector('input'), '');
+  findButton(h.drawer.box, 'Apply Changes').click();
+  await tick();
+  assert.deepEqual(h.uci.get('sqm', 'shared'), source);
+  assert.equal(h.uci.get('sqm', 'br_iot', 'upload'), '20000');
+  h.sqm.netSave('iot', 'br-iot', { bwLimit: false }, { q: 'shared', bwLimit: true });
+  assert.deepEqual(h.uci.get('sqm', 'shared'), source);
+});
+
+test('disabling a cap while removing its bridge leaves no orphan queue', async () => {
+  const h = makeHarness();
+  h.uci.store.sqm = [
+    { '.type': 'queue', '.name': 'old', interface: 'br-guest', enabled: '1', upload: '20000' },
+    { '.type': 'queue', '.name': 'dest', interface: 'br-lan.30', enabled: '0', upload: '5000' },
+  ];
+  await h.mount();
+  h.networks.edit(h.uci.get('network', 'guest'));
+  setInput(findRow(h.drawer.box, 'VLAN ID').querySelector('input'), '30');
+  findButton(h.drawer.box, 'Advanced').click();
+  setCheck(findRow(h.drawer.box, 'Bandwidth Limit').querySelector('input'), false);
+  findButton(h.drawer.box, 'Apply Changes').click();
+  await tick();
+  assert.equal(h.uci.get('network', 'br_guest_dev'), null);
+  assert.equal(h.uci.get('sqm', 'old'), null);
+  assert.equal(h.uci.get('sqm', 'dest', 'upload'), '5000');
+});
+
+test('custom bridges and parents of implicit VLANs are not disposable', async () => {
+  const h = makeHarness();
+  await h.mount();
+  const guest = h.uci.get('network', 'guest');
+  h.uci.store.network.push({ '.type': 'interface', '.name': 'child', device: 'br-guest.10' });
+  assert.equal(h.networks.emptyBridgeOf(guest), null);
+  h.uci.store.network.pop();
+  h.uci.set('network', 'br_guest_dev', 'stp', '1');
+  assert.equal(h.networks.emptyBridgeOf(guest), null);
+  h.uci.unset('network', 'guest', 'device');
+  h.uci.store.network.push({ '.type': 'bridge-vlan', device: 'br-guest2', vlan: '7' });
+  assert.equal(h.networks.ensureBridge('guest'), 'br-guest3');
+});
+
 test('netSave handles disabled queue with missing direction, equivalent formatting, stale b.q, duplicate queues, and sid collisions', async () => {
   // 1. Existing disabled queue with upload='25000' and MISSING download -> toggling ON writes download='0' and enabled='1' without touching upload
   const h = makeHarness();
@@ -958,6 +1006,13 @@ test('Dashboard sqm.widget() recognizes Wi-Fi WAN, VLAN WAN, and custom static u
   const vlanOff = vlanWan.sqm.widget({ haveSqm: true, snap: vlanSnap });
   assert.match(vlanOff.textContent, /Off/);
   assert.doesNotMatch(vlanOff.textContent, /br-lan\.20/);
+
+  const local = { interface: 'wan_6', device: 'eth1.6', proto: 'static' };
+  const snap = { wans: [local], ifaces: [local], netcfg: { wan_6: { ...local, '.type': 'interface' } } };
+  const cap = { interface: 'eth1.6', enabled: '1' };
+  assert.equal(vlanWan.sqm._wanQueue([cap], { snap }), null);
+  snap.netcfg.wan_6.gateway = '192.0.2.1';
+  assert.equal(vlanWan.sqm._wanQueue([cap], { snap }), cap);
 
   // 3. Custom-named static WAN recognized via snap.uplink even without firewall UCI loaded
   const staticWan = makeHarness({

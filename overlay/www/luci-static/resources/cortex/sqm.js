@@ -200,7 +200,7 @@ return baseclass.extend({
 	},
 
 	/* stage LAN/Guest bandwidth cap changes; inverts bwDown -> upload, bwUp -> download */
-	netSave(name, dev, v, b) {
+	netSave(name, dev, v, b, removedBridge) {
 		if (!v || v.bwLimit === undefined)
 			return;
 
@@ -211,11 +211,14 @@ return baseclass.extend({
 			const s = String(x ?? '').trim();
 			return s ? String(Math.round(+s * 1000)) : '0';
 		};
-		const q = b.q ? uci.get('sqm', b.q) : null;
+		let q = b.q ? uci.get('sqm', b.q) : null;
 		const bwDown = String(v.bwDown ?? '').trim();
 		const bwUp = String(v.bwUp ?? '').trim();
 		const ch = !!v.bwLimit !== !!b.bwLimit || (!!v.bwLimit && (kb(bwDown) !== kb(b.bwDown) || kb(bwUp) !== kb(b.bwUp)));
 		const moved = !!(q && iface && q.interface != iface);
+		if (q && q.interface != iface && uci.sections('network', 'interface').some((x) =>
+			x['.name'] != name && this.netIface(x) == q.interface))
+			q = null;
 
 		if (v.bwLimit && (ch || moved)) {
 			if (!iface)
@@ -248,6 +251,8 @@ return baseclass.extend({
 				if (ch) set.put('sqm', q['.name'], 'enabled', '0');
 				if (moved && !(uci.sections('sqm', 'queue') || []).some((x) => x['.name'] != q['.name'] && x.interface == iface))
 					set.put('sqm', q['.name'], 'interface', iface);
+				else if (moved && oldIface == removedBridge)
+					uci.remove('sqm', q['.name']);
 			}
 			if (ch && (iface || oldIface)) {
 				(uci.sections('sqm', 'queue') || []).forEach((x) => {
@@ -284,7 +289,13 @@ return baseclass.extend({
 		/* Dashboard passes `this` with `snap` (wans, uplink, ifaces, lan, netcfg) */
 		const snap = v?.snap;
 		if (snap) {
-			const wanNames = new Set((snap.wans || []).map((w) => w?.interface).filter(Boolean));
+			// snap.wans also includes name-only matches such as a static LAN called wan_6.
+			const wans = (snap.wans || []).filter((w) => {
+				const cfg = snap.netcfg?.[w.interface];
+				return (cfg?.proto || w.proto) != 'static' || (cfg?.gateway && cfg.gateway != '0.0.0.0') || cfg?.ip6gw ||
+					(w.route || []).some((r) => r.mask == 0 && (r.target == '0.0.0.0' || r.target == '::'));
+			});
+			const wanNames = new Set(wans.map((w) => w.interface));
 
 			if (snap.uplink && (snap.uplink.kind == 'wan' || snap.uplink.kind == 'wifi')) {
 				if (snap.uplink.iface?.interface)
@@ -294,7 +305,7 @@ return baseclass.extend({
 				addDev(wanDevs, snap.uplink.iface?.device);
 			}
 
-			(snap.wans || []).forEach((w) => {
+			wans.forEach((w) => {
 				addDev(wanDevs, w?.l3_device);
 				addDev(wanDevs, w?.device);
 				addDev(wanDevs, this.sqmIface(w?.proto, w?.interface, w?.device || ''));
