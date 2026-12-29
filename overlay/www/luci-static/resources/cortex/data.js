@@ -832,11 +832,21 @@ return baseclass.extend({
 
 	/* poll.add, minus the run it makes at once when it starts the poller:
 	   the view has just loaded the same data, so that run only doubled the
-	   page's first requests */
+	   page's first requests. Hidden tabs do not poll; becoming visible runs
+	   one refresh at once. LuCI's poll already skips a tick while the same
+	   poller is still running. */
 	poll(fn, interval) {
 		const t0 = Date.now();
+		let busy = false;
+		const run = () => {
+			if (busy || document.hidden || Date.now() - t0 < 2000) return Promise.resolve();
+			busy = true;
+			return Promise.resolve().then(fn).finally(() => { busy = false; });
+		};
 
-		return poll.add(() => Date.now() - t0 < 2000 ? Promise.resolve() : fn(), interval);
+		document.addEventListener('visibilitychange', () => { if (!document.hidden && poll.active()) run(); });
+
+		return poll.add(run, interval);
 	},
 
 	board() { return quiet(callBoard(), {}); },
@@ -864,7 +874,8 @@ return baseclass.extend({
 	devStatus(name) { return quiet(callDevStatus(name), null); },
 	/* luci-rpc network devices and DHCP leases, file.exec (raw: the caller handles errors) */
 	netDevices: () => quiet(shared('devices', callDevices), {}),
-	leases: () => quiet(shared('leases', callLeases), {}),
+	leases: (polling = false) => snapshotField('leases', () => shared('leases', callLeases), polling, {}),
+	hints: (polling = false) => snapshotField('hints', () => shared('hints', callHints), polling, {}),
 	exec: (cmd, args) => callExec(cmd, args),
 	/* cortex.isp status, or dflt when it fails */
 	isp: (dflt) => quiet(callIsp(), dflt),
@@ -1085,10 +1096,10 @@ return baseclass.extend({
 			quiet(shared('ifaces', callIfaces), []),
 			this.netDevices(),
 			this.wireless(),
-			quiet(shared('hints', callHints), {}),
-			this.leases(),
+			this.hints(polling),
+			this.leases(polling),
 			snapshotField('ports', () => shared('ports', callPorts), polling, []),
-			quiet(callUci('network'), {}),
+			snapshotField('netcfg', () => shared('uci-network', () => callUci('network')), polling, {}),
 			bandwidth && trafficOk ? identP.then((ident) => this.loadNlbwState(ident, bandwidth === 'collector')) : null,
 			identP,
 			clientidOk ? this.deviceIcons() : Promise.resolve(false)
@@ -1110,7 +1121,7 @@ return baseclass.extend({
 	 * the radio, bridge and traffic requests of load(). */
 	async knownClients() {
 		const [ ifaces, devices, hints, leases, netcfg, ident ] = await Promise.all([ this.ifaces(), this.netDevices(),
-			quiet(shared('hints', callHints), {}), this.leases(), quiet(callUci('network'), {}),
+			this.hints(), this.leases(), snapshotField('netcfg', () => shared('uci-network', () => callUci('network')), false, {}),
 			hasClientid().then((ok) => ok ? fetchIdent() : null) ]);
 
 		return this.build({ ifaces, devices, hints, leases, netcfg, ident, wifaces: [], fdb: {} }).clients;

@@ -266,7 +266,7 @@ print(Path('code').read_text(), end='')
                             'https://x.turso.io.evil', 'https://x@y.turso.io']
                 for bad in bad_urls:
                     self.assertIn('error', run('connect', **dict(creds, url=bad)))
-                for bad_token in ['abc', 'a.b', 'a.b.c.d', token + '!', 'a' * 2046 + '.b.c', token + '\n']:
+                for bad_token in ['abc', 'a.b', 'a.b.c.d', token + '!', 'a' * 2046 + '.b.c', token + '\n', token + '\0']:
                     self.assertIn('error', run('connect', **dict(creds, token=bad_token)))
                 self.assertIn('error', run('connect', **dict(creds, provider='other')))
                 self.assertIn('error', run('connect', **dict(creds, interval=2)))
