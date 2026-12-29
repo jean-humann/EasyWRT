@@ -443,6 +443,14 @@ export function create(args, opts) {
 
 	let unlock = () => { lock.close(); };
 
+	// The exclusive lock rules out another snapshot writer. Only remove our own temporary files.
+	for (let name in fs.lsdir(dir) ?? []) {
+		if (!match(name, /^\.tmp-[0-9]{8}-[0-9]{6}(-[0-9a-f]{4})?-[0-9a-f]{12}([0-9a-f]{4})?\.(meta|tar\.gz)$/)) continue;
+		let path = dir + '/' + name;
+		let tmp = fs.lstat(path);
+		if (tmp?.type == 'file' && tmp.uid == uid && tmp.nlink == 1) fs.unlink(path);
+	}
+
 	let free_kb = free_space_kb(dir, opts);
 	if (free_kb == null || free_kb < min_free_kb) {
 		unlock();
@@ -519,6 +527,12 @@ export function create(args, opts) {
 		fs.unlink(tmp_archive);
 		unlock();
 		return { ok: false, error: 'low_space', free_kb: remaining_kb, min_free_kb };
+	}
+
+	if (system([ 'gunzip', '-t', tmp_archive ]) !== 0) {
+		fs.unlink(tmp_archive);
+		unlock();
+		return { ok: false, error: 'sysupgrade_failed' };
 	}
 
 	let meta_body = sprintf('%J', { created: now, note });

@@ -1,14 +1,15 @@
 """Tests for on-router configuration snapshots (cortex/backup.uc + easywrt-backup.uc + ACL)."""
 import base64
+import gzip
 import json
 import os
-from pathlib import Path
 import re
 import shutil
 import stat
 import subprocess
 import tempfile
 import unittest
+from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 OVERLAY = ROOT / 'overlay'
@@ -86,23 +87,12 @@ class BackupUcodeTest(unittest.TestCase):
         self.sysupgrade_conf.write_text('# default config\n/etc/dropbear/\n')
         self.argv_log = self.base / 'sysupgrade.argv'
         self.fake_sysupgrade = self.base / 'fake-sysupgrade'
-        self.make_sysupgrade(self.fake_sysupgrade, payload_hex='1f8b08000000000002ff68656c6c6f00776f726c64')
+        self.archive = gzip.compress(b'hello\0world', mtime=0)
+        self.make_sysupgrade(self.fake_sysupgrade, self.archive)
 
-    def make_sysupgrade(self, path, payload_hex='', payload_size=None, exit_code=0, mode='0644'):
-        if payload_size is not None:
-            write_cmd = (
-                '        python3 -c \'import sys; n = int(sys.argv[2]); '
-                'open(sys.argv[1], "wb").write((b"\\x1f\\x8b" + b"\\x00" * max(0, n - 2))[:n])\' '
-                f'"$2" "{payload_size}"\n'
-                f'        chmod {mode} "$2"\n'
-            )
-        elif payload_hex:
-            write_cmd = (
-                f'        python3 -c \'import sys; open(sys.argv[1], "wb").write(bytes.fromhex(sys.argv[2]))\' "$2" "{payload_hex}"\n'
-                f'        chmod {mode} "$2"\n'
-            )
-        else:
-            write_cmd = '        : > "$2"\n'
+    def make_sysupgrade(self, path, payload=b'', exit_code=0, mode='0644'):
+        fixture = path.with_suffix('.gz')
+        fixture.write_bytes(payload)
         body = (
             '#!/bin/sh\n'
             f'printf \'%s\\n\' "$@" >> "{self.argv_log}"\n'
@@ -111,7 +101,7 @@ class BackupUcodeTest(unittest.TestCase):
             '        printf "partial" > "$2"\n'
             f'        exit {exit_code}\n'
             '    fi\n'
-            f'{write_cmd}'
+            f'    cp "{fixture}" "$2" && chmod {mode} "$2" || exit 1\n'
             'fi\n'
             f'exit {exit_code}\n'
         )
@@ -178,7 +168,7 @@ return {{
                 self.assertFalse(res['has_list_args'])
 
     def test_create_list_download_delete_and_permissions(self):
-        expected_bytes = bytes.fromhex('1f8b08000000000002ff68656c6c6f00776f726c64')
+        expected_bytes = self.archive
         for idx, exe in enumerate(BUILDS):
             with self.subTest(ucode=exe.parent.name):
                 bdir = self.base / f'life-{idx}'
@@ -263,7 +253,7 @@ return {{
 
     def test_rotation_and_failed_sysupgrade_preserves_existing(self):
         fail_sysupgrade = self.make_sysupgrade(self.base / 'fail-sysupgrade', exit_code=1)
-        empty_sysupgrade = self.make_sysupgrade(self.base / 'empty-sysupgrade', payload_hex='', exit_code=0)
+        empty_sysupgrade = self.make_sysupgrade(self.base / 'empty-sysupgrade')
 
         for idx, exe in enumerate(BUILDS):
             with self.subTest(ucode=exe.parent.name):
@@ -288,6 +278,14 @@ return {{
                 self.assertEqual([s['id'] for s in listed['snapshots']], list(reversed(created_ids[1:])))
                 self.assertFalse((bdir / f'{created_ids[0]}.tar.gz').exists())
                 self.assertFalse((bdir / f'{created_ids[0]}.meta').exists())
+
+                stale = bdir / '.tmp-20261227-120000-abcdef012345.tar.gz'
+                stale.write_bytes(b'partial')
+                corrupt = self.make_sysupgrade(self.base / 'corrupt', self.archive[:-3])
+                result = self.run_uc(exe, 'return backup.create({}, DATA.opts);',
+                                     {'opts': self.base_opts(dir=str(bdir), sysupgrade=str(corrupt))})
+                self.assertEqual(result['error'], 'sysupgrade_failed')
+                self.assertFalse(stale.exists())
 
                 # Failed sysupgrade MUST NOT prune any existing snapshot or leave tmp files
                 failed = self.run_uc(
@@ -349,8 +347,9 @@ return {{
                 self.assertGreater(real_free, 0)
 
     def test_post_write_free_space_check_discards_oversized_snapshot(self):
-        big_size = 550 * 1024
-        big_sysupgrade = self.make_sysupgrade(self.base / 'big-sysupgrade', payload_size=big_size)
+        # Stored gzip blocks add just enough overhead to round up to 550 KiB.
+        big = gzip.compress(bytes(549 * 1024), compresslevel=0)
+        big_sysupgrade = self.make_sysupgrade(self.base / 'big-sysupgrade', big)
         for idx, exe in enumerate(BUILDS):
             with self.subTest(ucode=exe.parent.name):
                 bdir = self.base / f'post-space-{idx}'
@@ -420,7 +419,7 @@ return { res, calls };
                 )
                 self.assertEqual(ok['calls'], 2)
                 self.assertTrue(ok['res']['ok'], ok)
-                self.assertEqual(ok['res']['snapshot']['size'], big_size)
+                self.assertEqual(ok['res']['snapshot']['size'], len(big))
                 snap_id = ok['res']['snapshot']['id']
                 self.assertEqual([p.name for p in bdir.glob('.tmp-*')], [])
 
@@ -636,11 +635,8 @@ return backup.create(DATA.args, o);
                 self.assertEqual(res_u['snapshot']['note'], 'A' * 79)
 
     def test_binary_gzip_nul_bytes_base64_roundtrip(self):
-        # Explicit gzip header with NUL bytes + 0xff plus every byte value 0x00..0xff
-        payload = b'\x1f\x8b\x08\x00\x00\xff' + bytes(range(256)) + b'\x00\x00\xff\x00'
-        bin_sysupgrade = self.make_sysupgrade(
-            self.base / 'bin-sysupgrade', payload_hex=payload.hex(), exit_code=0
-        )
+        payload = gzip.compress(bytes(range(256)), compresslevel=0, mtime=0)
+        bin_sysupgrade = self.make_sysupgrade(self.base / 'bin-sysupgrade', payload)
         for idx, exe in enumerate(BUILDS):
             with self.subTest(ucode=exe.parent.name):
                 bdir = self.base / f'bin-{idx}'

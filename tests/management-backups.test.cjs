@@ -277,11 +277,17 @@ test('read-only session shows snapshot metadata list without create, download, o
 	assert.equal(h.calls.delete.length, 0);
 });
 
+test('explains unsafe snapshot directory permissions to admins', async () => {
+	const h = setup({ handlers: { list: () => ({ ok: false, error: 'directory' }) } });
+	await flush();
+	assert.match(h.document.querySelector('.u-snap [role="alert"]').textContent, /0700/);
+});
+
 test('hides Saved snapshots UI gracefully when RPC is absent, fails, or returns error', async () => {
 	for (const cfg of [
 		{ name: 'missing', opts: { missingRpc: true } },
 		{ name: 'throws', opts: { handlers: { list: () => { throw new Error('Access denied'); } } } },
-		{ name: 'error', opts: { handlers: { list: () => ({ ok: false, error: 'directory' }) } } }
+		{ name: 'error', opts: { handlers: { list: () => ({ ok: false, error: 'unavailable' }) } } }
 	]) {
 		const h = setup(cfg.opts);
 		await flush();

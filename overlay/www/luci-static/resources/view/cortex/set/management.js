@@ -664,7 +664,7 @@ return view.extend({
 			sysupgrade_missing: _('Backup tool is not available on this router.'),
 			sysupgrade_failed: _('Could not create the configuration snapshot.'),
 			empty_archive: _('The snapshot archive was empty.'),
-			too_large: _('This snapshot is too large to download here.'),
+			too_large: _('This snapshot is too large to download here. Use Download backup for a copy of the current settings.'),
 			not_found: _('That snapshot is no longer on the router.'),
 			busy: _('Another snapshot operation is already in progress.')
 		};
@@ -683,7 +683,12 @@ return view.extend({
 		let res = null;
 		try { res = await callBackupList(); } catch (e) { res = null; }
 		if (!res || typeof res !== 'object' || res.ok !== true || !Array.isArray(res.snapshots)) {
-			if (!isRefresh) {
+			if (res?.error === 'directory' && this.managementWritable !== false) {
+				this.snapBody.hidden = false;
+				this.snapBody.replaceChildren(E('p', { class: 'u-warn', role: 'alert' }, [
+					_('Cannot access saved snapshots. Check that /etc/easywrt-backups is a directory owned by root with permissions 0700.')
+				]));
+			} else if (!isRefresh) {
 				this.snap.loaded = true;
 				this.snap.available = false;
 				this.drawSnapshots();
