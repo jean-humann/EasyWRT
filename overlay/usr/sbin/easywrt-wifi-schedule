@@ -58,10 +58,16 @@ function read_schedules(c) {
 	return out;
 }
 
+function cron_lines(c) {
+	const lines = ws.cron_lines(read_schedules(c));
+	// A failed resume needs a retry even after the last schedule was deleted.
+	if (c.get(CONF, 'state', 'reload_pending') == '1')
+		push(lines, `* * * * * ${ws.CMD} ${ws.TAG}`);
+	return lines;
+}
+
 function cmd_sync(o) {
-	const c = cursor();
-	const schedules = read_schedules(c);
-	const lines = ws.cron_lines(schedules);
+	const lines = cron_lines(cursor());
 	const w = ws.crontab_update(lines, o.crontab, o.install, o.lockdir);
 
 	if (!w.ok) {
@@ -169,6 +175,8 @@ function cmd_apply(o) {
 	const rc = system(`${WIFI_BIN} reload >/dev/null 2>&1`);
 
 	if (rc != 0) {
+		const retry = ws.crontab_update(cron_lines(c), o.crontab, o.install, o.lockdir);
+		if (!retry.ok) warn('Could not schedule wireless reload retry\n');
 		system("logger -t easywrt-wifi-schedule 'wireless reload failed after schedule change' 2>/dev/null");
 		print(sprintf('%J\n', { ok: false, error: 'wireless reload failed', changed: length(changes), reloaded: false, changes: changes }));
 		return 1;
@@ -179,6 +187,10 @@ function cmd_apply(o) {
 		return 1;
 	}
 
+	if (pending && !ws.crontab_update(cron_lines(c), o.crontab, o.install, o.lockdir).ok) {
+		print(sprintf('%J\n', { ok: false, error: 'could not remove wireless retry', reloaded: true }));
+		return 1;
+	}
 	print(sprintf('%J\n', { ok: true, changed: length(changes), reloaded: true, changes: changes }));
 
 	return 0;

@@ -272,7 +272,7 @@ class WifiScheduleUcodeTest(unittest.TestCase):
             wrapper,
             f'exec {shlex.quote(str(exe))} -L {shlex.quote(str(exe.parent / "*.so"))} '
             f'-L {shlex.quote(str(self.modules / "*.uc"))} -- {shlex.quote(str(rewritten))} '
-            f'"$@" --crontab {shlex.quote(str(self.crontab))} '
+            f'"$@" --time "${{WIFI_TEST_TIME:-1704110400}}" --crontab {shlex.quote(str(self.crontab))} '
             f'--install {shlex.quote(self.install_cmd)} '
             f'--lockdir {shlex.quote(str(self.lockdir))}'
         )
@@ -803,15 +803,13 @@ print(sprintf('%J', {
                 self.assertNotIn('paused_ifaces', self.wifi_cfg.read_text())
                 self.assertNotIn('# easywrt-wifi-schedule', self.crontab.read_text())
 
-                # Re-enable and re-pause, then delete_schedule -> immediately resumes kids_2g
-                self.call_rpc(exe, rpcd, 'set_schedule', {
+                # Enabling during the window pauses immediately, without waiting for cron.
+                active = self.call_rpc(exe, rpcd, 'set_schedule', {
                     'ssid': 'Kids', 'enabled': True, 'days': [0, 1, 2, 3, 4, 5, 6],
                     'pause_start': '23:00', 'pause_end': '07:00',
-                })
-                subprocess.run([
-                    str(exe), '-L', str(exe.parent / '*.so'), '-L', str(self.modules / '*.uc'),
-                    '--', str(cli_uc), 'apply', '--time', str(mon_2330),
-                ], env=self.ucode_env(), check=True, capture_output=True, text=True, timeout=15)
+                }, extra_env={'WIFI_TEST_TIME': str(mon_2330)})
+                self.assertTrue(active['schedule']['paused'])
+                self.assertFalse(active['resumed'])
                 self.assertIn("option disabled '1'", self.wireless_cfg.read_text())
 
                 deleted = self.call_rpc(exe, rpcd, 'delete_schedule', {'ssid': 'Kids'})
@@ -898,10 +896,8 @@ print(sprintf('%J', {
 
                 # 5. Failing /sbin/wifi reload exits 1 and reports reloaded: false (and rpcd surfaces it)
                 self.write_script(self.fake_wifi, 'exit 1')
-                r_bad_reload = subprocess.run([
-                    str(exe), '-L', str(exe.parent / '*.so'), '-L', str(self.modules / '*.uc'),
-                    '--', str(cli_uc), 'apply', '--time', '1704151800',
-                ], env=self.ucode_env(), capture_output=True, text=True, timeout=15)
+                r_bad_reload = subprocess.run([str(cli_wrapper), 'apply'],
+                    env={**self.ucode_env(), 'WIFI_TEST_TIME': '1704151800'}, capture_output=True, text=True, timeout=15)
                 self.assertEqual(r_bad_reload.returncode, 1)
                 bad_reload_doc = json.loads(r_bad_reload.stdout)
                 self.assertFalse(bad_reload_doc['ok'])
@@ -915,9 +911,11 @@ print(sprintf('%J', {
                 self.assertIn("option reload_pending '1'", self.wifi_cfg.read_text())
                 retry = self.call_rpc(exe, rpcd, 'delete_schedule', {'ssid': 'Kids'})
                 self.assertEqual(retry['error'], 'wireless reload failed')
+                self.assertIn('* * * * * /usr/sbin/easywrt-wifi-schedule apply', self.crontab.read_text())
                 self.write_script(self.fake_wifi, 'exit 0')
-                self.assertTrue(self.call_rpc(exe, rpcd, 'delete_schedule', {'ssid': 'Kids'})['ok'])
+                subprocess.run([str(cli_wrapper), 'apply'], env=self.ucode_env(), check=True, capture_output=True)
                 self.assertNotIn('reload_pending', self.wifi_cfg.read_text())
+                self.assertNotIn('# easywrt-wifi-schedule', self.crontab.read_text())
 
     def test_wifi_hook_cleans_crontab_without_touching_wireless(self):
         with tempfile.TemporaryDirectory() as tmp:

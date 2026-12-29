@@ -101,7 +101,11 @@ remove_cron_tag() {
             fi
             sleep 1
         done
-        tmp="/tmp/easywrt-wifi-cron.$$"
+        tmp=$(mktemp /tmp/easywrt-wifi-cron.XXXXXX) || {
+            rmdir "$lock" 2>/dev/null || :
+            say 'could not create a temporary file for the Wi-Fi schedule'
+            return 1
+        }
         rc=0
         if ! awk '!/# easywrt-wifi-schedule[[:space:]]*$/' /etc/crontabs/root > "$tmp" || ! crontab - < "$tmp"; then
             say 'could not update the root crontab for Wi-Fi schedules'
@@ -114,7 +118,7 @@ remove_cron_tag() {
     if [ ! -f "$crontab_file" ] || ! grep -q '# easywrt-wifi-schedule[[:space:]]*$' "$crontab_file"; then
         return 0
     fi
-    tmp="$crontab_file.easywrt.$$"
+    tmp=$(mktemp "$crontab_file.easywrt.XXXXXX") || return 1
     if ! awk '!/# easywrt-wifi-schedule[[:space:]]*$/' "$crontab_file" > "$tmp"; then
         rm -f "$tmp"
         say 'could not update the Wi-Fi schedule'

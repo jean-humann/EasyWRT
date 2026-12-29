@@ -200,7 +200,7 @@ const methods = {
 			if (!synced.ok)
 				return { ok: false, error: synced.error };
 
-			const applied = run_resume_if_paused(c);
+			const applied = v.enabled ? run_cli('apply', 'could not apply Wi-Fi schedule') : run_resume_if_paused(c);
 
 			if (!applied.ok)
 				return { ok: false, error: applied.error };
@@ -212,7 +212,8 @@ const methods = {
 			return {
 				ok: true,
 				schedule: saved,
-				resumed: (applied.changed ?? 0) > 0,
+				resumed: length(filter(applied.changes ?? [], (ch) => !ch.disabled)) > 0,
+				reloaded: !!applied.reloaded,
 				schedules: list,
 				cron_ok: cron_ok(list)
 			};

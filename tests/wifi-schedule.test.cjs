@@ -461,13 +461,15 @@ test('Turning off a currently paused schedule resumes wireless state in UI witho
       { ssid: 'Guest', enabled: true, days: [0, 6], pause_start: '22:00', pause_end: '08:00', paused: true },
     ],
     deleteScheduleHandler: async () => {
-      // Simulate backend resuming wireless.wif_guest.disabled on disk before returning resumed: true
-      h.uci.unset('wireless', 'wif_guest', 'disabled');
+      delete backend.find((s) => s['.name'] === 'wif_guest').disabled;
       return { ok: true, deleted: true, resumed: true, schedules: [], cron_ok: true };
     },
   });
   const root = await h.mount();
 
+  const backend = structuredClone(h.uci.store.wireless);
+  h.uci.unload = () => { h.uci.store.wireless = []; };
+  h.uci.load = async () => { h.uci.store.wireless = structuredClone(backend); };
   const guestBefore = [...root.querySelectorAll('tbody tr')].find((tr) => tr.querySelector('strong').textContent === 'Guest');
   assert.equal(guestBefore.querySelector('td.u-wfc-n .u-chip')?.textContent, 'Paused by schedule');
   assert.equal(guestBefore.querySelector('td.u-wfc-b .u-chip')?.classList.contains('off'), true);
@@ -487,6 +489,32 @@ test('Turning off a currently paused schedule resumes wireless state in UI witho
   assert.equal(guestAfter.querySelector('td.u-wfc-b .u-chip')?.classList.contains('off'), false);
 });
 
+test('retry compares against the persisted schedule and retries failed wireless loads', async () => {
+  const h = makeHarness({ deleteScheduleHandler: async () => ({ ok: true, resumed: true, schedules: [] }) });
+  await h.mount();
+  const home = h.wifi.groups().find((g) => g.ssid === 'Home');
+  const v = { sched_enabled: true, sched_start: '22:00', sched_end: '08:00', sched_days: ['1'] };
+  await h.wifi.saveSchedule(home, v);
+  await h.wifi.saveSchedule(home, v);
+  let unloaded = 0;
+  h.uci.unload = () => { unloaded++; };
+  h.uci.load = async () => { if (unloaded < 2) throw new Error('load failed'); };
+  v.sched_enabled = false;
+  await assert.rejects(h.wifi.saveSchedule(home, v), /load failed/);
+  await h.wifi.saveSchedule(home, v);
+  assert.equal(unloaded, 2);
+  assert.deepEqual(h.rpcCalls.map((c) => c.method), ['schedules', 'set_schedule', 'delete_schedule']);
+});
+
+test('an immediate pause prevents staging a newly enabled band', async () => {
+  const h = makeHarness({ setScheduleHandler: async () => ({ ok: true, reloaded: true,
+    schedules: [{ ssid: 'Home', enabled: true, paused: true }] }) });
+  await h.mount();
+  const home = h.wifi.groups().find((g) => g.ssid === 'Home');
+  await assert.rejects(h.wifi.save(home, { sched_enabled: true, radios: ['radio0', 'radio1'] }, {}), /Resume it/);
+  assert.equal(h.wifi.groups().find((g) => g.ssid === 'Home').ifaces.length, 1);
+});
+
 test('another SSID resuming does not override a manually disabled network', async () => {
   const h = makeHarness({
     schedules: [{ ssid: 'Guest', enabled: true, days: [1], pause_start: '22:00', pause_end: '08:00', paused: false }],
@@ -494,7 +522,7 @@ test('another SSID resuming does not override a manually disabled network', asyn
   });
   await h.mount();
   const guest = h.wifi.groups().find((g) => g.ssid === 'Guest');
-  assert.equal(await h.wifi.saveSchedule(guest, { sched_enabled: false }, { sched_enabled: true }), false);
+  assert.equal(await h.wifi.saveSchedule(guest, { sched_enabled: false }), false);
   assert.equal(h.uci.get('wireless', 'wif_guest', 'disabled'), '1');
 });
 
