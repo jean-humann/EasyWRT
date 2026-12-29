@@ -221,8 +221,13 @@ const ADDONS = [
 		summary: 'Local Wi-Fi settings and guest networks.',
 		pkg: 'easywrt-wifi',
 		files: [
+			'/etc/config/easywrt-wifi',
+			'/etc/init.d/easywrt-wifi-schedule',
+			'/usr/sbin/easywrt-wifi-schedule',
 			'/usr/share/luci/menu.d/easywrt-wifi.json',
 			RPCD + '/acl.d/easywrt-wifi.json',
+			RPCD + '/ucode/easywrt-wifi.uc',
+			'/usr/share/ucode/cortex/wifischedule.uc',
 			WWW + '/cortex/radio.js',
 			WWW + '/cortex/repeater.js',
 			WWW + '/cortex/repeaterui.js',
