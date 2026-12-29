@@ -284,6 +284,33 @@ function parse(line) {
 			return ev(t, 'wifi', m[1], 'Mesh reconnect failed', '', null, 'mesh');
 	}
 
+	// EasyWRT members pause/resume events (parsed only if logged).
+	if (tag == 'easywrt-members') {
+		if ((m = match(msg, /^(paused|resumed) (manual|timed|schedule|expired) member=([a-z][a-z0-9_]{0,31})( until=([0-9]+))? name=(.+)$/))) {
+			const paused = m[1] == 'paused';
+			const reason = m[2];
+			const name = clean(m[6], 48) || m[3];
+			const action = paused ? 'Internet paused' : 'Internet resumed';
+			let detail = '';
+			if (paused && reason == 'timed' && m[5]) {
+				const ut = +m[5];
+				const lt = ut > 0 ? localtime(ut) : null;
+				detail = lt ? sprintf('Timed until %02d:%02d', lt.hour, lt.min) : 'Timed pause';
+			} else if (paused && reason == 'schedule') {
+				detail = 'Scheduled pause';
+			} else if (paused) {
+				detail = 'Manual pause';
+			} else if (reason == 'expired') {
+				detail = 'Timed pause ended';
+			} else if (reason == 'schedule') {
+				detail = 'Schedule ended';
+			} else {
+				detail = 'Manual resume';
+			}
+			return ev(t, 'device', name, action, detail, null, 'members');
+		}
+	}
+
 	// Service lifecycle and EasyWRT watchdog notices.
 	if (tag == 'easywrt-nlbwmon-watchdog') {
 		let action = null;

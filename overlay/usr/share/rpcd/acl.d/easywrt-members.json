@@ -1,0 +1,15 @@
+{
+	"easywrt-members": {
+		"description": "Manage EasyWRT people profiles, instant pause and schedules",
+		"read": {
+			"ubus": {
+				"easywrt.members": [ "list", "status" ]
+			}
+		},
+		"write": {
+			"ubus": {
+				"easywrt.members": [ "save", "delete", "pause", "resume", "apply" ]
+			}
+		}
+	}
+}

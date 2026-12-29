@@ -1,0 +1,328 @@
+#!/usr/bin/ucode -S
+// SPDX-License-Identifier: GPL-2.0-only
+// easywrt-members: manage nftables paused_macs set, conntrack flush, and
+// event-driven root crontab entries for People profiles and schedules.
+//
+//   easywrt-members apply            reconcile paused MACs, expire timed pauses,
+//                                    sync nft set, flush newly paused conntrack
+//   easywrt-members sync             update root crontab from uci easywrt-members
+//   easywrt-members nft-sync         sync inet fw4 paused_macs set immediately
+//   easywrt-members flush-conntrack  flush open conntrack entries for given MACs
+'use strict';
+
+import * as fs from 'fs';
+import { cursor } from 'uci';
+import * as mem from 'cortex.members';
+
+const CONF = mem.CONF;
+const CRON_INIT = '/etc/init.d/cron';
+const NFT_BIN = '/usr/sbin/nft';
+const IP_BIN = '/sbin/ip';
+const LOGGER_BIN = '/usr/bin/logger';
+const CONNTRACK = '/proc/net/nf_conntrack';
+const SYS_NET = '/sys/class/net';
+const APS_DIR = '/etc/easywrt-aps';
+const APS_CACHE = '/tmp/easywrt-aps';
+
+const VALUE_OPTS = {
+	crontab: true, install: true, lockdir: true, time: true,
+	'nft-bin': true, 'ip-bin': true, 'logger-bin': true,
+	conntrack: true, 'state-dir': true, 'sys-net': true,
+	'aps-dir': true, 'aps-cache': true, 'lock-path': true
+};
+const FLAG_OPTS = { 'no-cron-init': true, 'no-log': true, boot: true };
+
+function parse_opts(args) {
+	const o = { _: [] };
+	for (let i = 0; i < length(args); i++) {
+		const arg = args[i];
+		if (substr(arg, 0, 2) == '--') {
+			const name = substr(arg, 2);
+			if (FLAG_OPTS[name])
+				o[name] = true;
+			else if (VALUE_OPTS[name] && i + 1 < length(args))
+				o[name] = args[++i];
+			else
+				return { error: `unknown option: ${arg}` };
+		}
+		else {
+			push(o._, arg);
+		}
+	}
+	return o;
+}
+
+function find_bin(override, candidates) {
+	if (override)
+		return fs.access(override, 'x') ? override : null;
+	for (let p in candidates)
+		if (fs.access(p, 'x')) return p;
+	return null;
+}
+
+function read_config(c) {
+	const members = [];
+	const member_by_id = {};
+	const schedules = [];
+
+	c.foreach(CONF, 'member', (s) => {
+		const v = mem.check_member({ ...s, id: s['.name'] });
+		if (v.error || member_by_id[v.id])
+			return;
+		member_by_id[v.id] = v;
+		push(members, v);
+	});
+
+	c.foreach(CONF, 'schedule', (s) => {
+		const v = mem.check_schedule({ ...s, id: s['.name'] });
+		if (v.error || !member_by_id[v.member])
+			return;
+		push(schedules, v);
+	});
+
+	return { members, member_by_id, schedules };
+}
+
+function filter_protected(macs, o) {
+	const blocked = {};
+	for (let m in mem.router_macs(o['sys-net'] ?? SYS_NET))
+		blocked[m] = true;
+	for (let m in mem.enrolled_ap_macs(o['aps-dir'] ?? APS_DIR, o['aps-cache'] ?? APS_CACHE))
+		blocked[m] = true;
+	return filter(macs, (m) => !blocked[m]);
+}
+
+function run_nft_sync(paused_macs, o) {
+	const nft = find_bin(o['nft-bin'], [ NFT_BIN, '/usr/bin/nft', '/sbin/nft' ]);
+	if (!nft)
+		return { ok: false, error: 'nft tool is unavailable' };
+
+	/* Check if set already exists in inet fw4 */
+	const has_set = system([ nft, 'list', 'set', 'inet', 'fw4', mem.NFT_SET ]) == 0;
+	let create_objects = false;
+	if (!has_set) {
+		const has_table = system([ nft, 'list', 'table', 'inet', 'fw4' ]) == 0;
+		if (!has_table)
+			return { ok: false, error: 'nftables table inet fw4 is not loaded' };
+		create_objects = true;
+	}
+
+	const script = mem.nft_sync_script(paused_macs, create_objects);
+	const p = fs.popen(`${nft} -f - 2>/dev/null`, 'w');
+	if (!p)
+		return { ok: false, error: 'could not execute nft' };
+	const written = p.write(script);
+	const rc = p.close();
+	if (written != length(script) || rc != 0)
+		return { ok: false, error: 'nftables set update failed' };
+
+	return { ok: true, created: create_objects };
+}
+
+function run_flush_conntrack(macs, o) {
+	if (!length(macs))
+		return { ok: true, ips: [], flushed_ips: [] };
+	const ip_bin = find_bin(o['ip-bin'], [ IP_BIN, '/usr/sbin/ip', '/usr/bin/ip', '/bin/ip' ]);
+	if (!ip_bin)
+		return { ok: true, ips: [], flushed_ips: [] };
+
+	const p = fs.popen(`${ip_bin} neigh show 2>/dev/null`, 'r');
+	const out = p ? (p.read('all') ?? '') : '';
+	if (p) p.close();
+
+	const ips = mem.parse_ip_neigh(out, macs);
+	if (!length(ips))
+		return { ok: true, ips: [], flushed_ips: [] };
+
+	const res = mem.flush_conntrack_ips(ips, o.conntrack ?? CONNTRACK);
+	return { ok: true, ips: ips, flushed_ips: res.flushed };
+}
+
+function emit_log(msg, o) {
+	if (o['no-log'])
+		return;
+	const logger = find_bin(o['logger-bin'], [ LOGGER_BIN, '/bin/logger', '/sbin/logger' ]);
+	if (logger)
+		system([ logger, '-t', 'easywrt-members', msg ]);
+}
+
+function read_state(state_dir) {
+	const path = `${state_dir}/paused.json`;
+	try {
+		const doc = json(fs.readfile(path, 65536) ?? '');
+		if (type(doc) == 'object')
+			return doc;
+	} catch (e) {}
+	return { paused_macs: [], member_reasons: {} };
+}
+
+function write_state(state_dir, state) {
+	fs.mkdir(state_dir, 0700);
+	const path = `${state_dir}/paused.json`;
+	const tmp = `${path}.new`;
+	fs.unlink(tmp);
+	const text = sprintf('%J\n', state);
+	const f = fs.open(tmp, 'wx', 0600);
+	if (!f) return false;
+	const ok = f.write(text) == length(text);
+	f.close();
+	if (!ok || !fs.rename(tmp, path)) {
+		fs.unlink(tmp);
+		return false;
+	}
+	return true;
+}
+
+function do_sync_cron(members, schedules, epoch, o) {
+	const lines = mem.cron_lines(members, schedules, epoch);
+	const w = mem.crontab_update(lines, o.crontab, o.install, o.lockdir);
+	if (!w.ok) {
+		emit_log(`could not ${length(lines) ? 'update' : 'remove'} crontab entries`, o);
+		return { ok: false, error: `could not ${length(lines) ? 'update' : 'remove'} root crontab`, changed: false, count: length(lines), lines: lines };
+	}
+	if (length(lines) && !o['no-cron-init'] && (!fs.access(CRON_INIT, 'x') ||
+	    system(`(${CRON_INIT} enabled || ${CRON_INIT} enable; ${CRON_INIT} running || ${CRON_INIT} start) >/dev/null 2>&1`) != 0)) {
+		return { ok: false, error: 'could not start cron', changed: w.changed, count: length(lines), lines: lines };
+	}
+	return { ok: true, changed: w.changed, count: length(lines), lines: lines };
+}
+
+function parse_time_opt(o) {
+	if (o.time != null && mem.exact_match('' + o.time, /^[0-9]{1,12}$/))
+		return +o.time;
+	return time();
+}
+
+function cmd_sync(o) {
+	const c = cursor();
+	const cfg = read_config(c);
+	const epoch = parse_time_opt(o);
+	const r = do_sync_cron(cfg.members, cfg.schedules, epoch, o);
+	print(sprintf('%J\n', r));
+	return r.ok ? 0 : 1;
+}
+
+function cmd_nft_sync(o) {
+	const c = cursor();
+	const cfg = read_config(c);
+	const epoch = parse_time_opt(o);
+	const eval_res = mem.compute_paused_macs(cfg.members, cfg.schedules, epoch);
+	const safe_macs = filter_protected(eval_res.paused_macs, o);
+	const nft = run_nft_sync(safe_macs, o);
+	if (!nft.ok) {
+		print(sprintf('%J\n', { ok: false, error: nft.error, paused_macs: safe_macs }));
+		return 1;
+	}
+	print(sprintf('%J\n', { ok: true, paused_macs: safe_macs, created: nft.created }));
+	return 0;
+}
+
+function cmd_flush_conntrack(o) {
+	const macs = [];
+	for (let i = 1; i < length(o._); i++) {
+		const norm = mem.normalize_mac(o._[i]);
+		if (norm) push(macs, norm);
+	}
+	const r = run_flush_conntrack(macs, o);
+	print(sprintf('%J\n', { ok: true, macs: macs, flushed_ips: r.flushed_ips }));
+	return 0;
+}
+
+function cmd_apply(o) {
+	const c = cursor();
+	const cfg = read_config(c);
+	const epoch = parse_time_opt(o);
+	const eval_res = mem.compute_paused_macs(cfg.members, cfg.schedules, epoch);
+	const state_dir = o['state-dir'] ?? mem.STATE_DIR;
+	const prev = read_state(state_dir);
+
+	/* Expire timed pauses whose pause_until has elapsed */
+	const expired = [];
+	if (length(eval_res.expired_ids)) {
+		for (let id in eval_res.expired_ids) {
+			c.set(CONF, id, 'paused', '0');
+			c.set(CONF, id, 'pause_until', '0');
+			push(expired, id);
+			const m = cfg.member_by_id[id];
+			if (m) {
+				m.paused = false;
+				m.pause_until = 0;
+				emit_log(mem.format_log_event('resumed', 'expired', m.id, m.name), o);
+			}
+		}
+		c.commit(CONF);
+		do_sync_cron(cfg.members, cfg.schedules, epoch, o);
+	}
+
+	const safe_macs = filter_protected(eval_res.paused_macs, o);
+	const nft = run_nft_sync(safe_macs, o);
+	if (!nft.ok) {
+		print(sprintf('%J\n', {
+			ok: false,
+			error: nft.error,
+			clock_valid: eval_res.clock_valid,
+			paused_macs: safe_macs,
+			expired: expired
+		}));
+		return 1;
+	}
+
+	const prev_set = {};
+	for (let m in (type(prev.paused_macs) == 'array' ? prev.paused_macs : []))
+		prev_set[m] = true;
+
+	const newly_paused = filter(safe_macs, (m) => !prev_set[m]);
+	const flushed = run_flush_conntrack(newly_paused, o);
+
+	/* Log schedule-triggered pause/resume transitions */
+	const prev_reasons = type(prev.member_reasons) == 'object' ? prev.member_reasons : {};
+	const next_reasons = {};
+	for (let m in cfg.members) {
+		const st = eval_res.member_states[m.id];
+		next_reasons[m.id] = st.reason;
+		const was = prev_reasons[m.id] ?? 'active';
+		if (st.reason == 'schedule' && was != 'schedule')
+			emit_log(mem.format_log_event('paused', 'schedule', m.id, m.name), o);
+		else if (was == 'schedule' && st.reason == 'active')
+			emit_log(mem.format_log_event('resumed', 'schedule', m.id, m.name), o);
+	}
+
+	write_state(state_dir, { paused_macs: safe_macs, member_reasons: next_reasons });
+
+	print(sprintf('%J\n', {
+		ok: true,
+		clock_valid: eval_res.clock_valid,
+		paused_macs: safe_macs,
+		newly_paused: newly_paused,
+		flushed_ips: flushed.flushed_ips,
+		expired: expired
+	}));
+	return 0;
+}
+
+const o = parse_opts(slice(ARGV, 0));
+if (o.error) {
+	warn(`${o.error}\n`);
+	exit(2);
+}
+
+const cmd = o._[0];
+if (cmd == 'flush-conntrack')
+	exit(cmd_flush_conntrack(o));
+
+const lock = mem.acquire_lock(o['lock-path']);
+if (!lock) {
+	print(sprintf('%J\n', { ok: false, error: 'members helper is busy' }));
+	exit(1);
+}
+
+if (cmd == 'sync')
+	exit(cmd_sync(o));
+else if (cmd == 'nft-sync')
+	exit(cmd_nft_sync(o));
+else if (cmd == 'apply')
+	exit(cmd_apply(o));
+else {
+	warn('usage: easywrt-members apply|sync|nft-sync|flush-conntrack\n');
+	exit(2);
+}

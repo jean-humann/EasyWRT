@@ -49,8 +49,8 @@ catalog_file() {
     fi
 }
 
-optional_specs="wifi:easywrt-wifi multiap:easywrt-multiap speedtest:easywrt-addon-speedtest adguard:easywrt-addon-adguard usteer:easywrt-addon-usteer traffic:easywrt-addon-traffic latency:easywrt-addon-latency clientid:easywrt-addon-clientid chanai:easywrt-addon-chanai dns-activity:easywrt-addon-dns-activity history:easywrt-addon-history analytics:easywrt-addon-analytics storage:easywrt-addon-storage cloud:easywrt-addon-cloud sqm:easywrt-addon-sqm vpn:easywrt-addon-vpn multiwan:easywrt-addon-multiwan notify:easywrt-addon-notify catalog:easywrt-pilot-catalog"
-optional_pkgs="easywrt-wifi easywrt-multiap easywrt-addon-speedtest easywrt-addon-adguard easywrt-addon-usteer easywrt-addon-traffic easywrt-addon-latency easywrt-addon-clientid easywrt-addon-chanai easywrt-addon-dns-activity easywrt-addon-history easywrt-addon-analytics easywrt-addon-storage easywrt-addon-cloud easywrt-addon-sqm easywrt-addon-vpn easywrt-addon-multiwan easywrt-addon-notify easywrt-pilot-catalog"
+optional_specs="wifi:easywrt-wifi multiap:easywrt-multiap speedtest:easywrt-addon-speedtest adguard:easywrt-addon-adguard usteer:easywrt-addon-usteer traffic:easywrt-addon-traffic latency:easywrt-addon-latency clientid:easywrt-addon-clientid chanai:easywrt-addon-chanai dns-activity:easywrt-addon-dns-activity history:easywrt-addon-history analytics:easywrt-addon-analytics storage:easywrt-addon-storage cloud:easywrt-addon-cloud sqm:easywrt-addon-sqm vpn:easywrt-addon-vpn multiwan:easywrt-addon-multiwan notify:easywrt-addon-notify members:easywrt-addon-members catalog:easywrt-pilot-catalog"
+optional_pkgs="easywrt-wifi easywrt-multiap easywrt-addon-speedtest easywrt-addon-adguard easywrt-addon-usteer easywrt-addon-traffic easywrt-addon-latency easywrt-addon-clientid easywrt-addon-chanai easywrt-addon-dns-activity easywrt-addon-history easywrt-addon-analytics easywrt-addon-storage easywrt-addon-cloud easywrt-addon-sqm easywrt-addon-vpn easywrt-addon-multiwan easywrt-addon-notify easywrt-addon-members easywrt-pilot-catalog"
 new_optional_files="
 www/luci-static/resources/cortex/nlbw.js
 usr/share/rpcd/acl.d/easywrt-traffic.json
@@ -108,8 +108,15 @@ usr/share/rpcd/acl.d/easywrt-notify.json
 usr/share/rpcd/ucode/easywrt-notify.uc
 usr/share/ucode/cortex/notify.uc
 www/luci-static/resources/view/cortex/set/notify.js
+etc/init.d/easywrt-members
+usr/sbin/easywrt-members
+usr/share/nftables.d/table-post/20-easywrt-members.nft
+usr/share/rpcd/acl.d/easywrt-members.json
+usr/share/rpcd/ucode/easywrt-members.uc
+usr/share/ucode/cortex/members.uc
+www/luci-static/resources/cortex/members.js
 "
-new_module_objects="cortex.latency cortex.clientid cortex.chanai easywrt.activity easywrt.analytics easywrt.cloud easywrt.storage easywrt.notify"
+new_module_objects="cortex.latency cortex.clientid cortex.chanai easywrt.activity easywrt.analytics easywrt.cloud easywrt.storage easywrt.notify easywrt.members"
 
 install_core() {
     v=$1
@@ -139,7 +146,7 @@ install_addons() {
 }
 
 remove_addons() {
-    remove_order="easywrt-addon-cloud easywrt-addon-vpn easywrt-addon-multiwan easywrt-addon-notify easywrt-addon-sqm easywrt-addon-history easywrt-addon-analytics easywrt-addon-dns-activity easywrt-addon-clientid easywrt-addon-latency easywrt-addon-traffic easywrt-addon-chanai easywrt-addon-usteer easywrt-addon-adguard easywrt-addon-speedtest easywrt-multiap easywrt-addon-storage easywrt-wifi easywrt-pilot-catalog"
+    remove_order="easywrt-addon-cloud easywrt-addon-vpn easywrt-addon-multiwan easywrt-addon-notify easywrt-addon-members easywrt-addon-sqm easywrt-addon-history easywrt-addon-analytics easywrt-addon-dns-activity easywrt-addon-clientid easywrt-addon-latency easywrt-addon-traffic easywrt-addon-chanai easywrt-addon-usteer easywrt-addon-adguard easywrt-addon-speedtest easywrt-multiap easywrt-addon-storage easywrt-wifi easywrt-pilot-catalog"
     if [ "$pm" = apk ]; then
         run apk --no-network del $remove_order
     else

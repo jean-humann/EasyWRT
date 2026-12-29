@@ -107,7 +107,7 @@ const MAX_SIG = 8192;
 const MAX_KEY = 8192;
 const MAX_PKG = 20 * 1024 * 1024;
 const RECOVERY_PKG = 'luci-theme-easywrt';
-const CATALOG_IDS = [ 'speedtest', 'adguard', 'usteer', 'wifi', 'multiap', 'traffic', 'latency', 'clientid', 'chanai', 'dns-activity', 'history', 'analytics', 'cloud', 'storage', 'sqm', 'vpn', 'multiwan', 'notify' ];
+const CATALOG_IDS = [ 'speedtest', 'adguard', 'usteer', 'wifi', 'multiap', 'traffic', 'latency', 'clientid', 'chanai', 'dns-activity', 'history', 'analytics', 'cloud', 'storage', 'sqm', 'vpn', 'multiwan', 'notify', 'members' ];
 const OPERATIONS = [ 'install', 'remove', 'repair', 'update' ];
 const VERSION_RE = /^([0-9]{1,5})\.([0-9]{1,5})\.([0-9]{1,5})-r([0-9]{1,5})$/;
 const SHA_RE = /^[0-9a-f]{64}$/;
@@ -167,8 +167,8 @@ const USTEER_SETTING_RANGES = {
 };
 const SNAPSHOT_RE = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/;
 const LEGACY_IDS = [ 'multiap', 'wifi', 'speedtest', 'adguard', 'usteer' ];
-const KNOWN_IDS = [ 'multiap', 'wifi', 'speedtest', 'adguard', 'usteer', 'traffic', 'latency', 'clientid', 'chanai', 'dns-activity', 'history', 'analytics', 'cloud', 'storage', 'sqm', 'vpn', 'multiwan', 'notify' ];
-const OPTIONAL_IDS = [ 'speedtest', 'adguard', 'usteer', 'traffic', 'latency', 'clientid', 'chanai', 'dns-activity', 'history', 'analytics', 'cloud', 'storage', 'sqm', 'vpn', 'multiwan', 'notify' ];
+const KNOWN_IDS = [ 'multiap', 'wifi', 'speedtest', 'adguard', 'usteer', 'traffic', 'latency', 'clientid', 'chanai', 'dns-activity', 'history', 'analytics', 'cloud', 'storage', 'sqm', 'vpn', 'multiwan', 'notify', 'members' ];
+const OPTIONAL_IDS = [ 'speedtest', 'adguard', 'usteer', 'traffic', 'latency', 'clientid', 'chanai', 'dns-activity', 'history', 'analytics', 'cloud', 'storage', 'sqm', 'vpn', 'multiwan', 'notify', 'members' ];
 const REMOVE_LIMIT_REASON = 'Only Speed Test, AdGuard Home and uSteer can be removed here.';
 
 function adguard_base_present() {
@@ -531,6 +531,24 @@ const ADDONS = [
 			'/usr/share/luci/menu.d/easywrt-notify.json'
 		],
 		route: 'admin/settings/notify',
+		dependencies: []
+	},
+	{
+		id: 'members',
+		name: 'People',
+		summary: 'Group devices by person with instant internet pause and schedules.',
+		pkg: 'easywrt-addon-members',
+		files: [
+			'/etc/config/easywrt-members',
+			'/etc/init.d/easywrt-members',
+			'/usr/sbin/easywrt-members',
+			'/usr/share/nftables.d/table-post/20-easywrt-members.nft',
+			RPCD + '/acl.d/easywrt-members.json',
+			RPCD + '/ucode/easywrt-members.uc',
+			'/usr/share/ucode/cortex/members.uc',
+			WWW + '/cortex/members.js'
+		],
+		route: 'admin/clients',
 		dependencies: []
 	}
 ];

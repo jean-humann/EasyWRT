@@ -187,6 +187,16 @@ NOTIFY = {
     'usr/share/ucode/cortex/notify.uc',
     'www/luci-static/resources/view/cortex/set/notify.js',
 }
+MEMBERS = {
+    'etc/config/easywrt-members',
+    'etc/init.d/easywrt-members',
+    'usr/sbin/easywrt-members',
+    'usr/share/nftables.d/table-post/20-easywrt-members.nft',
+    'usr/share/rpcd/acl.d/easywrt-members.json',
+    'usr/share/rpcd/ucode/easywrt-members.uc',
+    'usr/share/ucode/cortex/members.uc',
+    'www/luci-static/resources/cortex/members.js',
+}
 
 
 class PilotSplitTest(unittest.TestCase):
@@ -221,6 +231,7 @@ class PilotSplitTest(unittest.TestCase):
             vpn = self.read(out / 'easywrt-addon-vpn-files.tar.gz')
             multiwan = self.read(out / 'easywrt-addon-multiwan-files.tar.gz')
             notify = self.read(out / 'easywrt-addon-notify-files.tar.gz')
+            members = self.read(out / 'easywrt-addon-members-files.tar.gz')
             clientid_expected = CLIENTID_FIXED | {
                 p.relative_to(OVERLAY).as_posix()
                 for p in (OVERLAY / 'usr/share/ucode/cortex/clientid').glob('*.uc')}
@@ -244,10 +255,11 @@ class PilotSplitTest(unittest.TestCase):
             self.assertEqual(set(storage), STORAGE)
             self.assertEqual(set(sqm), SQM)
             self.assertEqual(set(notify), NOTIFY)
+            self.assertEqual(set(members), MEMBERS)
             self.assertEqual(set(multiwan), MULTIWAN)
             self.assertEqual(set(vpn), VPN)
             all_modules = (addon, multiap, wifi, adguard, usteer, traffic, latency,
-                           clientid, chanai, dns_activity, history, analytics, cloud, storage, sqm, vpn, multiwan, notify)
+                           clientid, chanai, dns_activity, history, analytics, cloud, storage, sqm, vpn, multiwan, notify, members)
             owned = set().union(*map(set, all_modules))
             self.assertEqual(set(core), expected - owned)
             groups = (core,) + all_modules
@@ -306,7 +318,7 @@ class PilotSplitTest(unittest.TestCase):
                 'easywrt-addon-dns-activity-files.tar.gz', 'easywrt-addon-history-files.tar.gz',
                 'easywrt-addon-analytics-files.tar.gz',
                 'easywrt-addon-cloud-files.tar.gz', 'easywrt-addon-storage-files.tar.gz',
-                'easywrt-addon-sqm-files.tar.gz', 'easywrt-addon-vpn-files.tar.gz', 'easywrt-addon-multiwan-files.tar.gz', 'easywrt-addon-notify-files.tar.gz')}
+                'easywrt-addon-sqm-files.tar.gz', 'easywrt-addon-vpn-files.tar.gz', 'easywrt-addon-multiwan-files.tar.gz', 'easywrt-addon-notify-files.tar.gz', 'easywrt-addon-members-files.tar.gz')}
             self.build(out)
             for name, data in first.items():
                 self.assertEqual((out / name).read_bytes(), data, name)

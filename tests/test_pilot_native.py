@@ -190,6 +190,16 @@ NOTIFY = {
     'usr/share/ucode/cortex/notify.uc',
     'www/luci-static/resources/view/cortex/set/notify.js',
 }
+MEMBERS = {
+    'etc/config/easywrt-members',
+    'etc/init.d/easywrt-members',
+    'usr/sbin/easywrt-members',
+    'usr/share/nftables.d/table-post/20-easywrt-members.nft',
+    'usr/share/rpcd/acl.d/easywrt-members.json',
+    'usr/share/rpcd/ucode/easywrt-members.uc',
+    'usr/share/ucode/cortex/members.uc',
+    'www/luci-static/resources/cortex/members.js',
+}
 NEW_PACKAGES = {
     'traffic': ('easywrt-addon-traffic', ['luci-theme-easywrt'], [], TRAFFIC),
     'latency': ('easywrt-addon-latency', ['luci-theme-easywrt'],
@@ -208,6 +218,8 @@ NEW_PACKAGES = {
                  ['/etc/config/cortex-multiwan'], MULTIWAN),
     'notify': ('easywrt-addon-notify', ['luci-theme-easywrt'],
                ['/etc/config/easywrt-notify'], NOTIFY),
+    'members': ('easywrt-addon-members', ['luci-theme-easywrt'],
+                ['/etc/config/easywrt-members'], MEMBERS),
 }
 
 
@@ -565,7 +577,7 @@ esac
         result, exists, apks = self.run_with_fake_apk('root')
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertTrue(exists)
-        self.assertEqual(len(apks), 20 if self.catalog_signed else 19)
+        self.assertEqual(len(apks), 21 if self.catalog_signed else 20)
 
     def test_simulated_apk_rejects_unsafe_or_failed_inspection(self):
         for mode in ('nonroot', 'nonroot-group', 'xattrs', 'fail', 'empty'):

@@ -95,7 +95,7 @@ any_easywrt_installed() {
         easywrt-addon-traffic easywrt-addon-latency easywrt-addon-clientid \
         easywrt-addon-chanai easywrt-addon-dns-activity easywrt-addon-history \
         easywrt-addon-analytics easywrt-addon-cloud easywrt-addon-storage easywrt-addon-sqm \
-        easywrt-addon-vpn easywrt-addon-multiwan easywrt-addon-notify; do
+        easywrt-addon-vpn easywrt-addon-multiwan easywrt-addon-notify easywrt-addon-members; do
         installed "$pkg" && return 0
     done
     return 1
@@ -132,6 +132,7 @@ key_package() {
         vpn) echo easywrt-addon-vpn ;;
         multiwan) echo easywrt-addon-multiwan ;;
         notify) echo easywrt-addon-notify ;;
+        members) echo easywrt-addon-members ;;
         *) fail "unknown catalog key: $1" ;;
     esac
 }
@@ -352,7 +353,7 @@ check_space() {
 }
 
 check_dependencies() {
-    staged_names='luci-theme-easywrt easywrt-wifi easywrt-multiap easywrt-addon-speedtest easywrt-addon-adguard easywrt-addon-usteer easywrt-pilot-catalog easywrt-addon-traffic easywrt-addon-latency easywrt-addon-clientid easywrt-addon-chanai easywrt-addon-dns-activity easywrt-addon-history easywrt-addon-analytics easywrt-addon-cloud easywrt-addon-storage easywrt-addon-sqm easywrt-addon-vpn easywrt-addon-multiwan easywrt-addon-notify'
+    staged_names='luci-theme-easywrt easywrt-wifi easywrt-multiap easywrt-addon-speedtest easywrt-addon-adguard easywrt-addon-usteer easywrt-pilot-catalog easywrt-addon-traffic easywrt-addon-latency easywrt-addon-clientid easywrt-addon-chanai easywrt-addon-dns-activity easywrt-addon-history easywrt-addon-analytics easywrt-addon-cloud easywrt-addon-storage easywrt-addon-sqm easywrt-addon-vpn easywrt-addon-multiwan easywrt-addon-notify easywrt-addon-members'
     while IFS='|' read -r name path; do
         pkg_depends "$path" > "$WORK/deps" || fail "cannot read dependencies for $name"
         while IFS= read -r dep; do
@@ -390,7 +391,7 @@ verify_all() {
     : > "$ALL_LIST"
     check_entry '@.recovery' recovery luci-theme-easywrt
     for key in speedtest adguard usteer wifi multiap traffic latency clientid \
-        chanai dns-activity history analytics cloud storage sqm vpn multiwan notify; do
+        chanai dns-activity history analytics cloud storage sqm vpn multiwan notify members; do
         check_entry "@.packages.$key" "$key" "$(key_package "$key")"
     done
     set_catalog_pkg "$SRC"
@@ -412,7 +413,7 @@ verify_all() {
             easywrt-addon-adguard easywrt-addon-usteer easywrt-addon-traffic \
             easywrt-addon-latency easywrt-addon-clientid easywrt-addon-chanai \
             easywrt-addon-dns-activity easywrt-addon-history easywrt-addon-analytics \
-            easywrt-addon-storage easywrt-addon-cloud easywrt-addon-sqm easywrt-addon-vpn easywrt-addon-multiwan easywrt-addon-notify \
+            easywrt-addon-storage easywrt-addon-cloud easywrt-addon-sqm easywrt-addon-vpn easywrt-addon-multiwan easywrt-addon-notify easywrt-addon-members \
             easywrt-pilot-catalog; do
             path=$(awk -F'|' -v n="$name" '$1 == n { print $2; exit }' "$ALL_LIST")
             [ -n "$path" ] || fail "missing staged package $name"
@@ -437,7 +438,7 @@ all_installed() {
 
 managed_config_list() {
     printf '%s\n' etc/config/easywrt etc/config/cortex-speedtest \
-        etc/config/cortex-latency etc/config/cortex-chanai etc/config/cortex-multiwan etc/config/easywrt-notify
+        etc/config/cortex-latency etc/config/cortex-chanai etc/config/cortex-multiwan etc/config/easywrt-notify etc/config/easywrt-members
 }
 
 managed_state_list() {
@@ -488,6 +489,7 @@ service_pattern() {
         easywrt-analytics) echo 'easywrt-analytics' ;;
         cortex-multiwan) echo 'cortex-multiwan' ;;
         easywrt-notify) echo 'easywrt-notify' ;;
+        easywrt-members) echo 'easywrt-members' ;;
         *) echo '' ;;
     esac
 }
@@ -495,7 +497,7 @@ service_pattern() {
 managed_services() {
     printf '%s\n' easywrt-aps cortex-speedtest easywrt-cloud easywrt-activity \
         easywrt-nlbwmon-watchdog cortex-clientid cortex-latency cortex-chanai \
-        cortex-live easywrt-update easywrt-analytics cortex-multiwan easywrt-notify
+        cortex-live easywrt-update easywrt-analytics cortex-multiwan easywrt-notify easywrt-members
 }
 
 service_running() {
@@ -823,7 +825,7 @@ verify_bundled_source() {
 
 remove_split_addons() {
     _remove=
-    for _pkg in easywrt-addon-cloud easywrt-addon-vpn easywrt-addon-multiwan easywrt-addon-notify easywrt-addon-sqm easywrt-addon-history \
+    for _pkg in easywrt-addon-cloud easywrt-addon-vpn easywrt-addon-multiwan easywrt-addon-notify easywrt-addon-members easywrt-addon-sqm easywrt-addon-history \
         easywrt-addon-analytics easywrt-addon-dns-activity easywrt-addon-clientid \
         easywrt-addon-latency easywrt-addon-traffic easywrt-addon-chanai \
         easywrt-addon-usteer easywrt-addon-adguard easywrt-addon-speedtest \
@@ -1051,7 +1053,7 @@ rollback_bundled_cmd() {
             easywrt-addon-traffic easywrt-addon-latency easywrt-addon-clientid \
             easywrt-addon-chanai easywrt-addon-dns-activity easywrt-addon-history \
             easywrt-addon-analytics easywrt-addon-cloud easywrt-addon-storage easywrt-addon-sqm \
-            easywrt-addon-vpn easywrt-addon-multiwan easywrt-addon-notify; do
+            easywrt-addon-vpn easywrt-addon-multiwan easywrt-addon-notify easywrt-addon-members; do
             installed "$_pkg" && _left=1
         done
         if [ -z "$_left" ]; then

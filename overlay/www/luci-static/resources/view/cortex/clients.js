@@ -21,6 +21,8 @@ let activityDeps = { ok: true, missing: {} };
 let nlbwModule = null;
 let clientidAvailable = true;
 let wolAvailable = false;
+let membersModule = null;
+let membersState = null;
 
 function missingActivity(deps) {
 	if (!deps || deps.ok === false || !deps.missing || !Array.isArray(deps.missing.activity))
@@ -412,10 +414,18 @@ return view.extend({
 			? await nlbwModule.dependencies().catch(() => ({ ok: false, denied: false, missing: {} }))
 			: { ok: true, missing: {} };
 		activityDeps = deps || { ok: true, missing: {} };
-		return Promise.all([ data.useStyles(), snapshot(), clientWritable ? wolStatus() : Promise.resolve({ available: false }) ]).then((r) => {
+		membersModule = await optionalModule('cortex.members', (m) => m && typeof m.load == 'function' && typeof m.renderPeople == 'function');
+		membersState = null;
+		return Promise.all([
+			data.useStyles(),
+			snapshot(),
+			clientWritable ? wolStatus() : Promise.resolve({ available: false }),
+			membersModule ? membersModule.load(clientWritable).catch(() => null) : Promise.resolve(null)
+		]).then((r) => {
 			const snap = r[1];
 			clientidAvailable = snap.clientidAvailable === true || (snap.clientidAvailable === undefined && snap.identify === true);
 			wolAvailable = r[2]?.available === true;
+			membersState = r[3] && Array.isArray(r[3].members) ? r[3] : null;
 			return snap;
 		});
 	},
@@ -425,6 +435,9 @@ return view.extend({
 		this.clientidAvailable = clientidAvailable;
 		this.wolAvailable = wolAvailable;
 		this.trafficAvailable = !!nlbwModule;
+		this.membersState = membersState;
+		this.membersAvailable = !!(membersModule && membersState);
+		this.mode = 'devices';
 		this.nlbwMissing = missingActivity(activityDeps);
 		this.activityDeps = activityDeps;
 		this.query = '';
@@ -510,12 +523,44 @@ return view.extend({
 			])
 		]);
 
+		const devicesBar = E('div', { 'class': 'u-cl-bar' }, [ this.quickBox, search, this.totals ]);
+		const devicesFoot = E('div', { 'class': 'u-tbl-bar' }, [ this.table.foot, this.note ]);
+		let modeBar = null;
+		this.peopleBox = null;
+		if (this.membersAvailable) {
+			this.peopleBox = E('div', { 'class': 'u-members-view', 'hidden': '' });
+			const setMode = (id) => {
+				this.mode = id;
+				const people = id == 'people';
+				phonebar.hidden = people;
+				devicesBar.hidden = people;
+				this.table.node.hidden = people;
+				devicesFoot.hidden = people;
+				this.peopleBox.hidden = !people;
+				if (people) {
+					this.panel.close();
+					this.drawPeople();
+				}
+				else {
+					this.draw();
+				}
+			};
+			modeBar = E('div', { 'class': 'u-cl-bar u-members-tabs' }, [
+				cui.cap([
+					{ id: 'devices', label: _('All Devices') },
+					{ id: 'people', label: _('People') }
+				], this.mode, setMode)
+			]);
+		}
+
 		const root = E('div', { 'class': 'u-list' }, [
+			modeBar,
+			this.peopleBox,
 			phonebar,
-			E('div', { 'class': 'u-cl-bar' }, [ this.quickBox, search, this.totals ]),
+			devicesBar,
 			this.table.node,
-			E('div', { 'class': 'u-tbl-bar' }, [ this.table.foot, this.note ])
-		]);
+			devicesFoot
+		].filter(Boolean));
 
 		this.draw();
 
@@ -534,6 +579,9 @@ return view.extend({
 			this.sample();
 			this.draw();
 
+			if (this.membersAvailable && this.mode == 'people' && !document.body.classList.contains('modal-overlay-active'))
+				this.refreshMembers();
+
 			/* The Settings tab holds inputs; do not redraw under the user. */
 			if (this.panel.isOpen && this.table.selected && this.panel.active != 'settings')
 				this.open(this.table.selected, true);
@@ -544,6 +592,31 @@ return view.extend({
 
 	all() {
 		return this.showLL ? this.snap.clients.concat(this.snap.llonly || []) : this.snap.clients;
+	},
+
+	drawPeople() {
+		if (!this.membersAvailable || !this.peopleBox)
+			return;
+		dom.content(this.peopleBox, membersModule.renderPeople({
+			state: this.membersState,
+			clients: this.snap.clients,
+			writable: this.membersState?.writable === true,
+			onRefresh: () => this.refreshMembers()
+		}));
+	},
+
+	async refreshMembers(reopenMac) {
+		if (!membersModule)
+			return;
+		const next = await membersModule.load(clientWritable).catch(() => null);
+		if (next && Array.isArray(next.members)) {
+			this.membersState = next;
+			membersState = next;
+		}
+		if (this.mode == 'people')
+			this.drawPeople();
+		if (reopenMac && this.panel.isOpen && this.table.selected == reopenMac)
+			this.open(reopenMac, true);
 	},
 
 	/*
@@ -833,6 +906,9 @@ return view.extend({
 				]),
 				cui.cardAction('eye', _('Open Observability'), () => { this.panel.active = 'insights'; this.panel.draw(); })
 			]),
+			this.membersAvailable && typeof membersModule.clientSection == 'function'
+				? membersModule.clientSection(c, this.membersState, this.membersState?.writable === true, () => this.refreshMembers(c.mac))
+				: '',
 			cui.section(_('Details'), cui.kv([
 				[ _('Status'), E('span', {}, [ cui.dot(c.online ? 'ok' : ''), ' ', c.online ? _('Online') : _('Offline') ]) ],
 				[ _('IPv6 Address'), addrs(c.ip6addrs) ],

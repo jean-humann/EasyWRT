@@ -22,6 +22,7 @@ HOOKS = {
     'vpn': PILOT / 'vpn-hook.sh',
     'multiwan': PILOT / 'multiwan-hook.sh',
     'notify': PILOT / 'notify-hook.sh',
+    'members': PILOT / 'members-hook.sh',
 }
 
 
@@ -536,6 +537,53 @@ class NotifyHookTest(ModuleHookBase):
         result = self.run_hook('notify', 'post-remove', env)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(self.snapshot(root, names), before)
+        self.assertFalse(backup.exists())
+
+
+class MembersHookTest(ModuleHookBase):
+    def make_members(self):
+        root, log, env, _ = self.make_root('members', init_names=('easywrt-members',))
+        config = root / 'etc/config/easywrt-members'
+        config.write_text("config member 'alice'\n\toption name 'Alice'\n\tlist mac 'AA:BB:CC:DD:EE:01'\n")
+        config.chmod(0o600)
+        cron_dir = root / 'etc/crontabs'
+        cron_dir.mkdir(parents=True, exist_ok=True)
+        crontab = cron_dir / 'root'
+        crontab.write_text(
+            "0 3 * * * /usr/sbin/other-job\n"
+            "0 21 * * 0-6 /usr/sbin/easywrt-members apply >/dev/null 2>&1 # easywrt-members\n"
+        )
+        return root, log, env, config, crontab
+
+    def test_install_upgrade_and_remove_preserve_config_and_clean_cron(self):
+        root, log, env, config, crontab = self.make_members()
+        before = self.snapshot(root, ('etc/config/easywrt-members',))
+        state = root / 'var/run/easywrt-members'
+        state.mkdir(parents=True)
+        (state / 'state.json').write_text('{}')
+
+        for action in ('install', 'upgrade'):
+            result = self.run_hook('members', action, env)
+            self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.read_log(log, 'init.log').count('enable'), 2)
+        self.assertEqual(self.read_log(log, 'init.log').count('restart'), 2)
+        self.assertIn('reload', self.read_log(log, 'rpcd.log'))
+
+        result = self.run_hook('members', 'remove', env)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('easywrt-members stop', self.read_log(log, 'init.log'))
+        self.assertIn('easywrt-members disable', self.read_log(log, 'init.log'))
+        self.assertFalse(state.exists())
+        self.assertNotIn('# easywrt-members', crontab.read_text())
+        self.assertIn('/usr/sbin/other-job', crontab.read_text())
+        backup = root / 'var/run/easywrt/.easywrt-members-config'
+        self.assertEqual(backup.stat().st_mode & 0o777, 0o600)
+
+        config.unlink()
+        result = self.run_hook('members', 'post-remove', env)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.snapshot(root, ('etc/config/easywrt-members',)), before)
+        self.assertEqual(config.stat().st_mode & 0o777, 0o600)
         self.assertFalse(backup.exists())
 
 

@@ -16,7 +16,7 @@ const owned = [
   'cortex/data.js',
   'cortex/recognition.js'
 ];
-const OPTIONAL = [ 'nlbw.js', 'latency.js', 'activity.js', 'storage.js', 'history.js', 'sqm.js', 'chanai.js' ];
+const OPTIONAL = [ 'nlbw.js', 'latency.js', 'activity.js', 'storage.js', 'history.js', 'sqm.js', 'chanai.js', 'members.js' ];
 const tick = () => new Promise(resolve => setImmediate(resolve));
 const format = function (...args) { return this.replace(/%[sd]/g, () => args.shift()); };
 String.prototype.format ||= format;
@@ -70,7 +70,7 @@ test('core files compile with optional helpers physically absent and keep no top
   try {
     for (const file of owned) {
       const source = fs.readFileSync(path.join(copy, file), 'utf8');
-      assert.doesNotMatch(source, /^'require cortex\.(?:nlbw|latency|activity|storage|history|sqm|chanai|clientid)\b/m, file);
+      assert.doesNotMatch(source, /^'require cortex\.(?:nlbw|latency|activity|storage|history|sqm|chanai|clientid|members)\b/m, file);
       assert.doesNotThrow(() => Function(source), file);
       for (const match of source.matchAll(/'require (cortex\.[^']+?)(?: as [^']+)?'/g))
         assert.ok(fs.existsSync(path.join(copy, match[1].replaceAll('.', '/') + '.js')), `${file} imports ${match[1]}`);
