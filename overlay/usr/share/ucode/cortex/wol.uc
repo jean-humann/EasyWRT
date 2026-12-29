@@ -213,6 +213,14 @@ function read_uci_topology(opts) {
 	for (let name in keys(wan_nets))
 		add_wan_devs(name, 0);
 
+	let default_net = 'lan';
+	for (let depth = 0; depth < 4; depth++) {
+		const s = nets[default_net];
+		const target = alias_target(s);
+		if (!target || s.type == 'bridge' || s.disabled == '1' || wan_nets[default_net]) break;
+		default_net = target;
+	}
+
 	for (let name, s in nets) {
 		if (name == 'loopback' || s.disabled == '1' || wan_nets[name])
 			continue;
@@ -225,7 +233,7 @@ function read_uci_topology(opts) {
 			if (substr(d, 0, 1) == '@') continue;
 			if (out.wan_devs[d] || is_non_lan_dev_name(d)) continue;
 			out.lan_devs[d] = true;
-			if (name == 'lan' && !out.lan_dev)
+			if (name == default_net && !out.lan_dev)
 				out.lan_dev = d;
 		}
 	}

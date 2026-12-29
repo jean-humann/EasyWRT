@@ -271,6 +271,26 @@ print(sprintf('%J', {{ out, calls }}));
                 self.assertEqual(res_fallback['calls'],
                                  [[str(ew), '-i', 'br-lan', '02:11:22:33:44:55']])
 
+    def test_default_follows_only_lan_aliases(self):
+        for exe in BINS:
+            result = self.run_ucode(exe, """
+import * as wol from 'cortex.wol';
+function resolve(device) {
+    const uci = { foreach: (cfg, kind, cb) => {
+        if (kind != 'interface') return;
+        cb({ '.name': 'lan', device: '@inside', proto: 'static' });
+        cb({ '.name': 'inside', device, proto: 'static' });
+        cb({ '.name': 'home', device: 'br-home', proto: 'static' });
+        cb({ '.name': 'wan', device: 'eth1', proto: 'dhcp' });
+    } };
+    return wol.resolve_iface('', { uci, stat: () => ({ type: 'directory' }) });
+}
+print(sprintf('%J', [ resolve('@home'), resolve('@lan'), resolve('@wan') ]));
+""")
+            self.assertEqual(result[0], {'ok': True, 'iface': 'br-home'})
+            self.assertFalse(result[1]['ok'])
+            self.assertFalse(result[2]['ok'])
+
     def test_rejects_invalid_zero_broadcast_multicast_and_nul_macs(self):
         bad_macs = [
             '',
