@@ -67,7 +67,8 @@
 				],
 				"easywrt": [
 					"dependencies",
-					"health"
+					"health",
+					"wol_status"
 				],
 				"cortex.wan": [
 					"certs"
@@ -172,6 +173,9 @@
 				],
 				"cortex.wan": [
 					"mtu_probe"
+				],
+				"easywrt": [
+					"wake"
 				],
 				"easywrt.addons": [
 					"mode_apply",
