@@ -1299,6 +1299,5 @@ test('banIP handles stopped status, local-only lists, adblock-fast and read-only
 	assert.match(roText, /Loaded entries/);
 	assert.match(roText, /spamhaus/);
 	const link = ro.document.querySelector('a[href="/cgi-bin/luci/admin/services/banip"]');
-	assert.ok(link);
-	assert.equal(link.textContent, 'Open in LuCI');
+	assert.equal(link, null, 'no link when the banIP route is missing from the user menu');
 });

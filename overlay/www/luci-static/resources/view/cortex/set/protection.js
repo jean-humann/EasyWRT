@@ -351,11 +351,11 @@ function banipStatusLabel(status) {
 	if (typeof status !== 'string' || !status) return _('Unavailable');
 	return banipStatuses[status] || (status.charAt(0).toUpperCase() + status.slice(1));
 }
-function banipBox(banip) {
+function banipBox(banip, allowed) {
 	if (!banip || banip.installed !== true) return '';
 	const luciHref = typeof L !== 'undefined' && L && typeof L.url === 'function'
 		? L.url('admin/services/banip') : '/cgi-bin/luci/admin/services/banip';
-	const title = banip.luci === true
+	const title = allowed && banip.luci === true
 		? E('div', { class: 'ew-actions' }, [label(_('banIP')), E('a', { class: 'u-link', href: luciHref }, [_('Open in LuCI')])])
 		: _('banIP');
 	if (banip.available !== true || banip.status === 'unavailable') {
@@ -1158,12 +1158,17 @@ return view.extend({
 					}))
 				]));
 		}
+		let banipAllowed = false;
 		function draw(state, info, usage, clients, service, deps) {
 			drawContent(state, info, usage, clients, service, deps);
-			const banip = banipBox(info?.banip);
+			const banip = banipBox(info?.banip, banipAllowed);
 			if (banip) body.appendChild(banip);
 		}
-		routeWritable([ 'admin', 'settings', 'protection' ]).then(w => {
+		Promise.all([
+			routeWritable([ 'admin', 'settings', 'protection' ]),
+			routeAllowed([ 'admin', 'services', 'banip' ])
+		]).then(([w, allowed]) => {
+			banipAllowed = allowed;
 			if (!w) readOnly = true;
 			return refresh();
 		}).catch(() => refresh());
