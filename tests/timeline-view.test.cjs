@@ -819,6 +819,10 @@ test('an unchanged version keeps the current change list and a new version refre
 	assert.equal(seen.at(-1), 'v1');
 	assert.equal(ctx.view.changesVersion, 'v2');
 	assert.equal(rows(ctx.root).length, before.length + 1);
+	// A full reply without a token (e.g. a recovered RPC wrapper) clears the token.
+	reply = { first: next.first, last: next.last, items: next.items };
+	await ctx.polls[0].fn();
+	assert.equal(ctx.view.changesVersion, '');
 });
 
 test('day requests stop at the next local midnight across clock changes', async () => {

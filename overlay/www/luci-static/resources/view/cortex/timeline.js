@@ -427,7 +427,7 @@ return view.extend({
 			const changesReply = result[1];
 			if (changesReply && changesReply.same !== true) {
 				this.applyChanges(today, changesReply);
-				if (changesReply.version) this.changesVersion = changesReply.version;
+				this.changesVersion = changesReply.version || '';
 			}
 			snap = result[2] || null;
 			if (jobs.length > 2 && !Array.isArray(snap?.clients)) this.clients = [];
