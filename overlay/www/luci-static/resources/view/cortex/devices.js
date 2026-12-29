@@ -889,7 +889,7 @@ return view.extend({
 			E('div', { class: 'u-ap-body' }, [
 				field(_('Name'), name), field(_('SSID'), ssid), field(_('Security'), enc), field(_('Password'), key),
 				field(_('Network'), network), E('div', { class: 'u-ap-checks' }, bands),
-				E('label', { class: 'u-check' }, [ isolate, E('span', {}, [ _('Client Device Isolation'), ' — ', _('Devices on this Wi-Fi cannot reach each other') ]) ]),
+				E('label', { class: 'u-check' }, [ isolate, E('span', {}, [ _('Client Device Isolation'), ' — ', _('Blocks direct traffic between clients on the same band of this AP. Other bands may still be reachable.') ]) ]),
 				E('label', { class: 'u-check' }, [ kv, E('span', {}, [ _('Handoff Suggestions (802.11k/v)'), ' — ', _('Tell devices about better access points and bands') ]) ])
 			]), error, E('div', { class: 'button-row' }, [ cancel, save ])
 		]);

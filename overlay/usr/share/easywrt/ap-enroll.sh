@@ -334,9 +334,12 @@ apply_wifi() {
     cp "$wifi" "$work/wireless" || exit 1
     if [ -f /etc/config/network ] && [ ! -L /etc/config/network ]; then cp /etc/config/network "$work/network" || exit 1; fi
     tmp="$work/payload"
-    dd of="$tmp" bs=1 count=8193 2>/dev/null || :
+    dd of="$tmp" bs=1 count=8193 2>/dev/null || exit 1
     size=$(wc -c < "$tmp")
     [ "$size" -gt 0 ] && [ "$size" -le 8192 ] || exit 1
+    # read skips unterminated records and folds consecutive tabs.
+    [ "$(tail -c 1 "$tmp" | wc -l)" -eq 1 ] || exit 1
+    awk -F '\t' 'NR > 1 && (($1 == "D" ? NF != 7 : NF != 5) || /\t\t/ || /^\t/) { exit 1 }' "$tmp" || exit 1
     if [ -f "$owned" ] && [ ! -L "$owned" ]; then cp "$owned" "$work/owned" || exit 1; else : > "$work/owned"; fi
     {
         IFS= read -r header || exit 1

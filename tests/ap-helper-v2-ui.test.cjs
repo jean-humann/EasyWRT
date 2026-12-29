@@ -232,6 +232,7 @@ test('devices.js definitionDialog saves and displays client isolation and 802.11
   // New definition with both toggles checked sends true for isolate, ieee80211k, bss_transition.
   ctx.view.definitionDialog(null, () => {});
   let modal = ctx.getModal();
+  assert.match(modal.textContent, /same band of this AP\. Other bands may still be reachable/);
   const inputs = [...modal.querySelectorAll('input')];
   inputs[0].value = 'Guest';
   inputs[1].value = 'Guest';

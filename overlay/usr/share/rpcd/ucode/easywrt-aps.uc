@@ -86,9 +86,6 @@ function publicWifi(x) {
 	return { id: x.id, name: x.name, ssid: x.ssid, encryption: x.encryption, network: x.network, bands: x.bands,
 		has_key: !!x.key, isolate: x.isolate === true, ieee80211k: x.ieee80211k === true, bss_transition: x.bss_transition === true };
 }
-function usesWifiV2(x) {
-	return x.isolate === true || x.ieee80211k === true || x.bss_transition === true;
-}
 function wifiList() { return { definitions: map(wifiAll(), publicWifi) }; }
 function wifiNext(doc, items) {
 	let next = type(doc.next) == 'int' && doc.next >= 1 ? doc.next : 1;
@@ -559,10 +556,7 @@ function resolveTargets(a) {
 				ssid: d.ssid, encryption: d.encryption, network: d.network,
 				isolate: d.isolate === true, ieee80211k: d.ieee80211k === true, bss_transition: d.bss_transition === true });
 		}
-		let needsV2 = length(filter(sections, usesWifiV2)) > 0;
-		let eligible = ap.source == 'native' && !ap.pending && ap.online && ap.manage === true && (!needsV2 || ctl >= 2);
-		let reason = eligible ? '' : ap.pending ? 'pending' : ap.source != 'native' ? 'not_adopted' : !ap.online ? 'offline' : !ap.manage ? 'permission' : 'helper_upgrade';
-		if (!length(radios) && eligible) push(warnings, 'radios');
+		let needsV2 = false;
 		let deployed = readJson(base + '/' + id + '/deployed.json', null);
 		let prev = deployed && type(deployed.sections) == 'array' ? deployed.sections : [];
 		let prevMap = {};
@@ -570,11 +564,17 @@ function resolveTargets(a) {
 		let added = [], changed = [];
 		for (let s in sections) {
 			let p = prevMap[s.section];
+			// Older helpers must reject explicit clears, not silently keep stale options.
+			s.options = filter(['isolate', 'ieee80211k', 'bss_transition'], k => s[k] || p?.[k] === true);
+			if (length(s.options)) needsV2 = true;
 			if (!p) push(added, s.section);
 			else if (p.ssid != s.ssid || p.encryption != s.encryption || p.network != s.network ||
 				(p.isolate === true) != s.isolate || (p.ieee80211k === true) != s.ieee80211k ||
 				(p.bss_transition === true) != s.bss_transition) push(changed, s.section);
 		}
+		let eligible = ap.source == 'native' && !ap.pending && ap.online && ap.manage === true && (!needsV2 || ctl >= 2);
+		let reason = eligible ? '' : ap.pending ? 'pending' : ap.source != 'native' ? 'not_adopted' : !ap.online ? 'offline' : !ap.manage ? 'permission' : 'helper_upgrade';
+		if (!length(radios) && eligible) push(warnings, 'radios');
 		push(targets, { id, mac: ap.mac, name: ap.name || ap.address || ap.mac, address: ap.address,
 			eligible, reason, online: !!ap.online, pending: !!ap.pending, source: ap.source,
 			ctl,
@@ -657,9 +657,10 @@ function deployApply(req) {
 			let d = keys[s.def];
 			let key = (d.encryption == 'none' || d.encryption == 'owe') ? '' : (d.key || '');
 			push(lines, join('\t', ['D', d.id, s.band, d.network, d.encryption, d.ssid, key]));
-			if (d.isolate === true) { needsV2 = true; push(lines, join('\t', ['O', d.id, s.band, 'isolate', '1'])); }
-			if (d.ieee80211k === true) { needsV2 = true; push(lines, join('\t', ['O', d.id, s.band, 'ieee80211k', '1'])); }
-			if (d.bss_transition === true) { needsV2 = true; push(lines, join('\t', ['O', d.id, s.band, 'bss_transition', '1'])); }
+			for (let opt in s.options) {
+				needsV2 = true;
+				push(lines, join('\t', ['O', d.id, s.band, opt, s[opt] ? '1' : '0']));
+			}
 		}
 		let payload = join('\n', lines) + '\n';
 		if (length(payload) > 8192) {
