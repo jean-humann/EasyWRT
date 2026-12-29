@@ -26,6 +26,40 @@
 const inflight = {};
 const shared = (key, fn) => inflight[key] ??= Promise.resolve().then(fn).finally(() => { delete inflight[key]; });
 
+/* The last full clientid list and the token it was fetched at. Polls ask
+   only for rates + token and reuse the list until the token changes. */
+let identCache = null, identEpoch = 0;
+
+function invalidateIdent() {
+	identEpoch++;
+	identCache = null;
+}
+
+function fetchIdent() {
+	const epoch = identEpoch;
+
+	return quiet(shared('ident:' + epoch, callIdent), null).then((r) => {
+		if (r && r.clients && epoch == identEpoch)
+			identCache = { token: r.token, data: r };
+
+		return r;
+	});
+}
+
+function loadIdent(polling) {
+	if (!polling || !identCache)
+		return fetchIdent();
+
+	const cache = identCache;
+
+	return quiet(shared('ident.lite', () => callIdentLite(1)), null).then((lite) => {
+		if (!lite || lite.token == null || lite.token !== cache.token || identCache !== cache)
+			return fetchIdent();
+
+		return { ...cache.data, rates: lite.rates, now: lite.now };
+	});
+}
+
 const boardInfo = rpc.declare({ object: 'system', method: 'board' });
 const callBoard = () => boardInfo().then((b) => ({
 	...b, model: b?.model || b?.board_name || b?.system || b?.release?.target || _('Router')
@@ -61,6 +95,7 @@ const callIsp = rpc.declare({ object: 'cortex.isp', method: 'status', expect: { 
 
 /* Client identification (package cortex-clientid), when installed. */
 const callIdent = rpc.declare({ object: 'cortex.clientid', method: 'list', expect: { '': {} } });
+const callIdentLite = rpc.declare({ object: 'cortex.clientid', method: 'list', params: [ 'lite' ], expect: { '': {} } });
 const callIdentSet = rpc.declare({ object: 'cortex.clientid', method: 'set_alias', params: [ 'mac', 'name', 'icon', 'class', 'note', 'vendor', 'model' ] });
 const callIdentDel = rpc.declare({ object: 'cortex.clientid', method: 'del_alias', params: [ 'mac' ] });
 const callIdentRefresh = rpc.declare({ object: 'cortex.clientid', method: 'refresh', params: [ 'mac' ] });
@@ -798,11 +833,21 @@ return baseclass.extend({
 
 	/* poll.add, minus the run it makes at once when it starts the poller:
 	   the view has just loaded the same data, so that run only doubled the
-	   page's first requests */
+	   page's first requests. Hidden tabs do not poll; becoming visible runs
+	   one refresh at once. LuCI's poll already skips a tick while the same
+	   poller is still running. */
 	poll(fn, interval) {
 		const t0 = Date.now();
+		let busy = false;
+		const run = () => {
+			if (busy || document.hidden || Date.now() - t0 < 2000) return Promise.resolve();
+			busy = true;
+			return Promise.resolve().then(fn).finally(() => { busy = false; });
+		};
 
-		return poll.add(() => Date.now() - t0 < 2000 ? Promise.resolve() : fn(), interval);
+		document.addEventListener('visibilitychange', () => { if (!document.hidden && poll.active()) run(); });
+
+		return poll.add(run, interval);
 	},
 
 	board() { return quiet(callBoard(), {}); },
@@ -830,7 +875,8 @@ return baseclass.extend({
 	devStatus(name) { return quiet(callDevStatus(name), null); },
 	/* luci-rpc network devices and DHCP leases, file.exec (raw: the caller handles errors) */
 	netDevices: () => quiet(shared('devices', callDevices), {}),
-	leases: () => quiet(shared('leases', callLeases), {}),
+	leases: (polling = false) => snapshotField('leases', () => shared('leases', callLeases), polling, {}),
+	hints: (polling = false) => snapshotField('hints', () => shared('hints', callHints), polling, {}),
 	exec: (cmd, args) => callExec(cmd, args),
 	/* cortex.isp status, or dflt when it fails */
 	isp: (dflt) => quiet(callIsp(), dflt),
@@ -1065,7 +1111,7 @@ return baseclass.extend({
 		const fdbGuess = quiet(this.loadFdb(guess, fdbCache), {});
 		const [ trafficOk, clientidOk ] = await Promise.all([ hasModule('cortex.nlbw'), hasClientid() ]);
 		/* the client list carries the collector's nlbwmon rates */
-		const identP = clientidOk ? quiet(shared('ident', callIdent), null) : Promise.resolve(null);
+		const identP = clientidOk ? loadIdent(polling) : Promise.resolve(null);
 		const devicesP = this.netDevices();
 
 		return Promise.all([
@@ -1074,10 +1120,10 @@ return baseclass.extend({
 			quiet(shared('ifaces', callIfaces), []),
 			devicesP,
 			this.wireless(polling, devicesP),
-			quiet(shared('hints', callHints), {}),
-			this.leases(),
+			this.hints(polling),
+			this.leases(polling),
 			snapshotField('ports', () => shared('ports', callPorts), polling, []),
-			quiet(callUci('network'), {}),
+			snapshotField('netcfg', () => shared('uci-network', () => callUci('network')), polling, {}),
 			bandwidth && trafficOk ? identP.then((ident) => this.loadNlbwState(ident, bandwidth === 'collector')) : null,
 			identP,
 			clientidOk ? this.deviceIcons() : Promise.resolve(false)
@@ -1099,8 +1145,8 @@ return baseclass.extend({
 	 * the radio, bridge and traffic requests of load(). */
 	async knownClients() {
 		const [ ifaces, devices, hints, leases, netcfg, ident ] = await Promise.all([ this.ifaces(), this.netDevices(),
-			quiet(shared('hints', callHints), {}), this.leases(), quiet(callUci('network'), {}),
-			hasClientid().then((ok) => ok ? quiet(shared('ident', callIdent), null) : null) ]);
+			this.hints(), this.leases(), snapshotField('netcfg', () => shared('uci-network', () => callUci('network')), false, {}),
+			hasClientid().then((ok) => ok ? fetchIdent() : null) ]);
 
 		return this.build({ ifaces, devices, hints, leases, netcfg, ident, wifaces: [], fdb: {} }).clients;
 	},
@@ -1496,10 +1542,11 @@ return baseclass.extend({
 			const m = model === undefined ? alias?.model : model;
 
 			if (!n && !alias?.icon && !alias?.class && !note && !v && !m)
-				return note === undefined ? callIdentDel(mac) : callIdentSet(mac, undefined, undefined, undefined, '', '', '');
+				return (note === undefined ? callIdentDel(mac) : callIdentSet(mac, undefined, undefined, undefined, '', '', '')).then((r) => { invalidateIdent(); return r; });
 
 			/* undefined keys are left out of the request */
-			return callIdentSet(mac, n || undefined, alias?.icon || undefined, alias?.class || undefined, note, vendor, model);
+			return callIdentSet(mac, n || undefined, alias?.icon || undefined, alias?.class || undefined, note, vendor, model)
+				.then((r) => { invalidateIdent(); return r; });
 		});
 	},
 
@@ -1507,6 +1554,7 @@ return baseclass.extend({
 	searchDevices: (q, category, limit) => hasClientid().then((ok) => ok ? callIdentSearch(q, category, limit) : null),
 	setIconOverride: (mac, selection) => hasClientid().then((ok) => ok
 		? callIdentOverride(mac, selection?.dev_id ?? undefined, selection?.dev_id ? undefined : selection?.glyph)
+			.then((r) => { invalidateIdent(); return r; })
 		: { ok: false }),
 
 	/* "Device icons from ui.com": opt-in; asked once per

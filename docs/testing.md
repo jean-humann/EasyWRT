@@ -19,6 +19,8 @@ python3 -m unittest discover -s tests -p 'test_*.py' -v
 NODE_PATH=.work/tests/node_modules node --test tests/*.test.cjs cloudflare/worker.test.mjs
 ```
 
+On pull requests, [Host checks](../.github/workflows/host.yml) runs Node, catalog and identity checks alongside eight Python jobs on separate runners. After building the overlay, use `python3 tools/test-shard.py 3 8` to reproduce Python job 3 of 8 at the same commit. Keep using discovery above for a full local run. These jobs do not boot VMs or publish packages.
+
 Rebuild `dist/easywrt-files.tar.gz` after editing `overlay/`. The overlay test compares every file, including modes, with this archive. No donor firmware is needed.
 
 **Check skipped tests.** For full coverage, provide native ucode builds in `.work/ctest/` and `.work/ctest25/`, each with `ucode` and its matching `fs.so` and `socket.so`. Some fixtures only search these directories, even if `ucode` is on `PATH`. AP pairing also needs `/usr/bin/ssh-keygen`. The protection RPC test accepts `UCODE` or looks for `.work/ctest25/ucode` then `ucode` on `PATH`.
@@ -64,7 +66,7 @@ After `python3 build.py`, run `python3 packaging/build-ipk.py` for OPKG or `./pa
 
 ## OpenWrt smoke tests
 
-On Apple Silicon with Swift and macOS virtualization available, run one VM at a time. The host downloads checksum-pinned ARM64 images and shares `.work/runtime/` between runs. The guest has no external network or persistent disk. **Never run the guest scripts on a real router.** They change passwords, packages and settings.
+On Apple Silicon with Swift and macOS virtualization available, run one VM at a time except for the isolated migration pair below. The host downloads checksum-pinned ARM64 images and shares `.work/runtime/` between runs. The guest has no external network or persistent disk. **Never run the guest scripts on a real router.** They change passwords, packages and settings.
 
 - `OPENWRT_RELEASE=25.12.7 runtime/smoke.sh` checks the unpacked overlay, login, session, native status page and assets via `runtime/guest.sh`.
 - For installer tests, use the **published** package pair from `packages/` matching the version and hashes in `install.sh`. Copy them into `dist/` in a clean checkout. A new local build or `VERSION` alone will not satisfy the pinned checks.
@@ -101,8 +103,7 @@ Additional offline pilot rehearsals (cached images, no network/downloads, unique
 ```sh
 ./runtime/lifecycle-smoke.sh opkg
 APK=/tmp/easywrt-d-apk/build/src/apk ./runtime/lifecycle-smoke.sh apk
-./runtime/migration-smoke.sh apk
-./runtime/migration-smoke.sh opkg
+./runtime/migration-smoke.sh both  # Or run apk and opkg individually.
 ./runtime/image-smoke.sh 25.12.6
 ./runtime/image-smoke.sh 24.10.5
 ```

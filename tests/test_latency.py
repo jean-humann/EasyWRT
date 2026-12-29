@@ -108,7 +108,7 @@ export function cursor() {
 		},
 		commit: function(conf) { logline('commit ' + conf); return true; }
 	};
-}
+};
 '''
 
 INITIAL_CONFIG = """config settings 'settings'
