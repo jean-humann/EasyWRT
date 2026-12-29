@@ -160,10 +160,6 @@ return { 'easywrt': {
             connections: count == null ? null : +trim(count), limit: max == null ? null : +trim(max) };
     } },
     roams: { call: roams },
-<<<<<<< HEAD
-    dependencies: { args: { pairing: true }, call: function(req) {
-        const pairing = !(req && req.args && req.args.pairing === false);
-=======
     wol_status: { call: function() {
         const mod = load_wol();
         if (!mod) return { available: false };
@@ -179,8 +175,8 @@ return { 'easywrt': {
             catch (e) { return { ok: false, error: 'Failed to send Wake-on-LAN packet.' }; }
         }
     },
-    dependencies: { call: function() {
->>>>>>> origin/main
+    dependencies: { args: { pairing: true }, call: function(req) {
+        const pairing = !(req && req.args && req.args.pairing === false);
         const cache = {};
         const missing = {};
         for (let feature, names in features) {
