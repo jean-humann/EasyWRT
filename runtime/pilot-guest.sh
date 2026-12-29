@@ -114,6 +114,7 @@ usr/share/nftables.d/table-post/20-easywrt-members.nft
 usr/share/rpcd/acl.d/easywrt-members.json
 usr/share/rpcd/ucode/easywrt-members.uc
 usr/share/ucode/cortex/members.uc
+usr/share/ucode/cortex/members_adguard.uc
 www/luci-static/resources/cortex/members.js
 "
 new_module_objects="cortex.latency cortex.clientid cortex.chanai easywrt.activity easywrt.analytics easywrt.cloud easywrt.storage easywrt.notify easywrt.members"

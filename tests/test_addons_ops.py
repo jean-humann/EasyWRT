@@ -573,6 +573,7 @@ class Fixture:
             self.rpcd / 'acl.d/easywrt-members.json',
             self.rpcd / 'ucode/easywrt-members.uc',
             self.usr_share / 'ucode/cortex/members.uc',
+            self.usr_share / 'ucode/cortex/members_adguard.uc',
             self.www / 'cortex/members.js',
         ]
         self.addon_files = {

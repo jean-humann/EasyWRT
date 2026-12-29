@@ -22,8 +22,15 @@ const DAYS = [
 	[ 5, _('Fri') ],
 	[ 6, _('Sat') ]
 ];
+const DNS_PRESET_OPTIONS = [
+	[ 'off', _('Off — No DNS filtering override') ],
+	[ 'standard', _('Standard — Safe browsing & ad filtering') ],
+	[ 'kids', _('Kids — SafeSearch & parental control') ],
+	[ 'strict', _('Strict — Kids + social & gaming services blocked') ]
+];
 
 let _callList = null;
+let _syncWarning = '';
 let _callSave = null;
 let _callDelete = null;
 let _callPause = null;
@@ -39,14 +46,14 @@ function callerIp() {
 	return document.querySelector('meta[name="cx-remote"]')?.content || undefined;
 }
 
-function callSave(id, name, kind, macs, schedules) {
+function callSave(id, name, kind, macs, schedules, dnsPreset) {
 	_callSave ??= rpc.declare({
 		object: 'easywrt.members',
 		method: 'save',
-		params: [ 'id', 'name', 'kind', 'macs', 'schedules', 'caller_ip' ],
+		params: [ 'id', 'name', 'kind', 'macs', 'schedules', 'dns_preset', 'caller_ip' ],
 		reject: true
 	});
-	return _callSave(id, name, kind, macs, schedules, callerIp());
+	return _callSave(id, name, kind, macs, schedules, dnsPreset, callerIp());
 }
 
 function callDelete(id) {
@@ -100,6 +107,25 @@ function kindLabel(kind) {
 	if (kind === 'child') return _('Child');
 	if (kind === 'guest') return _('Guest');
 	return _('Adult');
+}
+
+function dnsPresetLabel(preset) {
+	if (preset === 'standard') return _('Standard');
+	if (preset === 'kids') return _('Kids');
+	if (preset === 'strict') return _('Strict');
+	return '';
+}
+
+function isAdguardPaired(state) {
+	return !!(state && state.adguard && state.adguard.paired === true);
+}
+
+function updateSyncWarning(res) {
+	const ag = res && res.adguard_sync;
+	if (ag && ag.paired === true && ag.synced !== true)
+		_syncWarning = _('Profile changes were saved, but AdGuard Home could not be reached right now.');
+	else if (ag)
+		_syncWarning = '';
 }
 
 function formatClock(epoch) {
@@ -223,6 +249,9 @@ return baseclass.extend({
 			members: res.members,
 			now: res.now || 0,
 			clock_valid: res.clock_valid !== false,
+			adguard: (res.adguard && typeof res.adguard === 'object')
+				? res.adguard
+				: { installed: false, paired: false, available: false },
 			writable: writable
 		};
 	},
@@ -266,6 +295,15 @@ return baseclass.extend({
 			E('option', { 'value': 'child', 'selected': member?.kind === 'child' ? '' : null }, [ _('Child') ]),
 			E('option', { 'value': 'guest', 'selected': member?.kind === 'guest' ? '' : null }, [ _('Guest') ])
 		]);
+
+		const showDns = isAdguardPaired(state);
+		const initialPreset = dnsPresetLabel(member?.dns_preset) ? member.dns_preset : 'off';
+		const dnsSel = showDns ? E('select', { 'class': 'cbi-input-select', 'aria-label': _('DNS Filtering') },
+			DNS_PRESET_OPTIONS.map(([ val, label ]) => E('option', {
+				'value': val,
+				'selected': initialPreset === val ? '' : null
+			}, [ label ]))
+		) : null;
 
 		const selectedMacs = new Set(existingMacs);
 		const deviceList = E('div', { 'class': 'u-members-devices' },
@@ -422,13 +460,15 @@ return baseclass.extend({
 				saveBtn.disabled = true;
 				setErr('');
 				try {
-					const res = await callSave(isEdit ? member.id : null, name, kindSel.value, [ ...selectedMacs ], cleanScheds);
+					const nextPreset = showDns ? dnsSel.value : (member?.dns_preset || undefined);
+					const res = await callSave(isEdit ? member.id : null, name, kindSel.value, [ ...selectedMacs ], cleanScheds, nextPreset);
 					if (!res || res.ok !== true) {
 						setErr(errorMessage(res, _('Could not save person.')));
 						busy = false;
 						saveBtn.disabled = false;
 						return;
 					}
+					updateSyncWarning(res);
 					ui.hideModal();
 					if (onRefresh) await onRefresh();
 				}
@@ -469,6 +509,7 @@ return baseclass.extend({
 						saveBtn.disabled = false;
 						return;
 					}
+					updateSyncWarning(res);
 					ui.hideModal();
 					if (onRefresh) await onRefresh();
 				}
@@ -489,13 +530,15 @@ return baseclass.extend({
 				nameIn,
 				E('label', { 'class': 'u-flabel' }, [ _('Profile type') ]),
 				kindSel,
+				showDns ? E('label', { 'class': 'u-flabel' }, [ _('DNS Filtering') ]) : null,
+				dnsSel,
 				E('label', { 'class': 'u-flabel' }, [ _('Assigned devices') ]),
 				knownClients.size ? deviceList : E('p', { 'class': 'u-muted' }, [ _('No known devices available yet.') ]),
 				E('label', { 'class': 'u-flabel' }, [ _('Pause schedules') ]),
 				schedBox,
 				E('div', { 'class': 'u-acts-row' }, [ addSchedBtn ]),
 				errBox
-			]),
+			].filter(Boolean)),
 			E('div', { 'class': 'right u-acts-row' }, [ delBtn, cancelBtn, saveBtn ].filter(Boolean))
 		];
 
@@ -505,6 +548,7 @@ return baseclass.extend({
 	renderPeople({ state, clients, writable, onRefresh }) {
 		const members = Array.isArray(state?.members) ? state.members : [];
 		const canWrite = writable === true && state?.writable !== false;
+		const agPaired = isAdguardPaired(state);
 		const clientsByMac = new Map();
 		for (const c of clients || []) {
 			const norm = normalizeMac(c.mac);
@@ -569,9 +613,14 @@ return baseclass.extend({
 			])
 			: '';
 
+		const syncWarnEl = _syncWarning
+			? E('div', { 'class': 'u-acts-msg u-warn', 'role': 'status' }, [ _syncWarning ])
+			: '';
+
 		if (!members.length) {
 			return E('div', { 'class': 'u-members-pane' }, [
 				headerBar,
+				syncWarnEl,
 				statusEl,
 				E('div', { 'class': 'u-note', 'role': 'status' }, [
 					E('strong', {}, [ _('No people yet') ]),
@@ -612,10 +661,15 @@ return baseclass.extend({
 				]);
 			}
 
+			const presetText = agPaired ? dnsPresetLabel(m.dns_preset) : '';
+
 			return E('tr', { 'data-member-id': m.id }, [
 				E('td', { 'class': 'u-c-name' }, [
 					E('span', { 'class': 'u-cl-two' }, [
-						E('span', {}, [ m.name || m.id ]),
+						E('span', { 'class': 'u-name' }, [
+							m.name || m.id,
+							presetText ? E('span', { 'class': 'u-chip off', 'data-dns-preset': m.dns_preset }, [ presetText ]) : ''
+						]),
 						E('span', { 'class': 'u-cl-sub' }, [ kindLabel(m.kind) ])
 					])
 				]),
@@ -643,7 +697,7 @@ return baseclass.extend({
 			])
 		]);
 
-		return E('div', { 'class': 'u-members-pane' }, [ headerBar, clockNote, statusEl, table ]);
+		return E('div', { 'class': 'u-members-pane' }, [ headerBar, clockNote, syncWarnEl, statusEl, table ]);
 	},
 
 	clientSection(client, state, writable, onRefresh) {
@@ -690,13 +744,13 @@ return baseclass.extend({
 				if (!targetId) {
 					if (!owner) { select.disabled = false; return; }
 					const nextMacs = (owner.macs || []).filter((x) => normalizeMac(x) !== mac);
-					res = await callSave(owner.id, owner.name, owner.kind, nextMacs, owner.schedules || []);
+					res = await callSave(owner.id, owner.name, owner.kind, nextMacs, owner.schedules || [], owner.dns_preset || undefined);
 				}
 				else {
 					const target = state.members.find((m) => m.id === targetId);
 					if (!target) { select.disabled = false; return; }
 					const nextMacs = [ ...new Set([ ...(target.macs || []).map(normalizeMac).filter(Boolean), mac ]) ];
-					res = await callSave(target.id, target.name, target.kind, nextMacs, target.schedules || []);
+					res = await callSave(target.id, target.name, target.kind, nextMacs, target.schedules || [], target.dns_preset || undefined);
 				}
 				if (!res || res.ok !== true) {
 					select.value = owner ? owner.id : '';
@@ -705,6 +759,7 @@ return baseclass.extend({
 					dom.content(msg, errorMessage(res, _('Could not update assignment.')));
 					return;
 				}
+				updateSyncWarning(res);
 				if (onRefresh) await onRefresh();
 			}
 			catch (e) {

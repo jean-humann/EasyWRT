@@ -8,11 +8,14 @@
 //   easywrt-members sync             update root crontab from uci easywrt-members
 //   easywrt-members nft-sync         sync inet fw4 paused_macs set immediately
 //   easywrt-members flush-conntrack  flush open conntrack entries for given MACs
+//   easywrt-members adguard-sync     best-effort AdGuard Home DNS preset sync
+//   easywrt-members adguard-cleanup  remove easywrt-member:* AdGuard clients
 'use strict';
 
 import * as fs from 'fs';
 import { cursor } from 'uci';
 import * as mem from 'cortex.members';
+import * as adguard from 'cortex.members_adguard';
 
 const CONF = mem.CONF;
 const CRON_INIT = '/etc/init.d/cron';
@@ -28,9 +31,14 @@ const VALUE_OPTS = {
 	crontab: true, install: true, lockdir: true, time: true,
 	'nft-bin': true, 'ip-bin': true, 'logger-bin': true,
 	conntrack: true, 'state-dir': true, 'sys-net': true,
-	'aps-dir': true, 'aps-cache': true, 'lock-path': true
+	'aps-dir': true, 'aps-cache': true, 'lock-path': true,
+	'adguard-config': true, 'adguard-access-dir': true,
+	'adguard-bin': true, 'adguard-init': true
 };
-const FLAG_OPTS = { 'no-cron-init': true, 'no-log': true, boot: true };
+const FLAG_OPTS = {
+	'no-cron-init': true, 'no-log': true, boot: true,
+	'adguard-skip-perm': true, 'no-adguard': true
+};
 
 function parse_opts(args) {
 	const o = { _: [] };
@@ -228,6 +236,16 @@ function cmd_flush_conntrack(o) {
 	return 0;
 }
 
+function adguard_opts(o) {
+	const opts = {};
+	if (o['adguard-config']) opts.config_path = o['adguard-config'];
+	if (o['adguard-access-dir']) opts.access_dir = o['adguard-access-dir'];
+	if (o['adguard-bin']) opts.adguard_bin = o['adguard-bin'];
+	if (o['adguard-init']) opts.adguard_init = o['adguard-init'];
+	if (o['adguard-skip-perm']) opts.skip_perm_check = true;
+	return opts;
+}
+
 function cmd_apply(o) {
 	const c = cursor();
 	const cfg = read_config(c);
@@ -289,15 +307,36 @@ function cmd_apply(o) {
 
 	write_state(state_dir, { paused_macs: safe_macs, member_reasons: next_reasons });
 
-	print(sprintf('%J\n', {
+	const result = {
 		ok: true,
 		clock_valid: eval_res.clock_valid,
 		paused_macs: safe_macs,
 		newly_paused: newly_paused,
 		flushed_ips: flushed.flushed_ips,
 		expired: expired
-	}));
+	};
+
+	if (!o['no-adguard'])
+		result.adguard_sync = adguard.sync_members(cfg.members, adguard_opts(o));
+
+	print(sprintf('%J\n', result));
 	return 0;
+}
+
+function cmd_adguard_sync(o) {
+	const c = cursor();
+	const cfg = read_config(c);
+	const res = adguard.sync_members(cfg.members, adguard_opts(o));
+	const ok = !!(res.synced || res.skipped);
+	print(sprintf('%J\n', { ok: ok, adguard_sync: res }));
+	return ok ? 0 : 1;
+}
+
+function cmd_adguard_cleanup(o) {
+	const res = adguard.cleanup_all(adguard_opts(o));
+	const ok = !!(res.cleaned || res.skipped);
+	print(sprintf('%J\n', { ok: ok, adguard_cleanup: res }));
+	return ok ? 0 : 1;
 }
 
 const o = parse_opts(slice(ARGV, 0));
@@ -322,7 +361,11 @@ else if (cmd == 'nft-sync')
 	exit(cmd_nft_sync(o));
 else if (cmd == 'apply')
 	exit(cmd_apply(o));
+else if (cmd == 'adguard-sync')
+	exit(cmd_adguard_sync(o));
+else if (cmd == 'adguard-cleanup')
+	exit(cmd_adguard_cleanup(o));
 else {
-	warn('usage: easywrt-members apply|sync|nft-sync|flush-conntrack\n');
+	warn('usage: easywrt-members apply|sync|nft-sync|flush-conntrack|adguard-sync|adguard-cleanup\n');
 	exit(2);
 }

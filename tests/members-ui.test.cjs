@@ -512,3 +512,144 @@ test('Client drawer Assign to person updates membership and read-only mode hides
   assert.equal(ro.document.querySelector('select[aria-label="Assign to person"]'), null);
   assert.match(ro.clientsView.panel.node.textContent, /Alice/);
 });
+
+test('DNS Filtering controls are completely hidden when AdGuard Home is absent or unpaired', async () => {
+  const members = [
+    {
+      id: 'alice', name: 'Alice', kind: 'child', dns_preset: 'kids',
+      macs: ['00:11:22:33:44:01'],
+      paused: false, reason: 'active', pause_until: 0,
+      schedules: []
+    }
+  ];
+
+  for (const adguard of [undefined, { installed: false, paired: false, available: false }, { installed: true, paired: false, available: false }]) {
+    const { clientsView, document, getModal } = makeEnv({
+      withMembers: true,
+      canWrite: true,
+      listResponse: { members, paused_macs: [], clock_valid: true, cron_ok: true, now: 1704621600, ...(adguard ? { adguard } : {}) }
+    });
+    const snap = await clientsView.load();
+    const root = clientsView.render(snap);
+    document.body.append(root);
+    root.querySelector('[data-cap-id="people"]').click();
+    await tick();
+
+    const aliceRow = root.querySelector('tr[data-member-id="alice"]');
+    assert.equal(aliceRow.querySelector('[data-dns-preset]'), null);
+    assert.equal(aliceRow.querySelector('.u-chip'), null);
+
+    const addBtn = [ ...root.querySelectorAll('button') ].find((b) => b.textContent === 'Add person');
+    addBtn.click();
+    const modal = getModal();
+    assert.equal(modal.querySelector('select[aria-label="DNS Filtering"]'), null);
+    assert.equal(modal.textContent.includes('DNS Filtering'), false);
+  }
+});
+
+test('DNS Filtering selector shows when AdGuard is paired, submits dns_preset, renders calm preset badges, and shows non-blocking sync warning', async () => {
+  let members = [
+    {
+      id: 'alice', name: 'Alice', kind: 'child', dns_preset: 'kids',
+      macs: ['00:11:22:33:44:01'],
+      paused: false, reason: 'active', pause_until: 0,
+      schedules: []
+    },
+    {
+      id: 'bob', name: 'Bob', kind: 'adult', dns_preset: 'off',
+      macs: ['00:11:22:33:44:03'],
+      paused: false, reason: 'active', pause_until: 0,
+      schedules: []
+    }
+  ];
+  let syncFails = false;
+
+  const { clientsView, document, calls, getModal } = makeEnv({
+    withMembers: true,
+    canWrite: true,
+    onRpc: async (object, method, args) => {
+      if (object === 'easywrt.members' && method === 'list') {
+        return {
+          members,
+          paused_macs: [],
+          clock_valid: true,
+          cron_ok: true,
+          now: 1704621600,
+          adguard: { installed: true, paired: true, available: !syncFails }
+        };
+      }
+      if (object === 'easywrt.members' && method === 'save') {
+        const [ id, name, kind, macs, schedules, dnsPreset ] = args;
+        if (id) {
+          members = members.map((m) => m.id === id ? { ...m, name, kind, macs, schedules, dns_preset: dnsPreset || 'off' } : m);
+        } else {
+          members = [ ...members, { id: 'm_new', name, kind, macs, schedules, dns_preset: dnsPreset || 'off', paused: false, reason: 'active', pause_until: 0 } ];
+        }
+        return {
+          ok: true,
+          adguard_sync: syncFails
+            ? { installed: true, paired: true, available: false, synced: false, error: 'offline' }
+            : { installed: true, paired: true, available: true, synced: true, added: 0, updated: 1, deleted: 0, preserved: 0 }
+        };
+      }
+      return undefined;
+    }
+  });
+
+  const snap = await clientsView.load();
+  const root = clientsView.render(snap);
+  document.body.append(root);
+  root.querySelector('[data-cap-id="people"]').click();
+  await tick();
+
+  const aliceRow = root.querySelector('tr[data-member-id="alice"]');
+  const bobRow = root.querySelector('tr[data-member-id="bob"]');
+  assert.equal(aliceRow.querySelector('[data-dns-preset="kids"]')?.textContent, 'Kids');
+  assert.equal(bobRow.querySelector('.u-chip'), null);
+
+  const editBtn = [ ...aliceRow.querySelectorAll('button') ].find((b) => b.textContent === 'Edit');
+  editBtn.click();
+  const modal = getModal();
+  const dnsSel = modal.querySelector('select[aria-label="DNS Filtering"]');
+  assert.ok(dnsSel);
+  assert.equal(dnsSel.value, 'kids');
+  dnsSel.value = 'strict';
+
+  syncFails = true;
+  const saveBtn = [ ...modal.querySelectorAll('button') ].find((b) => b.textContent === 'Save');
+  saveBtn.click();
+  await tick();
+  await tick();
+
+  const saveCall = calls.filter((c) => c[0] === 'easywrt.members' && c[1] === 'save').slice(-1)[0];
+  assert.equal(saveCall[7], 'strict');
+
+  assert.equal(getModal(), null);
+  assert.equal(root.querySelector('tr[data-member-id="alice"] [data-dns-preset="strict"]')?.textContent, 'Strict');
+  assert.match(root.querySelector('.u-acts-msg.u-warn')?.textContent || '', /AdGuard Home could not be reached/);
+
+  syncFails = false;
+  const editBtn2 = [ ...root.querySelector('tr[data-member-id="alice"]').querySelectorAll('button') ].find((b) => b.textContent === 'Edit');
+  editBtn2.click();
+  const saveBtn2 = [ ...getModal().querySelectorAll('button') ].find((b) => b.textContent === 'Save');
+  saveBtn2.click();
+  await tick();
+  await tick();
+  assert.equal(root.querySelector('.u-acts-msg.u-warn'), null);
+
+  const ro = makeEnv({
+    withMembers: true,
+    canWrite: false,
+    listResponse: {
+      members, paused_macs: [], clock_valid: true, cron_ok: true, now: 1704621600,
+      adguard: { installed: true, paired: true, available: true }
+    }
+  });
+  const snapRO = await ro.clientsView.load();
+  const rootRO = ro.clientsView.render(snapRO);
+  ro.document.body.append(rootRO);
+  rootRO.querySelector('[data-cap-id="people"]').click();
+  await tick();
+  assert.equal(rootRO.querySelector('tr[data-member-id="alice"] [data-dns-preset="strict"]')?.textContent, 'Strict');
+  assert.equal([ ...rootRO.querySelectorAll('button') ].some((b) => [ 'Add person', 'Pause', 'Resume', 'Edit' ].includes(b.textContent)), false);
+});

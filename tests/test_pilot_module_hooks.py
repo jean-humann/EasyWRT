@@ -569,8 +569,13 @@ class MembersHookTest(ModuleHookBase):
         self.assertEqual(self.read_log(log, 'init.log').count('restart'), 2)
         self.assertIn('reload', self.read_log(log, 'rpcd.log'))
 
+        cli = root / 'usr/sbin/easywrt-members'
+        cli.write_text('#!/bin/sh\necho "cli $*" >> "$PILOT_TEST_LOG/cli.log"\nexit 1\n')
+        cli.chmod(0o755)
+
         result = self.run_hook('members', 'remove', env)
         self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('cli adguard-cleanup', self.read_log(log, 'cli.log'))
         self.assertIn('easywrt-members stop', self.read_log(log, 'init.log'))
         self.assertIn('easywrt-members disable', self.read_log(log, 'init.log'))
         self.assertFalse(state.exists())

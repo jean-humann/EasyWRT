@@ -107,6 +107,9 @@ activate() {
 
 remove_addon() {
     backup_config
+    if [ -x "$cli" ]; then
+        "$cli" adguard-cleanup >/dev/null 2>&1 || :
+    fi
     if [ -x "$init" ]; then
         "$init" stop >/dev/null 2>&1 || :
         "$init" disable >/dev/null 2>&1 || :

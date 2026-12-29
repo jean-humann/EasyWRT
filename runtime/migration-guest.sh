@@ -218,6 +218,7 @@ easywrt-addon-members usr/share/nftables.d/table-post/20-easywrt-members.nft
 easywrt-addon-members usr/share/rpcd/acl.d/easywrt-members.json
 easywrt-addon-members usr/share/rpcd/ucode/easywrt-members.uc
 easywrt-addon-members usr/share/ucode/cortex/members.uc
+easywrt-addon-members usr/share/ucode/cortex/members_adguard.uc
 easywrt-addon-members www/luci-static/resources/cortex/members.js
 EOF
 

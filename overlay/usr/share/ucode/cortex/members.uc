@@ -24,6 +24,7 @@ export const MAX_SCHEDULES = 128;
 export const MAX_MACS_PER_MEMBER = 64;
 export const MAX_PAUSE_MINUTES = 10080; /* 7 days */
 export const KINDS = [ 'adult', 'child', 'guest' ];
+export const DNS_PRESETS = [ 'off', 'standard', 'kids', 'strict' ];
 
 export function acquire_lock(lock_path) {
 	const path = lock_path ?? LOCK_PATH;
@@ -285,8 +286,12 @@ export function check_member(m) {
 		return { error: 'name', message: 'name must be 1 to 48 characters without control characters' };
 
 	const kind = m.kind == null || m.kind === '' ? 'adult' : m.kind;
-	if (type(kind) != 'string' || !(kind in KINDS))
+	if (!exact_match(kind, /^(adult|child|guest)$/))
 		return { error: 'kind', message: 'kind must be adult, child or guest' };
+
+	const dns_preset = m.dns_preset == null || m.dns_preset === '' ? 'off' : m.dns_preset;
+	if (!exact_match(dns_preset, /^(off|standard|kids|strict)$/))
+		return { error: 'dns_preset', message: 'dns_preset must be off, standard, kids or strict' };
 
 	const mac_res = parse_macs(m.macs != null ? m.macs : m.mac);
 	if (mac_res.error)
@@ -301,6 +306,7 @@ export function check_member(m) {
 		id: m.id && m.id !== '' ? m.id : null,
 		name: trim(m.name),
 		kind: kind,
+		dns_preset: dns_preset,
 		macs: mac_res.macs,
 		paused: paused,
 		pause_until: pause_until

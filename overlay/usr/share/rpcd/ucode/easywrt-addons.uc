@@ -546,6 +546,7 @@ const ADDONS = [
 			RPCD + '/acl.d/easywrt-members.json',
 			RPCD + '/ucode/easywrt-members.uc',
 			'/usr/share/ucode/cortex/members.uc',
+			'/usr/share/ucode/cortex/members_adguard.uc',
 			WWW + '/cortex/members.js'
 		],
 		route: 'admin/clients',

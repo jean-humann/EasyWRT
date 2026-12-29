@@ -198,6 +198,7 @@ MEMBERS = {
     'usr/share/rpcd/acl.d/easywrt-members.json',
     'usr/share/rpcd/ucode/easywrt-members.uc',
     'usr/share/ucode/cortex/members.uc',
+    'usr/share/ucode/cortex/members_adguard.uc',
     'www/luci-static/resources/cortex/members.js',
 }
 NEW_PACKAGES = {

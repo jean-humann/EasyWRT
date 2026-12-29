@@ -14,6 +14,7 @@
 import * as fs from 'fs';
 import { cursor } from 'uci';
 import * as mem from 'cortex.members';
+import * as adguard from 'cortex.members_adguard';
 
 const CONF = mem.CONF;
 const CONFIG = '/etc/config/easywrt-members';
@@ -25,6 +26,11 @@ const SYS_NET = '/sys/class/net';
 const APS_DIR = '/etc/easywrt-aps';
 const APS_CACHE = '/tmp/easywrt-aps';
 const ARP_PATH = '/proc/net/arp';
+const ADGUARD_CONFIG = '/etc/adguardhome/adguardhome.yaml';
+const ADGUARD_ACCESS_DIR = '/etc/easywrt-protection';
+const ADGUARD_BIN = '/usr/bin/AdGuardHome';
+const ADGUARD_INIT = '/etc/init.d/adguardhome';
+const ADGUARD_SKIP_PERM = false;
 
 function current_epoch() {
 	const override = getenv('MEMBERS_TEST_TIME');
@@ -74,7 +80,30 @@ function cron_ok(members, schedules, now) {
 	return system(`${CRON_INIT} running >/dev/null 2>&1`) == 0;
 }
 
-function build_list(c, now) {
+function adguard_opts() {
+	return {
+		config_path: ADGUARD_CONFIG,
+		access_dir: ADGUARD_ACCESS_DIR,
+		adguard_bin: ADGUARD_BIN,
+		adguard_init: ADGUARD_INIT,
+		skip_perm_check: ADGUARD_SKIP_PERM
+	};
+}
+
+function adguard_status_from_sync(sync_res) {
+	if (type(sync_res) != 'object')
+		return adguard.probe(adguard_opts());
+	const out = {
+		installed: !!sync_res.installed,
+		paired: !!sync_res.paired,
+		available: !!sync_res.available
+	};
+	if (sync_res.error)
+		out.error = sync_res.error;
+	return out;
+}
+
+function build_list(c, now, ag_override) {
 	const data = read_all(c);
 	const eval_res = mem.compute_paused_macs(data.members, data.schedules, now);
 	const valid_clk = eval_res.clock_valid;
@@ -107,6 +136,7 @@ function build_list(c, now) {
 			id: m.id,
 			name: m.name,
 			kind: m.kind,
+			dns_preset: m.dns_preset,
 			macs: m.macs,
 			devices: devices,
 			has_private_mac: has_private,
@@ -119,13 +149,16 @@ function build_list(c, now) {
 		});
 	}
 
-	return {
+	const res = {
 		members: out,
 		paused_macs: eval_res.paused_macs,
 		clock_valid: valid_clk,
 		cron_ok: cron_ok(data.members, data.schedules, now),
 		now: now
 	};
+	if (ag_override !== false)
+		res.adguard = ag_override != null ? ag_override : adguard.probe(adguard_opts());
+	return res;
 }
 
 function run_cli(subcmd, fallback_error) {
@@ -182,19 +215,21 @@ const methods = {
 				paused_macs: res.paused_macs,
 				clock_valid: res.clock_valid,
 				cron_ok: res.cron_ok,
-				now: res.now
+				now: res.now,
+				adguard: res.adguard
 			};
 		}
 	},
 
 	save: {
-		args: { id: '', name: '', kind: '', macs: [], paused: false, pause_until: 0, schedules: [], caller_ip: '' },
+		args: { id: '', name: '', kind: '', dns_preset: '', macs: [], paused: false, pause_until: 0, schedules: [], caller_ip: '' },
 		call: function(req) {
 			const a = req.args && type(req.args) == 'object' ? req.args : {};
 			const v = mem.check_member({
 				id: a.id,
 				name: a.name,
 				kind: a.kind,
+				dns_preset: a.dns_preset,
 				macs: a.macs,
 				paused: a.paused,
 				pause_until: a.pause_until
@@ -221,10 +256,11 @@ const methods = {
 			c.foreach(CONF, null, (s) => { used_ids[s['.name']] = true; });
 			const sid = v.id ?? mem.make_id(v.name, used_ids, 'm_');
 
-			/* Preserve paused state on update unless explicitly provided */
+			/* Preserve paused state and dns_preset on update unless explicitly provided */
 			const prev_m = existing.by_id[sid];
 			const next_paused = exists(a, 'paused') && a.paused != null ? v.paused : (prev_m ? prev_m.paused : false);
 			const next_until = exists(a, 'pause_until') && a.pause_until != null ? v.pause_until : (prev_m ? prev_m.pause_until : 0);
+			const next_preset = exists(a, 'dns_preset') && a.dns_preset != null && a.dns_preset !== '' ? v.dns_preset : (prev_m ? prev_m.dns_preset : 'off');
 
 			/* Validate schedules if provided */
 			let next_scheds = null;
@@ -277,6 +313,10 @@ const methods = {
 			c.set(CONF, sid, 'member');
 			c.set(CONF, sid, 'name', v.name);
 			c.set(CONF, sid, 'kind', v.kind);
+			if (next_preset && next_preset != 'off')
+				c.set(CONF, sid, 'dns_preset', next_preset);
+			else
+				c.delete(CONF, sid, 'dns_preset');
 			if (length(v.macs))
 				c.set(CONF, sid, 'mac', v.macs);
 			else
@@ -315,14 +355,17 @@ const methods = {
 			if (!applied.ok)
 				return { ok: false, error: applied.error };
 
-			const listed = build_list(cursor(), current_epoch());
+			const ag_status = adguard_status_from_sync(applied.adguard_sync);
+			const listed = build_list(cursor(), current_epoch(), ag_status);
 			const saved = filter(listed.members, (m) => m.id == sid)[0] ?? null;
 			return {
 				ok: true,
 				member: saved,
 				members: listed.members,
 				paused_macs: listed.paused_macs,
-				cron_ok: synced.ok && listed.cron_ok
+				cron_ok: synced.ok && listed.cron_ok,
+				adguard: listed.adguard,
+				adguard_sync: applied.adguard_sync ?? null
 			};
 		}
 	},
@@ -358,13 +401,16 @@ const methods = {
 			if (!applied.ok)
 				return { ok: false, error: applied.error };
 
-			const listed = build_list(cursor(), current_epoch());
+			const ag_status = adguard_status_from_sync(applied.adguard_sync);
+			const listed = build_list(cursor(), current_epoch(), ag_status);
 			return {
 				ok: true,
 				deleted: found,
 				members: listed.members,
 				paused_macs: listed.paused_macs,
-				cron_ok: synced.ok && listed.cron_ok
+				cron_ok: synced.ok && listed.cron_ok,
+				adguard: listed.adguard,
+				adguard_sync: applied.adguard_sync ?? null
 			};
 		}
 	},
@@ -434,11 +480,11 @@ const methods = {
 			log_audit(mem.format_log_event('paused', pause_until > 0 ? 'timed' : 'manual', m.id, m.name, pause_until));
 
 			const synced = run_cli('sync', 'could not update root crontab');
-			const applied = run_cli('apply', 'could not apply member pause state');
+			const applied = run_cli('apply --no-adguard', 'could not apply member pause state');
 			if (!applied.ok)
 				return { ok: false, error: applied.error };
 
-			const listed = build_list(cursor(), current_epoch());
+			const listed = build_list(cursor(), current_epoch(), false);
 			const updated = filter(listed.members, (x) => x.id == m.id)[0] ?? null;
 			return {
 				ok: true,
@@ -481,11 +527,11 @@ const methods = {
 			log_audit(mem.format_log_event('resumed', 'manual', m.id, m.name));
 
 			const synced = run_cli('sync', 'could not update root crontab');
-			const applied = run_cli('apply', 'could not apply member resume state');
+			const applied = run_cli('apply --no-adguard', 'could not apply member resume state');
 			if (!applied.ok)
 				return { ok: false, error: applied.error };
 
-			const listed = build_list(cursor(), current_epoch());
+			const listed = build_list(cursor(), current_epoch(), false);
 			const updated = filter(listed.members, (x) => x.id == m.id)[0] ?? null;
 			return {
 				ok: true,
@@ -503,12 +549,15 @@ const methods = {
 			const applied = run_cli('apply', 'could not apply member pause state');
 			if (!applied.ok)
 				return { ok: false, error: applied.error };
-			const listed = build_list(cursor(), current_epoch());
+			const ag_status = adguard_status_from_sync(applied.adguard_sync);
+			const listed = build_list(cursor(), current_epoch(), ag_status);
 			return {
 				ok: true,
 				paused_macs: listed.paused_macs,
 				flushed_ips: applied.flushed_ips ?? [],
-				cron_ok: synced.ok && listed.cron_ok
+				cron_ok: synced.ok && listed.cron_ok,
+				adguard: listed.adguard,
+				adguard_sync: applied.adguard_sync ?? null
 			};
 		}
 	}
