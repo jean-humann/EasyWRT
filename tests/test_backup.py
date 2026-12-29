@@ -1,5 +1,6 @@
 """Tests for on-router configuration snapshots (cortex/backup.uc + easywrt-backup.uc + ACL)."""
 import base64
+import fcntl
 import gzip
 import json
 import os
@@ -56,6 +57,8 @@ class BackupAclAndSyntaxTest(unittest.TestCase):
         for method in ('create', 'download', 'delete'):
             self.assertNotIn(method, read_backup)
         self.assertNotIn('/etc/easywrt-backups', json.dumps(acl['read']))
+        self.assertNotIn('/usr/libexec/easywrt-backup', json.dumps(acl['read']))
+        self.assertEqual(acl['write']['file']['/usr/libexec/easywrt-backup'], ['exec'])
 
     def test_openwrt_2410_export_function_semicolons(self):
         src = BACKUP_UC.read_text()
@@ -143,6 +146,24 @@ printf('%J\\n', OUT);
             f'ucode ({exe}) failed (rc={proc.returncode}):\nSTDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}',
         )
         return json.loads(proc.stdout)
+
+    def test_live_backup_and_snapshot_share_lock(self):
+        lock = self.base / 'backup.lock'
+        helper = self.base / 'helper'
+        self.fake_sysupgrade.write_text(self.fake_sysupgrade.read_text().replace('#!/bin/sh\n', '#!/bin/sh\necho status\n'))
+        source = (OVERLAY / 'usr/libexec/easywrt-backup').read_text()
+        source = source.replace('/var/lock/easywrt-backup.lock', str(lock))
+        source = source.replace("DEFAULT_SYSUPGRADE, '-q', '-b'", f"'{self.fake_sysupgrade}', '-b'")
+        if not Path('/proc/self/fd').exists():
+            source = source.replace('/proc/self/fd/', '/dev/fd/')
+        helper.write_text(source)
+        for exe in BUILDS:
+            cmd = [str(exe.resolve()), '-L', str(exe.resolve().parent / '*.so'), '-L', str(UCODE_DIR / '*.uc'), str(helper)]
+            with lock.open('a') as hold:
+                fcntl.flock(hold, fcntl.LOCK_EX)
+                self.assertNotEqual(subprocess.run(cmd, check=False).returncode, 0)
+                self.assertEqual(json.loads(subprocess.check_output([*cmd, 'create'])), {'ok': False, 'error': 'busy'})
+            self.assertEqual(subprocess.check_output(cmd), self.archive)
 
     def test_rpcd_plugin_methods_and_args(self):
         for exe in BUILDS:
@@ -733,6 +754,7 @@ return backup.create(DATA.args, o);
                     '/etc/easywrt-backups',
                     '/etc/easywrt-backups/',
                     '/etc/easywrt-backups   ',
+                    '/etc/[[:alpha:]]*',
                     '/etc/easywrt-backups # user comment',
                     '/etc',
                     '/etc/',

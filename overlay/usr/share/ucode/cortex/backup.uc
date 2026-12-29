@@ -53,89 +53,11 @@ function path_segments(p) {
 	return out;
 }
 
-function match_bracket(pat, pi, ch) {
-	let plen = length(pat);
-	let i = pi + 1;
-	if (i >= plen) return -1;
-	let neg = false;
-	if (substr(pat, i, 1) == '!' || substr(pat, i, 1) == '^') {
-		neg = true;
-		i++;
-	}
-	let matched = false;
-	let first = true;
-	let c = ord(ch, 0);
-	while (i < plen) {
-		let cur = substr(pat, i, 1);
-		if (cur == ']' && !first) {
-			return (matched != neg) ? i + 1 : -2;
-		}
-		first = false;
-		if (i + 2 < plen && substr(pat, i + 1, 1) == '-' && substr(pat, i + 2, 1) != ']') {
-			let lo = ord(pat, i), hi = ord(pat, i + 2);
-			if (lo <= hi && c >= lo && c <= hi) matched = true;
-			i += 3;
-		} else {
-			if (ord(pat, i) == c) matched = true;
-			i++;
-		}
-	}
-	return -1;
-}
-
-function glob_match(pat, text) {
-	let pi = 0, si = 0, star_pi = -1, star_si = 0;
-	let plen = length(pat), slen = length(text);
-
-	while (si < slen) {
-		if (pi < plen && substr(pat, pi, 1) == '*') {
-			while (pi < plen && substr(pat, pi, 1) == '*') pi++;
-			star_pi = pi - 1;
-			star_si = si;
-			continue;
-		}
-		if (pi < plen) {
-			let pc = substr(pat, pi, 1);
-			if (pc == '?') {
-				pi++;
-				si++;
-				continue;
-			}
-			if (pc == '[') {
-				let next = match_bracket(pat, pi, substr(text, si, 1));
-				if (next > 0) {
-					pi = next;
-					si++;
-					continue;
-				}
-				if (next == -1 && substr(text, si, 1) == '[') {
-					pi++;
-					si++;
-					continue;
-				}
-			} else if (pc == substr(text, si, 1)) {
-				pi++;
-				si++;
-				continue;
-			}
-		}
-		if (star_pi >= 0) {
-			star_si++;
-			si = star_si;
-			pi = star_pi + 1;
-			continue;
-		}
-		return false;
-	}
-	while (pi < plen && substr(pat, pi, 1) == '*') pi++;
-	return pi == plen;
-}
-
 function entry_token_covers(token, target_segs) {
 	let e_segs = path_segments(token);
 	let n = length(e_segs) < length(target_segs) ? length(e_segs) : length(target_segs);
 	for (let i = 0; i < n; i++) {
-		if (!glob_match(e_segs[i], target_segs[i])) return false;
+		if (!wildcard(target_segs[i], e_segs[i])) return false;
 	}
 	return true;
 }
@@ -490,7 +412,7 @@ export function create(args, opts) {
 	}
 	pre.close();
 
-	let rc = system(argv);
+	let rc = system(argv, 15000);
 	if (rc !== 0) {
 		fs.unlink(tmp_archive);
 		unlock();
@@ -529,7 +451,7 @@ export function create(args, opts) {
 		return { ok: false, error: 'low_space', free_kb: remaining_kb, min_free_kb };
 	}
 
-	if (system([ 'gunzip', '-t', tmp_archive ]) !== 0) {
+	if (system([ 'gunzip', '-t', tmp_archive ], 5000) !== 0) {
 		fs.unlink(tmp_archive);
 		unlock();
 		return { ok: false, error: 'sysupgrade_failed' };

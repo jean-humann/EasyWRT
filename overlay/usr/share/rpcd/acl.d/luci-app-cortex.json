@@ -155,6 +155,9 @@
 			]
 		},
 		"write": {
+			"file": {
+				"/usr/libexec/easywrt-backup": [ "exec" ]
+			},
 			"ubus": {
 				"easywrt.update": [
 					"check",

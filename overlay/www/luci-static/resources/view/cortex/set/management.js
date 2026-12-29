@@ -3,6 +3,7 @@
 'require uci';
 'require ui';
 'require rpc';
+'require fs';
 'require cortex.data as data';
 'require cortex.set as set';
 // Modified by EasyWRT on 2026-12-25; based on luci-cortex by dtechterminal.
@@ -625,20 +626,31 @@ return view.extend({
 		this.drawFeatures();
 	},
 
-	/*
-	 * Backup Files: Download streams LuCI's configuration archive
-	 * (cgi-backup, as System › Backup / Flash Firmware does); Restore goes to
-	 * LuCI's restore, which checks the archive and asks before it reboots.
-	 * OpenWrt keeps no automatic backups.
-	 */
-	backups() {
-		const download = (ev) => {
-			const form = E('form', { 'method': 'post', 'action': `${L.env.cgi_base}/cgi-backup`, 'enctype': 'application/x-www-form-urlencoded' },
-				E('input', { 'type': 'hidden', 'name': 'sessionid', 'value': rpc.getSessionID() }));
+	saveArchive(blob, download) {
+		const href = URL.createObjectURL(blob);
+		const a = E('a', { href, download, style: 'display:none' });
+		try {
+			document.body.appendChild(a);
+			a.click();
+		} finally {
+			a.remove();
+			setTimeout(() => URL.revokeObjectURL(href), 1000);
+		}
+	},
 
-			ev.currentTarget.parentNode.appendChild(form);
-			form.submit();
-			form.remove();
+	backups() {
+		const download = async (ev) => {
+			const button = ev.currentTarget;
+			button.disabled = true;
+			try {
+				const blob = await fs.exec_direct('/usr/libexec/easywrt-backup', [], 'blob');
+				if (!blob?.size) throw Error();
+				this.saveArchive(blob, 'backup.tar.gz');
+			} catch {
+				ui.addNotification(null, E('p', {}, [ _('Could not download the backup. Try again when no other backup is running.') ]));
+			} finally {
+				button.disabled = false;
+			}
 		};
 
 		this.snap = { loaded: false, available: false, list: [], max: 5, free_kb: null, busy: null, busyId: null, note: '', error: null, status: null };
@@ -647,7 +659,7 @@ return view.extend({
 		const box = set.box(_('Backups'), null, [
 			E('p', {}, [ _('Backups are manual. Download a copy to this device. Restoring a backup restarts the router.') ]),
 			E('div', { class: 'u-mgmt-actions' }, [
-				E('button', { type: 'button', class: 'btn', click: download }, [ _('Download backup') ]),
+				this.managementWritable ? E('button', { type: 'button', class: 'btn', click: download }, [ _('Download backup') ]) : '',
 				E('a', { class: 'btn', href: L.url('admin/system/flash') }, [ _('Restore from backup') ])
 			]),
 			this.snapBody
@@ -681,7 +693,7 @@ return view.extend({
 	async loadSnapshots(isRefresh) {
 		if (typeof callBackupList !== 'function') return false;
 		let res = null;
-		try { res = await callBackupList(); } catch (e) { res = null; }
+		try { res = await callBackupList(); } catch { res = null; }
 		if (!res || typeof res !== 'object' || res.ok !== true || !Array.isArray(res.snapshots)) {
 			if (res?.error === 'directory' && this.managementWritable !== false) {
 				this.snapBody.hidden = false;
@@ -783,9 +795,21 @@ return view.extend({
 		this.snapBody.replaceChildren(...nodes);
 	},
 
+	finishSnapshot(focusNote = false) {
+		const { busy, busyId } = this.snap;
+		this.snap.busy = this.snap.busyId = null;
+		this.drawSnapshots();
+		if (document.activeElement !== document.body) return;
+		const target = focusNote ? this.snapBody.querySelector('input') :
+			Array.from(this.snapBody.querySelectorAll(`[data-snap-action="${busy}"]`))
+				.find(button => !busyId || button.dataset.snapshotId === busyId);
+		(target || this.snapBody.querySelector('[data-snap-action="create"]'))?.focus();
+	},
+
 	async createSnapshot() {
 		if (this.managementWritable === false || !this.snap?.available || this.snap.busy) return;
 		if (typeof callBackupCreate !== 'function') return;
+		const focusNote = document.activeElement === this.snapBody.querySelector('input');
 		this.snap.busy = 'create';
 		this.snap.busyId = null;
 		this.snap.error = null;
@@ -802,12 +826,10 @@ return view.extend({
 					this.snap.list = [ res.snapshot, ...this.snap.list.filter((x) => x.id !== res.snapshot.id) ].slice(0, this.snap.max || 5);
 				}
 			}
-		} catch (e) {
+		} catch {
 			this.snap.error = _('Could not save the snapshot. Check the router connection and try again.');
 		} finally {
-			this.snap.busy = null;
-			this.snap.busyId = null;
-			this.drawSnapshots();
+			this.finishSnapshot(focusNote);
 		}
 	},
 
@@ -824,30 +846,15 @@ return view.extend({
 			if (!res || res.ok !== true || typeof res.data_b64 !== 'string') {
 				this.snap.error = this.snapError(res?.error);
 			} else {
-				const decode = typeof window !== 'undefined' && typeof window.atob === 'function' ? window.atob.bind(window) : atob;
-				const BlobCtor = typeof window !== 'undefined' && window.Blob ? window.Blob : Blob;
-				const UrlApi = typeof window !== 'undefined' && window.URL ? window.URL : URL;
-				const bin = decode(res.data_b64);
+				const bin = atob(res.data_b64);
 				const bytes = new Uint8Array(bin.length);
 				for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
-				const blob = new BlobCtor([ bytes ], { type: 'application/gzip' });
-				const url = UrlApi.createObjectURL(blob);
-				const a = E('a', { href: url, download: cleanText(res.filename) || `backup-${id}.tar.gz`, style: 'display:none' });
-				try {
-					document.body.appendChild(a);
-					a.click();
-				} finally {
-					a.remove();
-					if (typeof UrlApi.revokeObjectURL === 'function')
-						setTimeout(() => UrlApi.revokeObjectURL(url), 1000);
-				}
+				this.saveArchive(new Blob([ bytes ], { type: 'application/gzip' }), cleanText(res.filename) || `backup-${id}.tar.gz`);
 			}
-		} catch (e) {
+		} catch {
 			this.snap.error = _('Could not download the snapshot.');
 		} finally {
-			this.snap.busy = null;
-			this.snap.busyId = null;
-			this.drawSnapshots();
+			this.finishSnapshot();
 		}
 	},
 
@@ -890,12 +897,10 @@ return view.extend({
 					this.snap.list = this.snap.list.filter((x) => x.id !== id);
 				}
 			}
-		} catch (e) {
+		} catch {
 			this.snap.error = _('Could not delete the snapshot. Check the router connection and try again.');
 		} finally {
-			this.snap.busy = null;
-			this.snap.busyId = null;
-			this.drawSnapshots();
+			this.finishSnapshot();
 		}
 	},
 

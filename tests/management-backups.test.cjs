@@ -98,7 +98,11 @@ function setup(opts = {}) {
 
 	const env = {
 		E, _: (s) => s, view: { extend: (x) => x },
-		rpc: { declare: rpcDeclare, getSessionID: () => 'test-session' },
+		rpc: { declare: rpcDeclare },
+		fs: { exec_direct: async (path, args, type) => {
+			calls.backup = [path, args.length, type];
+			return handlers.backup ? handlers.backup() : new window.Blob(['archive']);
+		} },
 		ui: {
 			addNotification: (_, node) => document.body.append(node),
 			showModal: (title, children) => { modal.replaceChildren(title, ...children); document.body.append(modal); },
@@ -139,12 +143,10 @@ test('keeps existing Download backup and Restore from backup actions intact alon
 	assert.ok(sec);
 	assert.ok(sec.querySelector('a[href="/admin/system/flash"]'));
 
-	let posted;
-	h.window.HTMLFormElement.prototype.submit = function () {
-		posted = [ this.method, this.action, this.elements.sessionid.value ];
-	};
 	sec.querySelector('button').click();
-	assert.deepEqual(posted, [ 'post', 'https://router.test/cgi-bin/cgi-backup', 'test-session' ]);
+	await flush();
+	assert.deepEqual(h.calls.backup, [ '/usr/libexec/easywrt-backup', 0, 'blob' ]);
+	assert.deepEqual(h.clickedDownloads, [ { href: 'blob:test/1', download: 'backup.tar.gz' } ]);
 
 	assert.match(sec.textContent, /Saved snapshots/);
 	assert.match(sec.textContent, /Up to 5 configuration snapshots can be saved on router flash\./);
@@ -184,6 +186,7 @@ test('writable session creates, downloads (Blob), and deletes snapshots with con
 	await flush();
 
 	assert.deepEqual(h.calls.create, [ 'Before VLAN change' ]);
+	assert.equal(h.document.activeElement.dataset.snapAction, 'create');
 	assert.equal(sec.querySelector('.u-snap-form input').value, '');
 	assert.equal(sec.querySelectorAll('.u-snap-row').length, 2);
 	assert.match(sec.textContent, /Before VLAN change/);
@@ -193,6 +196,7 @@ test('writable session creates, downloads (Blob), and deletes snapshots with con
 	sec.querySelector('[data-snap-action="download"][data-snapshot-id="20261228-210000"]').click();
 	await flush();
 	assert.deepEqual(h.calls.download, [ '20261228-210000' ]);
+	assert.equal(h.document.activeElement.dataset.snapshotId, '20261228-210000');
 	assert.equal(h.createdBlobs.length, 1);
 	assert.equal(h.createdBlobs[0].type, 'application/gzip');
 	assert.equal(h.createdBlobs[0].size, payload.length);
@@ -214,6 +218,7 @@ test('writable session creates, downloads (Blob), and deletes snapshots with con
 	[...dialog.querySelectorAll('button')].find((b) => b.textContent === 'Delete').click();
 	await flush();
 	assert.deepEqual(h.calls.delete, [ '20261228-200000' ]);
+	assert.equal(h.document.activeElement.dataset.snapAction, 'create');
 	assert.equal(sec.querySelectorAll('.u-snap-row').length, 1);
 	assert.doesNotMatch(sec.textContent, /Baseline/);
 	assert.match(sec.querySelector('[role="status"]').textContent, /Snapshot deleted\./);
@@ -230,8 +235,10 @@ test('create errors display an alert without losing the entered note', async () 
 	const input = sec.querySelector('.u-snap-form input');
 	input.value = 'Keep this note';
 	input.dispatchEvent(new h.window.Event('input'));
-	sec.querySelector('[data-snap-action="create"]').click();
+	input.focus();
+	input.dispatchEvent(new h.window.KeyboardEvent('keydown', { key: 'Enter' }));
 	await flush();
+	assert.equal(h.document.activeElement, sec.querySelector('.u-snap-form input'));
 	assert.match(sec.querySelector('[role="alert"]').textContent, /Not enough free space/);
 	assert.equal(sec.querySelector('.u-snap-form input').value, 'Keep this note');
 });
@@ -262,6 +269,7 @@ test('read-only session shows snapshot metadata list without create, download, o
 	const snap = sec.querySelector('.u-snap');
 	assert.equal(snap.hidden, false);
 	assert.match(snap.textContent, /Read-only view/);
+	assert.equal(sec.querySelector('button'), null);
 	assert.match(snap.textContent, /5000 B/);
 	assert.equal(snap.querySelector('input'), null);
 	assert.equal(snap.querySelector('[data-snap-action="create"]'), null);
@@ -275,6 +283,16 @@ test('read-only session shows snapshot metadata list without create, download, o
 	assert.equal(h.calls.create.length, 0);
 	assert.equal(h.calls.download.length, 0);
 	assert.equal(h.calls.delete.length, 0);
+});
+
+test('a busy backup never saves an empty file', async () => {
+	const h = setup({ handlers: { backup: () => new Blob([]) } });
+	const button = h.document.querySelector('[data-sec="backups"] button');
+	button.click();
+	await flush();
+	assert.equal(h.clickedDownloads.length, 0);
+	assert.equal(button.disabled, false);
+	assert.match(h.document.body.textContent, /Could not download the backup/);
 });
 
 test('explains unsafe snapshot directory permissions to admins', async () => {
