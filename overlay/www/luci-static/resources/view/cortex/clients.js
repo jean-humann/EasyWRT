@@ -95,13 +95,17 @@ function bandOf(c) {
 	return c.wireless?.iface?.radio?.bandId || null;
 }
 
+function wired(c) {
+	return !!c.port && !c.stalePort;
+}
+
 /* [ router or AP name, 'Wired 1 GbE' or 'SSID (5 GHz)' ] */
 function uplink(c, snap) {
 	const name = c.ap || snap.board?.hostname || _('Router');
 	const w = c.wireless;
 
 	if (!w)
-		return [ name, [ _('Wired'), c.tech ].filter(Boolean).join(' ') ];
+		return wired(c) ? [ name, [ c.via || _('Wired'), c.tech, c.sharedWith ].filter(Boolean).join(' · ') ] : [ c.via || '—' ];
 
 	const band = w.iface?.radio?.band;
 	return [ name, [ w.iface?.ssid, band ? `(${band})` : '' ].filter(Boolean).join(' ') ];
@@ -109,7 +113,7 @@ function uplink(c, snap) {
 
 function signalCell(c) {
 	if (!c.wireless)
-		return E('span', { 'class': 'u-muted' }, [ _('Wired') ]);
+		return E('span', { 'class': 'u-muted' }, [ wired(c) ? _('Wired') : '—' ]);
 
 	const level = data.signalLevel(c.signal);
 	if (!level)
@@ -149,9 +153,9 @@ const GROUPS = [
 	[ 'ap', _('Access Point'), (c) => c.ap || (c.wireless ? _('Local WiFi') : null) ],
 	[ 'ssid', _('WiFi Network'), (c) => c.wireless?.iface.ssid ],
 	[ 'status', _('Status'), (c) => c.online ? _('Online') : _('Offline'), [ _('Online'), _('Offline') ] ],
-	[ 'conn', _('Connection'), (c) => c.wireless ? _('WiFi') : _('Wired'), [ _('Wired'), _('WiFi') ] ],
+	[ 'conn', _('Connection'), (c) => c.wireless ? _('WiFi') : wired(c) ? _('Wired') : null, [ _('Wired'), _('WiFi') ] ],
 	[ 'net', _('VLANs'), (c) => c.network ],
-	[ 'port', _('Ports'), (c) => c.port ? c.via : null ],
+	[ 'port', _('Ports'), (c) => wired(c) ? c.via : null ],
 	[ 'vendor', _('Vendors'), (c) => c.vendor ],
 	[ 'speed', _('Link Speeds'), (c) => c.wireless ? null : c.tech ],
 	[ 'cfg', _('Configuration'), (c) => c.lease && !(c.lease.expires > 0) ? _('Fixed IP') : _('Default') ]
@@ -337,12 +341,21 @@ async function snapshot(refresh) {
 
 	// Adopted APs belong in Devices, not Clients (same exclusion as Topology).
 	const upper = m => String(m || '').toUpperCase();
-	const apMacs = new Set();
+	const apMacs = new Map();
 	for (const ap of remote.aps) {
 		for (const m of [ ap.mac, ...(ap.mesh_macs || []), ...(ap.ports || []).map(p => p.mac) ]) {
 			const u = upper(m);
-			if (u) apMacs.add(u);
+			if (u) apMacs.set(u, ap);
 		}
+	}
+
+	// The router can see a shared port, not the downstream AP's Ethernet jack.
+	const shared = new Map();
+	for (const c of s.clients) {
+		const ap = apMacs.get(upper(c.mac));
+		if (!ap?.online || c.wireless || !wired(c)) continue;
+		if (!shared.has(c.port)) shared.set(c.port, new Set());
+		shared.get(c.port).add(ap.name || ap.mac || ap.id);
 	}
 
 	// accesspoints.snapshot already drops conflicting associations during roams.
@@ -365,10 +378,16 @@ async function snapshot(refresh) {
 				via: [ name, sta.ssid ].filter(Boolean).join(' · '),
 				signal: sta.signal, wireless: { sta, iface: { ssid: sta.ssid, radio: { band, bandId: sta.band, channel: sta.channel } } }
 			};
+			data.clientUplink?.(mac, [ sta.ssid || '?', band ].filter(Boolean).join(' · '), local?.port || null);
 			c.experience = data.experience(c);
 			rows.set(mac, c);
 			hidden.delete(mac);
 		}
+	}
+	for (const c of rows.values()) {
+		const names = shared.get(c.port);
+		if (names && wired(c) && !c.wireless)
+			rows.set(c.mac, { ...c, sharedWith: `${_('Shared with')} ${[...names].join(', ')}` });
 	}
 	return { ...s, clients: [...rows.values()], llonly: [...hidden.values()] };
 }
@@ -627,7 +646,7 @@ return view.extend({
 			[ '5g', '5 GHz', (c) => bandOf(c) == '5g' ],
 			[ '2g', '2.4 GHz', (c) => bandOf(c) == '2g' ],
 			[ '6g', '6 GHz', (c) => bandOf(c) == '6g' ],
-			[ 'wired', _('Wired'), (c) => !c.wireless ]
+			[ 'wired', _('Wired'), wired ]
 		].map(([ id, label, fn ]) => [ id, label, fn, rows.filter(fn).length ])
 			.filter(([ id, , , n ]) => id != '6g' || n || this.quick == id);
 		const pick = quick.find(([ id ]) => id == this.quick) || quick[0];
@@ -749,7 +768,7 @@ return view.extend({
 		const facts = [
 			[ _('Download'), rate(c.down, 'u-down', '↓') ],
 			[ _('Upload'), rate(c.up, 'u-up', '↑') ],
-			[ _('Signal'), w ? (level ? E('span', { 'class': `u-${level.tone}`, 'title': level.word }, [ `${c.signal} dBm` ]) : null) : _('Wired') ],
+			[ _('Signal'), w ? (level ? E('span', { 'class': `u-${level.tone}`, 'title': level.word }, [ `${c.signal} dBm` ]) : null) : wired(c) ? _('Wired') : '—' ],
 			[ _('Link rate'), w ? (c.rxrate > 0 ? E('span', {}, [ rate(c.rxrate, '', '↓'), ' ', rate(c.txrate, '', '↑') ]) : null) : c.tech ]
 		].filter(([ , v ]) => v != null && v !== '');
 
@@ -776,20 +795,20 @@ return view.extend({
 
 		const w = c.wireless, r = w?.iface?.radio || {};
 		const width = /(\d+)$/.exec(r.htmode || '')?.[1];
-		const href = c.ap ? (apModule ? 'admin/settings/accesspoints' : null) : w ? (wifiRoute ? 'admin/settings/wifi' : null) : (portsRoute ? 'admin/ports' : null);
+		const href = c.ap ? (apModule ? 'admin/settings/accesspoints' : null) : w ? (wifiRoute ? 'admin/settings/wifi' : null) : (wired(c) && portsRoute ? 'admin/ports' : null);
 		const link = w
 			? [ r.band ? _('%s radio').format(r.band) : _('WiFi'), r.channel ? [ _('Ch. %s').format(r.channel), width ? `${width} MHz` : '' ].filter(Boolean).join(', ') : '' ].filter(Boolean).join(' · ')
-			: [ c.via, c.tech ].filter(Boolean).join(' · ');
+			: wired(c) ? [ c.via, c.tech ].filter(Boolean).join(' · ') : c.via || '—';
 		const router = this.snap.board?.hostname || _('Router');
 		const steps = [
 			[ cui.client(c, 20), c.display, [ c.ipaddrs?.[0], c.mac ].filter(Boolean).join(' · ') ],
-			[ data.icon(w ? 'wifi' : 'ethernet-port'), href ? E('a', { 'href': L.url(href) }, [ link ]) : link, w?.iface?.ssid ],
+			[ !c.online ? data.icon('x') : w || wired(c) ? data.icon(w ? 'wifi' : 'ethernet-port') : E('span'), href ? E('a', { 'href': L.url(href) }, [ link ]) : link, w?.iface?.ssid || c.sharedWith ],
 			c.ap ? [ data.icon('radio-tower'), c.ap ] : null,
 			[ data.icon('router'), router ],
 			[ data.icon('globe'), _('Internet') ]
 		].filter(Boolean);
 
-		return E('ol', { 'class': 'u-cpath', 'aria-label': c.online ? _('Connected through') : _('Last connected through') }, steps.map(([ icon, main, sub ]) =>
+		return E('ol', { 'class': c.online ? 'u-cpath' : 'u-cpath is-offline', 'aria-label': c.online ? _('Connected through') : _('Last connected through') }, steps.map(([ icon, main, sub ]) =>
 			E('li', {}, [ icon, E('div', {}, [ E('span', {}, [ main ]), sub ? E('span', { 'class': 'u-cl-sub' }, [ sub ]) : '' ]) ])));
 	},
 
@@ -997,7 +1016,7 @@ return view.extend({
 		});
 
 		return [
-			cui.section(w ? _('WiFi Experience') : _('Wired Experience'), [
+			cui.section(w ? _('WiFi Experience') : wired(c) ? _('Wired Experience') : _('Experience'), [
 				...cui.kv([
 					[ _('Experience'), c.experience ? E('span', { 'class': expTone(c.experience), 'data-tip': EXP_TIP }, [ c.experience ]) : '-' ],
 					[ _('Connected for'), c.uptime ? data.fmtDuration(c.uptime) : null ]

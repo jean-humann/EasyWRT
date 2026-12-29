@@ -738,6 +738,23 @@ function store(key, val) {
 	return null;
 }
 
+/* Remember labels only, never presence. Avoid storage I/O on unchanged polls. */
+const uplinks = new Map();
+function clientUplink(mac, label, transit = null) {
+	const key = `cortex.uplink.${upper(mac)}`;
+	if (!uplinks.has(key)) {
+		const saved = store(key);
+		uplinks.set(key, typeof saved?.label === 'string' ? saved :
+			{ label: typeof saved === 'string' && saved || '—', transit: null });
+	}
+	const last = uplinks.get(key);
+	if (label && (last.label !== label || last.transit !== transit)) {
+		uplinks.set(key, { label, transit });
+		store(key, uplinks.get(key));
+	}
+	return uplinks.get(key);
+}
+
 /* a status chip: cls off, info, ok, warn or bad (styles: app.css .u-chip);
    attrs: more attributes, e.g. { title } (not 'class') */
 const chip = (t, cls, attrs) => E('span', Object.assign({}, attrs, { 'class': `u-chip${cls ? ` ${cls}` : ''}` }), [ t ]);
@@ -756,7 +773,7 @@ return baseclass.extend({
 	DATETIME, TIMEOFDAY, fmtDateTime, linkSpeed, speedName: linkSpeed,
 	FP_CDN: FP_BASE, ispLogo, RRD_DIR, rrdPath,
 	REPO_FALLBACK, repoUrl, PHONE_PAGE,
-	svgEl, store, chip,
+	svgEl, store, chip, clientUplink,
 
 	fmtBytes(n) {
 		n = +n || 0;
@@ -1334,11 +1351,15 @@ return baseclass.extend({
 				c.rxbytes = s.rx?.bytes;
 				c.txbytes = s.tx?.bytes;
 				c.uptime = s.connected_time;
-				c.via = `${c.wireless.iface.ssid || '?'} · ${c.wireless.iface.radio.band}`;
 			}
-			else {
-				c.via = c.port ? this.portLabel(c.port) : _('Wired');
-			}
+			// A remote station's FDB entry can outlive its association. Ignore
+			// that transit port until the entry expires, disappears or moves.
+			const last = clientUplink(mac);
+			const transit = c.port && c.port === last.transit && fdbActive;
+			c.stalePort = !!c.port && (!fdbActive || transit);
+			c.via = c.wireless ? `${c.wireless.iface.ssid || '?'} · ${c.wireless.iface.radio.band}`
+				: c.port && (!c.stalePort || last.label === '—') ? this.portLabel(c.port) : last.label;
+			if (!transit && c.via !== '—') clientUplink(mac, c.via);
 
 			const pdev = c.port ? d.devices[c.port]?.link : null;
 			const nl = d.nlbw ? d.nlbw[mac] : null;
@@ -1401,7 +1422,7 @@ return baseclass.extend({
 				mac: mac, ipaddrs: o.ip && o.ip.indexOf(':') < 0 ? [ o.ip ] : [], ip6addrs: [], ip: o.ip || '',
 				name: name, display: clientDisplay(id, name, product, o.ip || mac), kind: CLASS_GLYPH[id?.icon] || CLASS_GLYPH[id?.class] || (id?.class_conflict ? 'generic' : product?.kind || o.kind || 'generic'),
 				ident: id || null, os: id?.os || null, model: id?.alias?.model || product?.model || id?.model || null, dev: this.devOf(id),
-				online: false, stale: true, via: '', vendor: this.vendorOf(id, mac, product)
+				online: false, stale: true, via: clientUplink(mac).label, vendor: this.vendorOf(id, mac, product)
 			});
 		});
 
