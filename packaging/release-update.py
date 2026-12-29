@@ -17,7 +17,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 VERSION_RE = re.compile(r'^([0-9]{1,5})\.([0-9]{1,5})\.([0-9]{1,5})-r([0-9]{1,5})$')
 NAME = 'luci-theme-easywrt'
-R28_MODULES = ('vpn', 'multiwan', 'notify', 'admins')
+R28_MODULES = ('vpn', 'multiwan', 'notify', 'admins', 'members')
 R28_SINCE = '1.1.0-r28'
 SPLIT_MODULES = {
     'wifi': ('easywrt-wifi', [NAME]),
@@ -40,6 +40,7 @@ SPLIT_MODULES = {
     'multiwan': ('easywrt-addon-multiwan', [NAME]),
     'notify': ('easywrt-addon-notify', [NAME]),
     'admins': ('easywrt-addon-admins', [NAME]),
+    'members': ('easywrt-addon-members', [NAME]),
 }
 
 

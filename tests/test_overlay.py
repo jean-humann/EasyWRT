@@ -24,7 +24,7 @@ class OverlayTest(unittest.TestCase):
                     self.assertFalse(data.startswith(b'\x7fELF'))
                     self.assertEqual(data, (OVERLAY / entry.name).read_bytes())
                     if entry.name.startswith('etc/config/'):
-                        self.assertIn(Path(entry.name).name, ['cortex-speedtest', 'cortex-chanai', 'cortex-latency', 'cortex-multiwan', 'easywrt', 'easywrt-admins', 'easywrt-notify', 'easywrt-wifi'])
+                        self.assertIn(Path(entry.name).name, ['cortex-speedtest', 'cortex-chanai', 'cortex-latency', 'cortex-multiwan', 'easywrt', 'easywrt-admins', 'easywrt-members', 'easywrt-notify', 'easywrt-wifi'])
 
     def test_routes(self):
         menu = {}
@@ -129,10 +129,14 @@ class OverlayTest(unittest.TestCase):
                           'ssh_key_add', 'ssh_key_delete', 'ssh_settings_set'})
         self.assertEqual(admins_acl['write']['uci'], ['easywrt-admins'])
 
+        members_acl = json.loads((acl_dir / 'easywrt-members.json').read_text())['easywrt-members']
+        self.assertEqual(members_acl['read'], {'ubus': {'easywrt.members': ['list', 'status']}})
+        self.assertEqual(members_acl['write'], {'ubus': {'easywrt.members': ['save', 'delete', 'pause', 'resume', 'apply']}})
+
         services = (OVERLAY / 'usr/libexec/easywrt-services').read_text()
         for token in ('easywrt-cloud', 'easywrt-activity', 'easywrt-aps',
                       'easywrt-nlbwmon-watchdog', 'clientid', 'latency',
-                      'speedtest', 'chanai', 'multiwan', 'notify', 'admins'):
+                      'speedtest', 'chanai', 'multiwan', 'notify', 'admins', 'easywrt-members'):
             self.assertNotIn(token, services)
         self.assertIn('easywrt-update', services)
         self.assertIn('start_one live', services)
