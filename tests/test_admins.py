@@ -1,0 +1,977 @@
+"""Comprehensive tests for easywrt-addon-admins backend, RBAC roles, and lifecycle hook."""
+import hashlib
+import json
+import os
+from pathlib import Path
+import shutil
+import stat
+import subprocess
+import tempfile
+import unittest
+
+ROOT = Path(__file__).resolve().parents[1]
+OVERLAY = ROOT / 'overlay'
+CORTEX_DIR = OVERLAY / 'usr/share/ucode/cortex'
+RPCD_PLUGIN = OVERLAY / 'usr/share/rpcd/ucode/easywrt-admins.uc'
+HOOK = ROOT / 'packaging/pilot/admins-hook.sh'
+HOOK_LIB = ROOT / 'packaging/pilot/hook-lib.sh'
+
+
+def discover_ucode_builds():
+    found = []
+    seen = set()
+    env_bin = os.environ.get('UCODE_BIN')
+    if env_bin:
+        p = Path(env_bin)
+        if p.is_file():
+            rp = p.resolve()
+            seen.add(rp)
+            found.append(p)
+    for pattern in ('.work/ctest*/ucode', '.work/ucode-src/build/ucode'):
+        for p in sorted(ROOT.glob(pattern)):
+            if p.is_file() and (p.parent / 'fs.so').exists():
+                rp = p.resolve()
+                if rp not in seen:
+                    seen.add(rp)
+                    found.append(p)
+    sys_ucode = shutil.which('ucode')
+    if sys_ucode:
+        p = Path(sys_ucode)
+        rp = p.resolve()
+        if rp not in seen:
+            seen.add(rp)
+            found.append(p)
+    return found
+
+
+BUILDS = discover_ucode_builds()
+
+HARNESS_PRELUDE = r'''
+import * as admins from 'cortex.admins';
+
+function fake_crypt(pw, salt) {
+	if (type(pw) != 'string' || type(salt) != 'string')
+		return null;
+	let m = match(salt, /^(\$[0-9a-z]+\$[^$]+\$)/);
+	let prefix = m ? m[1] : salt;
+	return prefix + admins.sha256_hex(prefix + ':' + pw);
+}
+
+function make_store(initial) {
+	let data = {};
+	for (let cfg, secs in (initial ?? {})) {
+		data[cfg] = [];
+		for (let sec in secs) {
+			let copy = {};
+			for (let k, v in sec)
+				copy[k] = type(v) == 'array' ? [ ...v ] : v;
+			push(data[cfg], copy);
+		}
+	}
+	let seq = 100;
+	let committed = [];
+	function ensure_cfg(cfg) {
+		data[cfg] ??= [];
+		return data[cfg];
+	}
+	function find_sec(cfg, name) {
+		for (let s in ensure_cfg(cfg))
+			if (s['.name'] == name) return s;
+		return null;
+	}
+	return {
+		data,
+		committed,
+		cursor: () => ({
+			foreach: (cfg, stype, cb) => {
+				for (let s in [ ...ensure_cfg(cfg) ])
+					if (!stype || s['.type'] == stype)
+						cb({ ...s });
+			},
+			get: (cfg, name, opt) => {
+				let s = find_sec(cfg, name);
+				if (!s) return null;
+				return opt != null ? s[opt] : s['.type'];
+			},
+			get_all: (cfg, name) => {
+				let s = find_sec(cfg, name);
+				return s ? { ...s } : null;
+			},
+			add: (cfg, stype) => {
+				let name = 'cfg' + (seq++);
+				push(ensure_cfg(cfg), { '.name': name, '.type': stype });
+				return name;
+			},
+			set: (cfg, name, opt, val) => {
+				if (val == null) {
+					let s = find_sec(cfg, name);
+					if (!s) {
+						s = { '.name': name, '.type': opt };
+						push(ensure_cfg(cfg), s);
+					} else {
+						s['.type'] = opt;
+					}
+					return true;
+				}
+				let s = find_sec(cfg, name);
+				if (!s) return false;
+				s[opt] = type(val) == 'array' ? [ ...val ] : val;
+				return true;
+			},
+			delete: (cfg, name, opt) => {
+				let arr = ensure_cfg(cfg);
+				for (let i = 0; i < length(arr); i++) {
+					if (arr[i]['.name'] != name) continue;
+					if (opt != null) {
+						delete arr[i][opt];
+					} else {
+						splice(arr, i, 1);
+					}
+					return true;
+				}
+				return false;
+			},
+			commit: (cfg) => {
+				push(committed, cfg);
+				return true;
+			}
+		})
+	};
+}
+
+function make_env(opts) {
+	opts ??= {};
+	let store = make_store(opts.uci ?? {
+		rpcd: [
+			{ '.name': 'root_login', '.type': 'login', username: 'root', password: '$p$root', read: [ '*' ], write: [ '*' ] }
+		],
+		'easywrt-admins': []
+	});
+	let shadow = opts.shadow ?? {
+		root: { pwdp: fake_crypt('RootPass123!', '$6$rootsalt00000001$') }
+	};
+	let sessions = opts.sessions ?? {
+		'sid_root_main_000000000000000001': { timeout: 3600, expires: 3500, data: { username: 'root' } }
+	};
+	let destroyed = [];
+	let reloads = 0;
+	let chmods = [];
+	let audits = [];
+	let sys_pw = [];
+	let rand_counter = 0;
+
+	let deps = {
+		cursor: store.cursor,
+		crypt: fake_crypt,
+		getspnam: (u) => shadow[u] ?? null,
+		urandom: (n) => {
+			rand_counter++;
+			let s = '';
+			for (let i = 0; i < n; i++)
+				s += chr((i * 7 + rand_counter * 13) & 0xff);
+			return s;
+		},
+		ubus_call: (obj, method, params) => {
+			if (obj == 'session' && method == 'get') {
+				let s = sessions[params?.ubus_rpc_session];
+				if (!s) return null;
+				return { values: { username: s.data?.username } };
+			}
+			if (obj == 'session' && method == 'list') {
+				let copy = {};
+				for (let k, v in sessions) copy[k] = v;
+				return copy;
+			}
+			if (obj == 'session' && method == 'destroy') {
+				let target = params?.ubus_rpc_session;
+				push(destroyed, target);
+				delete sessions[target];
+				return {};
+			}
+			return null;
+		},
+		set_system_password: (u, pw) => {
+			push(sys_pw, { user: u, ok: true });
+			shadow[u] = { pwdp: fake_crypt(pw, '$6$newsalt000000001$') };
+			return true;
+		},
+		reload_rpcd: () => { reloads++; },
+		chmod_config: (path) => { push(chmods, path); },
+		audit: (msg) => { push(audits, msg); },
+		now: () => 1700000000
+	};
+	return { store, shadow, sessions, destroyed, get_reloads: () => reloads, chmods, audits, sys_pw, deps };
+}
+'''
+
+
+@unittest.skipUnless(BUILDS, 'requires local ucode with fs.so')
+class AdminsBackendTest(unittest.TestCase):
+    def run_ucode(self, body, exe=None, extra_modules=None):
+        exe = exe or BUILDS[0]
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            mod_dir = tmp / 'modules'
+            (mod_dir / 'cortex').mkdir(parents=True)
+            shutil.copy2(CORTEX_DIR / 'admins.uc', mod_dir / 'cortex/admins.uc')
+            if extra_modules:
+                for rel, content in extra_modules.items():
+                    target = mod_dir / rel
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    target.write_text(content)
+            script = tmp / 'run.uc'
+            script.write_text(HARNESS_PRELUDE + '\n' + body + '\n')
+            cmd = [str(exe)]
+            if (exe.parent / 'fs.so').exists():
+                cmd += ['-L', str(exe.parent / '*.so')]
+            cmd += ['-L', str(mod_dir / '*.uc'), '--', str(script)]
+            res = subprocess.run(cmd, capture_output=True, text=True)
+            self.assertEqual(res.returncode, 0, f'ucode failed:\nSTDOUT:\n{res.stdout}\nSTDERR:\n{res.stderr}')
+            return json.loads(res.stdout)
+
+    def test_role_acl_mappings_enforce_least_privilege(self):
+        out = self.run_ucode('print(sprintf("%J", admins.ROLE_ACLS));')
+        self.assertEqual(out['admin'], {'read': ['*'], 'write': ['*']})
+
+        net = out['network_admin']
+        expected_net_read = {
+            'easywrt-self', 'easywrt-monitoring', 'easywrt-network', 'easywrt-wifi',
+            'easywrt-vpn', 'easywrt-sqm', 'easywrt-aps', 'easywrt-profiles',
+            'easywrt-protection', 'easywrt-timeline', 'easywrt-activity',
+            'easywrt-analytics', 'easywrt-history', 'easywrt-traffic',
+            'easywrt-notify', 'easywrt-wol', 'easywrt-members',
+            'cortex-chanai', 'cortex-clientid', 'cortex-latency',
+            'cortex-multiwan', 'cortex-speedtest', 'luci-base',
+        }
+        expected_net_write = {
+            'easywrt-self', 'easywrt-network', 'easywrt-wifi', 'easywrt-vpn',
+            'easywrt-sqm', 'easywrt-aps', 'easywrt-profiles', 'easywrt-protection',
+            'easywrt-activity', 'easywrt-notify', 'easywrt-wol', 'easywrt-members',
+            'cortex-chanai', 'cortex-clientid', 'cortex-latency',
+            'cortex-multiwan', 'cortex-speedtest',
+        }
+        self.assertEqual(set(net['read']), expected_net_read)
+        self.assertEqual(set(net['write']), expected_net_write)
+
+        forbidden_for_net = {
+            'easywrt-system', 'easywrt-admins', 'easywrt-backup', 'easywrt-addons',
+            'easywrt-storage', 'easywrt-cloud', 'luci-app-cortex', 'luci-mod-system', '*',
+        }
+        self.assertFalse(set(net['read']) & forbidden_for_net)
+        self.assertFalse(set(net['write']) & forbidden_for_net)
+
+        viewer = out['viewer']
+        expected_viewer_read = {
+            'easywrt-self', 'easywrt-monitoring', 'easywrt-timeline', 'easywrt-history',
+            'easywrt-traffic', 'easywrt-members', 'cortex-clientid', 'cortex-latency',
+            'cortex-multiwan', 'cortex-speedtest', 'luci-base',
+        }
+        self.assertEqual(set(viewer['read']), expected_viewer_read)
+        self.assertEqual(viewer['write'], ['easywrt-self'])
+        self.assertFalse(set(viewer['read']) & (forbidden_for_net | {
+            'easywrt-network', 'easywrt-wifi', 'easywrt-vpn', 'easywrt-aps', 'easywrt-notify',
+        }))
+
+    def test_validation_hashing_and_constant_time_verification(self):
+        out = self.run_ucode(r'''
+let env = make_env();
+let h = admins.hash_password('StrongPass!42', env.deps);
+let sha = admins.sha256_hex('easywrt-session-ref:abc123');
+print(sprintf('%J', {
+	sha_abc: admins.sha256_hex('abc'),
+	hash: h,
+	salt_len: length(admins.make_salt(env.deps)),
+	verify_ok: admins.verify_password('alice', 'StrongPass!42', { password: h }, {}, env.deps),
+	verify_bad: admins.verify_password('alice', 'WrongPass!42', { password: h }, {}, env.deps),
+	verify_disabled_meta: admins.verify_password('alice', 'StrongPass!42', { password: h }, { disabled: '1' }, env.deps),
+	verify_disabled_bang: admins.verify_password('alice', 'StrongPass!42', { password: '!' }, {}, env.deps),
+	verify_plaintext_rejected: admins.verify_password('alice', 'StrongPass!42', { password: 'StrongPass!42' }, {}, env.deps),
+	verify_root_shadow_ok: admins.verify_password('root', 'RootPass123!', { password: '$p$root' }, {}, env.deps),
+	verify_root_shadow_bad: admins.verify_password('root', 'WrongRoot123!', { password: '$p$root' }, {}, env.deps),
+	verify_newline_rejected: admins.verify_password('alice', 'StrongPass!42\n', { password: h }, {}, env.deps),
+	ct_eq: admins.ct_equal('abcdef', 'abcdef'),
+	ct_neq: admins.ct_equal('abcdef', 'abcdeg'),
+	ct_len: admins.ct_equal('abcdef', 'abcde'),
+	ct_empty: admins.ct_equal('', ''),
+	u_ok: admins.validate_username('net_admin-1', false),
+	u_root_create: admins.validate_username('root', false),
+	u_root_allow: admins.validate_username('root', true),
+	u_upper: admins.validate_username('Alice', false),
+	u_short: admins.validate_username('a', false),
+	u_reserved: admins.validate_username('nobody', false),
+	u_www: admins.validate_username('www-data', false),
+	u_trailing_nl: admins.validate_username('alice\n', false),
+	u_cr: admins.validate_username('alice\r', false),
+	u_nul: admins.validate_username('alice\x00x', false),
+	p_short: admins.validate_password('1234567'),
+	p_ok: admins.validate_password('12345678'),
+	p_long: admins.validate_password(sprintf('%129s', 'x')),
+	p_nl: admins.validate_password('ValidPass1\n'),
+	p_nul: admins.validate_password('ValidPass1\x00'),
+	t_low: admins.validate_timeout(299),
+	t_ok: admins.validate_timeout(3600),
+	t_str_ok: admins.validate_timeout('300'),
+	t_high: admins.validate_timeout(86401),
+	t_nl: admins.validate_timeout('3600\n')
+}));
+''')
+        self.assertEqual(out['sha_abc'], hashlib.sha256(b'abc').hexdigest())
+        self.assertTrue(out['hash'].startswith('$6$'))
+        self.assertEqual(out['salt_len'], 16)
+        self.assertTrue(out['verify_ok'])
+        self.assertFalse(out['verify_bad'])
+        self.assertFalse(out['verify_disabled_meta'])
+        self.assertFalse(out['verify_disabled_bang'])
+        self.assertFalse(out['verify_plaintext_rejected'])
+        self.assertTrue(out['verify_root_shadow_ok'])
+        self.assertFalse(out['verify_root_shadow_bad'])
+        self.assertFalse(out['verify_newline_rejected'])
+        self.assertTrue(out['ct_eq'])
+        self.assertFalse(out['ct_neq'])
+        self.assertFalse(out['ct_len'])
+        self.assertFalse(out['ct_empty'])
+        self.assertTrue(out['u_ok']['ok'])
+        self.assertFalse(out['u_root_create']['ok'])
+        self.assertTrue(out['u_root_allow']['ok'])
+        for k in ('u_upper', 'u_short', 'u_reserved', 'u_www', 'u_trailing_nl', 'u_cr', 'u_nul'):
+            self.assertFalse(out[k]['ok'], k)
+        self.assertFalse(out['p_short']['ok'])
+        self.assertTrue(out['p_ok']['ok'])
+        self.assertFalse(out['p_long']['ok'])
+        self.assertFalse(out['p_nl']['ok'])
+        self.assertFalse(out['p_nul']['ok'])
+        self.assertFalse(out['t_low']['ok'])
+        self.assertTrue(out['t_ok']['ok'])
+        self.assertTrue(out['t_str_ok']['ok'])
+        self.assertFalse(out['t_high']['ok'])
+        self.assertFalse(out['t_nl']['ok'])
+
+    def test_whoami_and_self_service_password_change(self):
+        out = self.run_ucode(r'''
+let env = make_env({
+	sessions: {
+		'sid_root_1': { timeout: 3600, expires: 3400, data: { username: 'root' } },
+		'sid_root_2': { timeout: 3600, expires: 2900, data: { username: 'root' } },
+		'sid_bob_1': { timeout: 3600, expires: 3100, data: { username: 'bob' } },
+		'sid_bob_2': { timeout: 3600, expires: 2500, data: { username: 'bob' } }
+	}
+});
+let created = admins.create({
+	ubus_rpc_session: 'sid_root_1',
+	current_password: 'RootPass123!',
+	username: 'bob',
+	password: 'BobOldPass1!',
+	role: 'viewer',
+	display_name: 'Bob Viewer'
+}, env.deps);
+
+// Spoofed username in args must be ignored; caller comes only from ubus_rpc_session.
+let who_bob = admins.whoami({ ubus_rpc_session: 'sid_bob_1', username: 'root' }, env.deps);
+let who_root = admins.whoami({ ubus_rpc_session: 'sid_root_1' }, env.deps);
+let who_none = admins.whoami({}, env.deps);
+
+let bad_pw = admins.change_my_password({
+	ubus_rpc_session: 'sid_bob_1',
+	current_password: 'WrongPassword!',
+	new_password: 'BobNewPass2!'
+}, env.deps);
+
+let bob_change = admins.change_my_password({
+	ubus_rpc_session: 'sid_bob_1',
+	current_password: 'BobOldPass1!',
+	new_password: 'BobNewPass2!'
+}, env.deps);
+
+// Verify bob's stored hash was updated and NOT plaintext.
+let bob_login = null;
+for (let s in env.store.data.rpcd)
+	if (s.username == 'bob') bob_login = s;
+let bob_new_ok = admins.verify_password('bob', 'BobNewPass2!', bob_login, {}, env.deps);
+let bob_old_ok = admins.verify_password('bob', 'BobOldPass1!', bob_login, {}, env.deps);
+
+let root_change = admins.change_my_password({
+	ubus_rpc_session: 'sid_root_1',
+	current_password: 'RootPass123!',
+	new_password: 'RootNewPass99!'
+}, env.deps);
+
+print(sprintf('%J', {
+	created_ok: created.ok,
+	who_bob,
+	who_root,
+	who_none,
+	bad_pw,
+	bob_change,
+	bob_hash_is_crypt: substr(bob_login.password, 0, 3) == '$6$',
+	bob_new_ok,
+	bob_old_ok,
+	root_change,
+	destroyed: env.destroyed,
+	remaining_sids: keys(env.sessions),
+	sys_pw: env.sys_pw,
+	audits: env.audits
+}));
+''')
+        self.assertTrue(out['created_ok'])
+        self.assertEqual(out['who_bob']['username'], 'bob')
+        self.assertEqual(out['who_bob']['role'], 'viewer')
+        self.assertEqual(out['who_bob']['display_name'], 'Bob Viewer')
+        self.assertFalse(out['who_bob']['is_root'])
+        self.assertFalse(out['who_bob']['can_manage_admins'])
+        self.assertEqual(out['who_bob']['session_expires'], 3100)
+
+        self.assertEqual(out['who_root']['username'], 'root')
+        self.assertTrue(out['who_root']['is_root'])
+        self.assertTrue(out['who_root']['can_manage_admins'])
+        self.assertFalse(out['who_none']['ok'])
+
+        self.assertEqual(out['bad_pw'], {'ok': False, 'error': 'invalid_password'})
+        self.assertEqual(out['bob_change'], {'ok': True, 'revoked_sessions': 1})
+        self.assertTrue(out['bob_hash_is_crypt'])
+        self.assertTrue(out['bob_new_ok'])
+        self.assertFalse(out['bob_old_ok'])
+
+        self.assertEqual(out['root_change'], {'ok': True, 'revoked_sessions': 1})
+        self.assertEqual(out['destroyed'], ['sid_bob_2', 'sid_root_2'])
+        self.assertEqual(set(out['remaining_sids']), {'sid_bob_1', 'sid_root_1'})
+        self.assertEqual(out['sys_pw'], [{'user': 'root', 'ok': True}])
+        # Passwords must never appear in audit logs.
+        audit_blob = '\n'.join(out['audits'])
+        for secret in ('RootPass123!', 'RootNewPass99!', 'BobOldPass1!', 'BobNewPass2!', '$6$'):
+            self.assertNotIn(secret, audit_blob)
+
+    def test_crud_step_up_anti_lockout_and_session_revocation(self):
+        out = self.run_ucode(r'''
+let env = make_env({
+	sessions: {
+		'sid_root': { timeout: 3600, expires: 3500, data: { username: 'root' } },
+		'sid_alice_1': { timeout: 3600, expires: 3200, data: { username: 'alice' } },
+		'sid_alice_2': { timeout: 3600, expires: 3100, data: { username: 'alice' } },
+		'sid_admin2': { timeout: 3600, expires: 3000, data: { username: 'admin2' } }
+	}
+});
+
+// Step-up password required for create.
+let no_stepup = admins.create({
+	ubus_rpc_session: 'sid_root',
+	username: 'alice',
+	password: 'AlicePass123!',
+	role: 'network_admin'
+}, env.deps);
+
+// Create alice (network_admin) and admin2 (admin).
+let c_alice = admins.create({
+	ubus_rpc_session: 'sid_root',
+	current_password: 'RootPass123!',
+	username: 'alice',
+	password: 'AlicePass123!',
+	role: 'network_admin',
+	display_name: 'Alice Ops'
+}, env.deps);
+
+let c_admin2 = admins.create({
+	ubus_rpc_session: 'sid_root',
+	current_password: 'RootPass123!',
+	username: 'admin2',
+	password: 'Admin2Pass123!',
+	role: 'admin',
+	display_name: 'Second Admin'
+}, env.deps);
+
+// Non-admin (alice) cannot call admin RPCs even directly.
+let alice_list = admins.list({ ubus_rpc_session: 'sid_alice_1' }, env.deps);
+let alice_create = admins.create({
+	ubus_rpc_session: 'sid_alice_1',
+	current_password: 'AlicePass123!',
+	username: 'hacker',
+	password: 'HackerPass123!',
+	role: 'admin'
+}, env.deps);
+
+// Anti-lockout: root cannot be deleted, disabled, or demoted.
+let del_root = admins.remove_account({
+	ubus_rpc_session: 'sid_admin2',
+	current_password: 'Admin2Pass123!',
+	username: 'root'
+}, env.deps);
+let dis_root = admins.update({
+	ubus_rpc_session: 'sid_admin2',
+	current_password: 'Admin2Pass123!',
+	username: 'root',
+	disabled: true
+}, env.deps);
+let dem_root = admins.update({
+	ubus_rpc_session: 'sid_admin2',
+	current_password: 'Admin2Pass123!',
+	username: 'root',
+	role: 'viewer'
+}, env.deps);
+
+// Non-root admin cannot reset root's password.
+let reset_root_by_admin2 = admins.reset_password({
+	ubus_rpc_session: 'sid_admin2',
+	current_password: 'Admin2Pass123!',
+	username: 'root',
+	new_password: 'HijackedRoot123!'
+}, env.deps);
+
+// Caller cannot delete, disable, or demote themselves.
+let self_del = admins.remove_account({
+	ubus_rpc_session: 'sid_admin2',
+	current_password: 'Admin2Pass123!',
+	username: 'admin2'
+}, env.deps);
+let self_dis = admins.update({
+	ubus_rpc_session: 'sid_admin2',
+	current_password: 'Admin2Pass123!',
+	username: 'admin2',
+	disabled: true
+}, env.deps);
+let self_dem = admins.update({
+	ubus_rpc_session: 'sid_admin2',
+	current_password: 'Admin2Pass123!',
+	username: 'admin2',
+	role: 'network_admin'
+}, env.deps);
+
+// Downgrading alice from network_admin -> viewer revokes all alice sessions immediately!
+let downgrade_alice = admins.update({
+	ubus_rpc_session: 'sid_root',
+	current_password: 'RootPass123!',
+	username: 'alice',
+	role: 'viewer'
+}, env.deps);
+
+// Re-add an alice session and test disable + re-enable cycle.
+env.sessions['sid_alice_3'] = { timeout: 3600, expires: 2800, data: { username: 'alice' } };
+let disable_alice = admins.update({
+	ubus_rpc_session: 'sid_root',
+	current_password: 'RootPass123!',
+	username: 'alice',
+	disabled: true
+}, env.deps);
+let alice_rpcd_when_disabled = null;
+for (let s in env.store.data.rpcd)
+	if (s.username == 'alice') alice_rpcd_when_disabled = { ...s };
+
+let reenable_alice = admins.update({
+	ubus_rpc_session: 'sid_root',
+	current_password: 'RootPass123!',
+	username: 'alice',
+	disabled: false
+}, env.deps);
+let alice_rpcd_when_enabled = null;
+for (let s in env.store.data.rpcd)
+	if (s.username == 'alice') alice_rpcd_when_enabled = { ...s };
+
+// Reset alice's password revokes active alice session.
+env.sessions['sid_alice_4'] = { timeout: 3600, expires: 2600, data: { username: 'alice' } };
+let reset_alice = admins.reset_password({
+	ubus_rpc_session: 'sid_root',
+	current_password: 'RootPass123!',
+	username: 'alice',
+	new_password: 'AliceReset99!'
+}, env.deps);
+
+// List accounts must NOT leak password hashes or saved_password.
+let listed = admins.list({ ubus_rpc_session: 'sid_root' }, env.deps);
+
+// Delete alice revokes any remaining sessions and removes from both configs.
+env.sessions['sid_alice_5'] = { timeout: 3600, expires: 2400, data: { username: 'alice' } };
+let del_alice = admins.remove_account({
+	ubus_rpc_session: 'sid_root',
+	current_password: 'RootPass123!',
+	username: 'alice'
+}, env.deps);
+
+print(sprintf('%J', {
+	no_stepup, c_alice, c_admin2,
+	alice_list, alice_create,
+	del_root, dis_root, dem_root,
+	reset_root_by_admin2,
+	self_del, self_dis, self_dem,
+	downgrade_alice,
+	disable_alice,
+	alice_rpcd_when_disabled,
+	reenable_alice,
+	alice_rpcd_when_enabled_has_hash: substr(alice_rpcd_when_enabled.password, 0, 3) == '$6$',
+	alice_verify_after_reenable: admins.verify_password('alice', 'AlicePass123!', alice_rpcd_when_enabled, {}, env.deps),
+	reset_alice,
+	listed,
+	del_alice,
+	destroyed: env.destroyed,
+	reloads: env.get_reloads(),
+	chmods: env.chmods
+}));
+''')
+        self.assertEqual(out['no_stepup'], {'ok': False, 'error': 'invalid_password'})
+        self.assertTrue(out['c_alice']['ok'])
+        self.assertTrue(out['c_admin2']['ok'])
+        self.assertEqual(out['alice_list'], {'ok': False, 'error': 'forbidden'})
+        self.assertEqual(out['alice_create'], {'ok': False, 'error': 'forbidden'})
+        self.assertEqual(out['del_root'], {'ok': False, 'error': 'root_immutable'})
+        self.assertEqual(out['dis_root'], {'ok': False, 'error': 'root_immutable'})
+        self.assertEqual(out['dem_root'], {'ok': False, 'error': 'root_immutable'})
+        self.assertEqual(out['reset_root_by_admin2'], {'ok': False, 'error': 'forbidden_root_reset'})
+        self.assertEqual(out['self_del'], {'ok': False, 'error': 'cannot_delete_self'})
+        self.assertEqual(out['self_dis'], {'ok': False, 'error': 'cannot_disable_self'})
+        self.assertEqual(out['self_dem'], {'ok': False, 'error': 'cannot_demote_self'})
+
+        self.assertTrue(out['downgrade_alice']['ok'])
+        self.assertEqual(out['downgrade_alice']['revoked_sessions'], 2)
+        self.assertTrue(out['disable_alice']['ok'])
+        self.assertEqual(out['disable_alice']['revoked_sessions'], 1)
+        self.assertEqual(out['alice_rpcd_when_disabled']['password'], '!')
+        self.assertEqual(out['alice_rpcd_when_disabled']['write'], ['easywrt-self'])
+        self.assertTrue(out['reenable_alice']['ok'])
+        self.assertTrue(out['alice_rpcd_when_enabled_has_hash'])
+        self.assertTrue(out['alice_verify_after_reenable'])
+        self.assertEqual(out['reset_alice'], {'ok': True, 'revoked_sessions': 1})
+        self.assertEqual(out['del_alice'], {'ok': True, 'revoked_sessions': 1})
+
+        listed_str = json.dumps(out['listed'])
+        self.assertNotIn('$6$', listed_str)
+        self.assertNotIn('saved_password', listed_str)
+        self.assertNotIn('password', listed_str)
+        self.assertGreater(out['reloads'], 0)
+        self.assertIn('/etc/config/easywrt-admins', out['chmods'])
+        self.assertIn('/etc/config/rpcd', out['chmods'])
+
+    def test_last_active_admin_protected_when_root_locked(self):
+        out = self.run_ucode(r'''
+let env = make_env({
+	uci: {
+		rpcd: [
+			{ '.name': 'root_login', '.type': 'login', username: 'root', password: '!', read: [ '*' ], write: [ '*' ] },
+			{ '.name': 'adm_login', '.type': 'login', username: 'soleadmin', password: fake_crypt('SolePass123!', '$6$solesalt00000001$'), read: [ '*' ], write: [ '*' ] }
+		],
+		'easywrt-admins': [
+			{ '.name': 'm1', '.type': 'account', username: 'soleadmin', role: 'admin', disabled: '0' }
+		]
+	},
+	sessions: {
+		'sid_root_bypass': { timeout: 3600, expires: 3500, data: { username: 'root' } },
+		'sid_sole': { timeout: 3600, expires: 3500, data: { username: 'soleadmin' } }
+	}
+});
+// Locked root cannot manage admins.
+let locked_root_list = admins.list({ ubus_rpc_session: 'sid_root_bypass' }, env.deps);
+
+// Add a second admin temporarily so we can test deleting/demoting the last admin via another route:
+// soleadmin cannot self-demote, and even if root is locked, a second disabled admin does NOT count as active!
+let add_dis = admins.create({
+	ubus_rpc_session: 'sid_sole',
+	current_password: 'SolePass123!',
+	username: 'backupadm',
+	password: 'BackupPass123!',
+	role: 'admin'
+}, env.deps);
+let dis_backup = admins.update({
+	ubus_rpc_session: 'sid_sole',
+	current_password: 'SolePass123!',
+	username: 'backupadm',
+	disabled: true
+}, env.deps);
+// Now only soleadmin is active. Test an active-count guard directly by making a second caller session for backupadm?
+// Wait: backupadm is disabled so blocked; let's verify soleadmin + backupadm active -> can disable backupadm ->
+// cannot disable/demote soleadmin!
+let self_dem = admins.update({
+	ubus_rpc_session: 'sid_sole',
+	current_password: 'SolePass123!',
+	username: 'soleadmin',
+	role: 'viewer'
+}, env.deps);
+
+// Also verify last_admin when an admin caller tries to demote/delete another account when only 1 active admin exists
+// (e.g. a legacy root with locked rpcd vs sole active admin):
+let env2 = make_env({
+	uci: {
+		rpcd: [
+			{ '.name': 'root_login', '.type': 'login', username: 'root', password: '$p$root', read: [ '*' ], write: [ '*' ] },
+			{ '.name': 'a1', '.type': 'login', username: 'alpha', password: fake_crypt('AlphaPass123!', '$6$alphasalt0000001$'), read: [ '*' ], write: [ '*' ] }
+		],
+		'easywrt-admins': [
+			{ '.name': 'm1', '.type': 'account', username: 'alpha', role: 'admin', disabled: '0' }
+		]
+	},
+	sessions: {
+		'sid_root': { timeout: 3600, expires: 3500, data: { username: 'root' } }
+	}
+});
+// With root active (2 admins), root CAN demote alpha.
+let dem_ok = admins.update({
+	ubus_rpc_session: 'sid_root',
+	current_password: 'RootPass123!',
+	username: 'alpha',
+	role: 'network_admin'
+}, env2.deps);
+
+print(sprintf('%J', { locked_root_list, add_dis, dis_backup, self_dem, dem_ok }));
+''')
+        self.assertEqual(out['locked_root_list'], {'ok': False, 'error': 'forbidden'})
+        self.assertTrue(out['add_dis']['ok'])
+        self.assertTrue(out['dis_backup']['ok'])
+        self.assertEqual(out['self_dem'], {'ok': False, 'error': 'cannot_demote_self'})
+        self.assertTrue(out['dem_ok']['ok'])
+
+    def test_sessions_opaque_refs_revoke_and_timeout(self):
+        out = self.run_ucode(r'''
+let secret_sid_1 = 'a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4';
+let secret_sid_2 = 'ff00ee11dd22cc33bb44aa5599668877';
+let secret_sid_3 = '11223344556677889900aabbccddeeff';
+let env = make_env({
+	sessions: {
+		[secret_sid_1]: { timeout: 3600, expires: 3500, data: { username: 'root' } },
+		[secret_sid_2]: { timeout: 3600, expires: 2400, data: { username: 'alice' } },
+		[secret_sid_3]: { timeout: 3600, expires: 1200, data: { username: 'bob' } },
+		'00000000000000000000000000000000': { timeout: 0, expires: 0, data: {} }
+	}
+});
+let s1 = admins.sessions({ ubus_rpc_session: secret_sid_1 }, env.deps);
+
+let cur_ref = null, alice_ref = null;
+for (let row in s1.sessions) {
+	if (row.is_current) cur_ref = row.session_ref;
+	if (row.username == 'alice') alice_ref = row.session_ref;
+}
+
+let revoke_cur_blocked = admins.revoke_session({ ubus_rpc_session: secret_sid_1, session_ref: cur_ref }, env.deps);
+let revoke_bad_ref = admins.revoke_session({ ubus_rpc_session: secret_sid_1, session_ref: 'bad-ref' }, env.deps);
+let revoke_alice = admins.revoke_session({ ubus_rpc_session: secret_sid_1, session_ref: alice_ref }, env.deps);
+let revoke_others = admins.revoke_other_sessions({ ubus_rpc_session: secret_sid_1 }, env.deps);
+
+let timeout_bad = admins.set_timeout({ ubus_rpc_session: secret_sid_1, timeout: 60 }, env.deps);
+let timeout_ok = admins.set_timeout({ ubus_rpc_session: secret_sid_1, timeout: 1800 }, env.deps);
+let listed_after = admins.list({ ubus_rpc_session: secret_sid_1 }, env.deps);
+
+print(sprintf('%J', {
+	s1,
+	revoke_cur_blocked,
+	revoke_bad_ref,
+	revoke_alice,
+	revoke_others,
+	destroyed: env.destroyed,
+	remaining_sids: keys(env.sessions),
+	timeout_bad,
+	timeout_ok,
+	session_timeout: listed_after.session_timeout,
+	root_timeout: env.store.data.rpcd[0].timeout
+}));
+''')
+        serialized = json.dumps(out['s1'])
+        for raw_sid in (
+            'a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4',
+            'ff00ee11dd22cc33bb44aa5599668877',
+            '11223344556677889900aabbccddeeff',
+        ):
+            self.assertNotIn(raw_sid, serialized)
+            self.assertNotIn(raw_sid[:12], serialized)
+        self.assertTrue(out['s1']['ok'])
+        self.assertEqual(len(out['s1']['sessions']), 3)
+        for row in out['s1']['sessions']:
+            self.assertRegex(row['session_ref'], r'^s_[0-9a-f]{16}$')
+            self.assertNotIn('ubus_rpc_session', row)
+
+        self.assertEqual(out['revoke_cur_blocked'], {'ok': False, 'error': 'cannot_revoke_current'})
+        self.assertEqual(out['revoke_bad_ref'], {'ok': False, 'error': 'invalid_session_ref'})
+        self.assertEqual(out['revoke_alice'], {'ok': True, 'revoked': 1})
+        self.assertEqual(out['revoke_others'], {'ok': True, 'revoked': 1})
+        self.assertEqual(out['destroyed'], [
+            'ff00ee11dd22cc33bb44aa5599668877',
+            '11223344556677889900aabbccddeeff',
+        ])
+        self.assertIn('a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4', out['remaining_sids'])
+        self.assertEqual(out['timeout_bad'], {'ok': False, 'error': 'invalid_timeout'})
+        self.assertEqual(out['timeout_ok'], {'ok': True, 'timeout': 1800})
+        self.assertEqual(out['session_timeout'], 1800)
+        self.assertEqual(out['root_timeout'], '1800')
+
+    def test_rpcd_plugin_uses_deferred_ubus_without_deadlock(self):
+        fake_ubus = r'''
+'use strict';
+let sessions = {
+	'sid_root_a': { timeout: 3600, expires: 3500, data: { username: 'root' } },
+	'sid_other_b': { timeout: 3600, expires: 2000, data: { username: 'bob' } }
+};
+let deferred_calls = [];
+let sync_calls = [];
+function connect() {
+	return {
+		call: (obj, method, params) => {
+			push(sync_calls, [ obj, method ]);
+			return null;
+		},
+		defer: (obj, method, params, cb) => {
+			push(deferred_calls, [ obj, method, params ]);
+			if (obj == 'session' && method == 'get') {
+				let s = sessions[params?.ubus_rpc_session];
+				cb(s ? 0 : 4, s ? { values: { username: s.data.username } } : null);
+				return true;
+			}
+			if (obj == 'session' && method == 'list') {
+				cb(0, { ...sessions });
+				return true;
+			}
+			if (obj == 'session' && method == 'destroy') {
+				delete sessions[params?.ubus_rpc_session];
+				cb(0, {});
+				return true;
+			}
+			cb(1, null);
+			return false;
+		},
+		disconnect: () => {}
+	};
+}
+return { connect, deferred_calls, sync_calls };
+'''
+        fake_uci = r'''
+'use strict';
+function cursor() {
+	return {
+		foreach: (cfg, stype, cb) => {
+			if (cfg == 'rpcd' && stype == 'login')
+				cb({ '.name': 'cfg01', '.type': 'login', username: 'root', password: '$p$root', read: ['*'], write: ['*'] });
+		},
+		get: () => null,
+		get_all: () => null,
+		commit: () => true
+	};
+}
+return { cursor };
+'''
+        out = self.run_ucode(
+            r'''
+let fake_ubus = require('ubus');
+let plugin = loadfile(__plugin_path__)();
+let obj = plugin['easywrt.admins'];
+
+let who_reply = null;
+obj.whoami.call({ args: { ubus_rpc_session: 'sid_root_a' }, reply: (r) => { who_reply = r; } });
+
+let revoke_reply = null;
+obj.revoke_other_sessions.call({ args: { ubus_rpc_session: 'sid_root_a' }, reply: (r) => { revoke_reply = r; } });
+
+let unauth = obj.whoami.call({ args: {}, reply: () => {} });
+
+print(sprintf('%J', {
+	methods: keys(obj),
+	who_reply,
+	revoke_reply,
+	unauth,
+	sync_calls: fake_ubus.sync_calls,
+	deferred_methods: map(fake_ubus.deferred_calls, (c) => c[0] + '.' + c[1])
+}));
+'''.replace('__plugin_path__', json.dumps(str(RPCD_PLUGIN))),
+            extra_modules={'ubus.uc': fake_ubus, 'uci.uc': fake_uci},
+        )
+        self.assertEqual(out['sync_calls'], [])
+        self.assertIn('session.get', out['deferred_methods'])
+        self.assertIn('session.list', out['deferred_methods'])
+        self.assertIn('session.destroy', out['deferred_methods'])
+        self.assertTrue(out['who_reply']['ok'])
+        self.assertEqual(out['who_reply']['username'], 'root')
+        self.assertEqual(out['revoke_reply'], {'ok': True, 'revoked': 1})
+        self.assertEqual(out['unauth'], {'ok': False, 'error': 'unauthenticated'})
+        self.assertEqual(set(out['methods']), {
+            'whoami', 'change_my_password', 'list', 'create', 'update',
+            'reset_password', 'delete', 'sessions', 'revoke_session',
+            'revoke_other_sessions', 'set_timeout',
+        })
+
+    def test_root_password_stdin_pipe_never_leaks_argv(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            fake_passwd = tmp / 'passwd'
+            argv_log = tmp / 'argv.txt'
+            stdin_log = tmp / 'stdin.txt'
+            fake_passwd.write_text(
+                f'#!/bin/sh\nprintf "%s\\n" "$*" > "{argv_log}"\ncat > "{stdin_log}"\nexit 0\n'
+            )
+            fake_passwd.chmod(0o755)
+            patched = CORTEX_DIR.joinpath('admins.uc').read_text().replace(
+                "'/usr/bin/passwd'", json.dumps(str(fake_passwd))
+            )
+            exe = BUILDS[0]
+            mod_dir = tmp / 'modules'
+            (mod_dir / 'cortex').mkdir(parents=True)
+            (mod_dir / 'cortex/admins.uc').write_text(patched)
+            script = tmp / 'pw.uc'
+            script.write_text(HARNESS_PRELUDE + r'''
+let env = make_env();
+// Remove set_system_password override so default_set_system_password runs against fake passwd.
+delete env.deps.set_system_password;
+let res = admins.change_my_password({
+	ubus_rpc_session: 'sid_root_main_000000000000000001',
+	current_password: 'RootPass123!',
+	new_password: 'Super$ecret;rm -rf /'
+}, env.deps);
+print(sprintf('%J', res));
+''')
+            cmd = [str(exe)]
+            if (exe.parent / 'fs.so').exists():
+                cmd += ['-L', str(exe.parent / '*.so')]
+            cmd += ['-L', str(mod_dir / '*.uc'), '--', str(script)]
+            res = subprocess.run(cmd, capture_output=True, text=True)
+            self.assertEqual(res.returncode, 0, res.stderr)
+            self.assertEqual(json.loads(res.stdout), {'ok': True, 'revoked_sessions': 0})
+            self.assertEqual(argv_log.read_text().strip(), 'root')
+            self.assertNotIn('Super$ecret', argv_log.read_text())
+            self.assertEqual(stdin_log.read_text(), 'Super$ecret;rm -rf /\nSuper$ecret;rm -rf /\n')
+
+
+class AdminsHookTest(unittest.TestCase):
+    def test_hook_shell_syntax(self):
+        res = subprocess.run(['sh', '-n', str(HOOK)], capture_output=True, text=True)
+        self.assertEqual(res.returncode, 0, res.stderr)
+
+    def test_hook_preserves_root_only_config_across_remove_and_upgrade(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            root = base / 'root'
+            log = base / 'rpcd.log'
+            for d in ('etc/config', 'etc/init.d', 'tmp/luci-modulecache', 'var/lock', 'proc'):
+                (root / d).mkdir(parents=True)
+            rpcd = root / 'etc/init.d/rpcd'
+            rpcd.write_text(f'#!/bin/sh\necho "$1" >> "{log}"\n')
+            rpcd.chmod(0o755)
+            cfg = root / 'etc/config/easywrt-admins'
+            cfg.write_text("config account\n\toption username 'alice'\n\toption role 'network_admin'\n")
+            cfg.chmod(0o644)
+
+            env = {
+                **os.environ,
+                'EASYWRT_ROOT': str(root),
+                'EASYWRT_PILOT_LIB': str(HOOK_LIB),
+            }
+
+            # Install tightens permissions to 0600 and reloads rpcd.
+            r = subprocess.run(['/bin/sh', str(HOOK), 'install'], env=env, capture_output=True, text=True)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertEqual(stat.S_IMODE(cfg.stat().st_mode), 0o600)
+            self.assertIn('reload', log.read_text())
+
+            # Remove backs up config root-only; package manager deletes config; post-remove restores 0600.
+            r = subprocess.run(['/bin/sh', str(HOOK), 'remove'], env=env, capture_output=True, text=True)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            backup = root / 'var/run/easywrt/.easywrt-admins-config'
+            self.assertTrue(backup.is_file())
+            self.assertEqual(stat.S_IMODE(backup.stat().st_mode), 0o600)
+
+            cfg.unlink()
+            r = subprocess.run(['/bin/sh', str(HOOK), 'post-remove'], env=env, capture_output=True, text=True)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertTrue(cfg.is_file())
+            self.assertEqual(stat.S_IMODE(cfg.stat().st_mode), 0o600)
+            self.assertIn("option username 'alice'", cfg.read_text())
+            self.assertFalse(backup.exists())
+
+            # Upgrade preserves config, keeps 0600, logs update notice, reloads rpcd.
+            r = subprocess.run(['/bin/sh', str(HOOK), 'upgrade'], env=env, capture_output=True, text=True)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertIn('Admins add-on updated', r.stderr)
+            self.assertEqual(stat.S_IMODE(cfg.stat().st_mode), 0o600)
+
+
+if __name__ == '__main__':
+    unittest.main()

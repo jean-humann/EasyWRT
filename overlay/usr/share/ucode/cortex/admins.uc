@@ -1,0 +1,1114 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// cortex.admins: 3-role RBAC administrator account & session management.
+//
+// Passwords are hashed and verified in-memory via native luci.core (crypt /
+// getspnam). Plaintext passwords are never passed on a command line, written
+// to UCI configs, or logged. All mutations validate caller identity from the
+// server-side ubus session and enforce anti-lockout invariants.
+'use strict';
+
+import * as fs from 'fs';
+
+const ADMINS_CONF = 'easywrt-admins';
+const RPCD_CONF = 'rpcd';
+const ADMINS_PATH = '/etc/config/easywrt-admins';
+const RPCD_PATH = '/etc/config/rpcd';
+
+export const MIN_PASSWORD_LEN = 8;
+export const MAX_PASSWORD_LEN = 128;
+export const MIN_TIMEOUT = 300;
+export const MAX_TIMEOUT = 86400;
+export const DEFAULT_TIMEOUT = 3600;
+
+const ZERO_SID = '00000000000000000000000000000000';
+const SALT_ALPHABET = './0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz';
+
+const RESERVED_USERS = {
+	nobody: true,
+	daemon: true,
+	bin: true,
+	sys: true,
+	adm: true,
+	ubus: true,
+	network: true,
+	dnsmasq: true,
+	ftp: true,
+	'www-data': true
+};
+
+export const ROLE_RANK = {
+	viewer: 1,
+	network_admin: 2,
+	admin: 3
+};
+
+export const ROLE_LABELS = {
+	admin: 'Administrator',
+	network_admin: 'Network Admin',
+	viewer: 'Viewer'
+};
+
+export const ROLE_ACLS = {
+	admin: {
+		read: [ '*' ],
+		write: [ '*' ]
+	},
+	network_admin: {
+		read: [
+			'easywrt-self',
+			'easywrt-monitoring',
+			'easywrt-network',
+			'easywrt-wifi',
+			'easywrt-vpn',
+			'easywrt-sqm',
+			'easywrt-aps',
+			'easywrt-profiles',
+			'easywrt-protection',
+			'easywrt-timeline',
+			'easywrt-activity',
+			'easywrt-analytics',
+			'easywrt-history',
+			'easywrt-traffic',
+			'easywrt-notify',
+			'easywrt-wol',
+			'easywrt-members',
+			'cortex-chanai',
+			'cortex-clientid',
+			'cortex-latency',
+			'cortex-multiwan',
+			'cortex-speedtest',
+			'luci-base'
+		],
+		write: [
+			'easywrt-self',
+			'easywrt-network',
+			'easywrt-wifi',
+			'easywrt-vpn',
+			'easywrt-sqm',
+			'easywrt-aps',
+			'easywrt-profiles',
+			'easywrt-protection',
+			'easywrt-activity',
+			'easywrt-notify',
+			'easywrt-wol',
+			'easywrt-members',
+			'cortex-chanai',
+			'cortex-clientid',
+			'cortex-latency',
+			'cortex-multiwan',
+			'cortex-speedtest'
+		]
+	},
+	viewer: {
+		read: [
+			'easywrt-self',
+			'easywrt-monitoring',
+			'easywrt-timeline',
+			'easywrt-history',
+			'easywrt-traffic',
+			'easywrt-members',
+			'cortex-clientid',
+			'cortex-latency',
+			'cortex-multiwan',
+			'cortex-speedtest',
+			'luci-base'
+		],
+		write: [ 'easywrt-self' ]
+	}
+};
+
+// ---- Pure ucode SHA-256 for opaque session references ----
+
+const SHA256_K = [
+	0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
+	0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
+	0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
+	0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
+	0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
+	0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+	0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+	0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2
+];
+
+function rotr32(x, n) {
+	let v = x & 0xffffffff;
+	return ((v >> n) | ((v << (32 - n)) & 0xffffffff)) & 0xffffffff;
+}
+
+export function sha256_hex(msg) {
+	let s = type(msg) == 'string' ? msg : '';
+	let len = length(s);
+	let bytes = [];
+	for (let i = 0; i < len; i++)
+		push(bytes, ord(s, i) & 0xff);
+	push(bytes, 0x80);
+	while ((length(bytes) % 64) != 56)
+		push(bytes, 0);
+	let bit_lo = (len * 8) & 0xffffffff;
+	let bit_hi = int((len * 8) / 4294967296) & 0xffffffff;
+	for (let sh = 24; sh >= 0; sh -= 8) push(bytes, (bit_hi >> sh) & 0xff);
+	for (let sh = 24; sh >= 0; sh -= 8) push(bytes, (bit_lo >> sh) & 0xff);
+
+	let h0 = 0x6a09e667, h1 = 0xbb67ae85, h2 = 0x3c6ef372, h3 = 0xa54ff53a;
+	let h4 = 0x510e527f, h5 = 0x9b05688c, h6 = 0x1f83d9ab, h7 = 0x5be0cd19;
+	let w = [];
+
+	for (let off = 0; off < length(bytes); off += 64) {
+		for (let i = 0; i < 16; i++) {
+			let j = off + i * 4;
+			w[i] = ((bytes[j] << 24) | (bytes[j + 1] << 16) | (bytes[j + 2] << 8) | bytes[j + 3]) & 0xffffffff;
+		}
+		for (let i = 16; i < 64; i++) {
+			let s0 = rotr32(w[i - 15], 7) ^ rotr32(w[i - 15], 18) ^ ((w[i - 15] & 0xffffffff) >> 3);
+			let s1 = rotr32(w[i - 2], 17) ^ rotr32(w[i - 2], 19) ^ ((w[i - 2] & 0xffffffff) >> 10);
+			w[i] = (w[i - 16] + s0 + w[i - 7] + s1) & 0xffffffff;
+		}
+		let a = h0, b = h1, c = h2, d = h3, e = h4, f = h5, g = h6, h = h7;
+		for (let i = 0; i < 64; i++) {
+			let S1 = rotr32(e, 6) ^ rotr32(e, 11) ^ rotr32(e, 25);
+			let ch = (e & f) ^ ((~e & 0xffffffff) & g);
+			let t1 = (h + S1 + ch + SHA256_K[i] + w[i]) & 0xffffffff;
+			let S0 = rotr32(a, 2) ^ rotr32(a, 13) ^ rotr32(a, 22);
+			let maj = (a & b) ^ (a & c) ^ (b & c);
+			let t2 = (S0 + maj) & 0xffffffff;
+			h = g; g = f; f = e; e = (d + t1) & 0xffffffff;
+			d = c; c = b; b = a; a = (t1 + t2) & 0xffffffff;
+		}
+		h0 = (h0 + a) & 0xffffffff; h1 = (h1 + b) & 0xffffffff;
+		h2 = (h2 + c) & 0xffffffff; h3 = (h3 + d) & 0xffffffff;
+		h4 = (h4 + e) & 0xffffffff; h5 = (h5 + f) & 0xffffffff;
+		h6 = (h6 + g) & 0xffffffff; h7 = (h7 + h) & 0xffffffff;
+	}
+	return sprintf('%08x%08x%08x%08x%08x%08x%08x%08x', h0, h1, h2, h3, h4, h5, h6, h7);
+};
+
+export function make_session_ref(sid) {
+	if (type(sid) != 'string' || !length(sid))
+		return '';
+	return 's_' + substr(sha256_hex('easywrt-session-ref:' + sid), 0, 16);
+};
+
+// ---- Constant-time comparison & validators ----
+
+export function ct_equal(a, b) {
+	if (type(a) != 'string' || type(b) != 'string')
+		return false;
+	let la = length(a), lb = length(b);
+	if (la == 0)
+		return false;
+	let diff = la ^ lb;
+	for (let i = 0; i < la; i++) {
+		let ca = ord(a, i);
+		let cb = i < lb ? ord(b, i) : 0;
+		diff |= (ca ^ cb);
+	}
+	return diff === 0;
+};
+
+function has_forbidden_ctrl(s) {
+	for (let i = 0; i < length(s); i++) {
+		let c = ord(s, i);
+		if (c === 0 || c === 10 || c === 13)
+			return true;
+	}
+	return false;
+}
+
+export function validate_username(val, allow_root) {
+	if (type(val) != 'string' || !length(val) || has_forbidden_ctrl(val))
+		return { ok: false, error: 'invalid_username' };
+	if (val == 'root')
+		return allow_root ? { ok: true, value: 'root' } : { ok: false, error: 'reserved_username' };
+	let m = match(val, /^[a-z][a-z0-9_-]{1,31}$/);
+	if (!m || m[0] != val)
+		return { ok: false, error: 'invalid_username' };
+	if (RESERVED_USERS[val])
+		return { ok: false, error: 'reserved_username' };
+	return { ok: true, value: val };
+};
+
+export function validate_password(val) {
+	if (type(val) != 'string' || has_forbidden_ctrl(val))
+		return { ok: false, error: 'invalid_password' };
+	let len = length(val);
+	if (len < MIN_PASSWORD_LEN)
+		return { ok: false, error: 'password_too_short' };
+	if (len > MAX_PASSWORD_LEN)
+		return { ok: false, error: 'password_too_long' };
+	return { ok: true, value: val };
+};
+
+export function validate_role(val) {
+	if (type(val) != 'string' || !ROLE_ACLS[val])
+		return { ok: false, error: 'invalid_role' };
+	return { ok: true, value: val };
+};
+
+export function validate_timeout(val) {
+	let n = null;
+	if (type(val) == 'int') {
+		n = val;
+	} else if (type(val) == 'string' && !has_forbidden_ctrl(val)) {
+		let m = match(val, /^[0-9]+$/);
+		if (m && m[0] == val)
+			n = +val;
+	}
+	if (n == null || n < MIN_TIMEOUT || n > MAX_TIMEOUT)
+		return { ok: false, error: 'invalid_timeout' };
+	return { ok: true, value: n };
+};
+
+export function clean_display_name(val) {
+	if (type(val) != 'string')
+		return '';
+	let out = '';
+	for (let i = 0; i < length(val); i++) {
+		let c = ord(val, i);
+		if (c < 0x20 || c === 0x7f)
+			continue;
+		out += substr(val, i, 1);
+		if (length(out) >= 64)
+			break;
+	}
+	return trim(out);
+};
+
+// ---- Default runtime dependencies (injectable for host tests) ----
+
+function load_luci_core() {
+	try { return require('luci.core'); } catch (e) { return null; }
+}
+
+function default_urandom(n) {
+	let f = fs.open('/dev/urandom', 'r');
+	if (!f) return null;
+	let data = f.read(n);
+	f.close();
+	return (type(data) == 'string' && length(data) == n) ? data : null;
+}
+
+function default_chmod_config(path) {
+	if (!fs.access(path))
+		return;
+	if (type(fs.chmod) == 'function') {
+		fs.chmod(path, 0o600);
+	} else {
+		system([ '/bin/chmod', '600', path ]);
+	}
+}
+
+function default_set_system_password(user, password) {
+	let v = validate_username(user, true);
+	if (!v.ok) return false;
+	if (!validate_password(password).ok) return false;
+	let bin = fs.access('/usr/bin/passwd', 'x') ? '/usr/bin/passwd' :
+		fs.access('/bin/passwd', 'x') ? '/bin/passwd' : null;
+	if (!bin) return false;
+	let p = fs.popen(bin + ' ' + v.value + ' >/dev/null 2>&1', 'w');
+	if (!p) return false;
+	let payload = password + '\n' + password + '\n';
+	let wrote = p.write(payload);
+	let rc = p.close();
+	return wrote == length(payload) && rc === 0;
+}
+
+function default_reload_rpcd() {
+	if (fs.access('/etc/init.d/rpcd', 'x'))
+		system('/etc/init.d/rpcd reload >/dev/null 2>&1 </dev/null &');
+}
+
+function default_audit(msg) {
+	let clean = clean_display_name(msg);
+	if (!length(clean)) return;
+	let bin = fs.access('/usr/bin/logger', 'x') ? '/usr/bin/logger' :
+		fs.access('/bin/logger', 'x') ? '/bin/logger' : null;
+	if (bin)
+		system([ bin, '-t', 'easywrt-admins', clean ]);
+}
+
+function resolve_deps(overrides) {
+	let lc = null;
+	let d = overrides ?? {};
+	return {
+		cursor: d.cursor ?? (() => {
+			let uci = require('uci');
+			return uci.cursor();
+		}),
+		crypt: d.crypt ?? ((pw, salt) => {
+			lc ??= load_luci_core();
+			return lc?.crypt ? lc.crypt(pw, salt) : null;
+		}),
+		getspnam: d.getspnam ?? ((user) => {
+			lc ??= load_luci_core();
+			return lc?.getspnam ? lc.getspnam(user) : null;
+		}),
+		urandom: d.urandom ?? default_urandom,
+		ubus_call: d.ubus_call ?? ((obj, method, params) => {
+			let u = require('ubus').connect();
+			if (!u) return null;
+			let res = u.call(obj, method, params ?? {});
+			u.disconnect();
+			return res;
+		}),
+		set_system_password: d.set_system_password ?? default_set_system_password,
+		reload_rpcd: d.reload_rpcd ?? default_reload_rpcd,
+		chmod_config: d.chmod_config ?? default_chmod_config,
+		audit: d.audit ?? default_audit,
+		now: d.now ?? (() => time())
+	};
+}
+
+// ---- Password hashing & verification ----
+
+export function make_salt(overrides) {
+	let d = resolve_deps(overrides);
+	let raw = d.urandom(16);
+	if (type(raw) != 'string' || length(raw) < 16)
+		return null;
+	let out = '';
+	for (let i = 0; i < 16; i++) {
+		let idx = ord(raw, i) & 63;
+		out += substr(SALT_ALPHABET, idx, 1);
+	}
+	return out;
+};
+
+export function hash_password(password, overrides) {
+	let v = validate_password(password);
+	if (!v.ok) return null;
+	let d = resolve_deps(overrides);
+	let salt = make_salt(d);
+	if (!salt) return null;
+	let h = d.crypt(password, '$6$' + salt + '$');
+	if (type(h) != 'string' || substr(h, 0, 3) != '$6$' || length(h) < 40)
+		return null;
+	return h;
+};
+
+export function verify_password(username, candidate, rpcd_login, meta, overrides) {
+	if (type(candidate) != 'string' || !length(candidate) || has_forbidden_ctrl(candidate))
+		return false;
+	if (meta?.disabled === true || meta?.disabled == '1')
+		return false;
+	let d = resolve_deps(overrides);
+	let stored = rpcd_login?.password;
+	if (stored == null && username == 'root')
+		stored = '$p$root';
+	if (type(stored) != 'string' || !length(stored))
+		return false;
+	if (stored == '!' || stored == '*' || stored == 'x' || substr(stored, 0, 1) == '!')
+		return false;
+	if (substr(stored, 0, 3) == '$p$') {
+		let shadow_user = substr(stored, 3);
+		if (!validate_username(shadow_user, true).ok)
+			return false;
+		let sp = d.getspnam(shadow_user);
+		let pwdp = sp?.pwdp;
+		if (type(pwdp) != 'string' || !length(pwdp) || pwdp == '!' || pwdp == '*' || substr(pwdp, 0, 1) == '!')
+			return false;
+		let calc = d.crypt(candidate, pwdp);
+		return type(calc) == 'string' && ct_equal(calc, pwdp);
+	}
+	if (substr(stored, 0, 1) != '$')
+		return false;
+	let calc = d.crypt(candidate, stored);
+	return type(calc) == 'string' && ct_equal(calc, stored);
+};
+
+// ---- Config & state readers ----
+
+function as_list(v) {
+	if (type(v) == 'array') return v;
+	if (type(v) == 'string' && length(v)) return [ v ];
+	return [];
+}
+
+function list_contains(arr, target) {
+	for (let x in arr)
+		if (x == target) return true;
+	return false;
+}
+
+function is_bool_true(v) {
+	return v === true || v == 1 || v == '1';
+}
+
+function infer_role(username, login, meta) {
+	if (username == 'root')
+		return 'admin';
+	let r = as_list(login?.read);
+	let w = as_list(login?.write);
+	if (list_contains(r, '*') && list_contains(w, '*'))
+		return 'admin';
+	if (type(meta?.role) == 'string' && ROLE_ACLS[meta.role])
+		return meta.role;
+	if (length(w) == 0 || (length(w) == 1 && w[0] == 'easywrt-self'))
+		return 'viewer';
+	return 'network_admin';
+}
+
+function load_state(c) {
+	let logins = {};
+	let metas = {};
+	let session_timeout = DEFAULT_TIMEOUT;
+
+	c.foreach(RPCD_CONF, 'login', (s) => {
+		let u = s.username;
+		if (type(u) == 'string' && length(u) && !logins[u])
+			logins[u] = s;
+	});
+	c.foreach(ADMINS_CONF, 'account', (s) => {
+		let u = s.username;
+		if (type(u) == 'string' && length(u) && !metas[u])
+			metas[u] = s;
+	});
+	let main = c.get_all(ADMINS_CONF, 'main');
+	if (main?.session_timeout != null) {
+		let tv = validate_timeout(main.session_timeout);
+		if (tv.ok) session_timeout = tv.value;
+	}
+	return { logins, metas, session_timeout };
+}
+
+function build_account(username, login, meta, session_counts, current_user, default_timeout) {
+	let role = infer_role(username, login, meta);
+	let disabled = username == 'root' ? (login?.password == '!') :
+		(is_bool_true(meta?.disabled) || login?.password == '!');
+	let timeout = default_timeout;
+	if (login?.timeout != null) {
+		let tv = validate_timeout(login.timeout);
+		if (tv.ok) timeout = tv.value;
+	}
+	let created = 0;
+	if (meta?.created_at != null && match('' + meta.created_at, /^[0-9]+$/))
+		created = +meta.created_at;
+	return {
+		username: username,
+		role: role,
+		role_label: ROLE_LABELS[role] ?? role,
+		display_name: clean_display_name(meta?.display_name ?? ''),
+		disabled: disabled,
+		is_root: username == 'root',
+		is_current: username == current_user,
+		created_at: created,
+		timeout: timeout,
+		active_sessions: session_counts[username] ?? 0
+	};
+}
+
+function all_accounts(state, session_counts, current_user) {
+	let seen = {};
+	let names = [ 'root' ];
+	seen['root'] = true;
+	for (let u in keys(state.logins)) {
+		if (!seen[u]) { push(names, u); seen[u] = true; }
+	}
+	for (let u in keys(state.metas)) {
+		if (!seen[u]) { push(names, u); seen[u] = true; }
+	}
+	let rest = slice(names, 1);
+	sort(rest);
+	let ordered = [ 'root', ...rest ];
+	let out = [];
+	for (let u in ordered)
+		push(out, build_account(u, state.logins[u], state.metas[u], session_counts, current_user, state.session_timeout));
+	return out;
+}
+
+function active_admin_count(accounts, state) {
+	let n = 0;
+	let has_logins = length(keys(state?.logins ?? {})) > 0;
+	for (let a in accounts) {
+		if (a.role != 'admin' || a.disabled)
+			continue;
+		if (a.username == 'root' && has_logins && !state.logins['root'])
+			continue;
+		n++;
+	}
+	return n;
+}
+
+function find_account(accounts, username) {
+	for (let a in accounts)
+		if (a.username == username)
+			return a;
+	return null;
+}
+
+// ---- Session helpers ----
+
+function list_all_sessions(d) {
+	let res = d.ubus_call('session', 'list', {});
+	return type(res) == 'object' ? res : {};
+}
+
+function count_sessions_by_user(sessions_map) {
+	let counts = {};
+	for (let sid, sess in sessions_map) {
+		if (sid == ZERO_SID || type(sess) != 'object')
+			continue;
+		let u = sess.data?.username;
+		if (type(u) == 'string' && length(u))
+			counts[u] = (counts[u] ?? 0) + 1;
+	}
+	return counts;
+}
+
+function resolve_caller(args, d) {
+	let sid = args?.ubus_rpc_session;
+	if (type(sid) != 'string' || !length(sid) || sid == ZERO_SID)
+		return null;
+	let got = d.ubus_call('session', 'get', { ubus_rpc_session: sid, keys: [ 'username' ] });
+	let username = got?.values?.username;
+	if (type(username) != 'string' || !length(username))
+		return null;
+	if (!validate_username(username, true).ok)
+		return null;
+	return { sid: sid, username: username };
+}
+
+function revoke_user_sessions(username, keep_sid, d) {
+	let sessions_map = list_all_sessions(d);
+	let revoked = 0;
+	for (let sid, sess in sessions_map) {
+		if (sid == ZERO_SID || type(sess) != 'object')
+			continue;
+		if (keep_sid && sid == keep_sid)
+			continue;
+		if (sess.data?.username == username) {
+			d.ubus_call('session', 'destroy', { ubus_rpc_session: sid });
+			revoked++;
+		}
+	}
+	return revoked;
+}
+
+function require_admin(args, d, c) {
+	let caller = resolve_caller(args, d);
+	if (!caller)
+		return { ok: false, error: 'unauthenticated' };
+	let state = load_state(c);
+	let login = state.logins[caller.username];
+	let meta = state.metas[caller.username];
+	let acc = build_account(caller.username, login, meta, {}, caller.username, state.session_timeout);
+	if (acc.role != 'admin' || acc.disabled)
+		return { ok: false, error: 'forbidden' };
+	return { ok: true, caller, state, account: acc, login, meta };
+}
+
+function ensure_meta_section(c, state, username) {
+	let sec = state.metas[username]?.['.name'];
+	if (sec) return sec;
+	sec = c.add(ADMINS_CONF, 'account');
+	c.set(ADMINS_CONF, sec, 'username', username);
+	return sec;
+}
+
+function apply_role_acls(c, sec, role) {
+	let acls = ROLE_ACLS[role];
+	c.set(RPCD_CONF, sec, 'read', acls.read);
+	c.set(RPCD_CONF, sec, 'write', acls.write);
+}
+
+// ---- Exported RPC operations ----
+
+export function whoami(args, overrides) {
+	let d = resolve_deps(overrides);
+	let caller = resolve_caller(args, d);
+	if (!caller)
+		return { ok: false, error: 'unauthenticated' };
+	let c = d.cursor();
+	let state = load_state(c);
+	let acc = build_account(caller.username, state.logins[caller.username], state.metas[caller.username],
+		{}, caller.username, state.session_timeout);
+	let sessions_map = list_all_sessions(d);
+	let cur = sessions_map[caller.sid];
+	let expires = type(cur?.expires) == 'int' ? cur.expires : null;
+	return {
+		ok: true,
+		username: acc.username,
+		role: acc.role,
+		role_label: acc.role_label,
+		display_name: acc.display_name,
+		is_root: acc.is_root,
+		session_expires: expires,
+		can_manage_admins: acc.role == 'admin' && !acc.disabled
+	};
+};
+
+export function change_my_password(args, overrides) {
+	let d = resolve_deps(overrides);
+	let caller = resolve_caller(args, d);
+	if (!caller)
+		return { ok: false, error: 'unauthenticated' };
+	let pw_check = validate_password(args?.new_password);
+	if (!pw_check.ok)
+		return { ok: false, error: pw_check.error };
+	let c = d.cursor();
+	let state = load_state(c);
+	let login = state.logins[caller.username];
+	let meta = state.metas[caller.username];
+	if (!verify_password(caller.username, args?.current_password, login, meta, d))
+		return { ok: false, error: 'invalid_password' };
+
+	let stored = login?.password ?? (caller.username == 'root' ? '$p$root' : '');
+	if (caller.username == 'root' || substr(stored, 0, 3) == '$p$') {
+		let sys_user = substr(stored, 0, 3) == '$p$' ? substr(stored, 3) : 'root';
+		if (!d.set_system_password(sys_user, pw_check.value))
+			return { ok: false, error: 'password_update_failed' };
+	} else {
+		if (!login?.['.name'])
+			return { ok: false, error: 'not_found' };
+		let hashed = hash_password(pw_check.value, d);
+		if (!hashed)
+			return { ok: false, error: 'hash_failed' };
+		c.set(RPCD_CONF, login['.name'], 'password', hashed);
+		if (!c.commit(RPCD_CONF))
+			return { ok: false, error: 'commit_failed' };
+		d.chmod_config(RPCD_PATH);
+		d.reload_rpcd();
+	}
+
+	let revoked = revoke_user_sessions(caller.username, caller.sid, d);
+	d.audit('password_changed user=' + caller.username + ' revoked=' + revoked);
+	return { ok: true, revoked_sessions: revoked };
+};
+
+export function list(args, overrides) {
+	let d = resolve_deps(overrides);
+	let c = d.cursor();
+	let auth = require_admin(args, d, c);
+	if (!auth.ok)
+		return { ok: false, error: auth.error };
+	let sessions_map = list_all_sessions(d);
+	let counts = count_sessions_by_user(sessions_map);
+	let accounts = all_accounts(auth.state, counts, auth.caller.username);
+	return {
+		ok: true,
+		accounts: accounts,
+		session_timeout: auth.state.session_timeout,
+		current_user: auth.caller.username
+	};
+};
+
+export function create(args, overrides) {
+	let d = resolve_deps(overrides);
+	let c = d.cursor();
+	let auth = require_admin(args, d, c);
+	if (!auth.ok)
+		return { ok: false, error: auth.error };
+	if (!verify_password(auth.caller.username, args?.current_password, auth.login, auth.meta, d))
+		return { ok: false, error: 'invalid_password' };
+
+	let uv = validate_username(args?.username, false);
+	if (!uv.ok)
+		return { ok: false, error: uv.error };
+	let username = uv.value;
+	if (auth.state.logins[username] || auth.state.metas[username])
+		return { ok: false, error: 'user_exists' };
+
+	let rv = validate_role(args?.role);
+	if (!rv.ok)
+		return { ok: false, error: rv.error };
+	let pv = validate_password(args?.password);
+	if (!pv.ok)
+		return { ok: false, error: pv.error };
+	let display = clean_display_name(args?.display_name ?? '');
+
+	let hashed = hash_password(pv.value, d);
+	if (!hashed)
+		return { ok: false, error: 'hash_failed' };
+
+	let now = d.now();
+	let rpcd_sec = c.add(RPCD_CONF, 'login');
+	c.set(RPCD_CONF, rpcd_sec, 'username', username);
+	c.set(RPCD_CONF, rpcd_sec, 'password', hashed);
+	c.set(RPCD_CONF, rpcd_sec, 'timeout', '' + auth.state.session_timeout);
+	apply_role_acls(c, rpcd_sec, rv.value);
+
+	let meta_sec = c.add(ADMINS_CONF, 'account');
+	c.set(ADMINS_CONF, meta_sec, 'username', username);
+	c.set(ADMINS_CONF, meta_sec, 'role', rv.value);
+	c.set(ADMINS_CONF, meta_sec, 'display_name', display);
+	c.set(ADMINS_CONF, meta_sec, 'disabled', '0');
+	c.set(ADMINS_CONF, meta_sec, 'created_at', '' + now);
+
+	if (!c.commit(RPCD_CONF) || !c.commit(ADMINS_CONF))
+		return { ok: false, error: 'commit_failed' };
+	d.chmod_config(RPCD_PATH);
+	d.chmod_config(ADMINS_PATH);
+	d.reload_rpcd();
+
+	d.audit('account_created actor=' + auth.caller.username + ' target=' + username + ' role=' + rv.value);
+	return {
+		ok: true,
+		account: {
+			username: username,
+			role: rv.value,
+			role_label: ROLE_LABELS[rv.value],
+			display_name: display,
+			disabled: false,
+			is_root: false,
+			is_current: false,
+			created_at: now,
+			timeout: auth.state.session_timeout,
+			active_sessions: 0
+		}
+	};
+};
+
+export function update(args, overrides) {
+	let d = resolve_deps(overrides);
+	let c = d.cursor();
+	let auth = require_admin(args, d, c);
+	if (!auth.ok)
+		return { ok: false, error: auth.error };
+	if (!verify_password(auth.caller.username, args?.current_password, auth.login, auth.meta, d))
+		return { ok: false, error: 'invalid_password' };
+
+	let uv = validate_username(args?.username, true);
+	if (!uv.ok)
+		return { ok: false, error: uv.error };
+	let username = uv.value;
+
+	let accounts = all_accounts(auth.state, {}, auth.caller.username);
+	let cur = find_account(accounts, username);
+	if (!cur)
+		return { ok: false, error: 'not_found' };
+
+	let next_role = cur.role;
+	if (args?.role != null && args.role !== '') {
+		let rv = validate_role(args.role);
+		if (!rv.ok) return { ok: false, error: rv.error };
+		next_role = rv.value;
+	}
+	let next_disabled = cur.disabled;
+	if (args?.disabled != null)
+		next_disabled = is_bool_true(args.disabled);
+	let next_display = type(args?.display_name) == 'string'
+		? clean_display_name(args.display_name) : cur.display_name;
+
+	if (username == 'root') {
+		if (next_role != 'admin' || next_disabled)
+			return { ok: false, error: 'root_immutable' };
+	}
+	if (username == auth.caller.username) {
+		if (next_disabled)
+			return { ok: false, error: 'cannot_disable_self' };
+		if (next_role != 'admin')
+			return { ok: false, error: 'cannot_demote_self' };
+	}
+	if (cur.role == 'admin' && !cur.disabled && (next_role != 'admin' || next_disabled)) {
+		if (active_admin_count(accounts, auth.state) <= 1)
+			return { ok: false, error: 'last_admin' };
+	}
+
+	let login = auth.state.logins[username];
+	let meta = auth.state.metas[username];
+	let meta_sec = ensure_meta_section(c, auth.state, username);
+	let rpcd_dirty = false;
+
+	if (username != 'root') {
+		if (!login?.['.name'])
+			return { ok: false, error: 'not_found' };
+		let rpcd_sec = login['.name'];
+
+		if (!cur.disabled && next_disabled) {
+			if (type(login.password) == 'string' && substr(login.password, 0, 1) == '$')
+				c.set(ADMINS_CONF, meta_sec, 'saved_password', login.password);
+			c.set(RPCD_CONF, rpcd_sec, 'password', '!');
+			rpcd_dirty = true;
+		} else if (cur.disabled && !next_disabled) {
+			let saved = meta?.saved_password;
+			if (type(saved) != 'string' || substr(saved, 0, 1) != '$')
+				return { ok: false, error: 'password_reset_required' };
+			c.set(RPCD_CONF, rpcd_sec, 'password', saved);
+			c.delete(ADMINS_CONF, meta_sec, 'saved_password');
+			rpcd_dirty = true;
+		}
+
+		if (next_role != cur.role) {
+			apply_role_acls(c, rpcd_sec, next_role);
+			rpcd_dirty = true;
+		}
+	}
+
+	c.set(ADMINS_CONF, meta_sec, 'role', next_role);
+	c.set(ADMINS_CONF, meta_sec, 'display_name', next_display);
+	c.set(ADMINS_CONF, meta_sec, 'disabled', next_disabled ? '1' : '0');
+
+	if (rpcd_dirty && !c.commit(RPCD_CONF))
+		return { ok: false, error: 'commit_failed' };
+	if (!c.commit(ADMINS_CONF))
+		return { ok: false, error: 'commit_failed' };
+	if (rpcd_dirty) {
+		d.chmod_config(RPCD_PATH);
+		d.reload_rpcd();
+	}
+	d.chmod_config(ADMINS_PATH);
+
+	let downgraded = (ROLE_RANK[next_role] ?? 0) < (ROLE_RANK[cur.role] ?? 0);
+	let revoked = 0;
+	if (next_disabled || downgraded)
+		revoked = revoke_user_sessions(username, null, d);
+
+	d.audit('account_updated actor=' + auth.caller.username + ' target=' + username +
+		' role=' + next_role + ' disabled=' + (next_disabled ? '1' : '0') + ' revoked=' + revoked);
+	return {
+		ok: true,
+		revoked_sessions: revoked,
+		account: {
+			username: username,
+			role: next_role,
+			role_label: ROLE_LABELS[next_role],
+			display_name: next_display,
+			disabled: next_disabled,
+			is_root: username == 'root',
+			is_current: username == auth.caller.username,
+			created_at: cur.created_at,
+			timeout: cur.timeout,
+			active_sessions: revoked > 0 ? 0 : cur.active_sessions
+		}
+	};
+};
+
+export function reset_password(args, overrides) {
+	let d = resolve_deps(overrides);
+	let c = d.cursor();
+	let auth = require_admin(args, d, c);
+	if (!auth.ok)
+		return { ok: false, error: auth.error };
+	if (!verify_password(auth.caller.username, args?.current_password, auth.login, auth.meta, d))
+		return { ok: false, error: 'invalid_password' };
+
+	let uv = validate_username(args?.username, true);
+	if (!uv.ok)
+		return { ok: false, error: uv.error };
+	let username = uv.value;
+
+	if (username == 'root' && auth.caller.username != 'root')
+		return { ok: false, error: 'forbidden_root_reset' };
+
+	let pv = validate_password(args?.new_password);
+	if (!pv.ok)
+		return { ok: false, error: pv.error };
+
+	let accounts = all_accounts(auth.state, {}, auth.caller.username);
+	let cur = find_account(accounts, username);
+	if (!cur)
+		return { ok: false, error: 'not_found' };
+
+	let login = auth.state.logins[username];
+	if (username == 'root' || substr(login?.password ?? '', 0, 3) == '$p$') {
+		let sys_user = substr(login?.password ?? '', 0, 3) == '$p$' ? substr(login.password, 3) : 'root';
+		if (!d.set_system_password(sys_user, pv.value))
+			return { ok: false, error: 'password_update_failed' };
+	} else {
+		if (!login?.['.name'])
+			return { ok: false, error: 'not_found' };
+		let hashed = hash_password(pv.value, d);
+		if (!hashed)
+			return { ok: false, error: 'hash_failed' };
+		if (cur.disabled) {
+			let meta_sec = ensure_meta_section(c, auth.state, username);
+			c.set(ADMINS_CONF, meta_sec, 'saved_password', hashed);
+			if (!c.commit(ADMINS_CONF))
+				return { ok: false, error: 'commit_failed' };
+			d.chmod_config(ADMINS_PATH);
+		} else {
+			c.set(RPCD_CONF, login['.name'], 'password', hashed);
+			if (!c.commit(RPCD_CONF))
+				return { ok: false, error: 'commit_failed' };
+			d.chmod_config(RPCD_PATH);
+			d.reload_rpcd();
+		}
+	}
+
+	let keep_sid = username == auth.caller.username ? auth.caller.sid : null;
+	let revoked = revoke_user_sessions(username, keep_sid, d);
+	d.audit('password_reset actor=' + auth.caller.username + ' target=' + username + ' revoked=' + revoked);
+	return { ok: true, revoked_sessions: revoked };
+};
+
+export function remove_account(args, overrides) {
+	let d = resolve_deps(overrides);
+	let c = d.cursor();
+	let auth = require_admin(args, d, c);
+	if (!auth.ok)
+		return { ok: false, error: auth.error };
+	if (!verify_password(auth.caller.username, args?.current_password, auth.login, auth.meta, d))
+		return { ok: false, error: 'invalid_password' };
+
+	let uv = validate_username(args?.username, true);
+	if (!uv.ok)
+		return { ok: false, error: uv.error };
+	let username = uv.value;
+
+	if (username == 'root')
+		return { ok: false, error: 'root_immutable' };
+	if (username == auth.caller.username)
+		return { ok: false, error: 'cannot_delete_self' };
+
+	let accounts = all_accounts(auth.state, {}, auth.caller.username);
+	let cur = find_account(accounts, username);
+	if (!cur)
+		return { ok: false, error: 'not_found' };
+	if (cur.role == 'admin' && !cur.disabled && active_admin_count(accounts, auth.state) <= 1)
+		return { ok: false, error: 'last_admin' };
+
+	let rpcd_secs = [];
+	c.foreach(RPCD_CONF, 'login', (s) => {
+		if (s.username == username) push(rpcd_secs, s['.name']);
+	});
+	for (let sec in rpcd_secs)
+		c.delete(RPCD_CONF, sec);
+
+	let meta_secs = [];
+	c.foreach(ADMINS_CONF, 'account', (s) => {
+		if (s.username == username) push(meta_secs, s['.name']);
+	});
+	for (let sec in meta_secs)
+		c.delete(ADMINS_CONF, sec);
+
+	if (length(rpcd_secs) && !c.commit(RPCD_CONF))
+		return { ok: false, error: 'commit_failed' };
+	if (length(meta_secs) && !c.commit(ADMINS_CONF))
+		return { ok: false, error: 'commit_failed' };
+	if (length(rpcd_secs)) {
+		d.chmod_config(RPCD_PATH);
+		d.reload_rpcd();
+	}
+	if (length(meta_secs))
+		d.chmod_config(ADMINS_PATH);
+
+	let revoked = revoke_user_sessions(username, null, d);
+	d.audit('account_deleted actor=' + auth.caller.username + ' target=' + username + ' revoked=' + revoked);
+	return { ok: true, revoked_sessions: revoked };
+};
+
+export function sessions(args, overrides) {
+	let d = resolve_deps(overrides);
+	let c = d.cursor();
+	let auth = require_admin(args, d, c);
+	if (!auth.ok)
+		return { ok: false, error: auth.error };
+
+	let sessions_map = list_all_sessions(d);
+	let out = [];
+	for (let sid, sess in sessions_map) {
+		if (sid == ZERO_SID || type(sess) != 'object')
+			continue;
+		let username = sess.data?.username;
+		if (type(username) != 'string' || !length(username))
+			continue;
+		let role = infer_role(username, auth.state.logins[username], auth.state.metas[username]);
+		push(out, {
+			session_ref: make_session_ref(sid),
+			username: username,
+			role: role,
+			role_label: ROLE_LABELS[role] ?? role,
+			expires: type(sess.expires) == 'int' ? sess.expires : 0,
+			timeout: type(sess.timeout) == 'int' ? sess.timeout : auth.state.session_timeout,
+			is_current: sid == auth.caller.sid
+		});
+	}
+	sort(out, (a, b) => (a.is_current == b.is_current ? (b.expires - a.expires) : (a.is_current ? -1 : 1)));
+	return {
+		ok: true,
+		sessions: out,
+		session_timeout: auth.state.session_timeout
+	};
+};
+
+export function revoke_session(args, overrides) {
+	let d = resolve_deps(overrides);
+	let c = d.cursor();
+	let auth = require_admin(args, d, c);
+	if (!auth.ok)
+		return { ok: false, error: auth.error };
+
+	let ref = args?.session_ref;
+	if (type(ref) != 'string' || has_forbidden_ctrl(ref))
+		return { ok: false, error: 'invalid_session_ref' };
+	let m = match(ref, /^s_[0-9a-f]{16}$/);
+	if (!m || m[0] != ref)
+		return { ok: false, error: 'invalid_session_ref' };
+
+	let sessions_map = list_all_sessions(d);
+	let matched_sid = null;
+	let matched_user = '';
+	for (let sid, sess in sessions_map) {
+		if (sid == ZERO_SID || type(sess) != 'object')
+			continue;
+		if (ct_equal(make_session_ref(sid), ref)) {
+			matched_sid = sid;
+			matched_user = sess.data?.username ?? '';
+			break;
+		}
+	}
+	if (!matched_sid)
+		return { ok: false, error: 'not_found' };
+	if (matched_sid == auth.caller.sid && !is_bool_true(args?.allow_current))
+		return { ok: false, error: 'cannot_revoke_current' };
+
+	d.ubus_call('session', 'destroy', { ubus_rpc_session: matched_sid });
+	d.audit('session_revoked actor=' + auth.caller.username + ' target=' + matched_user + ' ref=' + ref);
+	return { ok: true, revoked: 1 };
+};
+
+export function revoke_other_sessions(args, overrides) {
+	let d = resolve_deps(overrides);
+	let c = d.cursor();
+	let auth = require_admin(args, d, c);
+	if (!auth.ok)
+		return { ok: false, error: auth.error };
+
+	let sessions_map = list_all_sessions(d);
+	let revoked = 0;
+	for (let sid, sess in sessions_map) {
+		if (sid == ZERO_SID || type(sess) != 'object')
+			continue;
+		if (sid == auth.caller.sid)
+			continue;
+		if (type(sess.data?.username) != 'string' || !length(sess.data.username))
+			continue;
+		d.ubus_call('session', 'destroy', { ubus_rpc_session: sid });
+		revoked++;
+	}
+	d.audit('other_sessions_revoked actor=' + auth.caller.username + ' count=' + revoked);
+	return { ok: true, revoked: revoked };
+};
+
+export function set_timeout(args, overrides) {
+	let d = resolve_deps(overrides);
+	let c = d.cursor();
+	let auth = require_admin(args, d, c);
+	if (!auth.ok)
+		return { ok: false, error: auth.error };
+
+	let tv = validate_timeout(args?.timeout);
+	if (!tv.ok)
+		return { ok: false, error: tv.error };
+
+	if (c.get(ADMINS_CONF, 'main') == null)
+		c.set(ADMINS_CONF, 'main', 'settings');
+	c.set(ADMINS_CONF, 'main', 'session_timeout', '' + tv.value);
+
+	let rpcd_secs = [];
+	c.foreach(RPCD_CONF, 'login', (s) => push(rpcd_secs, s['.name']));
+	for (let sec in rpcd_secs)
+		c.set(RPCD_CONF, sec, 'timeout', '' + tv.value);
+
+	if (!c.commit(ADMINS_CONF))
+		return { ok: false, error: 'commit_failed' };
+	d.chmod_config(ADMINS_PATH);
+	if (length(rpcd_secs)) {
+		if (!c.commit(RPCD_CONF))
+			return { ok: false, error: 'commit_failed' };
+		d.chmod_config(RPCD_PATH);
+		d.reload_rpcd();
+	}
+
+	d.audit('session_timeout_updated actor=' + auth.caller.username + ' timeout=' + tv.value);
+	return { ok: true, timeout: tv.value };
+};

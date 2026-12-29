@@ -304,6 +304,7 @@ ADDON_PACKAGES = {
     'vpn': 'easywrt-addon-vpn',
     'multiwan': 'easywrt-addon-multiwan',
     'notify': 'easywrt-addon-notify',
+    'admins': 'easywrt-addon-admins',
 }
 ADDON_DEPENDS = {
     'speedtest': ['luci-theme-easywrt'],
@@ -324,6 +325,7 @@ ADDON_DEPENDS = {
     'vpn': ['luci-theme-easywrt'],
     'multiwan': ['luci-theme-easywrt'],
     'notify': ['luci-theme-easywrt'],
+    'admins': ['luci-theme-easywrt'],
 }
 
 
@@ -563,6 +565,12 @@ class Fixture:
             self.www / 'view/cortex/set/notify.js',
             self.usr_share / 'luci/menu.d/easywrt-notify.json',
         ]
+        self.admins_files = [
+            self.config / 'easywrt-admins',
+            self.rpcd / 'acl.d/easywrt-admins.json',
+            self.rpcd / 'ucode/easywrt-admins.uc',
+            self.usr_share / 'ucode/cortex/admins.uc',
+        ]
         self.addon_files = {
             'speedtest': self.integration_files,
             'adguard': self.adguard_files,
@@ -582,6 +590,7 @@ class Fixture:
             'vpn': self.vpn_files,
             'multiwan': self.multiwan_files,
             'notify': self.notify_files,
+            'admins': self.admins_files,
         }
         self._write_manager(self.apk, 'apk')
         self._write_manager(self.opkg, 'opkg')
@@ -2445,7 +2454,7 @@ class AddonsOpsTest(unittest.TestCase):
         inv = fx.run(self.exe, 'inventory')
         by_id = {p['id']: p for p in inv['packages']}
         self.assertEqual(set(by_id), set(all_ids))
-        for addon in ('traffic', 'latency', 'clientid', 'dns-activity', 'history', 'analytics', 'sqm', 'vpn', 'multiwan', 'notify'):
+        for addon in ('traffic', 'latency', 'clientid', 'dns-activity', 'history', 'analytics', 'sqm', 'vpn', 'multiwan', 'notify', 'admins'):
             item = by_id[addon]
             self.assertTrue(item['available'], (addon, item))
             self.assertEqual(item['action'], 'install')
@@ -2536,7 +2545,7 @@ class AddonsOpsTest(unittest.TestCase):
         self.assertTrue(any('catalog is invalid' in b for b in r['blockers']))
 
     def test_new_module_install_remove_and_retained_config(self):
-        simple = ('traffic', 'latency', 'clientid', 'dns-activity', 'history', 'analytics', 'sqm', 'vpn', 'multiwan', 'notify')
+        simple = ('traffic', 'latency', 'clientid', 'dns-activity', 'history', 'analytics', 'sqm', 'vpn', 'multiwan', 'notify', 'admins')
         fx = self.new_fixture(self.base_packages(), catalog_ids=tuple(ADDON_PACKAGES))
         for addon in simple:
             with self.subTest(addon=addon):

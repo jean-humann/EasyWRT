@@ -255,6 +255,7 @@ for item in \
     "vpn:easywrt-addon-vpn" \
     "multiwan:easywrt-addon-multiwan" \
     "notify:easywrt-addon-notify" \
+    "admins:easywrt-addon-admins" \
     "catalog:easywrt-pilot-catalog"; do
     short=${item%%:*}
     pkg=${item#*:}

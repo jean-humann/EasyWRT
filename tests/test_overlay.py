@@ -24,7 +24,7 @@ class OverlayTest(unittest.TestCase):
                     self.assertFalse(data.startswith(b'\x7fELF'))
                     self.assertEqual(data, (OVERLAY / entry.name).read_bytes())
                     if entry.name.startswith('etc/config/'):
-                        self.assertIn(Path(entry.name).name, ['cortex-speedtest', 'cortex-chanai', 'cortex-latency', 'cortex-multiwan', 'easywrt', 'easywrt-notify', 'easywrt-wifi'])
+                        self.assertIn(Path(entry.name).name, ['cortex-speedtest', 'cortex-chanai', 'cortex-latency', 'cortex-multiwan', 'easywrt', 'easywrt-admins', 'easywrt-notify', 'easywrt-wifi'])
 
     def test_routes(self):
         menu = {}
@@ -114,10 +114,17 @@ class OverlayTest(unittest.TestCase):
         self.assertEqual(notify_acl['read'], {'ubus': {'easywrt.notify': ['status']}})
         self.assertEqual(notify_acl['write'], {'ubus': {'easywrt.notify': ['save', 'test']}})
 
+        admins_acl = json.loads((acl_dir / 'easywrt-admins.json').read_text())['easywrt-admins']
+        self.assertEqual(admins_acl['read'], {'ubus': {'easywrt.admins': ['list', 'sessions']}, 'uci': ['easywrt-admins']})
+        self.assertEqual(set(admins_acl['write']['ubus']['easywrt.admins']),
+                         {'create', 'update', 'reset_password', 'delete',
+                          'revoke_session', 'revoke_other_sessions', 'set_timeout'})
+        self.assertEqual(admins_acl['write']['uci'], ['easywrt-admins'])
+
         services = (OVERLAY / 'usr/libexec/easywrt-services').read_text()
         for token in ('easywrt-cloud', 'easywrt-activity', 'easywrt-aps',
                       'easywrt-nlbwmon-watchdog', 'clientid', 'latency',
-                      'speedtest', 'chanai', 'multiwan', 'notify'):
+                      'speedtest', 'chanai', 'multiwan', 'notify', 'admins'):
             self.assertNotIn(token, services)
         self.assertIn('easywrt-update', services)
         self.assertIn('start_one live', services)

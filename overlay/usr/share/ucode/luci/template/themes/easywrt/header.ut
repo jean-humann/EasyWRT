@@ -114,7 +114,7 @@
 					<svg class="cx-icon" aria-hidden="true"><use href="{{ media }}/icons.svg?v={{ cxv }}#i-power"/></svg>{{ _('Reboot') }}
 				</a>
 				{% endif %}
-				<a class="u-um-item" role="menuitem" href="{{ url('admin/logout') }}">
+				<a class="u-um-item u-um-logout" role="menuitem" href="{{ url('admin/logout') }}">
 					<svg class="cx-icon" aria-hidden="true"><use href="{{ media }}/icons.svg?v={{ cxv }}#i-log-out"/></svg>{{ _('Log out') }}
 				</a>
 				<div class="u-um-ver">EasyWRT</div>
