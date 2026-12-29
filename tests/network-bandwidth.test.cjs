@@ -495,6 +495,7 @@ test('edit preserves untouched SQM options, stages nothing when unchanged, disab
   assert.equal(h.uci.get('sqm', 'custom_guest', 'enabled'), '1');
 
   h.networks.remove('guest');
+  assert.equal(h.uci.get('network', 'br_guest_dev'), null);
   assert.equal(h.uci.get('sqm', 'custom_guest', 'enabled'), '0');
   assert.equal(h.uci.get('sqm', 'wan_q', 'enabled'), '1', 'unrelated WAN queue untouched');
 });
@@ -839,6 +840,9 @@ test('custom bridges and parents of implicit VLANs are not disposable', async ()
   h.uci.unset('network', 'guest', 'device');
   h.uci.store.network.push({ '.type': 'bridge-vlan', device: 'br-guest2', vlan: '7' });
   assert.equal(h.networks.ensureBridge('guest'), 'br-guest3');
+  h.uci.store.network.push({ '.type': 'interface', '.name': 'shared', device: 'br-guest3' });
+  h.networks.remove('guest');
+  assert.ok(h.uci.sections('network', 'device').some((d) => d.name === 'br-guest3'));
 });
 
 test('netSave handles disabled queue with missing direction, equivalent formatting, stale b.q, duplicate queues, and sid collisions', async () => {

@@ -653,13 +653,16 @@ return view.extend({
 	remove(n) {
 		const vm = vlan.model(vui.io);
 		const vid = vm?.nets.filter((x) => x.name == n && !x.def)[0]?.vid;
-		const dev = this.haveSqm && this.sqm ? this.sqm.netIface(uci.get('network', n), n) : null;
+		const network = uci.get('network', n);
+		const emptyBridge = this.emptyBridgeOf(network, vm);
+		const dev = this.haveSqm && this.sqm ? this.sqm.netIface(network, n) : null;
 
 		if (dev && !uci.sections('network', 'interface').some((x) => x['.name'] != n && this.sqm.netIface(x, x['.name']) == dev))
 			this.sqm.netRemove(dev);
 
 		vlan.unisolate(vui.io, n);
 		uci.remove('network', n);
+		if (emptyBridge) uci.remove('network', emptyBridge['.name']);
 
 		/* its bridge VLAN goes too, unless another network shares it */
 		if (vid != null && !vm.nets.some((x) => x.vid == vid && x.name != n))
