@@ -93,6 +93,7 @@ class ProtectionFixture:
             '/etc/init.d/banip': str(self.banip_init),
             '/usr/bin/banip-service.sh': str(self.banip_service),
             '/var/run/banIP/banIP.runtime.json': str(self.banip_runtime),
+            '/var/run/banip_runtime.json': str(self.banip_runtime.parent.parent / 'banip_runtime.json'),
             '/usr/share/luci/menu.d/luci-app-banip.json': str(self.banip_luci),
         }
         source = rewrite(BACKEND.read_text(), mapping)
@@ -474,6 +475,8 @@ class ProtectionRpcTest(unittest.TestCase):
                 self.addCleanup(folder.cleanup)
                 fx = ProtectionFixture(Path(folder.name), self.exe, socket_present=False, installed=False)
                 fx.install_banip(via=via, luci=luci, runtime=live_runtime)
+                if via == 'init':  # OpenWrt 24.10
+                    fx.banip_runtime.rename(fx.banip_runtime.parent.parent / 'banip_runtime.json')
                 result = fx.call('engine', summary=False)
                 self.assertEqual(result['banip'], {
                     'installed': True,

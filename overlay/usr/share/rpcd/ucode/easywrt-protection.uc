@@ -686,10 +686,11 @@ function banip_summary() {
 	let luci = fs.stat(banipLuci)?.type == 'file';
 	let unavailable = { installed: true, available: false, status: 'unavailable',
 		entries: null, feeds: null, local_lists: null, last_run: null, luci };
-	let st = fs.lstat(banipRuntime);
+	let path = fs.lstat(banipRuntime) ? banipRuntime : '/var/run/banip_runtime.json';
+	let st = fs.lstat(path);
 	if (st?.type != 'file' || st.size <= 0 || st.size > 65536) return unavailable;
 	let data = null;
-	try { data = json(fs.readfile(banipRuntime, 65536)); } catch (e) { data = null; }
+	try { data = json(fs.readfile(path, 65536)); } catch (e) { data = null; }
 	if (type(data) != 'object') return unavailable;
 	let rawStatus = type(data.status) == 'string' ? trim(data.status) : '';
 	let status = lc(match(rawStatus, /^([a-zA-Z][a-zA-Z0-9_-]{0,31})/)?.[1] || '');
