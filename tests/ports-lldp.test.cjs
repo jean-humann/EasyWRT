@@ -214,7 +214,6 @@ async function mountPorts(opts = {}) {
   let loadCalls = 0;
   let savedHandler = null;
   let currentSnap = opts.snap || baseSnap();
-  let currentLldp = opts.lldp;
   const data = {
     svgEl,
     useStyles: async () => {},
@@ -252,7 +251,7 @@ async function mountPorts(opts = {}) {
     get loadCalls() { return loadCalls; },
     get savedHandler() { return savedHandler; },
     setSnap(next) { currentSnap = next; },
-    setLldp(next) { currentLldp = next; opts.lldp = next; },
+    setLldp(next) { opts.lldp = next; },
     async poll() { for (const fn of pollers) await fn(); await tick(); }
   };
 }
@@ -562,6 +561,13 @@ test('throttles cortex.hw lldp RPC to 20s while ports refresh every 5s and skips
     assert.equal(ctx.lldpCalls.length, 3, 'returning to Main after TTL expiry refreshes lldp');
     assert.match(ctx.root.textContent, /switch-gamma/);
     assert.equal(ctx.view.rates.lan1?.[0], rateBefore);
+
+    const closed = ctx.view.table.pickerClosed;
+    clock.advance(-60000);
+    ctx.setLldp({ available: false, neighbors: {} });
+    await ctx.poll();
+    assert.equal(ctx.lldpCalls.length, 4, 'a backwards clock step expires the cache');
+    assert.ok(ctx.view.table.pickerClosed > closed, 'close stale picker when neighbors disappear');
   } finally {
     clock.restore();
   }

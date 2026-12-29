@@ -20,7 +20,8 @@ const LLDP_TTL = 20000;
 const lldpCache = { at: -Infinity, value: { available: false, neighbors: {} }, pending: null };
 
 function loadLldp() {
-	if (Date.now() - lldpCache.at < LLDP_TTL)
+	const age = Date.now() - lldpCache.at;
+	if (age >= 0 && age < LLDP_TTL)
 		return Promise.resolve(lldpCache.value);
 	if (lldpCache.pending)
 		return lldpCache.pending;
@@ -659,7 +660,9 @@ return view.extend({
 	draw() {
 		this.scopePorts();
 		const showLldp = this.scope === null && !!this.snap?.lldp?.available && this.localPorts.some((p) => p.lldp?.length);
-		this.table.cols = showLldp ? this.allCols.slice() : this.baseCols.slice();
+		const cols = showLldp ? this.allCols : this.baseCols;
+		if (this.table.cols.length !== cols.length) this.table.closePicker?.();
+		this.table.cols = cols.slice();
 		const q = this.query;
 		const searched = this.ports.filter((p) => !q || [ p.label, p.device, p.conn, lldpSearchText(p) ].some((v) => v && String(v).toLowerCase().indexOf(q) >= 0));
 		const rows = searched.filter((p) => GROUPS.every(([ id, , fn ]) => !this.filters[id] || this.filters[id].indexOf(fn(p)) >= 0));
