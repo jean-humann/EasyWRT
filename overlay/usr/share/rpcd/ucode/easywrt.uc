@@ -149,7 +149,7 @@ return { 'easywrt': {
             connections: count == null ? null : +trim(count), limit: max == null ? null : +trim(max) };
     } },
     roams: { call: roams },
-    dependencies: { call: function(req) {
+    dependencies: { args: { pairing: true }, call: function(req) {
         const pairing = !(req && req.args && req.args.pairing === false);
         const cache = {};
         const missing = {};
