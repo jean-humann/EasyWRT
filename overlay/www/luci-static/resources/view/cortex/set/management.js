@@ -696,10 +696,9 @@ return view.extend({
 		try { res = await callBackupList(); } catch { res = null; }
 		if (!res || typeof res !== 'object' || res.ok !== true || !Array.isArray(res.snapshots)) {
 			if (res?.error === 'directory' && this.managementWritable !== false) {
-				this.snapBody.hidden = false;
-				this.snapBody.replaceChildren(E('p', { class: 'u-warn', role: 'alert' }, [
-					_('Cannot access saved snapshots. Check that /etc/easywrt-backups is a directory owned by root with permissions 0700.')
-				]));
+				this.snap.available = false;
+				this.snap.directoryError = true;
+				this.drawSnapshots();
 			} else if (!isRefresh) {
 				this.snap.loaded = true;
 				this.snap.available = false;
@@ -709,6 +708,7 @@ return view.extend({
 		}
 		this.snap.loaded = true;
 		this.snap.available = true;
+		this.snap.directoryError = false;
 		this.snap.list = res.snapshots;
 		this.snap.max = typeof res.max_snapshots === 'number' && res.max_snapshots > 0 ? res.max_snapshots : 5;
 		this.snap.free_kb = typeof res.free_kb === 'number' ? res.free_kb : null;
@@ -718,6 +718,13 @@ return view.extend({
 
 	drawSnapshots() {
 		if (!this.snapBody) return;
+		if (this.snap?.directoryError) {
+			this.snapBody.hidden = false;
+			this.snapBody.replaceChildren(E('p', { class: 'u-warn', role: 'alert' }, [
+				_('Cannot access saved snapshots. Check that /etc/easywrt-backups is a directory owned by root with permissions 0700.')
+			]));
+			return;
+		}
 		if (!this.snap || !this.snap.available) {
 			this.snapBody.hidden = true;
 			this.snapBody.replaceChildren();

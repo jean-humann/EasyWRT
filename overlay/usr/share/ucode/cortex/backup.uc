@@ -53,13 +53,31 @@ function path_segments(p) {
 	return out;
 }
 
-function entry_token_covers(token, target_segs) {
+function path_covers(token, target_segs) {
 	let e_segs = path_segments(token);
 	let n = length(e_segs) < length(target_segs) ? length(e_segs) : length(target_segs);
 	for (let i = 0; i < n; i++) {
 		if (!wildcard(target_segs[i], e_segs[i])) return false;
 	}
 	return true;
+}
+
+function entry_token_covers(token, target_segs) {
+	if (path_covers(token, target_segs)) return true;
+	if (substr(token, 0, 1) != '/') return false;
+
+	// Resolve only the existing prefix: the snapshot directory may not exist yet.
+	let parts = split(token, '/');
+	let real = '';
+	for (let i = 1; i < length(parts); i++) {
+		let next = match(parts[i], /[?*\[]/) ? null : fs.realpath(real + '/' + parts[i]);
+		if (!next) {
+			real += '/' + join('/', slice(parts, i));
+			break;
+		}
+		real = next;
+	}
+	return real != token && path_covers(real, target_segs);
 }
 
 function entry_covers_target(line, target_segs) {
@@ -412,7 +430,8 @@ export function create(args, opts) {
 	}
 	pre.close();
 
-	let rc = system(argv, 15000);
+	// The helper's stdout must contain only the JSON reply.
+	let rc = system([ '/bin/sh', '-c', 'exec "$@" >/dev/null', 'backup', ...argv ], 15000);
 	if (rc !== 0) {
 		fs.unlink(tmp_archive);
 		unlock();

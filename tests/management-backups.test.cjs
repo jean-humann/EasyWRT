@@ -301,6 +301,20 @@ test('explains unsafe snapshot directory permissions to admins', async () => {
 	assert.match(h.document.querySelector('.u-snap [role="alert"]').textContent, /0700/);
 });
 
+test('a directory error after save or delete persists until the next successful refresh', async () => {
+	for (const action of ['createSnapshot', 'deleteSnapshot']) {
+		const h = setup({ handlers: { list: n => n === 2 ? { ok: false, error: 'directory' } : { ok: true, snapshots: [] } } });
+		await flush();
+		await h.view[action]('20261228-200000');
+		const body = h.view.snapBody;
+		assert.match(body.querySelector('[role="alert"]').textContent, /0700/);
+		assert.equal(body.querySelector('button, [role="status"]'), null);
+		await h.view.loadSnapshots(true);
+		assert.equal(body.querySelector('[role="alert"]'), null);
+		assert.ok(body.querySelector('[data-snap-action="create"]'));
+	}
+});
+
 test('hides Saved snapshots UI gracefully when RPC is absent, fails, or returns error', async () => {
 	for (const cfg of [
 		{ name: 'missing', opts: { missingRpc: true } },

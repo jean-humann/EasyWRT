@@ -98,6 +98,7 @@ class BackupUcodeTest(unittest.TestCase):
         fixture.write_bytes(payload)
         body = (
             '#!/bin/sh\n'
+            'echo "Saving config files..."\n'
             f'printf \'%s\\n\' "$@" >> "{self.argv_log}"\n'
             'if [ "$1" = "-b" ] && [ -n "$2" ]; then\n'
             f'    if [ "{exit_code}" -ne 0 ]; then\n'
@@ -150,7 +151,6 @@ printf('%J\\n', OUT);
     def test_live_backup_and_snapshot_share_lock(self):
         lock = self.base / 'backup.lock'
         helper = self.base / 'helper'
-        self.fake_sysupgrade.write_text(self.fake_sysupgrade.read_text().replace('#!/bin/sh\n', '#!/bin/sh\necho status\n'))
         source = (OVERLAY / 'usr/libexec/easywrt-backup').read_text()
         source = source.replace('/var/lock/easywrt-backup.lock', str(lock))
         source = source.replace("DEFAULT_SYSUPGRADE, '-q', '-b'", f"'{self.fake_sysupgrade}', '-b'")
@@ -510,6 +510,8 @@ return backup.create(DATA.args, o);
                     )
 
     def test_anti_recursion_guard(self):
+        alias = self.base / 'alias'
+        alias.symlink_to(self.base, target_is_directory=True)
         for idx, exe in enumerate(BUILDS):
             with self.subTest(ucode=exe.parent.name):
                 bdir = self.base / f'rec-{idx}'
@@ -524,6 +526,9 @@ return backup.create(DATA.args, o);
                     '/',
                     str(self.base) + f'/rec-{idx}/*.tar.gz',
                     str(self.base) + '/rec-*',
+                    str(alias / bdir.name),
+                    str(alias / 'rec-*'),
+                    f'/etc/dropbear {alias}/{bdir.name}/*.tar.gz',
                 ]
                 for entry in bad_entries:
                     conf.write_text(f'# comment\n{entry}\n')
@@ -535,7 +540,7 @@ return backup.create(DATA.args, o);
                     self.assertEqual(res, {'ok': False, 'error': 'recursive_config'}, entry)
 
                 # Safe sysupgrade.conf + recursive keep.d file must also be refused
-                conf.write_text(f'# {bdir}\n{bdir}-other\n/etc/dropbear/\n')
+                conf.write_text(f'# {bdir}\n{bdir}-other\n{alias}/unrelated-*\n/etc/dropbear/\n')
                 keep_file = kdir / 'custom-backup'
                 keep_file.write_text(f'{bdir}\n')
                 res = self.run_uc(
