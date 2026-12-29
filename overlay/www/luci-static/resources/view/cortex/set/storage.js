@@ -57,16 +57,18 @@ return view.extend({
 			try { const state = await storageMod.status(); cloudMode = state?.mode === 'cloud'; } catch (e) {}
 		}
 		const jobs = [ set.useStyles(), storageMod ? Promise.resolve().then(() => storageMod.styles()).catch(() => null) : Promise.resolve(null) ];
-		if (!storageMod) return Promise.all(jobs).then(() => ({ storageMod: null, cloudPresent: false, cloudMode: false, activityRoute: false, eventsRoute: false }));
-		const [ , , activityRoute, eventsRoute ] = await Promise.all(jobs.concat([
+		if (!storageMod) return Promise.all(jobs).then(() => ({ storageMod: null, cloudPresent: false, cloudMode: false, activityRoute: false, eventsRoute: false, writable: false }));
+		const [ , , activityRoute, eventsRoute, writable ] = await Promise.all(jobs.concat([
 			routeAllowed([ 'admin', 'settings', 'activity' ]),
-			routeAllowed([ 'admin', 'status', 'logs', 'events' ])
+			routeAllowed([ 'admin', 'status', 'logs', 'events' ]),
+			typeof set.canWrite == 'function' ? set.canWrite([ 'admin', 'settings', 'storage' ]) : true
 		]));
-		return { storageMod, cloudPresent, cloudMode, activityRoute, eventsRoute };
+		return { storageMod, cloudPresent, cloudMode, activityRoute, eventsRoute, writable: writable !== false };
 	},
 
 	render(loaded) {
-		const { storageMod, cloudPresent, cloudMode, activityRoute, eventsRoute } = loaded || {};
+		const { storageMod, cloudPresent, cloudMode, activityRoute, eventsRoute, writable } = loaded || {};
+		const canEdit = writable !== false;
 		const related = (cls) => {
 			const links = [];
 			if (activityRoute !== false) links.push(E('a', { class: 'ew-link', href: L.url('admin/settings/activity') }, [_('DNS Activity')]));
@@ -78,15 +80,16 @@ return view.extend({
 				E('header', { class: 'ew-head' }, [ E('h2', {}, [_('DNS history')]) ]),
 				E('p', { class: 'u-muted' }, [_('Log storage is not available on this router.')])
 			]);
-		const editor = cloudMode && !cloudPresent ? null : storageMod.editor();
+		const editor = cloudMode && !cloudPresent ? null : storageMod.editor(null, false, { readonly: !canEdit });
 		if (editor && !cloudPresent) hideCloudControls(editor);
 		return E('div', { class: 'u-set ew-storage' }, [
 			E('header', { class: 'ew-head' }, [
 				E('h2', {}, [_('DNS history')]),
 				related('ew-related-top')
 			]),
+			canEdit ? '' : (typeof set.readOnlyNote == 'function' ? set.readOnlyNote() : ''),
 			editor || E('p', { class: 'u-muted' }, [_('Cloud storage controls require the Cloud module. Existing storage settings are kept.')]),
-			storageMod.transfer(),
+			storageMod.transfer({ readonly: !canEdit }),
 			related('ew-related-bottom')
 		]);
 	},

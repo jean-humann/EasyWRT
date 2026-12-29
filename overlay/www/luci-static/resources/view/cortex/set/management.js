@@ -126,6 +126,8 @@ function normalizeModeReview(raw, target) {
 }
 
 async function routeWritable(path) {
+	if (typeof set?.canWrite == 'function') return set.canWrite(path);
+	if (typeof L != 'undefined' && typeof L.hasViewPermission == 'function' && L.hasViewPermission() === false) return false;
 	if (typeof ui == 'undefined' || !ui.menu || typeof ui.menu.load != 'function') return true;
 	try {
 		const tree = await ui.menu.load();
@@ -640,6 +642,7 @@ return view.extend({
 
 	backups() {
 		const download = async (ev) => {
+			if (this.managementWritable === false) return;
 			const button = ev.currentTarget;
 			button.disabled = true;
 			try {
@@ -656,12 +659,13 @@ return view.extend({
 		this.snap = { loaded: false, available: false, list: [], max: 5, free_kb: null, busy: null, busyId: null, note: '', error: null, status: null };
 		this.snapBody = E('div', { class: 'u-snap', hidden: '' });
 
+		const writable = this.managementWritable !== false;
 		const box = set.box(_('Backups'), null, [
 			E('p', {}, [ _('Backups are manual. Download a copy to this device. Restoring a backup restarts the router.') ]),
-			E('div', { class: 'u-mgmt-actions' }, [
-				this.managementWritable ? E('button', { type: 'button', class: 'btn', click: download }, [ _('Download backup') ]) : '',
+			writable ? E('div', { class: 'u-mgmt-actions' }, [
+				E('button', { type: 'button', class: 'btn', click: download }, [ _('Download backup') ]),
 				E('a', { class: 'btn', href: L.url('admin/system/flash') }, [ _('Restore from backup') ])
-			]),
+			]) : E('p', { class: 'u-muted' }, [ _('Backups and restores require administrator write access.') ]),
 			this.snapBody
 		]);
 		box.dataset.sec = 'backups';
@@ -1758,7 +1762,7 @@ return view.extend({
 	},
 
 	async checkUpdates() {
-		if (this.upd.checking) return;
+		if (this.managementWritable === false || this.upd.checking) return;
 		this.upd.checking = true;
 		this.upd.error = null;
 		this.drawUpdates();
@@ -1774,6 +1778,7 @@ return view.extend({
 	},
 
 	async retryCleanup(ev) {
+		if (this.managementWritable === false) return;
 		const btn = ev?.currentTarget;
 		if (btn) btn.disabled = true;
 		this.upd.error = null;
@@ -1819,7 +1824,7 @@ return view.extend({
 
 	confirmUpdate() {
 		const st = this.upd.status;
-		if (!st?.can_install) return;
+		if (this.managementWritable === false || !st?.can_install) return;
 		const start = E('button', { type: 'button', class: 'btn cbi-button-action', click: async (ev) => {
 			ev.currentTarget.disabled = true;
 			try {

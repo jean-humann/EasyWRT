@@ -27,9 +27,15 @@ let localOnly = false;
    after a reset, show the new local counters only */
 const read = () => !localOnly && typeof activity.withUploaded === 'function' ? activity.withUploaded() : activity.snapshot();
 return view.extend({
-	load() { return Promise.all([set.useStyles(), read(), allowedRoutes()]); },
-	render([, state, routes]) {
+	load() {
+		return Promise.all([
+			set.useStyles(), read(), allowedRoutes(),
+			typeof set.canWrite == 'function' ? set.canWrite([ 'admin', 'settings', 'activity' ]) : true
+		]);
+	},
+	render([, state, routes, writable]) {
 		routes = routes || { protection: false, storage: false };
+		const canEdit = writable !== false;
 		const root = E('div', { class: 'u-set u-ov ew-activity' });
 		let tab = Object.keys(labels).includes(location.hash.slice(1)) ? location.hash.slice(1) : 'apps';
 		let revision = 0;
@@ -38,6 +44,7 @@ return view.extend({
 			if (revision === id) { state = next; draw(); }
 		};
 		const configure = source => {
+			if (!canEdit) return;
 			const title = source === 'clear' ? _('Reset EasyWRT counts') : source === 'off' ? _('Stop and clear activity') : _('Collect from %s').format(sources[source]);
 			const details = source === 'clear' ? _('Start new counters. This does not delete the original DNS log.') : source === 'off' ?
 				_('Stop the collector and remove its RAM database. Your DNS resolver and its logs will not change.') :
@@ -67,10 +74,11 @@ return view.extend({
 				E('p', {}, [_('Counts include background queries, not visits. They reset daily.')])];
 			if (s.source === 'adguard' && s.updated) sourceInfo.push(E('p', {}, [_('Last log write: '), date(s.updated)]));
 			if (s.dropped || s.partial) sourceInfo.push(E('p', {}, [_('Partial data: the log or 2,000-domain memory limit was reached.')]));
+			if (!canEdit) sourceInfo.unshift(typeof set.readOnlyNote == 'function' ? set.readOnlyNote() : E('p', { class: 'u-muted', 'data-readonly-note': '1' }, [ _('Read-only session. Changing settings requires write access.') ]));
 			const actions = [routes.storage && [_('Log Storage'), L.url('admin/settings/storage')], s.adguard && routes.protection && [_('AdGuard Home'), L.url('admin/settings/protection')],
-				s.adguard && s.source !== 'adguard' && [_('Use AdGuard Home'), () => configure('adguard')],
-				s.source !== 'dnsmasq' && [_('Use dnsmasq'), () => configure('dnsmasq')],
-				s.enabled && [_('Reset counts'), () => configure('clear')], s.enabled && [_('Stop and clear'), () => configure('off')]];
+				canEdit && s.adguard && s.source !== 'adguard' && [_('Use AdGuard Home'), () => configure('adguard')],
+				canEdit && s.source !== 'dnsmasq' && [_('Use dnsmasq'), () => configure('dnsmasq')],
+				canEdit && s.enabled && [_('Reset counts'), () => configure('clear')], canEdit && s.enabled && [_('Stop and clear'), () => configure('off')]];
 			const content = [set.box(_('DNS Activity'), null, sourceInfo, actions)];
 			if (s.enabled) {
 				const cols = [[_('Name'), r => E('span', { class: 'ew-activity-name' }, [

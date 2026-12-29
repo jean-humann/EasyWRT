@@ -1,0 +1,19 @@
+{
+	"easywrt-self": {
+		"description": "EasyWRT self-service account info and password change for the signed-in user.",
+		"read": {
+			"ubus": {
+				"easywrt.admins": [
+					"whoami"
+				]
+			}
+		},
+		"write": {
+			"ubus": {
+				"easywrt.admins": [
+					"change_my_password"
+				]
+			}
+		}
+	}
+}

@@ -236,7 +236,8 @@ return baseclass.extend({
 	 * Settings › Internet: schedule form and history table.
 	 * set: the cortex.set module (Form, box, table); onStaged() after a change was staged.
 	 */
-	settings(set, sched, hist, onStaged) {
+	settings(set, sched, hist, onStaged, opts) {
+		const readonly = !!opts?.readonly;
 		const f = new set.Form();
 		const ch = sched.choices || FALLBACK;
 		const dflt = Object.assign({}, FALLBACK.defaults, ch.defaults);
@@ -261,6 +262,7 @@ return baseclass.extend({
 		const init = JSON.stringify(f.values());
 
 		btn.addEventListener('click', () => {
+			if (readonly) return;
 			msg.className = 'u-ebar-msg';
 
 			if (!f.validate()) return;
@@ -297,6 +299,8 @@ return baseclass.extend({
 			}).finally(() => { btn.disabled = false; });
 		});
 		f.refresh();
+		if (readonly)
+			f.node.querySelectorAll('input, select, textarea, button').forEach((el) => { el.disabled = true; });
 
 		const last = hist[0];
 		const via = last ? path(last) : null;
@@ -307,7 +311,7 @@ return baseclass.extend({
 				_('Tests run on this router and measure its own path to the internet: last time out through %s. A slower link on that path (for example a 100 Mbit/s port) caps the result.').format(via) :
 				_('Tests run on this router and measure its own path to the internet, to the nearest speedtest.net server. A slower link on that path caps the result.')),
 			f.node,
-			E('div', { 'class': 'u-frow' }, [ E('div', { 'class': 'u-flabel' }), E('div', { 'class': 'u-sacts' }, [ btn, msg ]) ]),
+			readonly ? '' : E('div', { 'class': 'u-frow' }, [ E('div', { 'class': 'u-flabel' }), E('div', { 'class': 'u-sacts' }, [ btn, msg ]) ]),
 			E('div', { 'class': 'u-fhead' }, [ _('History') ]),
 			set.table([
 				[ _('Time'), (r) => E('span', { 'title': new Date(r.time * 1000).toLocaleString() }, [ when(r.time) ]) ],

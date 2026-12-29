@@ -1,0 +1,74 @@
+{
+	"easywrt-network": {
+		"description": "EasyWRT network, DHCP, firewall, UPnP, DDNS, and WAN settings.",
+		"read": {
+			"ubus": {
+				"uci": [
+					"get",
+					"changes"
+				],
+				"cortex.wan": [
+					"certs"
+				],
+				"luci.ddns": [
+					"get_services_status",
+					"get_ddns_state",
+					"get_env"
+				],
+				"luci.upnp": [
+					"get_status"
+				],
+				"file": [
+					"read",
+					"list"
+				]
+			},
+			"file": {
+				"/usr/share/ddns/default": [
+					"list"
+				],
+				"/usr/share/ddns/default/*": [
+					"read"
+				],
+				"/usr/share/ddns/custom": [
+					"list"
+				],
+				"/usr/share/ddns/custom/*": [
+					"read"
+				],
+				"/usr/share/ddns/list": [
+					"read"
+				]
+			},
+			"uci": [
+				"network",
+				"dhcp",
+				"firewall",
+				"upnpd",
+				"ddns"
+			]
+		},
+		"write": {
+			"ubus": {
+				"uci": [
+					"add",
+					"set",
+					"delete",
+					"order",
+					"rename",
+					"revert"
+				],
+				"cortex.wan": [
+					"mtu_probe"
+				]
+			},
+			"uci": [
+				"network",
+				"dhcp",
+				"firewall",
+				"upnpd",
+				"ddns"
+			]
+		}
+	}
+}

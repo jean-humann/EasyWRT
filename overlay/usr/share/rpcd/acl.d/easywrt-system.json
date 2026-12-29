@@ -1,0 +1,70 @@
+{
+	"easywrt-system": {
+		"description": "EasyWRT system settings, updates, optional packages, ISP settings, and configuration backups.",
+		"read": {
+			"ubus": {
+				"uci": [
+					"get",
+					"changes"
+				],
+				"easywrt.update": [
+					"status"
+				],
+				"easywrt.addons": [
+					"inventory",
+					"mode_review",
+					"job_status",
+					"feature_review"
+				],
+				"easywrt.backup": [
+					"list"
+				]
+			},
+			"uci": [
+				"system",
+				"luci"
+			],
+			"cgi-io": [
+				"exec"
+			]
+		},
+		"write": {
+			"file": {
+				"/usr/libexec/easywrt-backup": [
+					"exec"
+				]
+			},
+			"ubus": {
+				"uci": [
+					"add",
+					"set",
+					"delete",
+					"order",
+					"rename",
+					"revert"
+				],
+				"easywrt.update": [
+					"check",
+					"install",
+					"set_auto"
+				],
+				"easywrt.addons": [
+					"mode_apply",
+					"feature_apply"
+				],
+				"cortex.isp": [
+					"set_settings"
+				],
+				"easywrt.backup": [
+					"create",
+					"download",
+					"delete"
+				]
+			},
+			"uci": [
+				"system",
+				"luci"
+			]
+		}
+	}
+}

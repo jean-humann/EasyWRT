@@ -127,6 +127,8 @@ function lanSwitchBridge(io) {
 }
 
 async function routeWritable(path) {
+	if (typeof set?.canWrite == 'function')
+		return set.canWrite(path);
 	if (typeof L != 'undefined' && typeof L.hasViewPermission == 'function' && L.hasViewPermission() === false)
 		return false;
 	if (typeof ui == 'undefined' || !ui.menu || typeof ui.menu.load != 'function')
@@ -181,7 +183,7 @@ return view.extend({
 		this.leases = leases.dhcp_leases || [];
 		this.root = E('div', { 'class': 'u-set' });
 		this.list();
-		if (location.hash == '#new') this.edit(null);
+		if (this.writable && location.hash == '#new') this.edit(null);
 
 		return this.root;
 	},
@@ -335,6 +337,7 @@ return view.extend({
 		const vids = vm ? vm.nets.filter((n) => !n.def).length : 0;
 
 		dom.content(this.root, [
+			this.writable ? '' : (typeof set.readOnlyNote == 'function' ? set.readOnlyNote() : ''),
 			set.box(null, null, set.table([
 				[ _('Name'), (s) => E('span', {}, [ set.status(this.live[s['.name']]?.up, label(s['.name'])) ]), 'u-nwc-n' ],
 				/* UniFi shows the VLAN ID column once a second VLAN exists */
@@ -345,7 +348,7 @@ return view.extend({
 				[ _('DHCP'), (s) => { const d = set.dhcpOf(s['.name']); return d && d.ignore != '1' ? _('Server') : _('None'); }, 'u-nwc-d' ],
 				[ _('IP Leases'), (s) => { const p = this.pool(s, set.dhcpOf(s['.name'])); return p ? `${p.used} / ${p.size}` : null; }, 'u-nwc-l' ],
 				[ _('Available'), (s) => { const p = this.pool(s, set.dhcpOf(s['.name'])); return p ? String(p.size - p.used) : null; }, 'u-nwc-a' ]
-			].filter(Boolean), this.nets(), (s) => this.edit(s), _('No local networks.')), [ [ _('Create New'), () => this.edit(null) ], [ _('Manage'), L.url('admin/network/network') ] ]),
+			].filter(Boolean), this.nets(), this.writable ? (s) => this.edit(s) : null, _('No local networks.')), [ this.writable ? [ _('Create New'), () => this.edit(null) ] : null, [ _('Manage'), L.url('admin/network/network') ] ].filter(Boolean)),
 			vm && !vm.filtering && vids ? set.info(_('VLAN filtering is off on the LAN bridge, so every port carries every VLAN. The first change in a port profile turns it on.')) : '',
 			this.bridgeSaving ? this.root.querySelector('.u-nw-glob') : this.globals(),
 			set.links([
@@ -582,11 +585,12 @@ return view.extend({
 			row(_('Spanning Tree Protocol'), stpCtl),
 			jumboRow,
 			actionRow,
-			row(_('Port Profiles'), link(_('Create New'), L.url('admin/ports') + '#tab=settings'))
+			canWrite ? row(_('Port Profiles'), link(_('Create New'), L.url('admin/ports') + '#tab=settings')) : null
 		].filter(Boolean));
 	},
 
 	edit(s) {
+		if (!this.writable) return;
 		const n = s ? s['.name'] : null;
 		const d = n ? set.dhcpOf(n) : null;
 		const sb = s ? this.sub(s) : null;
@@ -799,6 +803,7 @@ return view.extend({
 	},
 
 	save(n, v, bwBefore) {
+		if (!this.writable) return;
 		const name = n || v.name;
 		const m = /^([\d.]+)\/(\d+)$/.exec(v.cidr);
 		const bits = +m[2], net = data.netOf(m[1], bits);
@@ -941,6 +946,7 @@ return view.extend({
 	},
 
 	remove(n) {
+		if (!this.writable) return;
 		const vm = vlan.model(vui.io);
 		const vid = vm?.nets.filter((x) => x.name == n && !x.def)[0]?.vid;
 		const network = uci.get('network', n);

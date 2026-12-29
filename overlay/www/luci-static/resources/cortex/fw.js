@@ -634,7 +634,7 @@ return baseclass.extend({
 		].filter(Boolean);
 
 		const [ shown, foot ] = this.pager(rows, o.pg, o.redraw, 100);
-		const tbl = set.table(cols, shown, o.order ? null : (p) => o.edit(p), o.pair ? _('No policies between %s and %s.').format(m.label(o.pair[0]), m.label(o.pair[1])) : _('No matching policies.'));
+		const tbl = set.table(cols, shown, o.order || !o.edit ? null : (p) => o.edit(p), o.pair ? _('No policies between %s and %s.').format(m.label(o.pair[0]), m.label(o.pair[1])) : _('No matching policies.'));
 
 		return foot ? E('div', {}, [ tbl, foot ]) : tbl;
 	},
@@ -705,7 +705,7 @@ return baseclass.extend({
 	 * Default for new connections between a pair, as fw4 stores it: the
 	 * zone's input/output/forward policy, or a forwarding between two zones.
 	 */
-	pairForm(m, s, d, done) {
+	pairForm(m, s, d, done, readonly) {
 		const f = new set.Form();
 		const b = m.base(s, d);
 		const two = s != d && s != GW && d != GW;
@@ -722,6 +722,7 @@ return baseclass.extend({
 			{ help: `${where} ${_('Replies to allowed connections in the other direction always pass. Policies below run first.')}` });
 
 		const save = () => {
+			if (readonly) return Promise.resolve();
 			const v = f.values().v;
 
 			if (v == b) return Promise.resolve();
@@ -739,6 +740,11 @@ return baseclass.extend({
 		const msg = E('span', { 'class': 'u-ebar-msg' });
 
 		f.refresh();
+
+		if (readonly) {
+			f.node.querySelectorAll('input, select, textarea, button').forEach((el) => { el.disabled = true; });
+			return E('div', { 'class': 'u-zpair' }, [ f.node ]);
+		}
 
 		return E('div', { 'class': 'u-zpair' }, [
 			f.node,

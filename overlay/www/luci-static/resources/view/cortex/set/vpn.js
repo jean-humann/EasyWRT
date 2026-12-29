@@ -19,10 +19,14 @@
 
 return view.extend({
 	load() {
-		return Promise.all([ set.useStyles(), uci.load([ 'network', 'firewall' ]), wg.missing(), wg.instances(), set.ifaces() ]);
+		return Promise.all([
+			set.useStyles(), uci.load([ 'network', 'firewall' ]), wg.missing(), wg.instances(), set.ifaces(),
+			typeof set.canWrite == 'function' ? set.canWrite([ 'admin', 'settings', 'vpn' ]) : true
+		]);
 	},
 
-	render([ , , missing, live, ifaces ]) {
+	render([ , , missing, live, ifaces, writable ]) {
+		this.writable = writable !== false;
 		const names = set.wans().map((s) => s['.name']);
 		const wan = ifaces.filter((i) => i.up && names.indexOf(i.interface) >= 0 && i['ipv4-address']?.length)[0];
 		const ip = wan?.['ipv4-address'][0].address || '';
@@ -45,6 +49,7 @@ return view.extend({
 		const ready = !this.missing.length;
 
 		dom.content(this.root, [
+			this.writable ? '' : (typeof set.readOnlyNote == 'function' ? set.readOnlyNote() : ''),
 			ready ? '' : set.info(E('span', {}, [
 				_('VPN needs %s. Install the missing packages, then restart the router.').format(this.missing.join(', ')), ' ',
 				E('a', { 'class': 'u-link', 'href': L.url('admin/settings/management') }, [ _('Open Management') ])
@@ -57,16 +62,16 @@ return view.extend({
 					[ _('UDP Port'), (s) => s.listen_port ],
 					[ _('Firewall Zone'), (s) => this.zoneLabel(set.zoneOf(s['.name'])?.name) ],
 					[ _('Clients'), (s) => String(wg.peers(s['.name']).length) ]
-				], servers, (s) => this.editServer(s), _('No VPN servers yet.'))
-			], [ ready ? [ _('Create New'), () => this.editServer(null) ] : null ]),
+				], servers, this.writable ? (s) => this.editServer(s) : null, _('No VPN servers yet.'))
+			], [ this.writable && ready ? [ _('Create New'), () => this.editServer(null) ] : null ]),
 			servers.length ? set.box(_('Clients'), 'users', [
 				set.table([
 					[ _('Name'), (r) => set.status(r.p.disabled != '1', r.p.description || _('Unnamed')) ],
 					[ _('VPN Server'), (r) => r.srv ],
 					[ _('Address'), (r) => L.toArray(r.p.allowed_ips).join(', ') || '-' ],
 					[ _('Last Handshake'), (r) => this.handshake(r.srv, r.p.public_key) ]
-				], clients, (r) => this.editPeer(r.p), _('No clients yet.'))
-			], [ ready ? [ _('Create New'), () => this.createPeer(servers) ] : null ]) : ''
+				], clients, this.writable ? (r) => this.editPeer(r.p) : null, _('No clients yet.'))
+			], [ this.writable && ready ? [ _('Create New'), () => this.createPeer(servers) ] : null ]) : ''
 		]);
 	},
 
@@ -85,6 +90,7 @@ return view.extend({
 	},
 
 	editServer(s) {
+		if (!this.writable) return;
 		const name = s?.['.name'];
 		const f = new set.Form();
 		const zone = s ? set.zoneOf(name)?.name || '' : 'lan';
@@ -144,6 +150,7 @@ return view.extend({
 	 * key in it is not stored anywhere.
 	 */
 	createPeer(servers) {
+		if (!this.writable) return;
 		const f = new set.Form();
 		const srvOf = (n) => servers.filter((s) => s['.name'] == n)[0];
 		let sid = null;
@@ -194,6 +201,7 @@ return view.extend({
 	},
 
 	editPeer(p) {
+		if (!this.writable) return;
 		const f = new set.Form();
 		const title = p.description || _('Client');
 

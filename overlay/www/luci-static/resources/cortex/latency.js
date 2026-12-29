@@ -245,11 +245,15 @@ const Editor = baseclass.extend({
 		}
 
 		this.enabled = E('input', { 'type': 'checkbox', 'checked': st.enabled ? '' : null });
+		if (this.o.readonly) {
+			this.enabled.disabled = true;
+			if (this.interval) this.interval.disabled = true;
+		}
 		this.node = E('div', { 'class': 'u-lat-ed' }, [
 			E('label', { 'class': 'u-lat-eint' }, [ this.enabled, _('Enable periodic latency probes') ]),
 			this.interval ? E('div', { 'class': 'u-lat-eint' }, [ E('label', { 'for': 'u-lat-int' }, [ _('Measure') ]), this.interval ]) : '',
 			this.list,
-			E('div', { 'class': 'u-lat-ebar' }, [ this.addBtn, this.resetBtn ]),
+			this.o.readonly ? '' : E('div', { 'class': 'u-lat-ebar' }, [ this.addBtn, this.resetBtn ]),
 			this.msg
 		]);
 
@@ -260,7 +264,9 @@ const Editor = baseclass.extend({
 		dom.content(this.list, this.rows.length ? this.rows.map((r, i) => this.row(r, i)) :
 			E('div', { 'class': 'u-sempty' }, [ _('No targets. Add one, or reset to the defaults.') ]));
 
-		this.addBtn.disabled = this.rows.length >= this.max;
+		if (this.o.readonly)
+			this.list.querySelectorAll('input, select, textarea, button').forEach((el) => { el.disabled = true; });
+		this.addBtn.disabled = !!this.o.readonly || this.rows.length >= this.max;
 		this.addBtn.title = this.rows.length >= this.max ? _('At most %d targets').format(this.max) : '';
 
 		if (focus)
@@ -291,7 +297,7 @@ const Editor = baseclass.extend({
 			field('name', _('Name'), _('Name'), vName),
 			field('host', _('Host'), 'example.com', vHost),
 			E('label', { 'class': 'u-fcheck u-lat-eon', 'for': on.id }, [ on, E('span', {}, [ _('Show') ]) ]),
-			E('div', { 'class': 'u-lat-eacts' }, [
+			this.o.readonly ? '' : E('div', { 'class': 'u-lat-eacts' }, [
 				saved && !providers.has(r.saved.host) ? E('button', { 'type': 'button', 'class': 'u-iconbtn u-lat-ebtn', 'aria-label': _('Fetch the icon of %s again').format(r.saved.host),
 					'data-tip': _('Fetch icon again'), 'click': (ev) => this.refreshIcon(r, ev.currentTarget) }, [ data.icon('refresh-cw') ]) : '',
 				E('button', { 'type': 'button', 'class': 'u-iconbtn u-lat-ebtn', 'aria-label': _('Remove %s').format(r.name || r.host || _('this target')),
@@ -307,7 +313,7 @@ const Editor = baseclass.extend({
 	},
 
 	add() {
-		if (this.rows.length >= this.max)
+		if (this.o.readonly || this.rows.length >= this.max)
 			return;
 
 		this.rows.push({ name: '', host: '', enabled: true });
@@ -315,6 +321,7 @@ const Editor = baseclass.extend({
 	},
 
 	reset() {
+		if (this.o.readonly) return;
 		const byHost = {};
 
 		this.rows.forEach((r) => { if (r.saved) byHost[r.saved.host] = r.saved; });
@@ -325,6 +332,7 @@ const Editor = baseclass.extend({
 	},
 
 	refreshIcon(r, btn) {
+		if (this.o.readonly) return Promise.resolve();
 		btn.disabled = true;
 
 		return callRefresh(r.id).then((res) => {
@@ -369,6 +377,7 @@ const Editor = baseclass.extend({
 
 	/* resolves to the router's answer; marks fields it refused */
 	save() {
+		if (this.o.readonly) return Promise.resolve();
 		this.say('');
 
 		if (!this.validate())
@@ -698,12 +707,14 @@ return baseclass.extend({
 	 * Settings › Internet: interval and targets, applied at once.
 	 * set: the cortex.set module (info, box helpers).
 	 */
-	settings(set, st) {
+	settings(set, st, opts) {
+		const readonly = !!opts?.readonly;
 		st = cleanStatus(st) || cleanStatus({ targets: [], enabled: false });
 		const wrap = E('div', {});
 		let timer = null, tries = 0;
 		const ed = new Editor(st, {
 			interval: true,
+			readonly,
 			onSaved: () => { tries = 0; watch(); }
 		});
 		/* follow the icon fetch, then redraw the rows with the new favicons */
@@ -742,7 +753,7 @@ return baseclass.extend({
 		dom.content(wrap, [
 			set.info(_('The dashboard shows the latency from this router to these hosts, below the throughput chart. Hosts that do not answer ping (ICMP) are measured by the time a TCP connection to port %d takes. The router fetches a site icon only when you request it. Saving applies these settings immediately.').format((learn(st), known.tcp_port))),
 			ed.node,
-			E('div', { 'class': 'u-sacts u-lat-sacts' }, [ save ])
+			readonly ? '' : E('div', { 'class': 'u-sacts u-lat-sacts' }, [ save ])
 		]);
 
 		return wrap;

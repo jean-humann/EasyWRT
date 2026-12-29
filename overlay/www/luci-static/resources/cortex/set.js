@@ -823,6 +823,38 @@ return baseclass.extend({
 	},
 
 	/*
+	 * Whether the current session may write to the LuCI route at `path`
+	 * (array of menu segments or slash-separated string). Returns true only
+	 * when ui.menu.load is absent (minimal test mocks); returns false on
+	 * error, when L.hasViewPermission() is false, or when the menu node is
+	 * missing, unsatisfied, or readonly.
+	 */
+	async canWrite(path) {
+		if (typeof L != 'undefined' && typeof L.hasViewPermission == 'function' && L.hasViewPermission() === false)
+			return false;
+		if (typeof ui == 'undefined' || !ui.menu || typeof ui.menu.load != 'function')
+			return true;
+		try {
+			const tree = await ui.menu.load();
+			const segs = Array.isArray(path) ? path : String(path || '').split('/').filter(Boolean);
+			const node = segs.reduce((n, k) => n?.children?.[k], tree);
+			return !!node && node.satisfied !== false && node.readonly !== true;
+		} catch (e) {
+			return false;
+		}
+	},
+
+	routeWritable(path) {
+		return this.canWrite(path);
+	},
+
+	readOnlyNote(text) {
+		const el = this.info(text || _('Read-only session. Changing settings requires write access.'));
+		el.dataset.readonlyNote = '1';
+		return el;
+	},
+
+	/*
 	 * Apply the saved changes without LuCI's rollback, for a change of the
 	 * LAN address: the browser could not confirm the apply from the old
 	 * address, so it would roll back. -> Promise; rejects with a plain

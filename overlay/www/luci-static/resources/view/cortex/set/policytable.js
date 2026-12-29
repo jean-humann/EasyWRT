@@ -145,16 +145,18 @@ return view.extend({
 			set.quiet(uci.load('dhcp'), null),
 			callUpnpStatus ? L.resolveDefault(callUpnpStatus(), null) : Promise.resolve(null),
 			L.resolveDefault(uci.load('upnpd'), null),
-			routeAllowed([ 'admin', 'services', 'upnp' ])
-		]).then(([ m, , upnpStatus, , upnpRoute ]) => [ m, upnpStatus, upnpRoute ]);
+			routeAllowed([ 'admin', 'services', 'upnp' ]),
+			typeof set.canWrite == 'function' ? set.canWrite([ 'admin', 'settings', 'policy', 'table' ]) : true
+		]).then(([ m, , upnpStatus, , upnpRoute, writable ]) => [ m, upnpStatus, upnpRoute, writable ]);
 	},
 
 	render(loaded) {
-		const [ m, upnpStatus, upnpRoute ] = Array.isArray(loaded) ? loaded : [ loaded, null, false ];
+		const [ m, upnpStatus, upnpRoute, writable ] = Array.isArray(loaded) ? loaded : [ loaded, null, false, true ];
 
 		this.m = m;
 		this.upnp = parseUpnp(upnpStatus);
 		this.upnpRoute = !!upnpRoute;
+		this.writable = writable !== false;
 		this.type = location.hash === '#rules' ? 'pbr' : (location.hash === '#upnp' && this.upnp.available) ? 'upnp' : 'all';
 		this.defs = true;
 		this.sel = {};
@@ -171,7 +173,7 @@ return view.extend({
 		this.sideFilters = E('div', { 'class': 'u-pt-filters' });
 		this.main = E('div', { 'class': 'u-pt-main' });
 		this.root = E('div', { 'class': 'u-set u-pt' }, [
-			E('div', { 'class': 'u-pt-side' }, [ this.newBtn, this.searchBox, this.sideFilters ]),
+			E('div', { 'class': 'u-pt-side' }, [ this.writable ? this.newBtn : '', this.searchBox, this.sideFilters ]),
 			this.main
 		]);
 		this.list();
@@ -395,6 +397,7 @@ return view.extend({
 		]);
 
 		dom.content(this.main, [
+			this.writable ? '' : (typeof set.readOnlyNote == 'function' ? set.readOnlyNote() : ''),
 			upnpNotice,
 			routing ? set.table([
 				[ _('Priority'), r => r.priority ?? _('Auto') ],
@@ -406,7 +409,7 @@ return view.extend({
 				[ _('Action'), r => r.action ],
 				[ _('Protocol'), r => r.proto ],
 				[ _('Destination port'), r => many(r.dport) ]
-			], shown, r => r.open(), n('pbr') ? _('No matching routing rules.') : _('No routing rules configured.'))
+			], shown, this.writable ? (r => r.open()) : null, n('pbr') ? _('No matching routing rules.') : _('No routing rules configured.'))
 			: upnpView ? set.table([
 				[ _('Description'), (r) => E('span', { 'class': 'u-sc-name' }, [ r.name ]) ],
 				[ _('Protocol'), (r) => r.proto || '—' ],
@@ -426,7 +429,7 @@ return view.extend({
 				[ _('Dst. Port'), (r) => r.type == 'dns' ? '-' : many(r.dport) ],
 				[ _('Interface'), (r) => r.iface || '-' ],
 				[ fw.hitsHead(), (r) => fw.hitsCell(this.m, r, counts), 'u-fw-hits-col' ]
-			], shown, (r) => r.open(), _('No matching policies.')),
+			], shown, this.writable ? (r) => r.open() : (shown.some((r) => r.type == 'upnp') ? (r) => r.type == 'upnp' && r.open() : null), _('No matching policies.')),
 			foot,
 			scopeNote,
 			routing ? set.links([ [ _('Routing table'), L.url('admin/settings/policy/routing') ], [ _('Internet connections'), L.url('admin/settings/internet') ], [ _('Routing rules in LuCI'), L.url('admin/network/routes') ] ])
@@ -461,6 +464,7 @@ return view.extend({
 
 	/* 11.1's Create New Policy: pick the kind first */
 	create() {
+		if (!this.writable) return;
 		const back = () => this.list();
 		const pick = (icon, label, fn) => E('button', { 'type': 'button', 'class': 'btn', 'click': () => { ui.hideModal(); fn(); } }, [ cui.icon(icon), label ]);
 
@@ -478,6 +482,7 @@ return view.extend({
 	},
 
 	host(s, title, f, save, remove) {
+		if (!this.writable) return;
 		cui.drawer(title, (close) => set.editor({
 			title, creating: !s, applyLabel: !s ? _('Add') : null, form: f,
 			back: () => { close(); this.list(); },
@@ -488,6 +493,7 @@ return view.extend({
 
 	/* a DNS host record (dnsmasq "domain": name -> address) */
 	editDns(s) {
+		if (!this.writable) return;
 		const f = new set.Form();
 
 		f.input('name', _('Domain Name'), s?.name || '', { placeholder: 'nas.lan', validate: (v) => /^[a-zA-Z0-9]([a-zA-Z0-9.-]*[a-zA-Z0-9])?$/.test(v) ? null : _('Enter a host name.') });
@@ -508,6 +514,7 @@ return view.extend({
 	 * cannot match are shown disabled.
 	 */
 	editFwd(s) {
+		if (!this.writable) return;
 		const f = new set.Form();
 		const zones = this.m.zones().map((z) => [ z.name, data.netLabel(z.name) ]);
 		const NA = true;
@@ -558,6 +565,7 @@ return view.extend({
 	 * (invert, tos, uidrange...) are listed and never written.
 	 */
 	editPbr(s) {
+		if (!this.writable) return;
 		const f = new set.Form();
 		const six = (v) => v.family == 'rule6';
 		const nets = uci.sections('network', 'interface').map((i) => i['.name']);

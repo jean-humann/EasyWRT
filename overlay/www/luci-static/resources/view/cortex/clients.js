@@ -268,7 +268,9 @@ function wolIface(c, snap, fallbackIp) {
 		const proto = String(i.proto || '').toLowerCase();
 		if (proto && WOL_NON_LAN_PROTOS.has(proto))
 			return false;
-		const zones = uci.sections('firewall', 'zone').filter((z) => String(z.network || '').split(/[,\s]+/).includes(i.interface));
+		let fwZones = [];
+		try { fwZones = uci.sections('firewall', 'zone') || []; } catch (e) {}
+		const zones = fwZones.filter((z) => String(z.network || '').split(/[,\s]+/).includes(i.interface));
 		if (zones.some((z) => /^(wan|wwan)/i.test(z.name) || (z.masq === '1' && !/^lan$/i.test(z.name))))
 			return false;
 		if (i.interface !== 'lan' && (proto === 'dhcp' || proto === 'dhcpv6'))
@@ -1049,10 +1051,17 @@ return view.extend({
 	 * Save & Apply, with its rollback; Disconnect is immediate.
 	 */
 	settings(c) {
-		const box = E('div', {}, [ cui.section(null, [ E('span', { 'class': 'u-muted' }, [ _('Loading…') ]) ]) ]);
+		if (!settingsWritable)
+			return [ cui.section(null, [ E('p', { 'class': 'u-muted', 'data-readonly-note': '1' }, [ _('Read-only session. Changing client settings requires write access.') ]) ]) ];
 
-		Promise.all([ uci.load('dhcp'), uci.load('firewall') ]).then(() => dom.content(box, this.actions(c)), (e) =>
-			dom.content(box, cui.section(null, [ E('span', { 'class': 'u-bad' }, [ e.message ]) ])));
+		const box = E('div', {}, [ cui.section(null, [ E('span', { 'class': 'u-muted' }, [ _('Loading…') ]) ]) ]);
+		const loadCfg = (name) => Promise.resolve().then(() => uci.load(name)).then(() => name, () => null);
+
+		Promise.all([ loadCfg('dhcp'), loadCfg('firewall') ]).then((loaded) => {
+			if (!loaded.some(Boolean))
+				return dom.content(box, cui.section(null, [ E('p', { 'class': 'u-muted' }, [ _('Client network settings are not available for this session.') ]) ]));
+			return dom.content(box, this.actions(c));
+		}, () => dom.content(box, cui.section(null, [ E('p', { 'class': 'u-muted' }, [ _('Client network settings are not available for this session.') ]) ])));
 
 		const identity = this.identity(c);
 		return [ identity.length ? cui.section(null, identity) : '', box ];
@@ -1110,10 +1119,11 @@ return view.extend({
 	actions(c) {
 		const macUpper = String(c.mac || '').toUpperCase();
 		const hasMac = (sec, key) => !!macUpper && L.toArray(sec[key]).join(' ').toUpperCase().split(/\s+/).indexOf(macUpper) >= 0;
-		const hosts = uci.sections('dhcp', 'host').filter((h) => hasMac(h, 'mac'));
+		const safeSections = (conf, type) => { try { return uci.sections(conf, type) || []; } catch (e) { return []; } };
+		const hosts = safeSections('dhcp', 'host').filter((h) => hasMac(h, 'mac'));
 		const host = hosts[0];
 		const hostIps = hosts.map((h) => h.ip).filter(Boolean);
-		const rule = uci.sections('firewall', 'rule').filter((r) => hasMac(r, 'src_mac') && /^(REJECT|DROP)$/.test(r.target) && r.enabled != '0')[0];
+		const rule = safeSections('firewall', 'rule').filter((r) => hasMac(r, 'src_mac') && /^(REJECT|DROP)$/.test(r.target) && r.enabled != '0')[0];
 		const synthetic = c.mac == '00:00:00:00:00:00';
 		const ipIn = E('input', { 'type': 'text', 'class': 'cbi-input-text', 'value': host?.ip || c.ip || '', 'placeholder': '192.168.1.100', 'aria-label': _('Fixed IP Address') });
 		const dnsIn = E('input', { 'type': 'text', 'class': 'cbi-input-text', 'value': host?.name || '', 'placeholder': String(c.hostname || c.name || '').replace(/[^A-Za-z0-9-]/g, '-'), 'aria-label': _('Local DNS Record') });

@@ -102,6 +102,7 @@ return view.extend({
 		this.latency = await loadLatency();
 		this.multiwan = await loadMultiwan();
 		this.sqmAvailable = await loadSqmAvailability();
+		this.writable = typeof set.canWrite == 'function' ? (await set.canWrite([ 'admin', 'settings', 'internet' ])) !== false : true;
 		const sqm = this.sqmAvailable;
 		const wf = Promise.resolve().then(() => wanform.load()).then(() => {
 			if (!sqm && wanform.have) wanform.have.sqm = false;
@@ -118,6 +119,7 @@ return view.extend({
 	},
 
 	render([ , , ifaces, ports, snap, sched, hist, lat, isp, speedtest, mwan ]) {
+		this.writable = this.writable !== false;
 		this.isp = isp;
 		this.speedtest = speedtest;
 		this.mwan = mwan;
@@ -133,8 +135,8 @@ return view.extend({
 		this.ports = ports.map((p) => p.device).filter(Boolean);
 		this.snap = snap;
 		this.root = E('div', { 'class': 'u-set' });
-		if (location.hash == '#new') this.edit(null);
-		else if (location.hash == '#wifi' && this.wifi) { this.list(); this.wifi.repeater.find() ? this.editWifi(this.wifi.repeater.find(), true) : this.editWifi(this.wifi.wifiwan.uplink()); }
+		if (this.writable && location.hash == '#new') this.edit(null);
+		else if (this.writable && location.hash == '#wifi' && this.wifi) { this.list(); this.wifi.repeater.find() ? this.editWifi(this.wifi.repeater.find(), true) : this.editWifi(this.wifi.wifiwan.uplink()); }
 		else this.list();
 
 		if (speed || (latHash && this.lat) || mwanHash)
@@ -324,10 +326,10 @@ return view.extend({
 		const adv = E('div', { 'class': 'u-it-adv', 'hidden': advanced ? null : '' }, [
 			/* speed test (package cortex-speedtest): only when it is installed */
 			this.speedtest && this.sched ? E('div', { 'id': 'u-speedtest' }, set.box(_('Speed Test'), 'gauge',
-				this.speedtest.settings(set, this.sched, this.hist, () => ui.changes.init()), null, 'internet-speedtest')) : '',
+				this.speedtest.settings(set, this.sched, this.hist, () => ui.changes.init(), { readonly: !this.writable }), null, 'internet-speedtest')) : '',
 			/* internet latency targets (package cortex-latency): applied at once, no Save & Apply */
 			this.latency && this.lat ? E('div', { 'id': 'u-latency' }, set.box(_('Internet Latency'), 'activity',
-				this.latency.settings(set, this.lat), [ [ _('Dashboard'), L.url('admin/dashboard') ] ], 'internet-latency')) : '',
+				this.latency.settings(set, this.lat, { readonly: !this.writable }), [ [ _('Dashboard'), L.url('admin/dashboard') ] ], 'internet-latency')) : '',
 			set.links([ [ _('Interfaces (LuCI)'), L.url('admin/network/network') ], [ _('Diagnostics (LuCI)'), L.url('admin/network/diagnostics') ] ])
 		]);
 		const fold = E('button', { 'type': 'button', 'class': 'u-fold', 'aria-expanded': String(advanced), 'click': (ev) => {
@@ -339,20 +341,21 @@ return view.extend({
 		const rp = wifi ? wifi.repeater.find() : null;
 
 		dom.content(this.root, [
+			this.writable ? '' : (typeof set.readOnlyNote == 'function' ? set.readOnlyNote() : ''),
 			/* the WiFi repeater: not a WAN, so above the WAN list */
-			rp ? wifi.rpui.box(rp, Object.values(this.live), () => this.editWifi(rp, true)) : wifi ? wifi.rpui.pending(wifi.wifiwan.uplink(), Object.values(this.live)) : '',
+			rp ? wifi.rpui.box(rp, Object.values(this.live), this.writable ? () => this.editWifi(rp, true) : null) : wifi ? wifi.rpui.pending(wifi.wifiwan.uplink(), Object.values(this.live)) : '',
 			...(wifi ? wifi.wwui.clashBoxes(Object.values(this.live)) : []),
 			set.box(wans.length > 1 ? _('Multi-WAN') : _('Internet connections'), null, [
-				set.table(cols, wans, (s) => this.edit(s)),
+				set.table(cols, wans, this.writable ? (s) => this.edit(s) : null),
 				wans.length > 1 ? set.info(_('Lower numbers take priority within the same routing table. Priority alone cannot detect an ISP outage.')) : ''
 			], [
-				[ _('Add connection'), () => this.edit(null) ],
+				this.writable ? [ _('Add connection'), () => this.edit(null) ] : null,
 				[ _('Policy routing'), L.url('admin/settings/policy/table') + '#rules' ],
 				[ _('Routing table'), L.url('admin/settings/policy/routing') ]
-			]),
+			].filter(Boolean)),
 			/* active WAN failover (package easywrt-addon-multiwan): only when installed */
 			this.multiwan && this.mwan ? E('div', { 'id': 'u-multiwan' }, set.box(_('WAN Failover'), 'split',
-				this.multiwan.settings(set, this.mwan, () => this.multiwan.status().then((m) => { this.mwan = m; this.list(); })),
+				this.multiwan.settings(set, this.mwan, () => this.multiwan.status().then((m) => { this.mwan = m; this.list(); }), { readonly: !this.writable }),
 				null, 'internet-multiwan')) : '',
 			portRows.length ? set.box(_('Ethernet ports'), null,
 				set.table([
@@ -370,6 +373,7 @@ return view.extend({
 	},
 
 	edit(s) {
+		if (!this.writable) return;
 		const n = s ? s['.name'] : null;
 
 		if (n && this.wifi && this.wifi.wifiwan.isUplink(n))
@@ -438,6 +442,7 @@ return view.extend({
 	 * when the router has a radio; one WiFi connection per router.
 	 */
 	newPage(kind, body) {
+		if (!this.writable) return;
 		const wifi = this.wifi;
 		const radios = wifi ? wifi.wifiwan.radios().length > 0 : false;
 		const up = wifi ? wifi.wifiwan.uplink() || wifi.repeater.find() : null;
@@ -467,6 +472,7 @@ return view.extend({
 	/* the WiFi connection: uplink u in the drawer (rep: u is the repeater,
 	   repeater.find()), or a new one on the page */
 	editWifi(u, rep) {
+		if (!this.writable) return;
 		const wifi = this.wifi;
 
 		if (!wifi)
@@ -528,10 +534,12 @@ return view.extend({
 	},
 
 	save(n, v, before) {
+		if (!this.writable) return;
 		return wanform.save(n, v, this.ports, before);
 	},
 
 	remove(n) {
+		if (!this.writable) return;
 		wanform.removeExtras(n);
 		return wan.remove(n, this.ports);
 	},

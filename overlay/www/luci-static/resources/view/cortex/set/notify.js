@@ -44,10 +44,15 @@ function reason(r) {
 
 return view.extend({
 	load() {
-		return Promise.all([ set.useStyles(), callStatus().catch(() => null) ]);
+		return Promise.all([
+			set.useStyles(),
+			callStatus().catch(() => null),
+			typeof set.canWrite == 'function' ? set.canWrite([ 'admin', 'settings', 'notify' ]) : true
+		]);
 	},
 
-	render([ , state ]) {
+	render([ , state, writable ]) {
+		this.writable = writable !== false;
 		const root = E('div', { 'class': 'u-set u-ov' });
 
 		if (!state) {
@@ -100,6 +105,7 @@ return view.extend({
 			return job().catch(() => say(reason(null), 'u-bad')).finally(() => { save.disabled = test.disabled = false; });
 		};
 		const save = E('button', { 'type': 'button', 'class': 'btn cbi-button-positive important', 'click': () => {
+			if (!this.writable) return;
 			if (!f.validate()) return;
 
 			const v = f.values(), clear = !!v.clear_secret;
@@ -112,6 +118,7 @@ return view.extend({
 			}));
 		} }, [ _('Save') ]);
 		const test = E('button', { 'type': 'button', 'class': 'btn', 'click': () => {
+			if (!this.writable) return;
 			if (f.dirty()) return say(_('Save your changes before sending a test.'), 'u-bad');
 			if (!state.url) return say(ERRORS.url_required, 'u-bad');
 
@@ -121,10 +128,15 @@ return view.extend({
 			}));
 		} }, [ _('Send test') ]);
 
+		if (!this.writable) {
+			f.node.querySelectorAll('input, select, textarea, button').forEach((el) => { el.disabled = true; });
+		}
+
 		dom.content(this.body, [
+			this.writable ? '' : (typeof set.readOnlyNote == 'function' ? set.readOnlyNote() : ''),
 			state.curl ? '' : set.info(ERRORS.curl_missing),
 			f.node,
-			E('div', { 'class': 'u-ebar' }, [ msg, test, save ])
+			this.writable ? E('div', { 'class': 'u-ebar' }, [ msg, test, save ]) : ''
 		]);
 
 		return say;

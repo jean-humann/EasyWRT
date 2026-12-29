@@ -15,11 +15,16 @@
 
 return view.extend({
 	load() {
-		return fw.load();
+		return Promise.all([
+			fw.load(),
+			typeof set.canWrite == 'function' ? set.canWrite([ 'admin', 'settings', 'policy', 'zones' ]) : true
+		]);
 	},
 
-	render(m) {
+	render(loaded) {
+		const [ m, writable ] = Array.isArray(loaded) ? loaded : [ loaded, true ];
 		this.m = m;
+		this.writable = writable !== false;
 		const pair = fw.readPair(m, location.hash);
 		this.pair = pair.every(Boolean) ? pair : null;
 		this.f = {};
@@ -84,14 +89,15 @@ return view.extend({
 		this.tableBox = E('div');
 
 		dom.content(this.root, [
+			this.writable ? '' : (typeof set.readOnlyNote == 'function' ? set.readOnlyNote() : ''),
 			this.diagram(),
 			E('div', { 'class': 'u-zbox' }, set.box(null, null, [
 				set.table([
 					[ _('Zone Name'), (z) => E('strong', {}, [ m.label(z.name), z.gw || m.builtin(z.name) ?
 						E('span', { 'class': 'u-lock', 'data-tip': z.gw ? _('The router itself; set by the global defaults') : _('Built-in zone') }, [ data.icon('lock') ]) : '' ]) ],
 					[ _('Networks / Interfaces'), (z) => z.gw ? '-' : (m.nets(z).length ? E('span', { 'class': 'u-chips-ro' }, m.nets(z).map((n) => set.chip(data.netLabel(n), 'off'))) : '-') ]
-				], rows, (z) => z.gw ? null : fw.editZone(this.root, m, z, () => this.list())),
-				set.links([ [ _('Create Zone'), () => fw.editZone(this.root, m, null, () => this.list()) ] ]),
+				], rows, this.writable ? ((z) => z.gw ? null : fw.editZone(this.root, m, z, () => this.list())) : null),
+				this.writable ? set.links([ [ _('Create Zone'), () => fw.editZone(this.root, m, null, () => this.list()) ] ]) : '',
 				E('div', { 'class': 'u-zm-title' }, [ data.icon('grid-2x2'), E('span', {}, [ E('strong', {}, [ _('Zone Matrix') ]), ' ', E('span', { 'class': 'u-muted' }, [ _('(Click on any zone pair to filter the firewall policies below)') ]) ]) ]),
 				this.matrixBox,
 				this.pairBox,
@@ -114,34 +120,38 @@ return view.extend({
 			E('strong', {}, [ `${m.label(p[0])} → ${m.label(p[1])}` ]),
 			set.links([ [ _('Clear zone filter'), () => this.pick(null, null) ] ]),
 			E('details', { 'class': 'u-hw-details' }, [ E('summary', {}, [ _('Default policy for new connections') ]),
-				fw.pairForm(m, p[0], p[1], () => this.draw()) ])
+				fw.pairForm(m, p[0], p[1], () => this.draw(), !this.writable) ])
 		]) : '');
 
 		/* B24: Done stages the new order, Cancel drops it */
-		const links = set.links(reo ? [
-			[ _('Done'), () => fw.reorder(this.order).then(() => this.list(), (e) => ui.addNotification(null, E('p', {}, [ e.message ]))) ],
-			[ _('Cancel'), () => { this.order = null; this.draw(); } ]
-		] : [
-			[ _('Create Policy'), () => fw.editRule(this.root, m, null, p ? { src: p[0], dest: p[1] } : null, () => this.list()) ],
-			[ _('Reorder'), () => { this.order = m.policies().filter((r) => r.kind == 'rule').map((r) => r.sid); this.draw(); } ]
-		]);
-		const last = links.lastChild;
+		let links = '';
+		if (this.writable) {
+			links = set.links(reo ? [
+				[ _('Done'), () => fw.reorder(this.order).then(() => this.list(), (e) => ui.addNotification(null, E('p', {}, [ e.message ]))) ],
+				[ _('Cancel'), () => { this.order = null; this.draw(); } ]
+			] : [
+				[ _('Create Policy'), () => fw.editRule(this.root, m, null, p ? { src: p[0], dest: p[1] } : null, () => this.list()) ],
+				[ _('Reorder'), () => { this.order = m.policies().filter((r) => r.kind == 'rule').map((r) => r.sid); this.draw(); } ]
+			]);
+			const last = links.lastChild;
 
-		if (reo)
-			last.classList.add('u-bad');
-		else if (inPair < 2) {
-			last.disabled = true;
-			last.setAttribute('data-tip', p ? _('This pair has fewer than two policies.') : _('Pick a zone pair in the matrix to reorder its policies.'));
+			if (reo)
+				last.classList.add('u-bad');
+			else if (inPair < 2) {
+				last.disabled = true;
+				last.setAttribute('data-tip', p ? _('This pair has fewer than two policies.') : _('Pick a zone pair in the matrix to reorder its policies.'));
+			}
 		}
 
 		dom.content(this.tableBox, [
 			fw.filters(this.f, () => this.draw()),
-			fw.table(m, { pair: p, f: this.f, order: this.order, pg: this.pg, redraw: () => this.draw(), edit: (r) => this.edit(r) }),
+			fw.table(m, { pair: p, f: this.f, order: this.writable ? this.order : null, pg: this.pg, redraw: () => this.draw(), edit: this.writable ? (r) => this.edit(r) : null }),
 			links
 		]);
 	},
 
 	edit(r) {
+		if (!this.writable) return;
 		if (r.kind == 'rule')
 			return fw.editRule(this.root, this.m, r.s, null, () => this.list());
 

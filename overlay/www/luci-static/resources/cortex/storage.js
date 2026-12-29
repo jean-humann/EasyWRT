@@ -81,7 +81,8 @@ function consequence(current, nextMode) {
 	return current.saved ? _('This removes the previous saved copy. Current counts stay in memory.') : '';
 }
 
-function editor(state, modal = false) {
+function editor(state, modal = false, opts = {}) {
+	const readonly = !!opts?.readonly;
 	const root = el('div', 'ew-storage-editor' + (modal ? ' ew-compact' : ''), []);
 	const options = E('div', { class: 'ew-options', role: 'radiogroup', 'aria-label': _('Storage location') });
 	const panel = E('div', { class: 'ew-detail', 'aria-live': 'polite' });
@@ -122,7 +123,7 @@ function editor(state, modal = false) {
 	}
 
 	async function commit(request, pending, failure, { rescan = false, format = false, preview } = {}) {
-		if (form.disabled) return;
+		if (readonly || form.disabled) return;
 		touched = true;
 		++scan;
 		busy(pending);
@@ -174,9 +175,11 @@ function editor(state, modal = false) {
 		if (current === 'cloud' && !cloudModule) root.append(warn(_('Cloud is the current destination, but the Cloud module is unavailable.')));
 		if (current === 'usb' && !state.choices?.[state.mode]) root.append(warn(_('USB drive disconnected. New counts stay in memory until you reconnect. Nothing is saved to internal storage.')));
 		if (state.managed && !activeMount())
-			root.append(el('div', 'ew-between', [note(_('A USB drive is still mounted. Disconnect it before unplugging.')), disconnectButton()]));
+			root.append(el('div', 'ew-between', [note(_('A USB drive is still mounted. Disconnect it before unplugging.')), readonly ? '' : disconnectButton()]));
 		options.replaceChildren(...destinations.map(([mode, title, hint]) => choice('activity-storage', mode, title, hint,
-			mode === selected, () => { touched = true; select(mode); }, mode === current ? first ? _('Default') : _('Current') : '')));
+			mode === selected, () => { if (readonly) return; touched = true; select(mode); }, mode === current ? first ? _('Default') : _('Current') : '')));
+		if (readonly)
+			options.querySelectorAll('input').forEach((inp) => { inp.disabled = true; });
 		root.append(progress, form);
 		if (modal) root.append(dismiss());
 		select(selected, rescan);
@@ -201,7 +204,8 @@ function editor(state, modal = false) {
 			if (state.collecting !== false) facts.append(fact(_('Schedule'), _('Every hour')));
 			panel.append(facts);
 		} else if (state.collecting !== false) {
-			panel.append(note(_('No copy saved yet. The router saves counts every hour.')), button(_('Save current counts'), () => commit(async () => {
+			panel.append(note(_('No copy saved yet. The router saves counts every hour.')));
+			if (!readonly) panel.append(button(_('Save current counts'), () => commit(async () => {
 				const result = await checkpoint();
 				if (result && !result.error && result.ok == null) return { error: 'empty' };
 				return result;
@@ -217,6 +221,10 @@ function editor(state, modal = false) {
 		if (mode === 'cloud') {
 			if (!cloudModule) {
 				panel.append(warn(_('Cloud controls are unavailable because the Cloud module is not installed.')));
+				return;
+			}
+			if (readonly) {
+				panel.append(E('h3', {}, [_('Cloud')]), note(_('Cloud storage is configured on this router. Changing cloud settings requires write access.')));
 				return;
 			}
 			panel.append(note(_('Checking cloud settings…')));
@@ -244,7 +252,7 @@ function editor(state, modal = false) {
 			const check = button(_('Check drives'), () => detect());
 			check.prepend(data.icon('refresh-cw'));
 			const actions = el('div', 'ew-row', [check]);
-			if (activeMount()) actions.append(disconnectButton());
+			if (activeMount() && !readonly) actions.append(disconnectButton());
 			panel.append(actions);
 			return;
 		}
@@ -254,7 +262,7 @@ function editor(state, modal = false) {
 		else if (active) savedCopy(false);
 		else panel.append(note(_('Save one copy of your counts and domain names on the router every hour. The file is not encrypted.')),
 			warn(_('Frequent writes wear out the router’s flash memory.')));
-		if (active && !state.first && state.mode !== 'online') return;
+		if (readonly || (active && !state.first && state.mode !== 'online')) return;
 		const label = ram ? _('Use temporary memory') : _('Use internal storage');
 		panel.append(button(label, async () => {
 			const warning = consequence(state, mode);
@@ -442,7 +450,7 @@ function editor(state, modal = false) {
 				note(_('USB storage detected')),
 				note(_('Install support on the router to read the drive’s partitions.')),
 				note(names),
-				installButton(generation, packages)
+				readonly ? '' : installButton(generation, packages)
 			]));
 		} else if (!current.volumes.length) {
 			root.append(
@@ -458,7 +466,7 @@ function editor(state, modal = false) {
 					root.append(el('div', 'ew-stack', [
 						el('strong', '', [volumeLabel(v)]),
 						note(_('Already in use.')),
-						...(activeMount() ? [disconnectButton()] : [])
+						...(activeMount() && !readonly ? [disconnectButton()] : [])
 					]));
 					continue;
 				}
@@ -482,7 +490,7 @@ function editor(state, modal = false) {
 						el('strong', '', [volumeLabel(v)]),
 						note(description)
 					]),
-					button(_('Apply to %s').format(v.name), async () => {
+					readonly ? '' : button(_('Apply to %s').format(v.name), async () => {
 						if (generation !== scan || form.disabled) return;
 						const plan = v.mounted ?
 							_('Use %s for hourly DNS history saves? The partition will not be formatted.').format(v.name) :
@@ -505,7 +513,7 @@ function editor(state, modal = false) {
 				]));
 			}
 			if (usable) root.append(note(_('Only use drives you trust. Hourly copies include unencrypted domain names.')));
-			if (!current.blockMissing && !current.managed &&
+			if (!readonly && !current.blockMissing && !current.managed &&
 				current.volumes.some(v => v && !v.mounted && !v.token)) {
 				const slot = el('div', 'ew-stack', [note(_('Checking which drives can be formatted…'))]);
 				root.append(slot);
@@ -521,9 +529,12 @@ function editor(state, modal = false) {
 	if (state?.mode && !state.error && state.mode !== 'cloud') {
 		render();
 		loadCloud().then(() => {
-			if (rendered && cloudModule && !options.querySelector('[value="cloud"]'))
-				options.append(choice('activity-storage', 'cloud', _('Cloud'), _('Uploaded on a schedule'), false,
-					() => { touched = true; select('cloud'); }, ''));
+			if (rendered && cloudModule && !options.querySelector('[value="cloud"]')) {
+				const c = choice('activity-storage', 'cloud', _('Cloud'), _('Uploaded on a schedule'), false,
+					() => { if (readonly) return; touched = true; select('cloud'); }, '');
+				if (readonly) c.querySelector('input').disabled = true;
+				options.append(c);
+			}
 		});
 	} else if (state?.mode && !state.error) {
 		root.replaceChildren(note(_('Checking storage settings…')));
@@ -540,10 +551,12 @@ function ranking(rows) {
 	])]);
 }
 
-function transfer() {
+function transfer(opts = {}) {
+	const readonly = !!opts?.readonly;
 	const downloadStatus = E('div', { role: 'status' });
 	const output = E('div', { role: 'status', class: 'ew-stack' });
 	const saveFile = button(_('Download JSON'), async () => {
+		if (readonly) return;
 		saveFile.disabled = true;
 		downloadStatus.textContent = _('Preparing JSON…');
 		try {
@@ -583,7 +596,8 @@ function transfer() {
 	} });
 	const row = (title, hint, action) => el('div', 'ew-file-row', [E('div', {}, [E('strong', {}, [title]), E('span', {}, [hint])]), action]);
 	return el('div', 'ew-files', [E('h3', {}, [_('History files')]),
-		row(_('Current counts'), _('The download includes private domain names.'), saveFile), downloadStatus,
+		readonly ? '' : row(_('Current counts'), _('The download includes private domain names.'), saveFile),
+		readonly ? '' : downloadStatus,
 		row(_('View a saved file'), _('Preview a file in this browser. Nothing is uploaded or restored.'), openFile), file, output]);
 }
 

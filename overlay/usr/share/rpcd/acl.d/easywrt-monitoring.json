@@ -1,0 +1,101 @@
+{
+	"easywrt-monitoring": {
+		"description": "EasyWRT runtime monitoring (read-only status, topology, devices, clients, ports, insights, and logs).",
+		"read": {
+			"ubus": {
+				"system": [
+					"board",
+					"info"
+				],
+				"network.interface": [
+					"dump"
+				],
+				"network.device": [
+					"status"
+				],
+				"network.wireless": [
+					"status"
+				],
+				"cortex.live": [
+					":subscribe",
+					"sample",
+					"history"
+				],
+				"cortex.isp": [
+					"status",
+					"wans"
+				],
+				"luci-rpc": [
+					"getNetworkDevices",
+					"getWirelessDevices",
+					"getHostHints",
+					"getDHCPLeases"
+				],
+				"luci": [
+					"getBuiltinEthernetPorts",
+					"getConntrackList",
+					"getTimezones",
+					"getLEDs"
+				],
+				"iwinfo": [
+					"info",
+					"assoclist",
+					"freqlist",
+					"txpowerlist",
+					"countrylist"
+				],
+				"cortex.hw": [
+					"offload",
+					"hardware",
+					"processes",
+					"lldp"
+				],
+				"cortex.health": [
+					"status"
+				],
+				"easywrt": [
+					"dependencies",
+					"health",
+					"roams"
+				],
+				"cortex.fw": [
+					"counters"
+				],
+				"file": [
+					"read",
+					"list",
+					"exec"
+				]
+			},
+			"file": {
+				"/sys/devices/system/cpu/online": [
+					"read"
+				],
+				"/sys/class/net/*/brforward": [
+					"read"
+				],
+				"/sys/class/net/*/brif": [
+					"list"
+				],
+				"/sys/class/net/*/brif/*/port_no": [
+					"read"
+				],
+				"/sys/devices/virtual/net/*/brforward": [
+					"read"
+				],
+				"/sys/devices/virtual/net/*/brif": [
+					"list"
+				],
+				"/sys/devices/*/brport/port_no": [
+					"read"
+				],
+				"/sbin/logread": [
+					"exec"
+				],
+				"/sbin/ip -[46] route show table all": [
+					"exec"
+				]
+			}
+		}
+	}
+}

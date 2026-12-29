@@ -140,16 +140,22 @@ const basicPlan = {
 return view.extend({
 	async load() {
 		chanai = await L.require('cortex.chanai').catch(() => null) || basicPlan;
-		const [ sched, menuTree ] = await Promise.all([
+		const [ sched, writable ] = await Promise.all([
 			callSchedules ? callSchedules().catch(() => null) : null,
-			typeof ui == 'object' && typeof ui?.menu?.load == 'function' ? ui.menu.load().catch(() => null) : null
+			typeof set.canWrite == 'function' ? set.canWrite([ 'admin', 'settings', 'wifi' ]) :
+				(typeof ui == 'object' && typeof ui?.menu?.load == 'function'
+					? ui.menu.load().then((tree) => {
+						const n = tree?.children?.admin?.children?.settings?.children?.wifi;
+						return !(typeof L.hasViewPermission == 'function' && L.hasViewPermission() === false) &&
+							!!n && n.satisfied !== false && n.readonly !== true;
+					}).catch(() => false)
+					: !(typeof L.hasViewPermission == 'function' && L.hasViewPermission() === false))
 		]);
 		this.schedAvailable = !!(sched && Array.isArray(sched.schedules));
 		this.schedules = this.schedAvailable ? sched.schedules : [];
 		this.cronOk = sched?.cron_ok !== false;
-		const wifiNode = menuTree?.children?.admin?.children?.settings?.children?.wifi;
-		this.readOnly = (typeof L.hasViewPermission == 'function' && L.hasViewPermission() === false) ||
-			!!(wifiNode && (wifiNode.readonly === true || wifiNode.satisfied === false));
+		this.writable = writable !== false;
+		this.readOnly = !this.writable;
 		return Promise.all([ set.useStyles(), Promise.all([ 'wireless', 'network', 'firewall', 'dhcp' ].map((c) => uci.load(c).catch(() => null))), set.radios(), data.load(),
 			chanai.status?.() ?? null, chanai.available?.() ?? false ]).then((r) =>
 			Promise.all(uci.sections('wireless', 'wifi-device').map((d) => set.freqs(d['.name']))).then((f) => r.concat([ f ])));
@@ -174,8 +180,8 @@ return view.extend({
 
 		/* the editors open in the drawer over the list (deep links too) */
 		this.list();
-		if (m) this.editRadio(m[1]);
-		else if (hash == '#new') this.edit(null);
+		if (!this.readOnly && m) this.editRadio(m[1]);
+		else if (!this.readOnly && hash == '#new') this.edit(null);
 
 		if (hash == '#plan')
 			requestAnimationFrame(() => document.getElementById('u-plan')?.scrollIntoView());
@@ -249,6 +255,7 @@ return view.extend({
 		/* Channel AI is reached from the Channel Plan (its own page keeps the
 		   way back), so the list starts at the top like the other settings */
 		dom.content(this.root, [
+			this.readOnly && typeof set.readOnlyNote == 'function' ? set.readOnlyNote() : '',
 			set.box(null, null, set.table([
 				[ _('Name'), (g) => {
 					const s = g.mode == 'ap' ? this.scheduleOf(g.ssid) : null;
@@ -273,8 +280,8 @@ return view.extend({
 				/* a station joins another network: the WiFi Internet connection */
 				[ _('Security'), (g) => g.mode == 'ap' ? (SEC_NAME[enc(g.ifaces[0])] || enc(g.ifaces[0])) :
 					g.mode == 'sta' ? (g.ifaces.some((x) => x['.name'] == repeater.find()?.sid) ? _('WiFi Repeater') : _('Internet connection')) : `${_('Mode')}: ${g.mode}`, 'u-wfc-s' ]
-			], groups, (g) => g.mode == 'ap' ? this.edit(g) : location.href = g.mode == 'sta' ? `${L.url('admin/settings/internet')}#wifi` : L.url('admin/network/wireless'),
-			devs.length ? _('No WiFi networks yet.') : _('This router has no WiFi radios.')), [ devs.length && [ _('Create New'), () => this.edit(null) ], devs.length && set.wanZone() && [ _('Create Guest Network'), () => this.edit(null, 'guest') ], devs.some((d) => d.band == '2g') && [ _('Create IoT Network'), () => this.edit(null, 'iot') ], [ _('Manage'), L.url('admin/network/wireless') ] ].filter(Boolean)),
+			], groups, this.readOnly ? null : (g) => g.mode == 'ap' ? this.edit(g) : location.href = g.mode == 'sta' ? `${L.url('admin/settings/internet')}#wifi` : L.url('admin/network/wireless'),
+			devs.length ? _('No WiFi networks yet.') : _('This router has no WiFi radios.')), [ !this.readOnly && devs.length && [ _('Create New'), () => this.edit(null) ], !this.readOnly && devs.length && set.wanZone() && [ _('Create Guest Network'), () => this.edit(null, 'guest') ], !this.readOnly && devs.some((d) => d.band == '2g') && [ _('Create IoT Network'), () => this.edit(null, 'iot') ], [ _('Manage'), L.url('admin/network/wireless') ] ].filter(Boolean)),
 			devs.length ? this.plan(devs.filter((d) => d.type == 'mac80211' && [ '2g', '5g' ].includes(d.band))) : '',
 			devs.length ? this.globals(devs) : '',
 			set.links([ [ _('Advanced WiFi settings (LuCI)'), L.url('admin/network/wireless') ] ])
@@ -302,7 +309,8 @@ return view.extend({
 			const name = d['.name'];
 			const fl = (this.freq[name] || []).filter((c) => c.channel);
 			const head = (extra) => E('div', { 'class': 'u-cp-h' }, [
-				E('button', { 'type': 'button', 'class': 'u-link', 'data-tip': _('Edit this radio'), 'click': () => this.editRadio(name) }, [ `${BAND[d.band] || d.band} · ${name}` ]),
+				this.readOnly ? E('strong', {}, [ `${BAND[d.band] || d.band} · ${name}` ]) :
+					E('button', { 'type': 'button', 'class': 'u-link', 'data-tip': _('Edit this radio'), 'click': () => this.editRadio(name) }, [ `${BAND[d.band] || d.band} · ${name}` ]),
 				...extra ]);
 
 			if (!fl.length)
@@ -347,6 +355,7 @@ return view.extend({
 			const rows = widths.map((w) => [ E('span', { 'class': 'u-cp-w' }, [ `${w} MHz` ]), ...blocksOf(fl, d.band, w, blocks).map((b) => cell(b, w)) ]);
 			const lo = Math.min(...fl.map((c) => c.mhz)), hi = Math.max(...fl.map((c) => c.mhz));
 			const toggle = (c) => {
+				if (this.readOnly) return;
 				const next = new Set(off);
 
 				if (next.has(c.channel))
@@ -377,6 +386,7 @@ return view.extend({
 				E('div', { 'class': 'u-cp-grid', 'style': `grid-template-columns:56px repeat(${fl.length}, minmax(14px, 1fr))` }, [
 					E('span', { 'class': 'u-cp-w' }, [ _('Channels') ]),
 					...fl.map((c) => E('button', { 'type': 'button', 'class': `u-cp-n u-cp-tog${off.has(c.channel) ? ' off' : ''}`,
+						'disabled': this.readOnly ? '' : null,
 						'aria-pressed': String(!off.has(c.channel)),
 						'aria-label': off.has(c.channel) ? _('Channel %d, left out. Turn on').format(c.channel) : _('Channel %d, on. Leave out').format(c.channel),
 						'title': `${c.channel} (${c.mhz} MHz)${dfs(c) ? ` · ${_('DFS')}` : ''}`, 'click': () => toggle(c) }, [ String(c.channel) ])),
@@ -387,25 +397,27 @@ return view.extend({
 		const anyOff = devs.some((d) => this.excluded(d, (this.freq[d['.name']] || []).filter((c) => c.channel)).size > 0);
 		const msg = this.cpMsg ? E('span', { 'class': `u-cp-msg ${this.cpMsg[1]}`, 'role': 'status' }, [ this.cpMsg[0] ]) : '';
 
+		const planLinks = [
+			!this.readOnly && pending ? E('button', { 'type': 'button', 'class': 'u-link', 'click': () => this.savePlan() }, [ _('Save Channel Plan') ]) : '',
+			!this.readOnly && pending ? E('button', { 'type': 'button', 'class': 'u-link', 'click': () => { this.cpEdit = {}; this.cpMsg = null; this.list(); } }, [ _('Discard') ]) : '',
+			!this.readOnly ? E('button', { 'type': 'button', 'class': 'u-link', 'disabled': anyOff ? null : '', 'data-tip': anyOff ? null : _('Nothing is left out.'),
+				'click': () => {
+					devs.filter((d) => this.excluded(d, (this.freq[d['.name']] || []).filter((c) => c.channel)).size)
+						.forEach((d) => { this.cpEdit[d['.name']] = new Set(); });
+					this.cpMsg = null;
+					this.list();
+				} }, [ _('Restore to Defaults') ]) : '',
+			this.aiPage ? E('a', { 'href': L.url('admin/settings/wifi/chanai') }, [ _('Channel AI') ]) : '',
+			msg
+		].filter(Boolean);
+
 		const box = set.box(_('Channel Plan'), null, [
-			E('div', { 'class': 'u-muted u-cp-sub' }, [ _('Click a channel number to leave it out of automatic selection.') ]),
+			this.readOnly ? '' : E('div', { 'class': 'u-muted u-cp-sub' }, [ _('Click a channel number to leave it out of automatic selection.') ]),
 			E('div', { 'class': 'u-cp' }, grids),
 			E('div', { 'class': 'u-cp-legend' }, [ [ 'use', _('In Use') ], [ 'on', _('Enabled') ], [ 'dfs', _('DFS') ], [ 'na', _('Not available') ], [ 'off', _('Left out') ] ]
 				.map(([ k, t ]) => E('span', {}, [ E('i', { 'class': `u-cp-${k}` }), t ]))),
 			allNotes.length ? E('ul', { 'class': 'u-cp-notes' }, allNotes.map((t) => E('li', {}, [ t ]))) : '',
-			E('div', { 'class': 'u-slinks' }, [
-				pending ? E('button', { 'type': 'button', 'class': 'u-link', 'click': () => this.savePlan() }, [ _('Save Channel Plan') ]) : '',
-				pending ? E('button', { 'type': 'button', 'class': 'u-link', 'click': () => { this.cpEdit = {}; this.cpMsg = null; this.list(); } }, [ _('Discard') ]) : '',
-				E('button', { 'type': 'button', 'class': 'u-link', 'disabled': anyOff ? null : '', 'data-tip': anyOff ? null : _('Nothing is left out.'),
-					'click': () => {
-						devs.filter((d) => this.excluded(d, (this.freq[d['.name']] || []).filter((c) => c.channel)).size)
-							.forEach((d) => { this.cpEdit[d['.name']] = new Set(); });
-						this.cpMsg = null;
-						this.list();
-					} }, [ _('Restore to Defaults') ]),
-				this.aiPage ? E('a', { 'href': L.url('admin/settings/wifi/chanai') }, [ _('Channel AI') ]) : '',
-				msg
-			].filter(Boolean))
+			planLinks.length ? E('div', { 'class': 'u-slinks' }, planLinks) : ''
 		]);
 
 		box.id = 'u-plan';
@@ -451,6 +463,7 @@ return view.extend({
 	 * reloads WiFi on that radio, as any radio setting does.
 	 */
 	savePlan() {
+		if (this.readOnly) return Promise.resolve(false);
 		const devs = this.devices();
 
 		Object.keys(this.cpEdit).forEach((name) => {
@@ -492,10 +505,12 @@ return view.extend({
 		const speeds = E('div', { 'class': 'u-wf-speeds' }, devs.map((d) => {
 			const cur = widthOf(d.htmode);
 			return E('div', { 'class': 'u-wf-band' }, [
-				E('button', { 'type': 'button', 'class': 'u-link', 'click': () => this.editRadio(d['.name']) },
-					[ `${BAND[d.band] || d.band}${on(d.disabled) ? ` · ${_('Off')}` : ''}` ]),
+				this.readOnly ? E('span', {}, [ `${BAND[d.band] || d.band}${on(d.disabled) ? ` · ${_('Off')}` : ''}` ]) :
+					E('button', { 'type': 'button', 'class': 'u-link', 'click': () => this.editRadio(d['.name']) },
+						[ `${BAND[d.band] || d.band}${on(d.disabled) ? ` · ${_('Off')}` : ''}` ]),
 				E('div', { 'class': 'u-wf-ws' }, this.widths(d).map((w) => E('button', { 'type': 'button',
-					'class': `u-wf-w${w == cur ? ' on' : ''}`, 'data-tip': _('Change in the radio editor'), 'click': () => this.editRadio(d['.name']) }, [ w ])))
+					'class': `u-wf-w${w == cur ? ' on' : ''}`, 'disabled': this.readOnly ? '' : null,
+					'data-tip': this.readOnly ? null : _('Change in the radio editor'), 'click': () => this.editRadio(d['.name']) }, [ w ])))
 			]);
 		}));
 		/* DFS: no opt-in on this firmware; each 5 GHz radio's real status, from
@@ -597,6 +612,7 @@ return view.extend({
 
 	/* preset 'iot': 2.4 GHz WPA2 for IoT devices; 'guest': isolated local Guest network + WiFi */
 	edit(g, preset) {
+		if (this.readOnly && !g) return;
 		const devs = this.devices();
 		if (!devs.length && !g)
 			return this.list();
@@ -840,6 +856,15 @@ return view.extend({
 			updateNetSummary(gp.cidr);
 
 		const initial = f.values();
+		if (this.readOnly) {
+			f.refresh();
+			f.node.querySelectorAll('input, select, textarea, button').forEach((el) => { el.disabled = true; });
+			cui.drawer(g.ssid, () => E('div', { 'class': 'u-editor' }, [
+				typeof set.readOnlyNote == 'function' ? set.readOnlyNote() : '',
+				f.node
+			]));
+			return;
+		}
 		/* B06/WF03: the editor is the 400 px drawer over the list, as on
 		   Networks; Save for Later joins Create once something is entered */
 		cui.drawer(g ? g.ssid : guest ? _('Create Guest Network') : _('Create WiFi Network'), (close) => set.editor({
@@ -908,6 +933,7 @@ return view.extend({
 	},
 
 	async save(g, v, initial, guest) {
+		if (this.readOnly) return false;
 		const resumed = await this.saveSchedule(g, v);
 		if (g && this.scheduleOf(g.ssid)?.paused && v.radios.some((name) => !g.ifaces.some((s) => s.device == name)))
 			throw new Error(_('The schedule paused this WiFi network. Resume it before adding a band.'));
@@ -986,6 +1012,7 @@ return view.extend({
 	},
 
 	editRadio(name) {
+		if (this.readOnly) return;
 		const d = this.devices().filter((x) => x['.name'] == name)[0];
 
 		if (!d)
