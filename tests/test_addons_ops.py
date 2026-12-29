@@ -567,9 +567,11 @@ class Fixture:
         ]
         self.admins_files = [
             self.config / 'easywrt-admins',
+            self.usr_share / 'luci/menu.d/easywrt-admins.json',
             self.rpcd / 'acl.d/easywrt-admins.json',
             self.rpcd / 'ucode/easywrt-admins.uc',
             self.usr_share / 'ucode/cortex/admins.uc',
+            self.www / 'view/cortex/admins.js',
         ]
         self.addon_files = {
             'speedtest': self.integration_files,

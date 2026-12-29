@@ -212,9 +212,11 @@ easywrt-addon-notify usr/share/rpcd/ucode/easywrt-notify.uc
 easywrt-addon-notify usr/share/ucode/cortex/notify.uc
 easywrt-addon-notify www/luci-static/resources/view/cortex/set/notify.js
 easywrt-addon-admins etc/config/easywrt-admins
+easywrt-addon-admins usr/share/luci/menu.d/easywrt-admins.json
 easywrt-addon-admins usr/share/rpcd/acl.d/easywrt-admins.json
 easywrt-addon-admins usr/share/rpcd/ucode/easywrt-admins.uc
 easywrt-addon-admins usr/share/ucode/cortex/admins.uc
+easywrt-addon-admins www/luci-static/resources/view/cortex/admins.js
 EOF
 
 cat > /tmp/new-split-files <<'EOF'

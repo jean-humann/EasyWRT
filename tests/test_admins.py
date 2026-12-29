@@ -786,6 +786,114 @@ print(sprintf('%J', {
         self.assertEqual(out['session_timeout'], 1800)
         self.assertEqual(out['root_timeout'], '1800')
 
+    def test_audit_log_emits_sanitized_events_without_secrets(self):
+        out = self.run_ucode(r'''
+let secret_sid_root = 'a1b2c3d4e5f60718293a4b5c6d7e8f90';
+let secret_sid_alice_1 = '11223344556677889900aabbccddeeff';
+let secret_sid_alice_2 = 'ffeeddccbbaa00998877665544332211';
+let secret_sid_bob = '0f1e2d3c4b5a69788796a5b4c3d2e1f0';
+let env = make_env({
+	sessions: {
+		[secret_sid_root]: { timeout: 3600, expires: 3500, data: { username: 'root' } },
+		[secret_sid_alice_1]: { timeout: 3600, expires: 3000, data: { username: 'alice' } },
+		[secret_sid_alice_2]: { timeout: 3600, expires: 2500, data: { username: 'alice' } },
+		[secret_sid_bob]: { timeout: 3600, expires: 2000, data: { username: 'bob' } }
+	}
+});
+let logged = [];
+let deps = { ...env.deps, audit_log: (msg) => { push(logged, msg); } };
+delete deps.audit;
+
+admins.create({
+	ubus_rpc_session: secret_sid_root,
+	current_password: 'RootPass123!',
+	username: 'alice',
+	password: 'AliceSecretPassword99!',
+	role: 'network_admin',
+	display_name: "Alice\nOps\r\x1b[31m"
+}, deps);
+
+admins.update({
+	ubus_rpc_session: secret_sid_root,
+	current_password: 'RootPass123!',
+	username: 'alice',
+	role: 'viewer',
+	display_name: 'Alice Viewer'
+}, deps);
+
+env.sessions[secret_sid_alice_1] = { timeout: 3600, expires: 3000, data: { username: 'alice' } };
+env.sessions[secret_sid_alice_2] = { timeout: 3600, expires: 2500, data: { username: 'alice' } };
+
+admins.change_my_password({
+	ubus_rpc_session: secret_sid_alice_1,
+	current_password: 'AliceSecretPassword99!',
+	new_password: 'AliceNextPassword88!'
+}, deps);
+
+admins.reset_password({
+	ubus_rpc_session: secret_sid_root,
+	current_password: 'RootPass123!',
+	username: 'alice',
+	new_password: 'AliceResetPassword77!'
+}, deps);
+
+env.sessions[secret_sid_alice_1] = { timeout: 3600, expires: 3000, data: { username: 'alice' } };
+let sres = admins.sessions({ ubus_rpc_session: secret_sid_root }, deps);
+let alice_ref = null;
+for (let row in sres.sessions)
+	if (row.username == 'alice') alice_ref = row.session_ref;
+
+admins.revoke_session({
+	ubus_rpc_session: secret_sid_root,
+	session_ref: alice_ref
+}, deps);
+
+admins.revoke_other_sessions({
+	ubus_rpc_session: secret_sid_root
+}, deps);
+
+admins.set_timeout({
+	ubus_rpc_session: secret_sid_root,
+	timeout: 1800
+}, deps);
+
+admins.remove_account({
+	ubus_rpc_session: secret_sid_root,
+	current_password: 'RootPass123!',
+	username: 'alice'
+}, deps);
+
+print(sprintf('%J', { logged, alice_ref }));
+''')
+        logged = out['logged']
+        self.assertEqual(logged, [
+            'account_created actor=root target=alice role=network_admin',
+            'account_updated actor=root target=alice role=viewer disabled=0 changed=role,display_name revoked=2',
+            'password_changed actor=alice target=alice mode=self revoked=1',
+            'password_changed actor=root target=alice mode=reset revoked=1',
+            'session_revoked actor=root target=alice',
+            'other_sessions_revoked actor=root count=1',
+            'session_timeout_changed actor=root timeout=1800',
+            'account_deleted actor=root target=alice revoked=0',
+        ])
+        blob = '\n'.join(logged)
+        for secret in (
+            'RootPass123!',
+            'AliceSecretPassword99!',
+            'AliceNextPassword88!',
+            'AliceResetPassword77!',
+            '$6$',
+            'a1b2c3d4e5f6',
+            '112233445566',
+            'ffeeddccbbaa',
+            '0f1e2d3c4b5a',
+            out['alice_ref'],
+            'ref=',
+            '\r',
+            '\x1b',
+        ):
+            self.assertNotIn(secret, blob)
+
     def test_rpcd_plugin_uses_deferred_ubus_without_deadlock(self):
         fake_ubus = r'''
 'use strict';

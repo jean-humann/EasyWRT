@@ -11,7 +11,26 @@ from zoneinfo import ZoneInfo
 
 ROOT = Path(__file__).resolve().parents[1]
 USR = ROOT / 'overlay/usr'
-BINS = sorted(ROOT.glob('.work/ctest*/ucode'))
+def _discover_bins():
+    found = []
+    seen = set()
+    env_bin = os.environ.get('UCODE_BIN')
+    if env_bin:
+        p = Path(env_bin)
+        if p.is_file() and (p.parent / 'fs.so').exists():
+            seen.add(p.resolve())
+            found.append(p)
+    for pattern in ('.work/ctest*/ucode', '.work/ucode-src/build/ucode'):
+        for p in sorted(ROOT.glob(pattern)):
+            if p.is_file() and (p.parent / 'fs.so').exists():
+                rp = p.resolve()
+                if rp not in seen:
+                    seen.add(rp)
+                    found.append(p)
+    return found
+
+
+BINS = _discover_bins()
 
 
 def ts(y, mo, d, h=0, mi=0, s=0):
@@ -343,6 +362,62 @@ class TimelineTest(unittest.TestCase):
                     for i, lines in enumerate(cases):
                         want, _ = self.run_case(binary, lines)
                         self.assertEqual(got[i], want, f'incremental mismatch at case {i + 1}')
+
+    def test_easywrt_admins_audit_events_parsed_and_sanitized(self):
+        for binary in BINS:
+            with self.subTest(binary=binary):
+                lines = [
+                    'Mon Jan  1 10:00:00 2026 auth.notice easywrt-admins: account_created actor=root target=alice role=network_admin',
+                    'Mon Jan  1 10:00:01 2026 auth.notice easywrt-admins: account_updated actor=root target=alice role=viewer disabled=0 changed=role,display_name revoked=1',
+                    'Mon Jan  1 10:00:02 2026 auth.notice easywrt-admins: account_updated actor=root target=alice role=viewer disabled=1 changed=disabled revoked=1',
+                    'Mon Jan  1 10:00:03 2026 auth.notice easywrt-admins: account_updated actor=root target=alice role=viewer disabled=0 changed=disabled revoked=0',
+                    'Mon Jan  1 10:00:04 2026 auth.notice easywrt-admins: password_changed actor=alice target=alice mode=self revoked=1',
+                    'Mon Jan  1 10:00:05 2026 auth.notice easywrt-admins: password_changed actor=root target=alice mode=reset revoked=2',
+                    'Mon Jan  1 10:00:06 2026 auth.notice easywrt-admins: session_revoked actor=root target=alice',
+                    'Mon Jan  1 10:00:07 2026 auth.notice easywrt-admins: other_sessions_revoked actor=root count=3',
+                    'Mon Jan  1 10:00:08 2026 auth.notice easywrt-admins: session_timeout_changed actor=root timeout=1800',
+                    'Mon Jan  1 10:00:09 2026 auth.notice easywrt-admins: account_deleted actor=root target=alice revoked=1',
+                    # Rejected / malformed / secret-bearing lines must be dropped completely.
+                    'Mon Jan  1 10:00:10 2026 auth.notice easywrt-admins: account_created actor=root target=bob role=admin password=TopSecret123!',
+                    'Mon Jan  1 10:00:11 2026 auth.notice easywrt-admins: account_created actor=root target=bob;id role=admin',
+                    'Mon Jan  1 10:00:12 2026 auth.notice easywrt-admins: session_timeout_changed actor=root timeout=60',
+                    'Mon Jan  1 10:00:13 2026 auth.notice easywrt-admins: session_timeout_changed actor=root timeout=999999',
+                    'Mon Jan  1 10:00:14 2026 auth.notice easywrt-admins: unknown_event actor=root target=alice',
+                    'Mon Jan  1 10:00:15 2026 auth.notice easywrt-admins: session_revoked actor=root target=alice ref=s_deadbeef01234567',
+                ]
+                doc, _ = self.run_case(binary, lines)
+                events = [e for e in doc['events'] if e['source'] == 'easywrt-admins']
+                self.assertEqual(len(events), 10)
+                for e in events:
+                    self.assertEqual(e['category'], 'system')
+                    self.assertEqual(e['device'], 'admins')
+                    self.assertIsNone(e['signal'])
+                blob = json.dumps(doc)
+                self.assertNotIn('TopSecret123!', blob)
+                self.assertNotIn('bob;id', blob)
+                self.assertNotIn('unknown_event', blob)
+                self.assertNotIn('deadbeef', blob)
+                by_time = {e['time']: (e['action'], e['detail']) for e in events}
+                self.assertEqual(by_time[ts(2026, 1, 1, 10, 0, 0)],
+                                 ('Admin account created', 'alice (Network Admin) by root'))
+                self.assertEqual(by_time[ts(2026, 1, 1, 10, 0, 1)],
+                                 ('Admin account updated', 'alice (role, display name) by root'))
+                self.assertEqual(by_time[ts(2026, 1, 1, 10, 0, 2)],
+                                 ('Admin account disabled', 'alice by root'))
+                self.assertEqual(by_time[ts(2026, 1, 1, 10, 0, 3)],
+                                 ('Admin account enabled', 'alice by root'))
+                self.assertEqual(by_time[ts(2026, 1, 1, 10, 0, 4)],
+                                 ('Admin password changed', 'alice'))
+                self.assertEqual(by_time[ts(2026, 1, 1, 10, 0, 5)],
+                                 ('Admin password reset', 'alice by root'))
+                self.assertEqual(by_time[ts(2026, 1, 1, 10, 0, 6)],
+                                 ('Admin session signed out', 'alice by root'))
+                self.assertEqual(by_time[ts(2026, 1, 1, 10, 0, 7)],
+                                 ('Other admin sessions signed out', '3 sessions by root'))
+                self.assertEqual(by_time[ts(2026, 1, 1, 10, 0, 8)],
+                                 ('Session timeout updated', '30 min by root'))
+                self.assertEqual(by_time[ts(2026, 1, 1, 10, 0, 9)],
+                                 ('Admin account deleted', 'alice by root'))
 
     def test_acl_only_reads_events(self):
         acl = json.loads((USR / 'share/rpcd/acl.d/easywrt-timeline.json').read_text())['easywrt-timeline']

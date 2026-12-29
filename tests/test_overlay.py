@@ -46,7 +46,8 @@ class OverlayTest(unittest.TestCase):
         menu_dir = OVERLAY / 'usr/share/luci/menu.d'
         core = json.loads((menu_dir / 'easywrt.json').read_text())
         for route in ('admin/settings/storage', 'admin/settings/activity',
-                      'admin/settings/wifi/chanai', 'admin/settings/notify'):
+                      'admin/settings/wifi/chanai', 'admin/settings/notify',
+                      'admin/admins'):
             self.assertNotIn(route, core)
         wifi = json.loads((menu_dir / 'easywrt-wifi.json').read_text())
         self.assertEqual(list(wifi), ['admin/settings/wifi'])
@@ -60,6 +61,12 @@ class OverlayTest(unittest.TestCase):
         notify = json.loads((menu_dir / 'easywrt-notify.json').read_text())
         self.assertEqual(notify['admin/settings/notify']['depends']['acl'],
                          ['luci-app-cortex', 'easywrt-notify'])
+        admins_menu = json.loads((menu_dir / 'easywrt-admins.json').read_text())
+        self.assertEqual(list(admins_menu), ['admin/admins'])
+        self.assertEqual(admins_menu['admin/admins']['action'],
+                         {'type': 'view', 'path': 'cortex/admins'})
+        self.assertEqual(admins_menu['admin/admins']['depends']['acl'],
+                         ['easywrt-admins'])
         chanai = json.loads((menu_dir / 'easywrt-chanai.json').read_text())
         route = chanai['admin/settings/wifi/chanai']
         self.assertEqual(route['depends']['acl'],

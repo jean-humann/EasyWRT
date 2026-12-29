@@ -189,9 +189,11 @@ NOTIFY = {
 }
 ADMINS = {
     'etc/config/easywrt-admins',
+    'usr/share/luci/menu.d/easywrt-admins.json',
     'usr/share/rpcd/acl.d/easywrt-admins.json',
     'usr/share/rpcd/ucode/easywrt-admins.uc',
     'usr/share/ucode/cortex/admins.uc',
+    'www/luci-static/resources/view/cortex/admins.js',
 }
 
 
@@ -293,6 +295,10 @@ class PilotSplitTest(unittest.TestCase):
             self.assertNotIn('admin/settings/protection', core_menu)
             self.assertNotIn('admin/settings/profiles', core_menu)
             self.assertNotIn('admin/settings/notify', core_menu)
+            self.assertNotIn('admin/admins', core_menu)
+            admins_menu = json.loads(admins['usr/share/luci/menu.d/easywrt-admins.json'][1])
+            self.assertEqual(admins_menu['admin/admins']['action']['path'], 'cortex/admins')
+            self.assertEqual(admins_menu['admin/admins']['depends']['acl'], ['easywrt-admins'])
             self.assertEqual(adguard_menu['admin/settings/protection']['action']['path'], 'cortex/set/protection')
             self.assertEqual(adguard_menu['admin/settings/protection']['depends']['acl'],
                              ['luci-app-cortex', 'easywrt-protection'])

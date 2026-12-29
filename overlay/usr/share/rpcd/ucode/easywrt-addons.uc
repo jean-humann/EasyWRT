@@ -540,9 +540,11 @@ const ADDONS = [
 		pkg: 'easywrt-addon-admins',
 		files: [
 			'/etc/config/easywrt-admins',
+			'/usr/share/luci/menu.d/easywrt-admins.json',
 			RPCD + '/acl.d/easywrt-admins.json',
 			RPCD + '/ucode/easywrt-admins.uc',
-			'/usr/share/ucode/cortex/admins.uc'
+			'/usr/share/ucode/cortex/admins.uc',
+			WWW + '/view/cortex/admins.js'
 		],
 		route: 'admin/admins',
 		dependencies: []

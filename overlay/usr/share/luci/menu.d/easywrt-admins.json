@@ -1,0 +1,15 @@
+{
+	"admin/admins": {
+		"title": "Admins",
+		"order": 9,
+		"action": {
+			"type": "view",
+			"path": "cortex/admins"
+		},
+		"depends": {
+			"acl": [
+				"easywrt-admins"
+			]
+		}
+	}
+}

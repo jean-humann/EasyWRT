@@ -317,8 +317,23 @@ function default_reload_rpcd() {
 		system('/etc/init.d/rpcd reload >/dev/null 2>&1 </dev/null &');
 }
 
+function clean_audit_line(val) {
+	if (type(val) != 'string')
+		return '';
+	let out = '';
+	for (let i = 0; i < length(val); i++) {
+		let c = ord(val, i);
+		if (c < 0x20 || c === 0x7f)
+			continue;
+		out += substr(val, i, 1);
+		if (length(out) >= 256)
+			break;
+	}
+	return trim(out);
+}
+
 function default_audit(msg) {
-	let clean = clean_display_name(msg);
+	let clean = clean_audit_line(msg);
 	if (!length(clean)) return;
 	let bin = fs.access('/usr/bin/logger', 'x') ? '/usr/bin/logger' :
 		fs.access('/bin/logger', 'x') ? '/bin/logger' : null;
@@ -329,6 +344,7 @@ function default_audit(msg) {
 function resolve_deps(overrides) {
 	let lc = null;
 	let d = overrides ?? {};
+	let audit_fn = d.audit_log ?? d.audit ?? default_audit;
 	return {
 		cursor: d.cursor ?? (() => {
 			let uci = require('uci');
@@ -353,7 +369,10 @@ function resolve_deps(overrides) {
 		set_system_password: d.set_system_password ?? default_set_system_password,
 		reload_rpcd: d.reload_rpcd ?? default_reload_rpcd,
 		chmod_config: d.chmod_config ?? default_chmod_config,
-		audit: d.audit ?? default_audit,
+		audit: (msg) => {
+			let clean = clean_audit_line(msg);
+			if (length(clean)) audit_fn(clean);
+		},
 		now: d.now ?? (() => time())
 	};
 }
@@ -670,7 +689,7 @@ export function change_my_password(args, overrides) {
 	}
 
 	let revoked = revoke_user_sessions(caller.username, caller.sid, d);
-	d.audit('password_changed user=' + caller.username + ' revoked=' + revoked);
+	d.audit('password_changed actor=' + caller.username + ' target=' + caller.username + ' mode=self revoked=' + revoked);
 	return { ok: true, revoked_sessions: revoked };
 };
 
@@ -852,8 +871,13 @@ export function update(args, overrides) {
 	if (next_disabled || downgraded)
 		revoked = revoke_user_sessions(username, null, d);
 
+	let changed = [];
+	if (next_role != cur.role) push(changed, 'role');
+	if (next_disabled != cur.disabled) push(changed, 'disabled');
+	if (next_display != cur.display_name) push(changed, 'display_name');
 	d.audit('account_updated actor=' + auth.caller.username + ' target=' + username +
-		' role=' + next_role + ' disabled=' + (next_disabled ? '1' : '0') + ' revoked=' + revoked);
+		' role=' + next_role + ' disabled=' + (next_disabled ? '1' : '0') +
+		' changed=' + (length(changed) ? join(',', changed) : 'none') + ' revoked=' + revoked);
 	return {
 		ok: true,
 		revoked_sessions: revoked,
@@ -926,7 +950,7 @@ export function reset_password(args, overrides) {
 
 	let keep_sid = username == auth.caller.username ? auth.caller.sid : null;
 	let revoked = revoke_user_sessions(username, keep_sid, d);
-	d.audit('password_reset actor=' + auth.caller.username + ' target=' + username + ' revoked=' + revoked);
+	d.audit('password_changed actor=' + auth.caller.username + ' target=' + username + ' mode=reset revoked=' + revoked);
 	return { ok: true, revoked_sessions: revoked };
 };
 
@@ -1052,7 +1076,7 @@ export function revoke_session(args, overrides) {
 		return { ok: false, error: 'cannot_revoke_current' };
 
 	d.ubus_call('session', 'destroy', { ubus_rpc_session: matched_sid });
-	d.audit('session_revoked actor=' + auth.caller.username + ' target=' + matched_user + ' ref=' + ref);
+	d.audit('session_revoked actor=' + auth.caller.username + ' target=' + matched_user);
 	return { ok: true, revoked: 1 };
 };
 
@@ -1109,6 +1133,6 @@ export function set_timeout(args, overrides) {
 		d.reload_rpcd();
 	}
 
-	d.audit('session_timeout_updated actor=' + auth.caller.username + ' timeout=' + tv.value);
+	d.audit('session_timeout_changed actor=' + auth.caller.username + ' timeout=' + tv.value);
 	return { ok: true, timeout: tv.value };
 };

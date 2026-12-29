@@ -1,0 +1,591 @@
+// NODE_PATH=.work/tests/node_modules node --test tests/admins-ui.test.cjs
+'use strict';
+
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const { JSDOM } = require('jsdom');
+
+const OVERLAY = path.join(__dirname, '../overlay');
+const ADMINS_VIEW_SRC = fs.readFileSync(path.join(OVERLAY, 'www/luci-static/resources/view/cortex/admins.js'), 'utf8');
+const SET_SRC = fs.readFileSync(path.join(OVERLAY, 'www/luci-static/resources/cortex/set.js'), 'utf8');
+const MENU_SRC = fs.readFileSync(path.join(OVERLAY, 'www/luci-static/resources/menu-easywrt.js'), 'utf8');
+const HEADER_SRC = fs.readFileSync(path.join(OVERLAY, 'usr/share/ucode/luci/template/themes/easywrt/header.ut'), 'utf8');
+
+const flush = async (n = 6) => { for (let i = 0; i < n; i++) await new Promise(setImmediate); };
+
+function makeE(document, window) {
+	return function E(tag, attrs, children = []) {
+		if (attrs != null && (typeof attrs !== 'object' || Array.isArray(attrs) || attrs instanceof window.Node)) {
+			children = attrs;
+			attrs = {};
+		}
+		const el = document.createElement(tag);
+		for (const [key, val] of Object.entries(attrs || {})) {
+			if (typeof val === 'function') el.addEventListener(key, val);
+			else if (val != null && val !== false) {
+				el.setAttribute(key, val === true ? '' : val);
+				if (key === 'checked' || key === 'disabled' || key === 'selected' || key === 'hidden')
+					el[key] = true;
+			}
+		}
+		const add = (item) => {
+			if (item == null || item === false) return;
+			if (Array.isArray(item)) return item.forEach(add);
+			if (item instanceof window.Node) return el.appendChild(item);
+			el.appendChild(document.createTextNode(String(item)));
+		};
+		add(children);
+		return el;
+	};
+}
+
+function makeMenuTree(routePaths, leafProps = {}) {
+	const root = { children: {} };
+	for (const route of routePaths) {
+		const parts = Array.isArray(route) ? route : String(route).split('/');
+		let cur = root;
+		for (let i = 0; i < parts.length; i++) {
+			const isLeaf = i === parts.length - 1;
+			if (!cur.children[parts[i]]) {
+				cur.children[parts[i]] = isLeaf
+					? Object.assign({ satisfied: true, readonly: false }, leafProps)
+					: { children: {} };
+			}
+			cur = cur.children[parts[i]];
+		}
+	}
+	return root;
+}
+
+async function mountAdminsView({
+	url = 'https://router.test/cgi-bin/luci/admin/admins',
+	readonly = false,
+	accounts,
+	sessions,
+	currentUser = 'root',
+	sessionTimeout = 3600,
+	handlers = {}
+} = {}) {
+	const { window } = new JSDOM('<!doctype html><html><head></head><body></body></html>', {
+		url,
+		runScripts: 'outside-only'
+	});
+	const { document } = window;
+	window.String.prototype.format = function (...args) {
+		return this.replace(/%0?(\d*)([sd])/g, (_, width, type) => {
+			let v = String(args.shift());
+			if (type === 'd' && width) v = v.padStart(Number(width), '0');
+			return v;
+		});
+	};
+	const E = makeE(document, window);
+
+	const state = {
+		accounts: accounts || [
+			{ username: 'root', role: 'admin', role_label: 'Administrator', display_name: 'Primary', disabled: false, is_root: true, is_current: currentUser === 'root', active_sessions: 1 },
+			{ username: 'alice', role: 'network_admin', role_label: 'Network Admin', display_name: 'Alice Ops', disabled: false, is_root: false, is_current: currentUser === 'alice', active_sessions: 2 },
+			{ username: 'bob', role: 'viewer', role_label: 'Viewer', display_name: '', disabled: true, is_root: false, is_current: currentUser === 'bob', active_sessions: 0 }
+		],
+		sessions: sessions || [
+			{ session_ref: 's_0123456789abcdef', username: currentUser, role: 'admin', role_label: 'Administrator', timeout: sessionTimeout, expires: 3540, is_current: true },
+			{ session_ref: 's_fedcba9876543210', username: 'alice', role: 'network_admin', role_label: 'Network Admin', timeout: sessionTimeout, expires: 725, is_current: false }
+		],
+		currentUser,
+		sessionTimeout
+	};
+
+	const rpcCalls = [];
+	const notifications = [];
+	let modal = null;
+
+	const ui = {
+		menu: {
+			load: async () => makeMenuTree(['admin/admins'], { satisfied: true, readonly })
+		},
+		addNotification: (_, node, kind) => {
+			notifications.push({ text: node ? node.textContent : '', kind });
+		},
+		showModal: (title, children) => {
+			if (modal) modal.remove();
+			modal = E('div', { class: 'modal', 'data-title': title }, children || []);
+			document.body.appendChild(modal);
+			return modal;
+		},
+		hideModal: () => {
+			if (modal) {
+				modal.remove();
+				modal = null;
+			}
+		}
+	};
+
+	const rpc = {
+		declare: ({ object, method }) => async (...args) => {
+			rpcCalls.push({ object, method, args });
+			if (handlers[method]) return handlers[method](args, state);
+			if (method === 'list') {
+				return {
+					ok: true,
+					current_user: state.currentUser,
+					session_timeout: state.sessionTimeout,
+					accounts: state.accounts
+				};
+			}
+			if (method === 'sessions') {
+				return {
+					ok: true,
+					session_timeout: state.sessionTimeout,
+					sessions: state.sessions
+				};
+			}
+			return { ok: true };
+		}
+	};
+
+	const dom = {
+		content: (el, children) => {
+			el.replaceChildren();
+			const add = (item) => {
+				if (item == null || item === false) return;
+				if (Array.isArray(item)) return item.forEach(add);
+				if (item instanceof window.Node) return el.appendChild(item);
+				el.appendChild(document.createTextNode(String(item)));
+			};
+			add(children);
+		}
+	};
+
+	const L = {
+		env: { cgi_base: '/cgi-bin' },
+		url: (...parts) => '/' + parts.flat().filter(Boolean).join('/'),
+		resolveDefault: (p, fb) => Promise.resolve(p).catch(() => fb),
+		toArray: (v) => v == null ? [] : Array.isArray(v) ? v : [ v ]
+	};
+
+	const baseEnv = {
+		E,
+		_: (s) => s,
+		view: { extend: (x) => x },
+		baseclass: { extend: (x) => x },
+		dom,
+		ui,
+		rpc,
+		uci: { load: async () => {}, sections: () => [], get: () => null },
+		fs: { read: async () => '' },
+		data: {
+			useStyles: async () => {},
+			loadCss: async () => {},
+			icon: () => E('span'),
+			chip: (t, c) => E('span', { class: 'u-chip ' + (c || '') }, t)
+		},
+		cui: { drawer: () => E('div'), close: () => {} },
+		L
+	};
+
+	const set = window.Function(...Object.keys(baseEnv), SET_SRC)(...Object.values(baseEnv));
+	const viewEnv = Object.assign({}, baseEnv, { set });
+	const mod = window.Function(...Object.keys(viewEnv), ADMINS_VIEW_SRC)(...Object.values(viewEnv));
+
+	const loaded = await mod.load();
+	const root = mod.render(loaded);
+	document.body.appendChild(root);
+	await flush();
+
+	return {
+		window,
+		document,
+		root,
+		mod,
+		state,
+		rpcCalls,
+		notifications,
+		getModal: () => modal
+	};
+}
+
+test('Accounts tab renders accounts, display names, roles, status, session counts, and You chip', async () => {
+	const { root, mod } = await mountAdminsView();
+	assert.equal(mod.handleSave, null);
+	assert.equal(mod.handleSaveApply, null);
+	assert.equal(mod.handleReset, null);
+
+	const rows = [...root.querySelectorAll('tbody tr')];
+	assert.equal(rows.length, 3);
+	assert.match(rows[0].textContent, /root/);
+	assert.match(rows[0].textContent, /Primary/);
+	assert.match(rows[0].textContent, /You/);
+	assert.match(rows[0].textContent, /Administrator/);
+	assert.match(rows[0].textContent, /Active/);
+
+	assert.match(rows[1].textContent, /alice/);
+	assert.match(rows[1].textContent, /Alice Ops/);
+	assert.match(rows[1].textContent, /Network Admin/);
+
+	assert.match(rows[2].textContent, /bob/);
+	assert.match(rows[2].textContent, /Viewer/);
+	assert.match(rows[2].textContent, /Disabled/);
+
+	// Calm UI: no KPI cards, no emojis, no raw secrets.
+	assert.equal(root.querySelectorAll('.u-kpi').length, 0);
+	assert.ok(root.querySelector('[data-action="add-admin"]'));
+});
+
+test('Anti-lockout UI guards protect root, self, non-root root-reset, and last active admin', async () => {
+	// Case 1: non-root admin (admin2) viewing root, self, and alice.
+	const h = await mountAdminsView({
+		currentUser: 'admin2',
+		accounts: [
+			{ username: 'root', role: 'admin', role_label: 'Administrator', display_name: '', disabled: false, is_root: true, is_current: false, active_sessions: 0 },
+			{ username: 'admin2', role: 'admin', role_label: 'Administrator', display_name: 'Ops Admin', disabled: false, is_root: false, is_current: true, active_sessions: 1 },
+			{ username: 'alice', role: 'network_admin', role_label: 'Network Admin', display_name: '', disabled: false, is_root: false, is_current: false, active_sessions: 1 }
+		]
+	});
+
+	// root: delete, disable, and reset-password (for non-root caller) are disabled with explanatory titles.
+	const rootDel = h.root.querySelector('[data-action="delete"][data-user="root"]');
+	const rootToggle = h.root.querySelector('[data-action="toggle-status"][data-user="root"]');
+	const rootReset = h.root.querySelector('[data-action="reset-password"][data-user="root"]');
+	assert.equal(rootDel.disabled, true);
+	assert.match(rootDel.title, /root/i);
+	assert.equal(rootToggle.disabled, true);
+	assert.match(rootToggle.title, /root/i);
+	assert.equal(rootReset.disabled, true);
+	assert.match(rootReset.title, /Only root/i);
+
+	// Edit modal for root disables role select & enabled checkbox with explanatory notes.
+	h.root.querySelector('[data-action="edit"][data-user="root"]').click();
+	let modal = h.getModal();
+	assert.ok(modal);
+	assert.equal(modal.querySelector('select[name="role"]').disabled, true);
+	assert.equal(modal.querySelector('input[name="enabled"]').disabled, true);
+	assert.match(modal.textContent, /root account always has the Administrator role/);
+	modal.querySelector('button[type="button"]').click();
+
+	// Self (admin2): delete & disable disabled, Edit disables role & enabled.
+	assert.equal(h.root.querySelector('[data-action="delete"][data-user="admin2"]').disabled, true);
+	assert.equal(h.root.querySelector('[data-action="toggle-status"][data-user="admin2"]').disabled, true);
+	h.root.querySelector('[data-action="edit"][data-user="admin2"]').click();
+	modal = h.getModal();
+	assert.equal(modal.querySelector('select[name="role"]').disabled, true);
+	assert.equal(modal.querySelector('input[name="enabled"]').disabled, true);
+	assert.match(modal.textContent, /cannot change your own role/);
+	modal.querySelector('button[type="button"]').click();
+
+	// alice (non-root, non-self): delete, disable, reset-password are all enabled.
+	assert.equal(h.root.querySelector('[data-action="delete"][data-user="alice"]').disabled, false);
+	assert.equal(h.root.querySelector('[data-action="toggle-status"][data-user="alice"]').disabled, false);
+	assert.equal(h.root.querySelector('[data-action="reset-password"][data-user="alice"]').disabled, false);
+
+	// Case 2: sole active Administrator (even when not self) is protected against delete/disable/demote.
+	const h2 = await mountAdminsView({
+		currentUser: 'root',
+		accounts: [
+			{ username: 'soleadmin', role: 'admin', role_label: 'Administrator', display_name: '', disabled: false, is_root: false, is_current: false, active_sessions: 1 },
+			{ username: 'viewer1', role: 'viewer', role_label: 'Viewer', display_name: '', disabled: false, is_root: false, is_current: false, active_sessions: 0 }
+		]
+	});
+	const soleDel = h2.root.querySelector('[data-action="delete"][data-user="soleadmin"]');
+	const soleToggle = h2.root.querySelector('[data-action="toggle-status"][data-user="soleadmin"]');
+	assert.equal(soleDel.disabled, true);
+	assert.match(soleDel.title, /last active Administrator/i);
+	assert.equal(soleToggle.disabled, true);
+	assert.match(soleToggle.title, /At least one active Administrator/i);
+	h2.root.querySelector('[data-action="edit"][data-user="soleadmin"]').click();
+	const soleModal = h2.getModal();
+	assert.equal(soleModal.querySelector('select[name="role"]').disabled, true);
+	assert.equal(soleModal.querySelector('input[name="enabled"]').disabled, true);
+});
+
+test('Account create, edit, disable, reset password, and delete require step-up password and handle errors honestly', async () => {
+	const h = await mountAdminsView({
+		handlers: {
+			create: (args, state) => {
+				if (args[4] === 'WrongPass!') return { ok: false, error: 'invalid_password' };
+				if (args[0] === 'alice') return { ok: false, error: 'user_exists' };
+				state.accounts.push({
+					username: args[0],
+					role: args[2],
+					role_label: args[2] === 'viewer' ? 'Viewer' : 'Network Admin',
+					display_name: args[3],
+					disabled: false,
+					is_root: false,
+					is_current: false,
+					active_sessions: 0
+				});
+				return { ok: true };
+			},
+			update: (args, state) => {
+				const acc = state.accounts.find((a) => a.username === args[0]);
+				if (acc) {
+					acc.role = args[1];
+					acc.display_name = args[2];
+					acc.disabled = args[3];
+				}
+				return { ok: true };
+			},
+			reset_password: () => ({ ok: true, revoked_sessions: 1 }),
+			delete: (args, state) => {
+				state.accounts = state.accounts.filter((a) => a.username !== args[0]);
+				return { ok: true, revoked_sessions: 0 };
+			}
+		}
+	});
+
+	const submit = (form) => form.dispatchEvent(new h.window.Event('submit', { cancelable: true }));
+
+	// 1. Add administrator validation + error + success.
+	h.root.querySelector('[data-action="add-admin"]').click();
+	let modal = h.getModal();
+	let form = modal.querySelector('form');
+	let err = modal.querySelector('.u-pw-err');
+
+	modal.querySelector('input[name="username"]').value = 'Bad User!';
+	modal.querySelector('input[name="password"]').value = 'CharPass123!';
+	modal.querySelector('input[name="confirm_password"]').value = 'CharPass123!';
+	modal.querySelector('input[name="current_password"]').value = 'RootPass123!';
+	submit(form);
+	assert.equal(err.hidden, false);
+	assert.match(err.textContent, /lowercase letters/i);
+	assert.equal(h.rpcCalls.filter((c) => c.method === 'create').length, 0);
+
+	// Wrong step-up password shows backend error and keeps modal open.
+	modal.querySelector('input[name="username"]').value = 'charlie';
+	modal.querySelector('input[name="display_name"]').value = 'Charlie';
+	modal.querySelector('select[name="role"]').value = 'viewer';
+	modal.querySelector('input[name="current_password"]').value = 'WrongPass!';
+	submit(form);
+	await flush();
+	assert.ok(h.getModal());
+	assert.equal(err.textContent, 'Current password is incorrect.');
+
+	// Valid step-up creates charlie and refreshes list.
+	modal.querySelector('input[name="current_password"]').value = 'RootPass123!';
+	submit(form);
+	await flush();
+	assert.equal(h.getModal(), null);
+	assert.ok(h.root.textContent.includes('charlie'));
+	const createCalls = h.rpcCalls.filter((c) => c.method === 'create');
+	assert.deepEqual(createCalls[1].args, ['charlie', 'CharPass123!', 'viewer', 'Charlie', 'RootPass123!']);
+
+	// 2. Edit alice role and display name.
+	h.root.querySelector('[data-action="edit"][data-user="alice"]').click();
+	modal = h.getModal();
+	modal.querySelector('input[name="display_name"]').value = 'Alice Net';
+	modal.querySelector('select[name="role"]').value = 'viewer';
+	modal.querySelector('input[name="current_password"]').value = 'RootPass123!';
+	submit(modal.querySelector('form'));
+	await flush();
+	assert.equal(h.getModal(), null);
+	const editCall = h.rpcCalls.find((c) => c.method === 'update');
+	assert.deepEqual(editCall.args, ['alice', 'viewer', 'Alice Net', false, 'RootPass123!']);
+
+	// 3. Disable alice via row action modal.
+	h.root.querySelector('[data-action="toggle-status"][data-user="alice"]').click();
+	modal = h.getModal();
+	modal.querySelector('input[name="current_password"]').value = 'RootPass123!';
+	submit(modal.querySelector('form'));
+	await flush();
+	assert.equal(h.getModal(), null);
+	const toggleCall = h.rpcCalls.filter((c) => c.method === 'update')[1];
+	assert.equal(toggleCall.args[0], 'alice');
+	assert.equal(toggleCall.args[3], true);
+
+	// 4. Reset password for alice.
+	h.root.querySelector('[data-action="reset-password"][data-user="alice"]').click();
+	modal = h.getModal();
+	modal.querySelector('input[name="new_password"]').value = 'short';
+	modal.querySelector('input[name="confirm_password"]').value = 'short';
+	modal.querySelector('input[name="current_password"]').value = 'RootPass123!';
+	submit(modal.querySelector('form'));
+	assert.match(modal.querySelector('.u-pw-err').textContent, /at least 8 characters/);
+	assert.equal(h.rpcCalls.filter((c) => c.method === 'reset_password').length, 0);
+
+	modal.querySelector('input[name="new_password"]').value = 'ResetPass123!';
+	modal.querySelector('input[name="confirm_password"]').value = 'ResetPass123!';
+	submit(modal.querySelector('form'));
+	await flush();
+	assert.equal(h.getModal(), null);
+	assert.deepEqual(
+		h.rpcCalls.find((c) => c.method === 'reset_password').args,
+		['alice', 'ResetPass123!', 'RootPass123!']
+	);
+
+	// 5. Delete charlie.
+	h.root.querySelector('[data-action="delete"][data-user="charlie"]').click();
+	modal = h.getModal();
+	modal.querySelector('input[name="current_password"]').value = 'RootPass123!';
+	submit(modal.querySelector('form'));
+	await flush();
+	assert.equal(h.getModal(), null);
+	assert.deepEqual(h.rpcCalls.find((c) => c.method === 'delete').args, ['charlie', 'RootPass123!']);
+	assert.equal(h.root.textContent.includes('charlie'), false);
+});
+
+test('Sessions tab shows only truthful fields, never leaks session_ref, revokes sessions, and updates timeout', async () => {
+	const h = await mountAdminsView({
+		url: 'https://router.test/cgi-bin/luci/admin/admins#sessions',
+		handlers: {
+			revoke_session: (args, state) => {
+				state.sessions = state.sessions.filter((s) => s.session_ref !== args[0]);
+				return { ok: true, revoked: 1 };
+			},
+			revoke_other_sessions: (_, state) => {
+				const before = state.sessions.length;
+				state.sessions = state.sessions.filter((s) => s.is_current);
+				return { ok: true, revoked: before - state.sessions.length };
+			},
+			set_timeout: (args, state) => {
+				state.sessionTimeout = args[0];
+				return { ok: true, timeout: args[0] };
+			}
+		}
+	});
+
+	// No opaque session_ref or raw token text anywhere in DOM!
+	assert.equal(h.root.innerHTML.includes('s_0123456789abcdef'), false);
+	assert.equal(h.root.innerHTML.includes('s_fedcba9876543210'), false);
+	assert.match(h.root.textContent, /Current session/);
+	assert.match(h.root.textContent, /59m/);
+	assert.match(h.root.textContent, /12m 5s/);
+
+	// Current session Sign out button is disabled; alice Sign out button works.
+	const curBtn = h.root.querySelector('[data-action="revoke-session"][data-user="root"]');
+	const aliceBtn = h.root.querySelector('[data-action="revoke-session"][data-user="alice"]');
+	assert.equal(curBtn.disabled, true);
+	assert.equal(aliceBtn.disabled, false);
+
+	aliceBtn.click();
+	await flush();
+	assert.deepEqual(
+		h.rpcCalls.find((c) => c.method === 'revoke_session').args,
+		['s_fedcba9876543210', false]
+	);
+
+	// With only current session remaining, "Sign out other sessions" is disabled.
+	const revokeOthersBtn = h.root.querySelector('[data-action="revoke-others"]');
+	assert.equal(revokeOthersBtn.disabled, true);
+
+	// Add another session back and test "Sign out other sessions".
+	h.state.sessions.push({
+		session_ref: 's_1111222233334444',
+		username: 'bob',
+		role: 'viewer',
+		role_label: 'Viewer',
+		timeout: 3600,
+		expires: 400,
+		is_current: false
+	});
+	await h.mod.refresh();
+	const revokeOthersEnabled = h.root.querySelector('[data-action="revoke-others"]');
+	assert.equal(revokeOthersEnabled.disabled, false);
+	revokeOthersEnabled.click();
+	await flush();
+	assert.ok(h.rpcCalls.some((c) => c.method === 'revoke_other_sessions'));
+	assert.equal(h.root.querySelector('[data-action="revoke-others"]').disabled, true);
+
+	// Session timeout validation and valid update (45 min -> 2700 s).
+	const timeoutForm = h.root.querySelector('form.ew-adm-timeout');
+	const timeoutInput = timeoutForm.querySelector('input[name="timeout_minutes"]');
+	const timeoutMsg = timeoutForm.querySelector('.ew-adm-timeout-msg');
+	assert.equal(timeoutInput.value, '60');
+
+	timeoutInput.value = '2';
+	timeoutForm.dispatchEvent(new h.window.Event('submit', { cancelable: true }));
+	assert.match(timeoutMsg.textContent, /5 and 1440/);
+	assert.equal(h.rpcCalls.filter((c) => c.method === 'set_timeout').length, 0);
+
+	timeoutInput.value = '45';
+	timeoutForm.dispatchEvent(new h.window.Event('submit', { cancelable: true }));
+	await flush();
+	assert.deepEqual(h.rpcCalls.find((c) => c.method === 'set_timeout').args, [2700]);
+	assert.equal(timeoutMsg.textContent, 'Saved.');
+});
+
+test('Read-only ACL mode shows read-only notice and hides all mutators across Accounts and Sessions tabs', async () => {
+	const h = await mountAdminsView({ readonly: true });
+	assert.ok(h.root.querySelector('[data-readonly-note="1"]'));
+	assert.equal(h.root.querySelector('[data-action="add-admin"]'), null);
+	assert.equal(h.root.querySelector('[data-action="edit"]'), null);
+	assert.equal(h.root.querySelector('[data-action="delete"]'), null);
+	assert.equal(h.root.querySelector('[data-action="reset-password"]'), null);
+	assert.equal(h.root.querySelector('[data-action="toggle-status"]'), null);
+
+	h.root.querySelector('[data-tab="sessions"]').click();
+	await flush();
+	assert.equal(h.root.querySelector('[data-action="revoke-others"]'), null);
+	assert.equal(h.root.querySelector('[data-action="revoke-session"]'), null);
+	assert.equal(h.root.querySelector('[data-action="save-timeout"]'), null);
+	assert.equal(h.root.querySelector('input[name="timeout_minutes"]').disabled, true);
+});
+
+async function mountMenu({ includeAdminsRoute, dispatchpath = ['admin', 'admins'] }) {
+	const node = (name, title, children = [], satisfied = true) => ({ name, title, children, satisfied });
+	const adminChildren = [
+		node('dashboard', 'Dashboard'),
+		node('settings', 'Settings', [
+			node('management', 'Management')
+		]),
+		node('logout', 'Log out')
+	];
+	if (includeAdminsRoute)
+		adminChildren.push(node('admins', 'Admins'));
+
+	const tree = node('', '', [node('admin', 'Administration', adminChildren)]);
+	const index = (n) => {
+		for (const c of n.children) {
+			n.children[c.name] = c;
+			index(c);
+		}
+	};
+	index(tree);
+
+	const { window } = new JSDOM(HEADER_SRC.replace(/{[%#{][\s\S]*?[%#}]}/g, ''), {
+		url: `https://router.test/cgi-bin/luci/${dispatchpath.join('/')}`,
+		runScripts: 'outside-only'
+	});
+	const { document } = window;
+	window.matchMedia = () => ({ matches: false, addEventListener() {} });
+	const E = makeE(document, window);
+
+	const ui = {
+		menu: {
+			load: async () => tree,
+			getChildren: (n = tree) => n.children.filter((c) => c.satisfied && c.title)
+		}
+	};
+	const L = {
+		env: { dispatchpath, media: '/luci-static/easywrt' },
+		url: (...parts) => '/cgi-bin/luci/' + parts.join('/')
+	};
+	const rpc = { declare: () => async () => { throw new Error('Object not found'); } };
+
+	const mod = window.Function('baseclass', 'ui', 'L', 'E', '_', 'rpc', MENU_SRC)(
+		{ extend: (o) => o }, ui, L, E, (s) => s, rpc
+	);
+	await mod.__init__();
+	await flush();
+	return { document };
+}
+
+test('menu-easywrt routes Admins rail icon directly to admin/admins when installed and falls back cleanly when absent', async () => {
+	// Addon installed & ACL satisfied -> direct admin/admins route, active state on Admins, not duplicated in Settings.
+	const withAddon = await mountMenu({ includeAdminsRoute: true, dispatchpath: ['admin', 'admins'] });
+	const railLinks = [...withAddon.document.querySelectorAll('#u-rail a')];
+	const adminsLink = railLinks.find((a) => a.getAttribute('aria-label') === 'Admins');
+	const settingsLink = railLinks.find((a) => a.getAttribute('aria-label') === 'Settings');
+	assert.ok(adminsLink);
+	assert.equal(adminsLink.getAttribute('href'), '/cgi-bin/luci/admin/admins');
+	assert.equal(adminsLink.classList.contains('active'), true);
+	assert.equal(settingsLink.classList.contains('active'), false);
+	const sideLinks = [...withAddon.document.querySelectorAll('#u-snav a')].map((a) => a.getAttribute('href'));
+	assert.equal(sideLinks.some((h) => h && h.includes('/admin/admins')), false);
+
+	// Addon absent -> preserves fallback to admin/settings/management#password.
+	const withoutAddon = await mountMenu({ includeAdminsRoute: false, dispatchpath: ['admin', 'dashboard'] });
+	const fallbackLink = [...withoutAddon.document.querySelectorAll('#u-rail a')]
+		.find((a) => a.getAttribute('aria-label') === 'Admins');
+	assert.ok(fallbackLink);
+	assert.equal(fallbackLink.getAttribute('href'), '/cgi-bin/luci/admin/settings/management#password');
+});

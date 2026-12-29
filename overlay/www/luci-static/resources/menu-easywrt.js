@@ -42,7 +42,7 @@ const RAIL_ALIAS = {
 };
 
 /* Nodes that are not settings pages. */
-const NOT_SETTINGS = { dashboard: 1, topology: 1, devices: 1, clients: 1, timeline: 1, insights: 1, logout: 1 };
+const NOT_SETTINGS = { dashboard: 1, topology: 1, devices: 1, clients: 1, timeline: 1, insights: 1, admins: 1, logout: 1 };
 
 /*
  * Settings groups. A page goes to the first group listing its exact path
@@ -432,7 +432,13 @@ return baseclass.extend({
 		RAIL.forEach(([ name, ic, label, group ]) => {
 			let href, active;
 
-			if (RAIL_ALIAS[name]) {
+			if (has[name] && name != 'settings') {
+				const parts = name.split('/');
+
+				href = L.url.apply(L, [ 'admin' ].concat(typeof has[name] == 'string' ? has[name].split('/') : parts));
+				active = parts.every((p, i) => path[i + 1] == p);
+			}
+			else if (RAIL_ALIAS[name]) {
 				const to = RAIL_ALIAS[name].find((k) => node(k.split('#')[0]));
 
 				if (!to)
@@ -449,16 +455,10 @@ return baseclass.extend({
 
 				href = firstSettings.url;
 				active = document.body.classList.contains('u-k-set') &&
-					!(path[1] == 'status' && path[2] == 'channel_analysis') && !(path[1] == 'system' && path[2] == 'admin');
-			}
-			else if (!has[name]) {
-				return;
+					!(path[1] == 'status' && path[2] == 'channel_analysis') && !(path[1] == 'system' && path[2] == 'admin') && path[1] != 'admins';
 			}
 			else {
-				const parts = name.split('/');
-
-				href = L.url.apply(L, [ 'admin' ].concat(typeof has[name] == 'string' ? has[name].split('/') : parts));
-				active = parts.every((p, i) => path[i + 1] == p);
+				return;
 			}
 
 			(group ? bot : top).appendChild(E('li', {}, E('a', {

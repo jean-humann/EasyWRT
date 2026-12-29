@@ -161,6 +161,94 @@ function wan_lease_iface(iface) {
 	return match(lc(iface), /^(wan|wwan|pppoe-wan)[0-9_]*$/) != null;
 };
 
+const ADMIN_ROLES = { admin: 'Administrator', network_admin: 'Network Admin', viewer: 'Viewer' };
+const ADMIN_FIELDS = { role: true, disabled: true, display_name: true };
+const ADMIN_KEYS = { actor: true, target: true, user: true, role: true, disabled: true, changed: true, mode: true, revoked: true, count: true, timeout: true };
+
+function admin_user(s) {
+	return type(s) == 'string' && length(s) >= 2 && length(s) <= 32 &&
+		match(s, /^[a-z][a-z0-9_-]+$/) ? s : null;
+};
+
+function parse_admins(t, msg) {
+	const parts = split(trim(msg), /[ \t]+/);
+	if (length(parts) < 2) return null;
+	const kind = parts[0];
+	const kv = {};
+	for (let i = 1; i < length(parts); i++) {
+		const m = match(parts[i], /^([a-z_]+)=([A-Za-z0-9_,.-]+)$/);
+		if (!m || !ADMIN_KEYS[m[1]]) return null;
+		kv[m[1]] = m[2];
+	}
+	const actor = admin_user(kv.actor);
+	if (kind == 'account_created') {
+		const target = admin_user(kv.target);
+		const role = ADMIN_ROLES[kv.role];
+		if (!actor || !target || !role) return null;
+		return ev(t, 'system', 'admins', 'Admin account created', `${target} (${role}) by ${actor}`, null, 'easywrt-admins');
+	}
+	if (kind == 'account_updated') {
+		const target = admin_user(kv.target);
+		if (!actor || !target) return null;
+		if (kv.changed == 'disabled' && (kv.disabled == '0' || kv.disabled == '1'))
+			return ev(t, 'system', 'admins',
+				kv.disabled == '1' ? 'Admin account disabled' : 'Admin account enabled',
+				`${target} by ${actor}`, null, 'easywrt-admins');
+		const bits = [];
+		if (kv.changed && kv.changed != 'none') {
+			for (let f in split(kv.changed, ',')) {
+				if (!ADMIN_FIELDS[f]) return null;
+				push(bits, f == 'display_name' ? 'display name' : f == 'disabled' ? (kv.disabled == '1' ? 'disabled' : 'enabled') : f);
+			}
+		}
+		if (!length(bits)) {
+			if (kv.role) {
+				const role = ADMIN_ROLES[kv.role];
+				if (!role) return null;
+				push(bits, role);
+			}
+			if (kv.disabled == '1') push(bits, 'disabled');
+		}
+		const detail = length(bits) ? `${target} (${join(', ', bits)}) by ${actor}` : `${target} by ${actor}`;
+		return ev(t, 'system', 'admins', 'Admin account updated', detail, null, 'easywrt-admins');
+	}
+	if (kind == 'account_deleted') {
+		const target = admin_user(kv.target);
+		if (!actor || !target) return null;
+		return ev(t, 'system', 'admins', 'Admin account deleted', `${target} by ${actor}`, null, 'easywrt-admins');
+	}
+	if (kind == 'password_changed' || kind == 'password_reset') {
+		const target = admin_user(kv.target ?? kv.user);
+		if (!target) return null;
+		const is_reset = kind == 'password_reset' || kv.mode == 'reset';
+		if (is_reset) {
+			if (!actor) return null;
+			return ev(t, 'system', 'admins', 'Admin password reset', `${target} by ${actor}`, null, 'easywrt-admins');
+		}
+		if (kv.mode != null && kv.mode != 'self') return null;
+		return ev(t, 'system', 'admins', 'Admin password changed', target, null, 'easywrt-admins');
+	}
+	if (kind == 'session_revoked') {
+		const target = admin_user(kv.target);
+		if (!actor || !target) return null;
+		return ev(t, 'system', 'admins', 'Admin session signed out', `${target} by ${actor}`, null, 'easywrt-admins');
+	}
+	if (kind == 'other_sessions_revoked') {
+		if (!actor || !kv.count || !match(kv.count, /^[0-9]{1,4}$/)) return null;
+		const n = +kv.count;
+		return ev(t, 'system', 'admins', 'Other admin sessions signed out',
+			`${n} ${n == 1 ? 'session' : 'sessions'} by ${actor}`, null, 'easywrt-admins');
+	}
+	if (kind == 'session_timeout_changed' || kind == 'session_timeout_updated') {
+		if (!actor || !kv.timeout || !match(kv.timeout, /^[0-9]{1,6}$/)) return null;
+		const sec = +kv.timeout;
+		if (sec < 300 || sec > 86400) return null;
+		const dur = (sec % 60) == 0 ? `${sec / 60} min` : `${sec}s`;
+		return ev(t, 'system', 'admins', 'Session timeout updated', `${dur} by ${actor}`, null, 'easywrt-admins');
+	}
+	return null;
+};
+
 function parse(line) {
 	const h = header(line);
 	if (!h) return null;
@@ -275,6 +363,10 @@ function parse(line) {
 		if (match(msg, /Restarting|reconnecting/i))
 			return ev(t, 'vpn', 'openvpn', 'VPN restarted', '', null, 'openvpn');
 	}
+
+	// EasyWRT administrator account and session audit notices.
+	if (tag == 'easywrt-admins')
+		return parse_admins(t, msg);
 
 	// EasyWRT mesh recovery.
 	if (tag == 'easywrt-mesh-recover') {
