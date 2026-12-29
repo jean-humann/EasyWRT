@@ -1215,12 +1215,22 @@ return baseclass.extend({
 				wans.push(i);
 
 			if (i.up && (routes.length || routes6.length))
-				cands.push({ iface: i, gateway: (routes[0] || routes6[0]).nexthop, v4: routes.length > 0,
+				cands.push({ iface: i, gateway: (routes[0] || routes6[0]).nexthop, v4: routes.length > 0, v6: routes6.length > 0,
 					metric: +((routes[0] || routes6[0]).metric ?? i.metric ?? 0), wan: isWan && i.interface != 'lan', relay: !!rel });
 		});
 		/* IPv4 routes first (the dashboard's address and gateway are IPv4),
 		 * then metric, then a WAN before the LAN */
 		cands.sort((a, b) => (b.v4 - a.v4) || (a.metric - b.metric) || (b.wan - a.wan));
+		if (cands[0]?.iface.proto == '464xlat') {
+			/* CLAT only counts translated IPv4. Show the WAN carrying both families. */
+			const link = d.netcfg?.[cands[0].iface.interface]?.tunlink;
+			const parent = cands.find((c) => c.wan && c.v6 && c.iface.interface == link)?.iface;
+			const dev = parent?.l3_device || parent?.device;
+			if (dev) {
+				const index = cands.findIndex((c) => c.wan && c.iface.proto != '464xlat' && (c.iface.l3_device || c.iface.device) == dev);
+				if (index > 0) cands.unshift(cands.splice(index, 1)[0]);
+			}
+		}
 		if (cands.length) {
 			const c = cands[0], i = c.iface;
 			/* an additional PPPoE session sits on a macvlan of the port/VLAN */

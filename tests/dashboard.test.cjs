@@ -93,6 +93,54 @@ test('Internet sources follow the active WAN, not a VPN, LAN or stale selection'
   assert.equal(d.sourceMenu.disabled, true);
 });
 
+test('464XLAT uses its own WAN for addresses and counters, not an unrelated backup', () => {
+  const data = Function('baseclass', 'rpc', '_', fs.readFileSync(root + '/cortex/data.js', 'utf8'))(
+    { extend: o => o }, { declare: () => () => {} }, s => s);
+  const d = liveMock({ data, cui: { store: () => '464-clat' } });
+  const route = metric => [{ target: '0.0.0.0', mask: 0, metric }];
+  const clat = { interface: 'clat', up: true, proto: '464xlat', l3_device: '464-clat', route: route(10) };
+  const backup = { interface: 'backup', up: true, device: 'eth2', route: route(20) };
+  const wan = { interface: 'wan', up: true, device: 'wan', route: route(3000), 'ipv4-address': [{ address: '192.0.2.5' }] };
+  const six = { interface: 'wan_6', up: true, l3_device: 'wan', 'ipv6-address': [{ address: '2001:db8::1' }],
+    route: [{ target: '::', mask: 0, metric: 384 }] };
+  function refresh(...ifaces) {
+    d.snap = data.build({ ifaces, netcfg: { clat: { tunlink: 'wan_6' } }, devices: {}, hints: {}, leases: {}, wifaces: [], fdb: {} });
+    d.dev = d.uplinkDev(d.snap);
+    d.updateSources();
+    return d.snap.uplink.iface;
+  }
+  assert.equal(refresh(clat, backup, wan, six), wan);
+  assert.equal(d.uplinkIp6(d.snap, wan), '2001:db8::1');
+  assert.equal(d.dev.name, 'wan');
+  assert.equal(d.sourceMenu.value, 'wan');
+  d.feed({ t: 10, d: { wan: [100, 30] } });
+  d.feed({ t: 510, d: { wan: [200, 50] } });
+  assert.deepEqual(d.live, [1600, 320]);
+  assert.equal(refresh(clat, backup, six), six);
+  assert.equal(refresh(clat, backup, { ...six, up: false }), clat);
+  assert.equal(refresh(clat, wan, { ...six, route: [{ target: '::', mask: 0, table: 200 }] }), clat);
+  assert.equal(refresh(clat), clat);
+  assert.equal(d.sourceMenu.value, '464-clat');
+  assert.equal(refresh(backup, wan, six), backup);
+});
+
+test('switching tabs resets the live baseline without reporting a counter failure', () => {
+  let changed;
+  const document = { hidden: false, addEventListener(name, fn) { if (name === 'visibilitychange') changed = fn; } };
+  const d = liveMock({ document, window: { clearTimeout() {} } });
+  d.openStream = d.stopStream = d.glide = () => {};
+  d.startLive();
+  d.feed({ t: 10, d: { wan: [100, 30] } });
+  d.feed({ t: 510, d: { wan: [200, 50] } });
+  document.hidden = true;
+  changed();
+  document.hidden = false;
+  changed();
+  assert.deepEqual(d.last, {});
+  assert.equal(d.live, null);
+  assert.equal(d.unavailable, false);
+});
+
 test('stalled subscription aborts and falls back to polling; malformed counters do not keep it alive', () => {
   const timers = new Map();
   const d = liveMock({ window: { ReadableStream, AbortController,

@@ -168,6 +168,8 @@ function internetWans(s) {
 			route ? (route.target == '::' ? 1 : 0) : 2, +(route?.metric ?? i.metric ?? 0), i.interface == 'wan' ? 0 : 1];
 	};
 	return [active, ...s.wans].filter((i) => i?.up && i.interface != 'lan' &&
+		!(i.proto == '464xlat' && i !== active && s.wans.some((w) =>
+			w.up && w.interface == s.netcfg?.[i.interface]?.tunlink && wanDev(w))) &&
 		![i.proto, s.netcfg?.[i.interface]?.proto].some((p) => ['wireguard', 'openvpn', 'tun'].includes(p)) &&
 		!/^(?:tun|wg|tap)\d+$/.test(i.l3_device || i.device) && wanDev(i))
 		.sort((a, b) => {
@@ -471,8 +473,8 @@ return view.extend({
 
 		document.addEventListener('visibilitychange', () => {
 			window.clearTimeout(this.liveTimer);
-			/* the gap is not one sample: start the rates again */
-			this.missing(this.chartDev());
+			/* A hidden tab creates a gap, not a failed counter read. */
+			this.missing();
 			if (document.hidden)
 				this.stopStream();
 			else {
