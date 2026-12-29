@@ -27,8 +27,18 @@ function lookup(ip) {
 	}
 	return mac;
 }
+let readyCache = null;
+function sshKey(path) {
+	let st = fs.stat(path);
+	return st ? sprintf('%d.%d:%d:%d:%d:%d:%d', st.dev.major, st.dev.minor, st.inode, st.size, st.mtime, st.ctime, st.mode) : '-';
+}
 function ready() {
-	return !!fs.access('/usr/bin/ssh-keygen', 'x') && system('/usr/bin/ssh -V 2>&1 | grep -q ^OpenSSH_') == 0;
+	let key = sshKey('/usr/bin/ssh-keygen') + '|' + sshKey('/usr/bin/ssh');
+	if (readyCache && readyCache.key == key) return readyCache.ok;
+	let ok = !!fs.access('/usr/bin/ssh-keygen', 'x') && system('/usr/bin/ssh -V 2>&1 | grep -q ^OpenSSH_') == 0;
+	// Only cache success; a missing OpenSSH is retried on the next call.
+	readyCache = ok ? { key, ok: true } : null;
+	return ok;
 }
 function read(dir, key) { return trim(fs.readfile(dir + '/' + key, 2048) || ''); }
 function put(dir, key, value) {
@@ -216,7 +226,26 @@ function pollRead(args, limit) {
 	if (rc || raw == null || length(raw) > limit) return null;
 	return raw;
 }
+function touchActive() {
+	try { fs.writefile(cache + '/active', '' + time() + '\n'); } catch (e) {}
+}
+function staleAps(now) {
+	if (fs.lstat(base + '/poll-disabled')) return false;
+	for (let id in (fs.lsdir(base) || [])) {
+		if (!match(id, /^[a-f0-9]{12}$/)) continue;
+		let dir = base + '/' + id;
+		if (fs.lstat(dir)?.type != 'directory' || !fs.access(dir + '/enabled')) continue;
+		let r = null;
+		try { let raw = fs.readfile(cache + '/' + id + '.json', 262144); r = raw ? json(raw) : null; } catch (e) {}
+		if (r && type(r.ts) == 'int' && now - r.ts > 25) return true;
+	}
+	return false;
+}
 function list() {
+	let now = time();
+	touchActive();
+	// In the background: a hung AP must not hold rpcd for its 8 s timeout.
+	if (staleAps(now)) system('/usr/libexec/easywrt-ap-poll cycle >/dev/null 2>&1 &');
 	let aps = [];
 	for (let id in (fs.lsdir(base) || [])) {
 		let dir = base + '/' + id;
@@ -229,7 +258,7 @@ function list() {
 			try {
 				let raw = fs.readfile(cache + '/' + id + '.json', 262144);
 				let r = raw ? json(raw) : null;
-				if (r && type(r.ts) == 'int' && r.ts <= time() + 5 && time() - r.ts < 90 && type(r.clients) == 'array') {
+				if (r && type(r.ts) == 'int' && r.ts <= time() + 5 && time() - r.ts < 180 && type(r.clients) == 'array') {
 					ap.updated = r.ts;
 					ap.online = r.online === true;
 					ap.error = ap.online ? '' : (r.error || 'offline');
@@ -376,6 +405,8 @@ function confirm(req) {
 	if (!put(dir, 'enabled', '1')) return { error: 'write' };
 	fs.unlink(dir + '/proof');
 	if (first) reconcile();
+	// The poller may be in its slow idle sleep: fetch the new AP's first report now.
+	else system('/usr/libexec/easywrt-ap-poll cycle >/dev/null 2>&1 &');
 	return { ok: true };
 }
 function upgrade(req) {
