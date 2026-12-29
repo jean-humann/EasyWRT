@@ -99,7 +99,10 @@ async function setupView(opts = {}) {
 	const dhcpHosts = opts.dhcpHosts || [];
 	const uci = {
 		load: async () => {},
-		sections: (cfg, type) => (cfg === 'dhcp' && type === 'host' ? dhcpHosts : []),
+		sections(cfg, type) {
+			if (cfg === 'firewall' && type === 'zone') return opts.zones || [];
+			return cfg === 'dhcp' && type === 'host' ? dhcpHosts : [];
+		},
 		add() { return 's1'; },
 		set() {},
 		remove() {},
@@ -116,7 +119,7 @@ async function setupView(opts = {}) {
 			select() {}
 		},
 		Panel: class {
-			open(title, tabs) { openedTabs = tabs; }
+			open(_title, tabs) { openedTabs = tabs; }
 			close() {}
 			draw() {}
 		},
@@ -505,9 +508,11 @@ test('Wake omits iface (undefined) for local clients when no local LAN device is
 		assert.equal(ctx.quickTiles.some((t) => t.label === 'Wake'), false);
 		assert.equal(ctx.rpcCalls.filter((c) => c[0] === 'wake').length, 0);
 
-		// Local non-AP client still ignores bridged WAN / @alias and lets backend default to LAN
+		// Explicit non-LAN networks must not fall through to the backend LAN default.
 		ctx.quickTiles.length = 0;
 		ctx.view.actions({ mac: '02:AA:BB:CC:DD:31', display: 'Local Host', network: 'WAN_BRIDGE' });
+		assert.equal(ctx.quickTiles.some((t) => t.label === 'Wake'), false);
+		ctx.view.actions({ mac: '02:AA:BB:CC:DD:31', display: 'Local Host' });
 		ctx.quickTiles.find((t) => t.label === 'Wake').fn();
 		const bodyText = textOf({ children: ctx.modals[0].body });
 		assert.equal(bodyText, 'Send a Wake-on-LAN magic packet to 02:AA:BB:CC:DD:31. Cancel   Wake');
@@ -515,6 +520,20 @@ test('Wake omits iface (undefined) for local clients when no local LAN device is
 		assert.deepEqual(ctx.rpcCalls.filter((c) => c[0] === 'wake'), [
 			[ 'wake', '02:AA:BB:CC:DD:31', undefined ]
 		]);
+	} finally { ctx.cleanup(); }
+});
+
+test('Wake uses a DHCP VLAN in the LAN zone and rejects known WAN clients', async () => {
+	const ctx = await setupView({ wolStatusResponse: { available: true }, zones: [ { name: 'lan', network: [ 'lan', 'iot' ] } ] });
+	try {
+		const client = { mac: '02:AA:BB:CC:DD:31', display: 'PC' };
+		ctx.view.actions({ ...client, network: 'WAN' });
+		assert.equal(ctx.quickTiles.some((t) => t.label === 'Wake'), false);
+		ctx.view.snap.ifaces.find((i) => i.interface === 'iot').proto = 'dhcp';
+		ctx.view.actions({ ...client, network: 'IoT', ap: 'Office' });
+		ctx.quickTiles.find((t) => t.label === 'Wake').fn();
+		await ctx.modals[0].body.at(-1).children.at(-1).attrs.click();
+		assert.deepEqual(ctx.rpcCalls.filter((c) => c[0] === 'wake'), [ [ 'wake', client.mac, 'br-lan.20' ] ]);
 	} finally { ctx.cleanup(); }
 });
 

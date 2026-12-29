@@ -265,7 +265,8 @@ function wolIface(c, snap, fallbackIp) {
 		if (proto && WOL_NON_LAN_PROTOS.has(proto))
 			return false;
 		if (i.interface !== 'lan' && (proto === 'dhcp' || proto === 'dhcpv6'))
-			return false;
+			return uci.sections('firewall', 'zone').some((z) => /^lan/i.test(z.name) &&
+				(z.masq !== '1' || z.name === 'lan') && String(z.network || '').split(/[,\s]+/).includes(i.interface));
 		return true;
 	};
 	const pick = (i) => {
@@ -282,13 +283,12 @@ function wolIface(c, snap, fallbackIp) {
 	};
 	if (c?.network) {
 		const want = String(c.network).toLowerCase();
-		const match = ifaces.find((i) => pick(i) && (
+		const match = ifaces.find((i) => i?.interface && (
 			String(i.interface || '').toLowerCase() === want ||
 			String(labelOf(i.interface) || '').toLowerCase() === want
 		));
-		const dev = pick(match);
-		if (dev)
-			return dev;
+		if (match)
+			return pick(match);
 	}
 	const matchSubnet = (ips) => {
 		if (!ips.length || typeof data.inCidr !== 'function')
@@ -321,7 +321,7 @@ function wolIface(c, snap, fallbackIp) {
 		return byFallbackIp;
 	if (isApClient(c))
 		return null;
-	return pick(snap?.lan) || pick(ifaces.find((i) => i?.interface === 'lan')) || null;
+	return pick(snap?.lan) || pick(ifaces.find((i) => i?.interface === 'lan')) || undefined;
 }
 
 async function snapshot(refresh) {
@@ -1230,14 +1230,13 @@ return view.extend({
 			return Promise.all(tasks).then(() => host ? stage(_('Reservation removal staged.')) : this.panel.draw(), (e) => bad(e.message));
 		};
 
-		const apClient = isApClient(c);
 		const wolEligible = this.wolAvailable === true && clientWritable && !c.gateway && validUnicastMac(c.mac);
 		const targetIface = wolEligible ? wolIface(c, this.snap, hostIps) : null;
-		const canWake = wolEligible && (!apClient || targetIface !== null);
+		const canWake = wolEligible && targetIface !== null;
 		let waking = false;
 		let wakeTile = null;
 		const wake = (ev) => {
-			if (waking || !canWake || (apClient && !targetIface))
+			if (waking || !canWake)
 				return;
 			const trigger = ev?.currentTarget || wakeTile;
 			const restoreFocus = () => {
@@ -1252,7 +1251,7 @@ return view.extend({
 			};
 			const cancelBtn = E('button', { 'type': 'button', 'class': 'btn', 'click': close }, [ _('Cancel') ]);
 			const confirmBtn = E('button', { 'type': 'button', 'class': 'btn cbi-button-positive important', 'click': () => {
-				if (waking || !canWake || (apClient && !targetIface))
+				if (waking || !canWake)
 					return;
 				waking = true;
 				confirmBtn.disabled = true;
