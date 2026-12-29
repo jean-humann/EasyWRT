@@ -68,6 +68,7 @@ return view.extend({
 			if (s.source === 'adguard' && s.updated) sourceInfo.push(E('p', {}, [_('Last log write: '), date(s.updated)]));
 			if (s.dropped || s.partial) sourceInfo.push(E('p', {}, [_('Partial data: the log or 2,000-domain memory limit was reached.')]));
 			const actions = [routes.storage && [_('Log Storage'), L.url('admin/settings/storage')], s.adguard && routes.protection && [_('AdGuard Home'), L.url('admin/settings/protection')],
+				s.enabled && !s.available && !s.error && (s.source === 'dnsmasq' || s.adguard) && [_('Resume collection'), () => configure(s.source)],
 				s.adguard && s.source !== 'adguard' && [_('Use AdGuard Home'), () => configure('adguard')],
 				s.source !== 'dnsmasq' && [_('Use dnsmasq'), () => configure('dnsmasq')],
 				s.enabled && [_('Reset counts'), () => configure('clear')], s.enabled && [_('Stop and clear'), () => configure('off')]];
