@@ -131,6 +131,14 @@ MAC = 'aa:bb:cc:dd:ee:ff'
 MAC2 = '00:11:22:33:44:55'
 
 
+class DeviceStateSyntaxTest(unittest.TestCase):
+    def test_older_ucode_requires_export_terminators(self):
+        lines = iter((CORTEX / 'devicestate.uc').read_text().splitlines())
+        for line in lines:
+            if line.startswith('export function '):
+                self.assertEqual(next((s for s in lines if s.startswith('}')), None), '};', line)
+
+
 @unittest.skipUnless(BINS, 'requires local ucode with fs.so')
 class DeviceStateTest(unittest.TestCase):
     def setUp(self):
