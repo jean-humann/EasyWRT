@@ -331,10 +331,20 @@ class LldpUcodeTest(unittest.TestCase):
                     res = run_hw_lldp(exe, base, fake, base / 'no-bin')
                     self.assertEqual(res, {'available': True, 'neighbors': {}})
 
+    def test_stalled_lldpcli_times_out(self):
+        for exe in BINS:
+            with self.subTest(binary=exe), tempfile.TemporaryDirectory() as tmp:
+                base = Path(tmp)
+                fake = base / 'lldpcli'
+                fake.write_text('#!/bin/sh\nexec sleep 30\n')
+                fake.chmod(0o755)
+                self.assertEqual(run_hw_lldp(exe, base, fake, base / 'no-bin'), {'available': False, 'neighbors': {}})
+
     def test_malformed_truncated_and_failing_lldpcli(self):
         cases = [
             ('{"lldp": {"interface":', 0),
             ('not json at all', 0),
+            ('\n' * 4096 + '{"lldp": {}}', 0),
             ('[]', 0),
             ('{"error": "daemon not running"}', 0),
             ('', 0),

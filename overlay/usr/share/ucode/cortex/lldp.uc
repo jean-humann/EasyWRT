@@ -4,7 +4,7 @@
 // Licensed to the public under the Apache License 2.0.
 'use strict';
 
-import { access, popen, stat } from 'fs';
+import { access, mkstemp, stat } from 'fs';
 import { valid_netdev } from 'cortex.netdev';
 
 export const LLDPCLI_PATHS = [ '/usr/sbin/lldpcli', '/usr/bin/lldpcli' ];
@@ -187,29 +187,16 @@ export function find_lldpcli(paths) {
 };
 
 function run_lldpcli(bin) {
-	let p = null;
-	try {
-		const cmd = "'" + replace(bin, "'", "'\\''") + "' -f json show neighbors 2>/dev/null";
-		p = popen(cmd, 'r');
-		if (!p)
-			return null;
-		let out = '', l, n = 0, truncated = false;
-		while (n < MAX_LINES && length(l = p.read('line'))) {
-			n++;
-			out += l;
-			if (length(out) > MAX_BYTES) {
-				truncated = true;
-				break;
-			}
-		}
-		if (!truncated && n >= MAX_LINES && length(p.read('line')))
-			truncated = true;
-		const rc = p.close();
-		return { rc: type(rc) == 'int' ? rc : -1, out, truncated };
-	} catch (e) {
-		try { if (p) p.close(); } catch (e2) {}
-		return null;
-	}
+	// An anonymous file lets system() enforce the deadline even when lldpd never replies.
+	const file = mkstemp();
+	if (!file) return null;
+	const path = (access('/proc/self/fd') ? '/proc/self/fd/' : '/dev/fd/') + file.fileno();
+	const cmd = 'ulimit -f 513 && exec "$1" -f json show neighbors >"$2" 2>/dev/null';
+	const rc = system([ '/bin/sh', '-c', cmd, 'lldp', bin, path ], 2000);
+	file.seek(0);
+	const out = file.read(MAX_BYTES + 1) || '';
+	file.close();
+	return { rc, out, truncated: length(out) > MAX_BYTES || length(split(rtrim(out), '\n', MAX_LINES + 1)) > MAX_LINES };
 }
 
 export function query_lldp(paths, run) {
