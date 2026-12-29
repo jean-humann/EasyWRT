@@ -1069,6 +1069,13 @@ button.u-link.u-wrestore[disabled] { color: var(--u-t4); }
 .u-ipsum > div > span:first-child { color: var(--u-t3); }
 .u-nw-glob { margin-top: 24px; }
 .u-nw-glob .u-fradios { display: flex; flex-wrap: wrap; gap: 4px 16px; }
+.u-nw-glob .u-sacts { align-items: center; margin-top: 8px; }
+.u-nw-glob .u-ebar-msg:empty { display: none; }
+.u-nw-glob .u-invalid input[type="checkbox"] { box-shadow: none; }
+.u-nw-jumbo { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; }
+.u-nw-mtu-wrap { display: inline-flex; align-items: center; gap: 6px; }
+.u-nw-mtu-wrap[hidden] { display: none; }
+.u-nw-mtu-wrap > input.u-nw-mtu { width: 96px; height: 32px; }
 .u-nw-sub { display: inline-block; margin-top: 4px; font-size: 12px; }
 .u-nw-none { padding: 8px 0 0; text-align: left; }
 /* B03: phone list columns keep their width and the table scrolls */
