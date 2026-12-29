@@ -264,9 +264,11 @@ function wolIface(c, snap, fallbackIp) {
 		const proto = String(i.proto || '').toLowerCase();
 		if (proto && WOL_NON_LAN_PROTOS.has(proto))
 			return false;
+		const zones = uci.sections('firewall', 'zone').filter((z) => String(z.network || '').split(/[,\s]+/).includes(i.interface));
+		if (zones.some((z) => /^(wan|wwan)/i.test(z.name) || (z.masq === '1' && !/^lan$/i.test(z.name))))
+			return false;
 		if (i.interface !== 'lan' && (proto === 'dhcp' || proto === 'dhcpv6'))
-			return uci.sections('firewall', 'zone').some((z) => /^lan/i.test(z.name) &&
-				(z.masq !== '1' || z.name === 'lan') && String(z.network || '').split(/[,\s]+/).includes(i.interface));
+			return zones.some((z) => /^lan/i.test(z.name));
 		return true;
 	};
 	const pick = (i) => {

@@ -523,6 +523,14 @@ test('Wake omits iface (undefined) for local clients when no local LAN device is
 	} finally { ctx.cleanup(); }
 });
 
+test('Wake is hidden for static clients in a masquerading zone', async () => {
+	const ctx = await setupView({ wolStatusResponse: { available: true }, zones: [ { name: 'outside', network: [ 'iot' ], masq: '1' } ] });
+	try {
+		ctx.view.actions({ mac: '02:AA:BB:CC:DD:31', display: 'PC', network: 'IoT' });
+		assert.equal(ctx.quickTiles.some((t) => t.label === 'Wake'), false);
+	} finally { ctx.cleanup(); }
+});
+
 test('Wake uses a DHCP VLAN in the LAN zone and rejects known WAN clients', async () => {
 	const ctx = await setupView({ wolStatusResponse: { available: true }, zones: [ { name: 'lan', network: [ 'lan', 'iot' ] } ] });
 	try {
