@@ -102,6 +102,16 @@ function run_resume_if_paused(c) {
 	return run_cli('apply --resume-only', 'could not resume paused Wi-Fi');
 }
 
+function sync_and_apply(c, enabled) {
+	const synced = run_cli('sync', 'could not update root crontab');
+	if (enabled)
+		return synced.ok ? run_cli('apply', 'could not apply Wi-Fi schedule') : synced;
+
+	// A broken crontab must not keep a disabled or deleted schedule paused.
+	const resumed = run_resume_if_paused(c);
+	return synced.ok ? resumed : synced;
+}
+
 function ensure_config() {
 	if (!access(CONFIG, 'r'))
 		writefile(CONFIG, '');
@@ -191,16 +201,14 @@ const methods = {
 			c.set(CONF, sid, 'pause_start', v.pause_start);
 			c.set(CONF, sid, 'pause_end', v.pause_end);
 
+			// Keep a retry job until the resume commits, even if pending edits block it.
+			if (!v.enabled && paused_ssids(c)[v.ssid])
+				c.set(CONF, 'state', 'reload_pending', '1');
 			if (!c.commit(CONF))
 				return { ok: false, error: 'could not save Wi-Fi schedule' };
 			lock.close();
 
-			const synced = run_cli('sync', 'could not update root crontab');
-
-			if (!synced.ok)
-				return { ok: false, error: synced.error };
-
-			const applied = v.enabled ? run_cli('apply', 'could not apply Wi-Fi schedule') : run_resume_if_paused(c);
+			const applied = sync_and_apply(c, v.enabled);
 
 			if (!applied.ok)
 				return { ok: false, error: applied.error };
@@ -244,17 +252,14 @@ const methods = {
 				for (let sid in matches)
 					c.delete(CONF, sid);
 
+				if (paused_ssids(c)[a.ssid])
+					c.set(CONF, 'state', 'reload_pending', '1');
 				if (!c.commit(CONF))
 					return { ok: false, error: 'could not remove Wi-Fi schedule' };
 			}
 			lock.close();
 
-			const synced = run_cli('sync', 'could not update root crontab');
-
-			if (!synced.ok)
-				return { ok: false, error: synced.error };
-
-			const applied = run_resume_if_paused(c);
+			const applied = sync_and_apply(c, false);
 
 			if (!applied.ok)
 				return { ok: false, error: applied.error };

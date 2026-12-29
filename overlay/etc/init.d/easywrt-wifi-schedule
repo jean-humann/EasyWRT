@@ -10,18 +10,17 @@ SCHED="${EASYWRT_WIFI_SCHEDULE:-/usr/sbin/easywrt-wifi-schedule}"
 MIN_VALID_TIME=1577836800
 
 start_service() {
-	"$SCHED" sync >/dev/null
 	_now=$(date +%s 2>/dev/null || echo 0)
 	case "$_now" in
 		''|*[!0-9]*) _now=0 ;;
 	esac
-	if [ "$_now" -ge "$MIN_VALID_TIME" ]; then
+	if "$SCHED" sync >/dev/null && [ "$_now" -ge "$MIN_VALID_TIME" ]; then
 		"$SCHED" apply >/dev/null
 	else
-		# Wait off the boot path on routers without a real-time clock.
+		# Never start a pause without a clock and a working resume job.
 		procd_open_instance
 		procd_set_param command /bin/sh -c '
-			until [ "$(date +%s)" -ge "$1" ] 2>/dev/null; do sleep 30; done
+			until [ "$(date +%s)" -ge "$1" ] 2>/dev/null && "$2" sync >/dev/null; do sleep 30; done
 			exec "$2" apply
 		' wait-clock "$MIN_VALID_TIME" "$SCHED"
 		procd_close_instance

@@ -1142,6 +1142,14 @@ procd_close_instance() { :; }
                     r = subprocess.run(['/bin/sh', '-c', script], env=env, capture_output=True, text=True, timeout=15)
                     self.assertEqual(r.returncode, 0, r.stderr)
 
+                # A valid clock alone is not enough to start a pause without a resume job.
+                self.write_script(self.fake_cron, 'exit 1')
+                run_init('start_service', 1704497400)
+                self.assertEqual(sched_log.read_text().splitlines(), ['sync'])
+                self.assertTrue(Path(str(boot_sched) + '.args').exists())
+                self.set_cron_state(running=True)
+                sched_log.unlink()
+
                 # 2. Boot with unset 1970 clock -> sync runs, apply is skipped, wireless stays unchanged
                 run_init('start_service', 300)
                 self.assertEqual(sched_log.read_text().splitlines(), ['sync'])
@@ -1162,6 +1170,7 @@ procd_close_instance() { :; }
                 subprocess.run(cmd, check=True, timeout=10,
                                env={**self.ucode_env(), 'PATH': f'{fake_bin}:{os.environ["PATH"]}',
                                     'BOOT_TEST_TIME': '1704524700'}, capture_output=True)
+                self.assertEqual(sched_log.read_text().splitlines(), ['sync', 'sync', 'apply'])
                 self.assertNotIn("option disabled '1'", self.wireless_cfg.read_text())
 
                 # 4. Boot with valid time after missed Sat 07:00 resume (Sat 2024-01-06 07:05 UTC = 1704524700)
@@ -1203,7 +1212,7 @@ procd_close_instance() { :; }
                     self.assertIn("option paused_ifaces 'kids_2g'", self.wifi_cfg.read_text())
                     self.assertIn('# easywrt-wifi-schedule', self.crontab.read_text())
 
-                # Case A: UCI delete commits, then sync fails -> retry must still sync crontab AND resume SSID
+                # A failed sync must not prevent an immediate resume.
                 setup_paused()
                 removing = Path(str(self.schedule_lock) + '.removing')
                 removing.touch()
@@ -1220,23 +1229,33 @@ procd_close_instance() { :; }
                 fail1 = self.call_rpc(exe, rpcd, 'delete_schedule', {'ssid': 'Kids'})
                 self.assertFalse(fail1['ok'])
                 self.assertEqual(fail1['error'], 'crontab busy')
-                # Schedule section is already gone from UCI, but cron + disabled remain!
                 self.assertNotIn("option ssid 'Kids'", self.wifi_cfg.read_text())
-                self.assertIn('# easywrt-wifi-schedule', self.crontab.read_text())
-                self.assertIn("option disabled '1'", self.wireless_cfg.read_text())
+                self.assertNotIn("option disabled '1'", self.wireless_cfg.read_text())
 
-                # Retry after transient sync failure clears -> cleans crontab AND resumes SSID
+                # Retrying the delete must not reload the already resumed AP.
                 cli_wrapper.write_text(saved_wrapper)
                 cli_wrapper.chmod(0o755)
                 retry1 = self.call_rpc(exe, rpcd, 'delete_schedule', {'ssid': 'Kids'})
                 self.assertTrue(retry1['ok'], retry1)
                 self.assertFalse(retry1['deleted'])
-                self.assertTrue(retry1['resumed'])
+                self.assertFalse(retry1['resumed'])
                 self.assertNotIn('# easywrt-wifi-schedule', self.crontab.read_text())
                 self.assertNotIn("option disabled '1'", self.wireless_cfg.read_text())
                 self.assertNotIn('paused_ifaces', self.wifi_cfg.read_text())
 
-                # Case B: UCI delete commits and sync removes last cron entry, then resume fails -> retry resumes SSID
+                # A staged edit between the RPC and helper must leave an automatic retry.
+                setup_paused()
+                self.write_script(cli_wrapper, 'if [ "$1" = apply ]; then export WIFI_UCI_STAGED=wireless; fi\n'
+                                  + saved_wrapper.split('\n', 1)[1])
+                blocked = self.call_rpc(exe, rpcd, 'delete_schedule', {'ssid': 'Kids'})
+                self.assertIn('pending', blocked['error'])
+                self.assertIn('* * * * * /usr/sbin/easywrt-wifi-schedule apply', self.crontab.read_text())
+                cli_wrapper.write_text(saved_wrapper)
+                subprocess.run([str(cli_wrapper), 'apply'], env=self.ucode_env(), check=True, capture_output=True)
+                self.assertNotIn("option disabled '1'", self.wireless_cfg.read_text())
+                self.assertNotIn('# easywrt-wifi-schedule', self.crontab.read_text())
+
+                # A failed wireless commit also keeps the retry until the next resume.
                 setup_paused()
                 fail2 = self.call_rpc(
                     exe, rpcd, 'delete_schedule', {'ssid': 'Kids'},
@@ -1244,9 +1263,8 @@ procd_close_instance() { :; }
                 )
                 self.assertFalse(fail2['ok'])
                 self.assertEqual(fail2['error'], 'could not commit wireless configuration')
-                # Cron is already stripped, schedule deleted, but SSID is still disabled!
                 self.assertNotIn("option ssid 'Kids'", self.wifi_cfg.read_text())
-                self.assertNotIn('# easywrt-wifi-schedule', self.crontab.read_text())
+                self.assertIn('* * * * * /usr/sbin/easywrt-wifi-schedule apply', self.crontab.read_text())
                 self.assertIn("option disabled '1'", self.wireless_cfg.read_text())
                 self.assertIn("option paused_ifaces 'kids_2g'", self.wifi_cfg.read_text())
 
@@ -1323,6 +1341,12 @@ procd_close_instance() { :; }
                 self.assertEqual(wireless.read_text(), wireless_orig)
                 self.assertFalse((log / 'init.log').exists())
                 self.assertFalse((log / 'rpcd.log').exists())
+
+            wifi_cfg.write_text("config 'state' 'state'\n\toption 'paused_ifaces' 'kids_2g'\n")
+            r = subprocess.run(['/bin/sh', str(HOOK), 'remove'], env=base_env, capture_output=True, text=True)
+            self.assertNotEqual(r.returncode, 0)
+            self.assertIn('pause', r.stderr.lower())
+            self.assertEqual(crontab.read_text(), crontab_orig)
 
             # Once paused_ifaces is empty, removal succeeds and strips only easywrt-wifi-schedule cron lines
             wifi_cfg.write_text(

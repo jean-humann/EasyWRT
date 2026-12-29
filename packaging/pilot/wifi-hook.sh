@@ -35,21 +35,20 @@ paused_ifaces() {
     [ -f "$config" ] || return 0
     command -v awk >/dev/null 2>&1 || return 1
     awk -v sq="'" '
-        /^[[:space:]]*(#|$)/ { next }
-        /^[[:space:]]*config[[:space:]]+/ {
-            in_state = ($2 == "state" && ($3 == "state" || $3 == sq "state" sq || $3 == "\"state\""))
+        function unquote(s, q) {
+            q = substr(s, 1, 1)
+            if ((q == sq || q == "\"") && substr(s, length(s), 1) == q)
+                return substr(s, 2, length(s) - 2)
+            return s
+        }
+        $1 == "config" {
+            in_state = (unquote($2) == "state" && unquote($3) == "state")
             next
         }
-        in_state && /^[[:space:]]*(option|list)[[:space:]]+paused_ifaces[[:space:]]+/ {
-            line = $0
-            sub(/^[[:space:]]*(option|list)[[:space:]]+paused_ifaces[[:space:]]+/, "", line)
-            sub(/[[:space:]]*$/, "", line)
-            if ((substr(line, 1, 1) == sq && substr(line, length(line), 1) == sq) ||
-                (substr(line, 1, 1) == "\"" && substr(line, length(line), 1) == "\"")) {
-                line = substr(line, 2, length(line) - 2)
-            }
-            gsub(/^[[:space:]]+|[[:space:]]+$/, "", line)
-            if (line != "") print line
+        in_state && ($1 == "option" || $1 == "list") && unquote($2) == "paused_ifaces" {
+            sub(/^[[:space:]]*[^[:space:]]+[[:space:]]+[^[:space:]]+[[:space:]]+/, "")
+            sub(/[[:space:]]*$/, "")
+            print unquote($0)
         }
     ' "$config" 2>/dev/null
 }

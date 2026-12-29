@@ -82,8 +82,11 @@ function cmd_sync(o) {
 		return 1;
 	}
 
-	if (length(lines) > 0 && !o['no-cron-init'] && access(CRON_INIT, 'x'))
-		system(`(${CRON_INIT} enabled || ${CRON_INIT} enable; ${CRON_INIT} running || ${CRON_INIT} start) >/dev/null 2>&1`);
+	if (length(lines) && !o['no-cron-init'] && (!access(CRON_INIT, 'x') ||
+	    system(`(${CRON_INIT} enabled || ${CRON_INIT} enable; ${CRON_INIT} running || ${CRON_INIT} start) >/dev/null 2>&1`) != 0)) {
+		print(sprintf('%J\n', { ok: false, error: 'could not start cron', changed: w.changed }));
+		return 1;
+	}
 
 	print(sprintf('%J\n', {
 		ok: true,
