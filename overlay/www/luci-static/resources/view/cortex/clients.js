@@ -274,6 +274,9 @@ function wolIface(c, snap, fallbackIp) {
 	const pick = (i) => {
 		if (!isLocalLanIface(i))
 			return null;
+		const cfg = snap.netcfg?.[i.interface];
+		if (cfg && (cfg.disabled === '1' || (cfg.type !== 'bridge' && !cfg.device && !cfg.ifname)))
+			return null;
 		const dev = i.l3_device || i.device || null;
 		if (typeof dev !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9_.-]{0,14}$/.test(dev) || dev.includes('..'))
 			return null;
@@ -294,17 +297,16 @@ function wolIface(c, snap, fallbackIp) {
 	}
 	const matchSubnet = (ips) => {
 		if (!ips.length || typeof data.inCidr !== 'function')
-			return null;
-		let best = null, bestMask = -1;
+			return undefined;
+		let best, bestMask = -1;
 		for (const i of ifaces) {
-			const dev = pick(i);
-			if (!dev) continue;
 			for (const a of i['ipv4-address'] || []) {
 				const mask = +a?.mask;
 				if (!a?.address || !(mask > 0 && mask <= 32)) continue;
 				const cidr = `${a.address}/${mask}`;
 				if (mask > bestMask && ips.some((ip) => data.inCidr(ip, cidr))) {
-					best = dev;
+					// A known but ineligible subnet must not fall back to another LAN.
+					best = pick(i);
 					bestMask = mask;
 				}
 			}
@@ -314,12 +316,12 @@ function wolIface(c, snap, fallbackIp) {
 	const clientIps = [ ...(Array.isArray(c?.ipaddrs) ? c.ipaddrs : []), c?.ip, c?.lease?.ipaddr ]
 		.filter((a) => typeof a === 'string' && a.length > 0);
 	const byClientIp = matchSubnet(clientIps);
-	if (byClientIp)
+	if (byClientIp !== undefined)
 		return byClientIp;
 	const fallbackIps = (Array.isArray(fallbackIp) ? fallbackIp : [ fallbackIp ])
 		.filter((a) => typeof a === 'string' && a.length > 0);
 	const byFallbackIp = matchSubnet(fallbackIps);
-	if (byFallbackIp)
+	if (byFallbackIp !== undefined)
 		return byFallbackIp;
 	if (isApClient(c))
 		return null;

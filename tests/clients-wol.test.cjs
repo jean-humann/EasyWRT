@@ -523,6 +523,21 @@ test('Wake omits iface (undefined) for local clients when no local LAN device is
 	} finally { ctx.cleanup(); }
 });
 
+test('a Wi-Fi-only network without a configured device cannot wake via its radio or the default LAN', async () => {
+	const ctx = await setupView({ wolStatusResponse: { available: true } });
+	try {
+		const snap = ctx.view.snap;
+		snap.netcfg = { guest: { proto: 'static' } };
+		snap.devices['phy0-ap1'] = {};
+		snap.ifaces.push({ interface: 'guest', proto: 'static', l3_device: 'phy0-ap1',
+			'ipv4-address': [ { address: '192.168.98.1', mask: 24 } ] });
+		for (const client of [ { network: 'Guest' }, { ip: '192.168.98.4' } ]) {
+			ctx.view.actions({ mac: '02:AA:BB:CC:DD:31', display: 'Guest', ...client });
+			assert.equal(ctx.quickTiles.some((t) => t.label === 'Wake'), false);
+		}
+	} finally { ctx.cleanup(); }
+});
+
 test('Wake is hidden for static clients in a masquerading zone', async () => {
 	const ctx = await setupView({ wolStatusResponse: { available: true }, zones: [ { name: 'outside', network: [ 'iot' ], masq: '1' } ] });
 	try {
