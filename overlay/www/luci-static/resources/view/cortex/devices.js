@@ -210,7 +210,7 @@ return view.extend({
 			{ key: 'uptime', title: _('Uptime'), hidden: true, render: (d) => d.uptime != null ? data.fmtDuration(d.uptime) : null }
 		], { id: 'devices', rowKey: 'id', noun: _('Devices'), onclick: (d) => this.open(d.id) });
 
-		this.panel = new cui.Panel({ onclose: () => { this.table.select(null); history.replaceState(null, '', location.pathname); } });
+		this.panel = new cui.Panel({ onclose: () => { this.table.select(null); history.replaceState(null, '', location.pathname + (location.search || '')); } });
 		this.groupsBox = E('div');
 		this.filters = {};
 		/* The range groups are built once (and on Clear Filters), so a
@@ -301,7 +301,7 @@ return view.extend({
 			type: _('Gateway'),
 			name: b.hostname || '?',
 			model: b.model,
-			app: b.release ? `${b.release.distribution} ${b.release.version}` : 'OpenWrt',
+			app: b.release ? [ b.release.distribution || 'OpenWrt', b.release.version ].filter(Boolean).join(' ') : 'OpenWrt',
 			version: b.release ? b.release.description : null,
 			current: b.release?.distribution === 'OpenWrt' ? b.release.version : null, target: b.release?.target, board: b.board_name,
 			ip: lan ? (lan['ipv4-address'] || [])[0]?.address : null,

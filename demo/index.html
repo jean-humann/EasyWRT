@@ -19,8 +19,14 @@
   <style>
     body:not(:has(#view > *)) #u-main { transition: none; }
     #demo-settings { display: none; }
+    .u-country-flag { display: none; }
+    dialog.modal { border: 0; color: var(--u-t1); }
+    dialog.modal::backdrop { background: rgba(0, 0, 0, .4); }
     @media (max-width: 768px) {
       .u-k-set #demo-settings { display: block; width: 100%; margin-bottom: 12px; }
+      .u-set .u-fold { min-height: 44px; margin-left: 0; }
+      body.u-k-set.u-fold #u-side { visibility: visible; }
+      body.u-k-set #maincontent { padding-bottom: 24px; }
     }
     [aria-disabled="true"] { pointer-events: none; opacity: .55; }
   </style>
@@ -32,10 +38,23 @@
     <span class="u-appname"><span class="u-logo" style="aspect-ratio:5;--u-logo-src:url('easywrt/brand-logo.svg')" role="img" aria-label="EasyWRT"></span></span>
     <span>Read-only demo</span>
     <div id="indicators"></div>
+    <button id="u-user" type="button" class="u-iconbtn" aria-label="Account menu" aria-haspopup="true" aria-expanded="false"><svg class="cx-icon" aria-hidden="true"><use href="easywrt/icons.svg#i-user"/></svg></button>
+    <div id="u-usermenu" hidden>
+      <span class="u-muted">Appearance</span>
+      <div class="u-cap" role="group" aria-label="Appearance">
+        <button type="button" data-mode="light" aria-pressed="false">Light</button>
+        <button type="button" data-mode="dark" aria-pressed="false">Dark</button>
+        <button type="button" data-mode="auto" aria-pressed="true">System</button>
+      </div>
+    </div>
     <a href="https://github.com/wpfyorg/EasyWRT">GitHub</a>
   </header>
   <nav id="u-rail" aria-label="Main menu"><ul id="u-railtop"></ul></nav>
   <aside id="u-side" class="u-sidep" aria-label="Filters"></aside>
-  <main id="u-main"><div id="maincontent" class="container"><select id="demo-settings" aria-label="Settings page"></select><div id="view"></div></div></main>
+  <div id="u-scrim"></div>
+  <main id="u-main">
+    <button class="u-setbar" type="button" aria-label="Open settings menu" aria-expanded="false" aria-controls="u-side"><svg class="cx-icon" aria-hidden="true"><use href="easywrt/icons.svg#i-list"/></svg></button>
+    <div id="maincontent" class="container"><select id="demo-settings" aria-label="Settings page"></select><div id="view"></div></div>
+  </main>
 </body>
 </html>

@@ -52,6 +52,18 @@ function uiMode(value) {
 	return null;
 }
 
+function versionParts(value) {
+	const m = /^([0-9]{1,5})\.([0-9]{1,5})\.([0-9]{1,5})-r([0-9]{1,5})$/.exec(String(value || '').trim());
+	return m ? m.slice(1).map(Number) : null;
+}
+
+function cmpVersion(a, b) {
+	const x = versionParts(a), y = versionParts(b);
+	if (!x || !y) return null;
+	for (let i = 0; i < 4; i++) if (x[i] !== y[i]) return x[i] < y[i] ? -1 : 1;
+	return 0;
+}
+
 function cleanText(value) {
 	return typeof value === 'string' ? value.trim() : '';
 }
@@ -229,7 +241,11 @@ return view.extend({
 		this.showPassword(location.hash == '#password' || (!!this.warning && !location.hash));
 
 		this.root = E('div', { class: 'u-set u-mgmt' }, [
-			E('div', { class: 'u-mgmt-title' }, [ E('h2', {}, [ _('Management') ]), this.board.model ? E('span', {}, [ this.board.model ]) : '' ]),
+			E('div', { class: 'u-mgmt-title' }, [
+				E('h2', {}, [ _('Management') ]),
+				this.onboardingWritable !== false ? E('a', { class: 'btn cbi-button-action u-mgmt-setup', href: L.url('admin/settings/onboarding') }, [ _('Guided setup') ]) : '',
+				this.board.model ? E('span', {}, [ this.board.model ]) : ''
+			]),
 			E('div', { class: 'u-mgmt-grid' }, [
 				E('div', { class: 'u-mgmt-settings' }, [
 					E('section', { 'data-sec': 'password' }, [
@@ -1590,6 +1606,7 @@ return view.extend({
 		const st = this.upd.status, job = st?.job || null;
 		const running = !!(job && !job.done);
 		const newer = !!(st && st.newer);
+		const newerThanChannel = !!(st && !newer && cmpVersion(st.current, st.latest) === 1);
 		const rows = [];
 
 		rows.push(E('p', { class: 'u-muted' }, [ _('EasyWRT web interface. OpenWrt firmware is updated separately.') ]));
@@ -1632,6 +1649,8 @@ return view.extend({
 			if (st.status == 'error') return _('Could not check');
 			if (st.status == 'never') return _('Not checked yet');
 			if (newer) return _('%s available').format(st.latest);
+			if (!st.current || !st.latest) return _('Update status is unknown');
+			if (newerThanChannel) return _('Installed version is newer than the release channel (%s > %s).').format(st.current, st.latest);
 			return _('Up to date');
 		};
 		const statusClass = running ? '' : st.status == 'error' || [ 'interrupted', 'cleanup_pending' ].includes(st.why) ? 'u-warn' : newer ? 'u-upd-new' : 'u-ok';

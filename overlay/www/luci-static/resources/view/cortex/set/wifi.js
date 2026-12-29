@@ -340,8 +340,9 @@ return view.extend({
 				/* usable blocks that touch a DFS channel get their own state */
 				const st = used ? 'use' : bad ? 'na' : out ? 'off' : cs.some(dfs) ? 'dfs' : 'on';
 				const label = cs.length > 1 ? `${cs[0].channel}-${cs[cs.length - 1].channel}` : String(cs[0].channel);
+				const text = `${label} · ${w} MHz · ${used ? _('In Use') : bad ? `${_('Not available')}: ${bad}` : out ? _('Left out') : st == 'dfs' ? `${_('Enabled')} · ${_('DFS')}` : _('Enabled')}`;
 				return E('span', { 'class': `u-cp-c u-cp-${st}`, 'style': `grid-column:${col(cs[0].channel) + 2} / span ${cs.length}`,
-					'title': `${label} · ${w} MHz · ${used ? _('In Use') : bad ? `${_('Not available')}: ${bad}` : out ? _('Left out') : st == 'dfs' ? `${_('Enabled')} · ${_('DFS')}` : _('Enabled')}` });
+					'role': 'img', 'aria-label': text, 'data-state': st, 'title': text });
 			};
 			const blocks = chanai.blocks(this.ai);
 			const rows = widths.map((w) => [ E('span', { 'class': 'u-cp-w' }, [ `${w} MHz` ]), ...blocksOf(fl, d.band, w, blocks).map((b) => cell(b, w)) ]);
@@ -377,7 +378,7 @@ return view.extend({
 				E('div', { 'class': 'u-cp-grid', 'style': `grid-template-columns:56px repeat(${fl.length}, minmax(14px, 1fr))` }, [
 					E('span', { 'class': 'u-cp-w' }, [ _('Channels') ]),
 					...fl.map((c) => E('button', { 'type': 'button', 'class': `u-cp-n u-cp-tog${off.has(c.channel) ? ' off' : ''}`,
-						'aria-pressed': String(!off.has(c.channel)),
+						'aria-pressed': String(!off.has(c.channel)), 'data-state': off.has(c.channel) ? 'off' : 'on',
 						'aria-label': off.has(c.channel) ? _('Channel %d, left out. Turn on').format(c.channel) : _('Channel %d, on. Leave out').format(c.channel),
 						'title': `${c.channel} (${c.mhz} MHz)${dfs(c) ? ` · ${_('DFS')}` : ''}`, 'click': () => toggle(c) }, [ String(c.channel) ])),
 					...[].concat(...rows)
@@ -386,6 +387,21 @@ return view.extend({
 		});
 		const anyOff = devs.some((d) => this.excluded(d, (this.freq[d['.name']] || []).filter((c) => c.channel)).size > 0);
 		const msg = this.cpMsg ? E('span', { 'class': `u-cp-msg ${this.cpMsg[1]}`, 'role': 'status' }, [ this.cpMsg[0] ]) : '';
+		const restore = () => {
+			const affected = devs.filter((d) => this.excluded(d, (this.freq[d['.name']] || []).filter((c) => c.channel)).size);
+			ui.showModal(_('Restore all channels?'), [
+				E('p', {}, [_('This clears every channel left out of the Channel Plan on all radios, so Auto channel and Channel AI can use every allowed channel again. Review the changes before saving; WiFi restarts only after Save & Apply.')]),
+				E('div', { class: 'button-row' }, [
+					E('button', { 'type': 'button', 'class': 'btn', 'click': ui.hideModal }, [ _('Cancel') ]),
+					E('button', { 'type': 'button', 'class': 'btn cbi-button-negative important', 'click': () => {
+						ui.hideModal();
+						affected.forEach((d) => { this.cpEdit[d['.name']] = new Set(); });
+						this.cpMsg = null;
+						this.list();
+					} }, [ _('Restore all channels') ])
+				])
+			]);
+		};
 
 		const box = set.box(_('Channel Plan'), null, [
 			E('div', { 'class': 'u-muted u-cp-sub' }, [ _('Click a channel number to leave it out of automatic selection.') ]),
@@ -396,16 +412,14 @@ return view.extend({
 			E('div', { 'class': 'u-slinks' }, [
 				pending ? E('button', { 'type': 'button', 'class': 'u-link', 'click': () => this.savePlan() }, [ _('Save Channel Plan') ]) : '',
 				pending ? E('button', { 'type': 'button', 'class': 'u-link', 'click': () => { this.cpEdit = {}; this.cpMsg = null; this.list(); } }, [ _('Discard') ]) : '',
-				E('button', { 'type': 'button', 'class': 'u-link', 'disabled': anyOff ? null : '', 'data-tip': anyOff ? null : _('Nothing is left out.'),
-					'click': () => {
-						devs.filter((d) => this.excluded(d, (this.freq[d['.name']] || []).filter((c) => c.channel)).size)
-							.forEach((d) => { this.cpEdit[d['.name']] = new Set(); });
-						this.cpMsg = null;
-						this.list();
-					} }, [ _('Restore to Defaults') ]),
-				this.aiPage ? E('a', { 'href': L.url('admin/settings/wifi/chanai') }, [ _('Channel AI') ]) : '',
+				this.aiPage ? E('a', { 'href': L.url('admin/settings/wifi/chanai') }, [ _('Open Channel AI') ]) : '',
 				msg
-			].filter(Boolean))
+			].filter(Boolean)),
+			E('div', { 'class': 'u-cp-restore' }, [
+				E('p', { 'class': 'u-fhelp' }, [ _('Restore all channels clears every channel left out of the Channel Plan on all radios.') ]),
+				E('button', { 'type': 'button', 'class': 'btn', 'disabled': anyOff ? null : '', 'data-tip': anyOff ? null : _('Nothing is left out.'),
+					'click': restore }, [ _('Restore to Defaults') ])
+			])
 		]);
 
 		box.id = 'u-plan';
@@ -483,11 +497,15 @@ return view.extend({
 	 * no installed equivalent on this router and are left out.
 	 */
 	globals(devs) {
-		const radio = (name, items, cur, tip) => E('div', { 'class': 'u-fradios' }, items.map(([ v, t ]) =>
+		const speedTip = _('Channel width is set for each band below. Open a band to change it.');
+		const dfsTip = _('This switch is not offered on this firmware. DFS channels are managed by Channel AI and the Channel Plan.');
+		const radio = (name, items, cur, tip, describedby) => E('div', { 'class': 'u-fradios' }, items.map(([ v, t ]) =>
 			E('label', { 'class': 'u-fcheck u-fdis', 'data-tip': tip }, [
-				E('input', { 'type': 'radio', 'name': name, 'disabled': '', 'checked': v == cur ? '' : null }), E('span', {}, [ t ]) ])));
-		const check = (on_, tip, text) => E('label', { 'class': 'u-fcheck u-fdis', 'data-tip': tip }, [
-			E('input', { 'type': 'checkbox', 'disabled': '', 'checked': on_ ? '' : null }), text ? E('span', {}, [ text ]) : '' ]);
+				E('input', { 'type': 'radio', 'name': name, 'disabled': '', 'checked': v == cur ? '' : null,
+					'title': tip, 'aria-describedby': describedby }), E('span', {}, [ t ]) ])));
+		const check = (on_, tip, text, describedby) => E('label', { 'class': 'u-fcheck u-fdis', 'data-tip': tip }, [
+			E('input', { 'type': 'checkbox', 'disabled': '', 'checked': on_ ? '' : null,
+				'title': tip, 'aria-describedby': describedby }), text ? E('span', {}, [ text ]) : '' ]);
 		const row = (label, ctl) => E('div', { 'class': 'u-frow' }, [ E('div', { 'class': 'u-flabel' }, [ label ]), E('div', { 'class': 'u-fctl' }, [ ctl ]) ]);
 		const speeds = E('div', { 'class': 'u-wf-speeds' }, devs.map((d) => {
 			const cur = widthOf(d.htmode);
@@ -505,11 +523,13 @@ return view.extend({
 		return E('div', { 'class': 'u-form u-wf-glob' }, [
 			row(_('Default WiFi Speeds'), E('div', {}, [
 				radio('wf-speed', [ [ 'max', _('Maximum Speed') ], [ 'cons', _('Conservative') ], [ 'custom', _('Custom') ] ], 'custom',
-					_('Each radio keeps its own width; set it per band below.')),
+					speedTip, 'wf-speed-help'),
+				E('p', { 'class': 'u-fhelp', id: 'wf-speed-help' }, [ speedTip ]),
 				E('div', { 'class': 'u-wf-sub' }, [ _('Channel Width (MHz)') ]), speeds,
+				dfs.length ? E('p', { 'class': 'u-fhelp', id: 'wf-dfs-help' }, [ dfsTip ]) : '',
 				...dfs.map(([ d, c ]) => E('div', {}, [
 					/* the DFS and 160 MHz explanation is in the Channel Plan notes above */
-					check(c.dfs.available, `${c.dfs.text} ${c.w160.text}`, dfs.length > 1 ? `${_('Extended 5 GHz Spectrum (DFS)')} · ${d['.name']}` : _('Extended 5 GHz Spectrum (DFS)'))
+					check(c.dfs.available, dfsTip, dfs.length > 1 ? `${_('Extended 5 GHz Spectrum (DFS)')} · ${d['.name']}` : _('Extended 5 GHz Spectrum (DFS)'), 'wf-dfs-help')
 				]))
 			]))
 		]);

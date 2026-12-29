@@ -189,7 +189,7 @@ return baseclass.extend({
 							E('td', { 'class': 'u-down' }, [ data.fmtBytes(a.rx) ]), E('td', { 'class': 'u-up' }, [ data.fmtBytes(a.tx) ]),
 							E('td', {}, [ data.fmtBytes(a.bytes) ]), E('td') ])) ]) ]) :
 					E('div', { 'class': 'u-wempty sm' }, [ v.apps ? _('No protocol traffic yet') :
-						(Array.isArray(v.nlbwMissing) && v.nlbwMissing.length) ? _('Bandwidth monitor packages are not installed') :
+						(Array.isArray(v.nlbwMissing) && v.nlbwMissing.length) ? _('Traffic usage reporting is not installed') :
 						(v.nlbwRun && v.nlbwRun.denied) ? _('Traffic accounting is not available for this account') :
 						(v.nlbwRun && v.nlbwRun.absent) ? _('Traffic accounting is not installed') :
 						(v.nlbwRun && v.nlbwRun.ok === false && v.nlbwRun.error && v.nlbwRun.error !== 'empty') ? _('Traffic accounting is unavailable') :
@@ -214,9 +214,9 @@ return baseclass.extend({
 				const most = Math.max(1, ...rows.map((e) => e.bytes));
 				const more = E('a', { 'href': L.url('admin/clients'), 'aria-label': _('All clients') }, [ cui.icon('chevron-right') ]);
 
-				return box(null, rows.length ? E('div', { 'class': 'u-dring' }, [ donut(rows.map((e) => [ e.n, colour(e.k) ]), String(wclients.length), _('Total Connections')),
+				return box(null, rows.length ? E('div', { 'class': 'u-dring' }, [ donut(rows.map((e) => [ e.n, colour(e.k) ]), String(wclients.length), _('WiFi Clients')),
 					E('table', { 'class': 'u-dring-t' }, [
-						E('tr', {}, [ E('th', {}, [ _('Type') ]), E('th', { 'class': 'on' }, [ _('Activity') ]), E('th', {}, [ _('Experience') ]), E('th', {}, [ _('Connections') ]), E('th', {}, [ more ]) ]),
+						E('tr', {}, [ E('th', {}, [ _('Type') ]), E('th', { 'class': 'on' }, [ _('Activity') ]), E('th', {}, [ _('Experience') ]), E('th', {}, [ _('Clients') ]), E('th', {}, [ more ]) ]),
 						...rows.map((e) => {
 							const sig = e.sig.sort((a, b) => a - b)[e.sig.length >> 1];
 							const [ cls, word ] = experience(sig);
@@ -498,7 +498,31 @@ return baseclass.extend({
 	customize(v) {
 		const names = this.names(v);
 		const defaults = DEFAULT.filter((k) => names[k]);
-		const panel = v.wpanel ??= new cui.Panel({ onclose: () => { v.reorder = false; } });
+		const trigger = typeof document !== 'undefined' ? document.getElementById('u-dash-widgets') : null;
+		const panel = v.wpanel ??= new cui.Panel({ onclose: () => {
+			v.reorder = false;
+			trigger?.setAttribute('aria-expanded', 'false');
+			if (trigger?.isConnected) trigger.focus();
+		} });
+
+		panel.node.id = 'u-dashw-panel';
+		panel.node.setAttribute('role', 'dialog');
+		panel.node.setAttribute('aria-modal', 'true');
+		panel.title.id = panel.title.id || 'u-dashw-title';
+		panel.node.setAttribute('aria-labelledby', panel.title.id);
+
+		if (!panel.trap) {
+			panel.trap = true;
+			document.addEventListener('keydown', (ev) => {
+				if (!panel.isOpen || ev.key != 'Tab') return;
+				const f = [ ...panel.node.querySelectorAll('button, input, select, a[href], [tabindex]:not([tabindex="-1"])') ]
+					.filter((el) => !el.disabled && !el.hidden);
+				if (!f.length) return;
+				const i = f.indexOf(document.activeElement);
+				if (ev.shiftKey && i <= 0) { ev.preventDefault(); f[f.length - 1].focus(); }
+				else if (!ev.shiftKey && (i < 0 || i == f.length - 1)) { ev.preventDefault(); f[0].focus(); }
+			});
+		}
 		const save = (list) => { cui.store('cortex.dash.widgets', list); this.draw(v); panel.draw(); v.loadCalls?.(); };
 
 		v.lpanel?.close();
@@ -548,7 +572,7 @@ return baseclass.extend({
 						v.reorder ? E('button', { 'type': 'button', 'class': 'u-wgrip', 'aria-label': _('Move %s (arrow keys)').format(names[k]),
 							'pointerdown': drag,
 							'keydown': (ev) => { if (/^Arrow(Up|Down)$/.test(ev.key)) { ev.preventDefault(); move(k, ev.key == 'ArrowUp' ? -1 : 1); } } }) : '',
-						E('label', { 'class': 'u-check' }, [ E('input', { 'type': 'checkbox', 'checked': on.indexOf(k) >= 0 ? '' : null,
+						E('label', { 'class': 'u-check' }, [ E('input', { 'type': 'checkbox', 'aria-label': names[k], 'checked': on.indexOf(k) >= 0 ? '' : null,
 							'change': (ev) => save(order.filter((x) => x == k ? ev.target.checked : on.indexOf(x) >= 0)) }), E('span', {}, [ names[k] ]) ])
 					]))),
 					E('button', { 'type': 'button', 'class': 'u-link u-wreorder', 'click': () => { v.reorder = !v.reorder; panel.draw(); } },
@@ -562,5 +586,8 @@ return baseclass.extend({
 		};
 
 		panel.open(_('Dashboard Widgets'), [ { id: 'widgets', icon: 'layout-grid', label: _('Dashboard Widgets'), render } ], 'widgets');
+		panel.node.setAttribute('aria-hidden', 'false');
+		trigger?.setAttribute('aria-expanded', 'true');
+		(panel.node.querySelector('.u-pnl-x') || panel.node).focus();
 	}
 });

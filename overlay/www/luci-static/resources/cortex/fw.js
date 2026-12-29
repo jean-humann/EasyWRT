@@ -537,7 +537,7 @@ return baseclass.extend({
 	 */
 	matrix(m, o) {
 		const names = m.order();
-		const all = m.policies().filter((p) => p.kind != 'builtin');
+		const all = m.policies();
 		const count = (s, d) => all.filter((p) => m.hit([ p.src, p.dest ], s, d)).length;
 		const sel = o.sel || [];
 

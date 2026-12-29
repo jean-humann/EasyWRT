@@ -404,27 +404,48 @@ const services = new Map([
 	[ 'ucode', [ 'square-terminal', _('System scripts') ] ],
 	[ 'lua', [ 'square-terminal', _('Lua scripts') ] ],
 	[ 'hostapd', [ 'wifi', _('Wi-Fi access point') ] ],
-	[ 'nlbwmon', [ 'chart-column', _('Bandwidth monitor') ] ],
+	[ 'nlbwmon', [ 'chart-column', _('Traffic analytics') ] ],
+	[ 'easywrt-nlbwmon', [ 'chart-column', _('Traffic analytics') ] ],
+	[ 'easywrt-nlbwmon-watchdog', [ 'chart-column', _('Traffic analytics') ] ],
 	[ 'gsm-sip-bridge', [ 'phone-call', _('Mobile calls') ] ],
 	[ 'dnsmasq', [ 'globe', _('DNS and DHCP') ] ],
 	[ 'uhttpd', [ 'monitor', _('Web server') ] ],
-	[ 'sleep', [ 'clock', _('Timer') ] ]
+	[ 'sleep', [ 'clock', _('Timer') ] ],
+	[ 'netifd', [ 'globe', _('Network interfaces') ] ],
+	[ 'odhcpd', [ 'globe', _('IPv6 and DHCP') ] ],
+	[ 'dropbear', [ 'server-cog', _('Remote login') ] ],
+	[ 'tailscaled', [ 'globe', _('VPN') ] ],
+	[ 'ubusd', [ 'server-cog', _('System bus') ] ],
+	[ 'logd', [ 'server-cog', _('System log') ] ],
+	[ 'procd', [ 'server-cog', _('Process manager') ] ],
+	[ 'firewall4', [ 'shield', _('Firewall') ] ],
+	[ 'smbd', [ 'server-cog', _('File sharing') ] ],
+	[ 'collectd', [ 'chart-column', _('Traffic history') ] ]
 ]);
+
+function plainServiceName(name) {
+	const raw = String(name || '');
+	const s = raw.replace(/^easywrt-/, '').replace(/[-_]+/g, ' ').trim();
+	if (!s) return _('Unknown program');
+	return s === raw ? s : s.charAt(0).toUpperCase() + s.slice(1);
+}
 
 function serviceName(name) {
 	const [ icon, label ] = services.get(name) || [ 'box' ];
 	return E('div', { 'class': 'u-hw-service' }, [
 		data.icon(icon),
-		E('span', {}, [ label || name, label ? E('small', {}, [ name ]) : '' ])
+		E('span', {}, [ label || plainServiceName(name) ])
 	]);
 }
 
 function perfCard(opts) {
 	const list = Array.isArray(opts.processes?.processes) ? opts.processes.processes.filter((p) => p && p.name) : null;
-	if (opts.remote || !list) return null;
+	if (!list) return null;
 	const measured = list.some((p) => finite(p.cpu));
 	const sort = measured ? opts.serviceSort || 'cpu' : 'memory';
 	list.sort((a, b) => (b[sort] ?? -1) - (a[sort] ?? -1));
+	/* Keep the same number of rows before and after the first CPU sample. */
+	const top = list.slice(0, 6);
 	const heading = (key, label) => E('th', { 'scope': 'col', 'aria-sort': sort === key ? 'descending' : 'none' }, [
 		E('button', { 'type': 'button', 'class': 'u-hw-link', 'data-sort': key,
 			'click': () => opts.onServiceSort(key) }, [ label, data.icon(sort === key ? 'arrow-down' : 'arrow-down-up') ])
@@ -437,15 +458,15 @@ function perfCard(opts) {
 	const total = opts.processes.memoryTotal;
 	return E('section', { 'class': 'u-hw-card u-hw-perf' }, [
 		E('div', { 'class': 'u-hw-card-h' }, [ E('h2', {}, [ _('Top services') ]),
-			list.length && !measured ? E('span', { 'class': 'u-hw-muted' }, [ _('Measuring processor use…') ]) : '' ]),
-		list.length ? E('table', { 'class': 'u-hw-services' }, [
+			top.length && !measured ? E('span', { 'class': 'u-hw-muted' }, [ _('Measuring processor use…') ]) : '' ]),
+		top.length ? E('div', { 'class': 'u-hw-sv-wrap' }, E('table', { 'class': 'u-hw-services' }, [
 			E('thead', {}, E('tr', {}, [ E('th', { 'scope': 'col' }, [ _('Service') ]), heading('cpu', _('Processor')), heading('memory', _('Memory')) ])),
-			E('tbody', {}, list.map((p) => E('tr', {}, [
+			E('tbody', {}, top.map((p) => E('tr', {}, [
 				E('td', {}, [ serviceName(String(p.name)) ]),
 				usage(finite(p.cpu) ? `${(+p.cpu).toFixed(1)}%` : '-', p.cpu),
 				usage(fmtBytes(p.memory), total > 0 && finite(p.memory) ? p.memory / total * 100 : null)
 			])))
-		]) : E('p', { 'class': 'u-hw-note' }, [ _('No programs reported.') ])
+		])) : E('p', { 'class': 'u-hw-note' }, [ _('No programs reported.') ])
 	]);
 }
 
