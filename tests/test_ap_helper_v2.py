@@ -611,11 +611,7 @@ echo "$@" >> "{ctx['wifi_log']}"
             res4 = self.run_ctl(ctx, 'easywrt-ctl:apply', rb_payload)
             self.assertEqual(res4.returncode, 0, res4.stderr)
             self.assertIn("option bss_transition '1'", ctx['wireless'].read_text())
-            deadline = time.time() + 8.0
-            while time.time() < deadline:
-                if not ctx['confirm'].exists() and ctx['wireless'].read_text() == before_bad:
-                    break
-                time.sleep(0.1)
+            self.wait_for_rollback(ctx)
             self.assertEqual(ctx['wireless'].read_text(), before_bad)
 
 
