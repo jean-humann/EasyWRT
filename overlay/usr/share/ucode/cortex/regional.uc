@@ -58,6 +58,7 @@ const MAX_BYTES = 1000000000000000;
 
 let prev = {};
 let dirty = null;
+let cached = null;
 
 function num(v) {
 	let n = +v;
@@ -118,6 +119,20 @@ function ipKey(s) {
 	return (length(a) == 4 ? '4:' : '6:') + arrtoip(a);
 }
 
+// Fast check for dotted IPv4 strings whose arrtoip(iptoarr(s)) round trip is a no-op.
+function canonV4(s) {
+	if (substr(s, 0, 1) == '0' && substr(s, 1, 1) != '.') return false;
+	let tail = s;
+	let p = index(tail, '.0');
+	while (p >= 0) {
+		let c = substr(tail, p + 2, 1);
+		if (c >= '0' && c <= '9') return false;
+		tail = substr(tail, p + 2);
+		p = index(tail, '.0');
+	}
+	return true;
+}
+
 function mapped4(a) {
 	if (length(a) != 16) return null;
 	for (let i = 0; i < 10; i++) if (a[i] != 0) return null;
@@ -158,10 +173,10 @@ function public6(a) {
 }
 
 function isLanSource(s, locals) {
-	let k = ipKey(s);
-	if (!k || exists(locals, k)) return false;
+	if (type(s) != 'string') return false;
 	let a = iptoarr(s);
 	if (!a) return false;
+	if (exists(locals, (length(a) == 4 ? '4:' : '6:') + arrtoip(a))) return false;
 	if (length(a) == 4) return private4(a);
 	let v4 = mapped4(a);
 	if (v4) return private4(v4);
@@ -169,10 +184,10 @@ function isLanSource(s, locals) {
 }
 
 function isPublicDst(s, locals) {
-	let k = ipKey(s);
-	if (!k || exists(locals, k)) return false;
+	if (type(s) != 'string') return false;
 	let a = iptoarr(s);
 	if (!a) return false;
+	if (exists(locals, (length(a) == 4 ? '4:' : '6:') + arrtoip(a))) return false;
 	if (length(a) == 4) return public4(a);
 	return public6(a);
 }
@@ -212,7 +227,8 @@ function localAddresses() {
 	return set;
 }
 
-function parseLine(line) {
+// Exact parser for non-canonical spacing, duplicate fields or malformed lines.
+function parseLineSlow(line) {
 	let toks = split(trim(line), /\s+/);
 	if (length(toks) < 5) return null;
 	let proto = toks[2];
@@ -283,10 +299,109 @@ function parseLine(line) {
 	};
 }
 
+function cutToken(s, pos) {
+	let t = substr(s, pos);
+	let e = index(t, ' ');
+	return e < 0 ? t : substr(t, 0, e);
+}
+
+// Canonical kernel lines avoid split()/regex tokenisation and round-trip every token.
+function parseLine(line) {
+	let s = trim(line);
+	let m = match(s, /^([^= \t]+)[ \t]+([^= \t]+)[ \t]+([^= \t]+)[ \t]+(.*)$/);
+	if (!m) return parseLineSlow(line);
+	let rest = m[4];
+	if (index(rest, '  ') >= 0 || index(rest, '\t') >= 0 || index(rest, '\n') >= 0 ||
+	    index(rest, '\r') >= 0 || index(rest, '\v') >= 0 || index(rest, '\f') >= 0)
+		return parseLineSlow(line);
+	let proto = m[3];
+	let p = lc(proto || '');
+	let icmp = (p == 'icmp' || p == 'icmpv6' || p == 'ipv6-icmp');
+	let gre = p == 'gre';
+	let body = ' ' + rest;
+	let sp = index(body, ' src=');
+	let src = sp >= 0 ? cutToken(body, sp + 5) : null;
+	let dp = index(body, ' dst=');
+	let dst = null, rdst = '';
+	if (dp >= 0) {
+		dst = cutToken(body, dp + 5);
+		let tail = substr(body, dp + 5);
+		let dp2 = index(tail, ' dst=');
+		if (dp2 >= 0) rdst = cutToken(tail, dp2 + 5);
+	}
+	let q = index(body, ' sport=');
+	let sport = q >= 0 ? cutToken(body, q + 7) : '';
+	q = index(body, ' dport=');
+	let dport = q >= 0 ? cutToken(body, q + 7) : '';
+	let zone = '';
+	let tail = body;
+	q = index(tail, ' zone=');
+	while (q >= 0) {
+		tail = substr(tail, q + 6);
+		let e = index(tail, ' ');
+		zone = e < 0 ? tail : substr(tail, 0, e);
+		q = index(tail, ' zone=');
+	}
+	let bytes = 0;
+	tail = body;
+	q = index(tail, ' bytes=');
+	while (q >= 0) {
+		tail = substr(tail, q + 7);
+		let e = index(tail, ' ');
+		let n = +(e < 0 ? tail : substr(tail, 0, e));
+		if (n == n && n >= 0) bytes = addNum(bytes, n);
+		q = index(tail, ' bytes=');
+	}
+	let itype = null, icode = null, iid = null, srckey = null, dstkey = null;
+	if (icmp) {
+		let sp2 = -1;
+		if (sp >= 0) {
+			let st = substr(body, sp + 5);
+			let p2 = index(st, ' src=');
+			if (p2 >= 0) sp2 = sp + 5 + p2;
+		}
+		q = index(body, ' type=');
+		if (q >= 0 && (sp2 < 0 || q < sp2)) itype = cutToken(body, q + 6);
+		q = index(body, ' code=');
+		if (q >= 0 && (sp2 < 0 || q < sp2)) icode = cutToken(body, q + 6);
+		q = index(body, ' id=');
+		if (q >= 0 && (sp2 < 0 || q < sp2)) iid = cutToken(body, q + 4);
+	}
+	else if (gre) {
+		let sp2 = -1;
+		if (sp >= 0) {
+			let st = substr(body, sp + 5);
+			let p2 = index(st, ' src=');
+			if (p2 >= 0) sp2 = sp + 5 + p2;
+		}
+		q = index(body, ' srckey=');
+		if (q >= 0 && (sp2 < 0 || q < sp2)) srckey = cutToken(body, q + 8);
+		q = index(body, ' dstkey=');
+		if (q >= 0 && (sp2 < 0 || q < sp2)) dstkey = cutToken(body, q + 8);
+	}
+	if (!src || !dst) return null;
+	if (index(src, ':') >= 0 || index(dst, ':') >= 0) {
+		let a = iptoarr(src), b = iptoarr(dst);
+		if (!a || !b) return null;
+		src = arrtoip(a);
+		dst = arrtoip(b);
+	}
+	return {
+		proto: proto || '', src: src, dst: dst, rdst: rdst || '',
+		sport: sport || '', dport: dport || '',
+		itype: itype == null ? '' : itype,
+		icode: icode == null ? '' : icode,
+		iid: iid == null ? '' : iid,
+		srckey: srckey == null ? '' : srckey,
+		dstkey: dstkey == null ? '' : dstkey,
+		zone: zone || '', bytes: num(bytes)
+	};
+}
+
 function tupleKey(e) {
 	let key = e.proto + '|' + e.src + '|' + e.sport + '|' + e.dst + '|' + e.dport + '|' + e.zone;
 	let p = lc(e.proto || '');
-	if (match(p, /^(icmp|icmpv6|ipv6-icmp)$/))
+	if (p == 'icmp' || p == 'icmpv6' || p == 'ipv6-icmp')
 		return key + '|icmp|' + e.itype + '|' + e.icode + '|' + e.iid;
 	if (p == 'gre')
 		return key + '|gre|' + e.srckey + '|' + e.dstkey;
@@ -412,7 +527,7 @@ function routeMap() {
 
 function classify(routes, rdst) {
 	if (!routes || type(rdst) != 'string' || !length(rdst)) return null;
-	let key = ipKey(rdst);
+	let key = index(rdst, ':') < 0 && canonV4(rdst) ? '4:' + rdst : ipKey(rdst);
 	if (!key || !exists(routes, key)) return null;
 	let r = routes[key];
 	return type(r) == 'object' ? r : null;
@@ -422,7 +537,13 @@ function stateSize(st) {
 	try { return length(sprintf('%J', st)); } catch (e) { return MAX_STATE_BYTES + 1; }
 }
 
-function trimDevices(state, limit) {
+function objFrag(k, v) {
+	let t = {};
+	t[k] = v;
+	return length(sprintf('%J', t)) - 3;
+}
+
+function trimDevices(state, limit, size) {
 	for (let name in [ 'hourly', 'daily' ]) {
 		let buckets = state[name];
 		if (type(buckets) != 'object' || !buckets) continue;
@@ -442,14 +563,17 @@ function trimDevices(state, limit) {
 				});
 				let kept = {};
 				for (let i = 0; i < limit; i++) kept[ks[i]] = devs[ks[i]];
+				if (size != null)
+					size += length(sprintf('%J', kept)) - length(sprintf('%J', devs));
 				r.devices = kept;
 				state.trimmed = true;
 			}
 		}
 	}
+	return size;
 }
 
-function dropSmallestRegion(state) {
+function dropSmallestRegion(state, size) {
 	let bestKind = null, bestKey = null, bestCode = null, bestTotal = null;
 	for (let name in [ 'hourly', 'daily' ]) {
 		let buckets = state[name];
@@ -468,22 +592,29 @@ function dropSmallestRegion(state) {
 			}
 		}
 	}
-	if (bestKind == null) return false;
-	delete state[bestKind][bestKey][bestCode];
+	if (bestKind == null) return null;
+	let bucket = state[bestKind][bestKey];
+	let n = length(keys(bucket));
+	size -= objFrag(bestCode, bucket[bestCode]) + (n > 1 ? 2 : 0);
+	delete bucket[bestCode];
 	state.trimmed = true;
-	return true;
+	return size;
 }
 
 function compactState(state, hourNow, dayNow) {
-	if (stateSize(state) <= MAX_STATE_BYTES) return;
-	while (stateSize(state) > MAX_STATE_BYTES) {
+	let size = stateSize(state);
+	if (size <= MAX_STATE_BYTES) return;
+	while (size > MAX_STATE_BYTES) {
 		let drop = null;
 		for (let k, b in state.hourly) {
 			let t = +k;
 			if (t < hourNow && (drop == null || t < drop)) drop = t;
 		}
 		if (drop != null) {
-			delete state.hourly['' + drop];
+			let k = '' + drop;
+			let n = length(keys(state.hourly));
+			size -= objFrag(k, state.hourly[k]) + (n > 1 ? 2 : 0);
+			delete state.hourly[k];
 			state.trimmed = true;
 			continue;
 		}
@@ -493,23 +624,28 @@ function compactState(state, hourNow, dayNow) {
 			if (t < dayNow && (drop == null || t < drop)) drop = t;
 		}
 		if (drop != null) {
-			delete state.daily['' + drop];
+			let k = '' + drop;
+			let n = length(keys(state.daily));
+			size -= objFrag(k, state.daily[k]) + (n > 1 ? 2 : 0);
+			delete state.daily[k];
 			state.trimmed = true;
 			continue;
 		}
 		break;
 	}
-	if (stateSize(state) <= MAX_STATE_BYTES) return;
+	if (size <= MAX_STATE_BYTES) return;
 	for (let limit in [ 8, 1, 0 ]) {
-		trimDevices(state, limit);
-		if (stateSize(state) <= MAX_STATE_BYTES) return;
+		size = trimDevices(state, limit, size);
+		if (size <= MAX_STATE_BYTES) return;
 	}
-	while (stateSize(state) > MAX_STATE_BYTES) {
-		if (!dropSmallestRegion(state)) break;
+	while (size > MAX_STATE_BYTES) {
+		let ns = dropSmallestRegion(state, size);
+		if (ns == null) break;
+		size = ns;
 	}
 }
 
-function cleanBucket(raw) {
+function cleanBucket(raw, ipcache) {
 	let out = {};
 	if (type(raw) != 'object' || !raw || type(raw) == 'array') return out;
 	for (let code, r in raw) {
@@ -522,7 +658,9 @@ function cleanBucket(raw) {
 		};
 		if (type(r.devices) == 'object' && r.devices && type(r.devices) != 'array') {
 			for (let ip, d in r.devices) {
-				if (type(ip) != 'string' || length(ip) > 45 || ipKey(ip) == null) continue;
+				if (type(ip) != 'string' || length(ip) > 45) continue;
+				if (!exists(ipcache, ip)) ipcache[ip] = ipKey(ip) != null;
+				if (!ipcache[ip]) continue;
 				if (type(d) != 'object' || !d || type(d) == 'array') continue;
 				o.devices[ip] = {
 					direct: num(d.direct), vpn: num(d.vpn), unknown: num(d.unknown),
@@ -550,6 +688,7 @@ function cleanState(raw, now) {
 	let dayNow = int(now / DAY) * DAY;
 	let dropped = false;
 	let state = { v: 1, since: 0, hourly: {}, daily: {}, trimmed: false };
+	let ipcache = {};
 	if (type(raw) == 'object' && raw && type(raw) != 'array') {
 		if (type(raw.since) == 'int' && raw.since > 0 && raw.since <= now + 60) state.since = raw.since;
 		if (raw.trimmed === true) state.trimmed = true;
@@ -558,7 +697,7 @@ function cleanState(raw, now) {
 				let t = +k;
 				if (t != t || t < 0 || t != int(t)) { dropped = true; continue; }
 				if (t < hourNow - (HOURS - 1) * HOUR || t > hourNow) { dropped = true; continue; }
-				state.hourly['' + int(t)] = cleanBucket(b);
+				state.hourly['' + int(t)] = cleanBucket(b, ipcache);
 			}
 		}
 		if (type(raw.daily) == 'object' && raw.daily && type(raw.daily) != 'array') {
@@ -566,7 +705,7 @@ function cleanState(raw, now) {
 				let t = +k;
 				if (t != t || t < 0 || t != int(t)) { dropped = true; continue; }
 				if (t < dayNow - (DAYS - 1) * DAY || t > dayNow) { dropped = true; continue; }
-				state.daily['' + int(t)] = cleanBucket(b);
+				state.daily['' + int(t)] = cleanBucket(b, ipcache);
 			}
 		}
 	}
@@ -587,6 +726,42 @@ function cleanState(raw, now) {
 	return { state: state, dropped: dropped };
 }
 
+function fileStamp(key) {
+	if (dirty || type(store.stamp) != 'function') return null;
+	try { return store.stamp(key); } catch (e) { return null; }
+}
+
+function stateKey(now) {
+	let stamp = fileStamp('regions');
+	if (!stamp) return null;
+	return stamp + ':' + int(now / HOUR) + ':' + int(now / DAY);
+}
+
+function cacheable(raw, state, now) {
+	if (!raw) return false;
+	let since = raw.since;
+	if (type(since) == 'int' && since > 0) return since <= now + 60;
+	return length(keys(state.hourly)) + length(keys(state.daily)) > 0;
+}
+
+function loadCleaned(now) {
+	let key = stateKey(now);
+	if (key && cached && cached.key == key && now >= cached.at)
+		return { state: cached.state, dropped: cached.dropped };
+	let raw = loadState();
+	let cleaned = cleanState(raw, now);
+	cached = (key && cacheable(raw, cleaned.state, now))
+		? { key: key, state: cleaned.state, dropped: cleaned.dropped, at: now }
+		: null;
+	return cleaned;
+}
+
+function remember(state, now) {
+	let stamp = fileStamp('regions');
+	cached = stamp ? { key: stamp + ':' + int(now / HOUR) + ':' + int(now / DAY),
+		state: state, dropped: false, at: now } : null;
+}
+
 let appBytes;
 
 function recentApps() {
@@ -601,7 +776,9 @@ function recentApps() {
 }
 
 function appFor(apps, e) {
-	return apps[arrtoip(iptoarr(e.src)) + '|' + arrtoip(iptoarr(e.dst))];
+	let src = index(e.src, ':') >= 0 || canonV4(e.src) ? e.src : arrtoip(iptoarr(e.src));
+	let dst = index(e.dst, ':') >= 0 || canonV4(e.dst) ? e.dst : arrtoip(iptoarr(e.dst));
+	return apps[src + '|' + dst];
 }
 
 function addBucket(state, name, start, code, device, cat, bytes, connection, provider, app) {
@@ -665,8 +842,7 @@ function prunePrev(map, now, active) {
 
 export function sample() {
 	let now = int(time());
-	let raw = loadState();
-	let state = cleanState(raw, now).state;
+	let state = loadCleaned(now).state;
 
 	let f = null;
 	try { f = fs.open(CONNTRACK, 'r'); } catch (e) {}
@@ -746,7 +922,9 @@ export function sample() {
 	if (appBytes) appBytes.flush();
 	prunePrev(prev, now, cur);
 	compactState(state, hourStart, dayStart);
-	return saveState(state);
+	let ok = saveState(state);
+	remember(state, now);
+	return ok;
 };
 
 const MAX_LIVE = 256;
@@ -828,8 +1006,7 @@ export function summary(days) {
 	let tooMany = rawDays > DAYS || req > DAYS;
 	if (req > DAYS) req = DAYS;
 
-	let raw = loadState();
-	let cleaned = cleanState(raw, now);
+	let cleaned = loadCleaned(now);
 	let state = cleaned.state;
 	let useHourly = req <= 1;
 	let buckets = useHourly ? state.hourly : state.daily;

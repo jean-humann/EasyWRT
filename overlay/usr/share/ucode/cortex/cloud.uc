@@ -46,6 +46,7 @@ function credentials(c) {
 	if (p == 'turso') {
 		return turso_url(c.url) != null &&
 			type(c.token) == 'string' && length(c.token) <= 2048 &&
+			index(c.token, '\x00') < 0 && index(c.token, '\n') < 0 &&
 			match(c.token, /^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/);
 	}
 	return false;
