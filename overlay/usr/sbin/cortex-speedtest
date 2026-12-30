@@ -157,6 +157,7 @@ function cmd_run(o) {
 	const S = {
 		job: o.job, state: 'running', phase: 'select', progress: 0, trigger: o.trigger ?? 'manual',
 		started: time(), mbps: null, down: null, up: null, latency: null, jitter: null,
+		downLatency: null, upLatency: null,
 		server: null, iface: null, gateway: null, src: null, live: { down: [], up: [] }, error: null,
 		engine: null, engines: {}, nic: null
 	};
@@ -179,6 +180,7 @@ function cmd_run(o) {
 			const saved = st.history_append(HISTORY, {
 				id: S.job, time: S.started, trigger: S.trigger,
 				down: S.down, up: S.up, latency: S.latency, jitter: S.jitter,
+				downLatency: S.downLatency, upLatency: S.upLatency,
 				server: S.server, iface: S.iface, gateway: S.gateway, src: S.src,
 				streams: S.streams, bytes: S.bytes, engine: S.engine, engines: S.engines, nic: S.nic, error: err
 			}, st.HISTORY_MAX);
@@ -288,10 +290,12 @@ function cmd_run(o) {
 		if (!length(conns))
 			return finish('failed', `could not open ${S.phase} connections`);
 
+		const probe = st.probe_open(best.s.host, 3000);
 		const base = kind == 'down' ? 0.1 : 0.55;
 		const tick = (samples) => {
 			const t = samples[length(samples) - 1][0];
 
+			st.probe_tick(probe);
 			S.mbps = st.live_rate(samples, 1000);
 			push(S.live[kind], S.mbps);
 			S.progress = st.round1((base + 0.45 * min(1, t / dur)) * 100) / 100;
@@ -299,7 +303,10 @@ function cmd_run(o) {
 
 			return !cancelled();
 		};
-		const res = st.transfer(kind, conns, dur, tick);
+		const res = st.transfer(kind, conns, dur, tick, null, probe);
+		const loaded = st.load_latency(probe);
+
+		st.probe_close(probe);
 
 		for (let c in conns) c.close();
 
@@ -312,6 +319,7 @@ function cmd_run(o) {
 			return finish('failed', `${S.phase}: ${res.error}`);
 
 		S[kind] = st.throughput(res.samples);
+		S[kind == 'down' ? 'downLatency' : 'upLatency'] = loaded;
 		S.bytes[kind] = res.bytes;
 		S.streams = length(conns);
 	}

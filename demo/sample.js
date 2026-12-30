@@ -61,7 +61,8 @@ const protection = {
     reason: 'Blocked by filter', rule: `||${label}.example.org^`, filter: 'AdGuard DNS filter' }))
 };
 const speedTests = [318, 296, 311].map((down, i) => ({ time: now - 3600 - 86400 * i, down, up: 87 + i,
-  latency: 9 + i, server: { name: 'Metro', sponsor: 'Example Fiber' } }));
+  latency: 9 + i, downLatency: 9 + i + (i ? 3 : 7), upLatency: 9 + i + (i ? 5 : 58),
+  server: { name: 'Metro', sponsor: 'Example Fiber' } }));
 let testStart = null;
 function speedStatus(time) {
   if (testStart == null) return { state: 'idle' };
@@ -71,7 +72,8 @@ function speedStatus(time) {
   const down = 298 + Math.round(noise(testStart + 1) * 27);
   const up = 82 + Math.round(noise(testStart + 2) * 11);
   const server = { name: 'Simulation' };
-  if (elapsed >= 9200) return { state: 'done', time: Math.floor(time / 1000), server, latency, down, up };
+  if (elapsed >= 9200) return { state: 'done', time: Math.floor(time / 1000), server, latency, down, up,
+    downLatency: latency + 7, upLatency: latency + 43 };
   const upload = elapsed >= 5200, phase = upload ? 'upload' : 'download';
   const progress = (elapsed - (upload ? 5200 : 1200)) / 4000;
   const mbps = (upload ? up : down) * (1 - .65 * Math.exp(-8 * progress) + .04 * (noise(Math.floor(time / 400)) - .5));

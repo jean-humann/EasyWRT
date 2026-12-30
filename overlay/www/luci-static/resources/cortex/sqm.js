@@ -64,6 +64,7 @@ function uiModal(title, content, onConfirm) {
 return baseclass.extend({
 	have: false,
 	status: null,
+	nine: (r) => nine(r),
 
 	load() {
 		return set.loadOpt([ 'sqm' ]).then((have) => {
