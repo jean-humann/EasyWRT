@@ -115,10 +115,8 @@ independent; neither requires the other.
   `easywrt.json`.
 
 ### sqm
-- `www/luci-static/resources/cortex/sqm.js` (extracted SQM read/apply and
-  dashboard widget helper)
-- new ACL `usr/share/rpcd/acl.d/easywrt-sqm.json`; `sqm` UCI grants leave the
-  core ACL and are granted through the module ACL.
+- `www/luci-static/resources/cortex/sqm.js` supplies WAN fields and the dashboard widget.
+- `usr/share/ucode/cortex/sqm.uc`, the `easywrt-sqm.uc` rpcd plugin and its ACL provide reviewed changes and recovery. The browser has read-only SQM UCI access. OpenWrt’s sqm-scripts owns the queues and service.
 
 ## Explicit deferrals
 

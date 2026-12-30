@@ -169,6 +169,8 @@ STORAGE = frozenset({
 SQM = frozenset({
     'www/luci-static/resources/cortex/sqm.js',
     'usr/share/rpcd/acl.d/easywrt-sqm.json',
+    'usr/share/rpcd/ucode/easywrt-sqm.uc',
+    'usr/share/ucode/cortex/sqm.uc',
 })
 CORE_NAME = 'luci-theme-easywrt'
 ADDON_NAME = 'easywrt-addon-speedtest'

@@ -466,7 +466,9 @@ const ADDONS = [
 		pkg: 'easywrt-addon-sqm',
 		files: [
 			WWW + '/cortex/sqm.js',
-			RPCD + '/acl.d/easywrt-sqm.json'
+			RPCD + '/acl.d/easywrt-sqm.json',
+			RPCD + '/ucode/easywrt-sqm.uc',
+			'/usr/share/ucode/cortex/sqm.uc'
 		],
 		route: 'admin/settings/internet',
 		dependencies: []
@@ -1160,6 +1162,11 @@ function service_ownership_blocker(service, label) {
 }
 
 function special_removal_blocker(def) {
+	if (def.id == 'sqm' && lstat(TRANSACTION_DIR + '/sqm.json')) {
+		let tx;
+		try { tx = json(readfile(TRANSACTION_DIR + '/sqm.json', 65536)); } catch (e) {}
+		if (tx?.state != 'applied') return 'Finish or recover the pending Smart Queue change before removal.';
+	}
 	if (def.id == 'speedtest' && speedtest_active()) return 'A speed test is running.';
 	if (def.id == 'adguard') return service_ownership_blocker('adguard', 'AdGuard Home') ?? adguard_removal_blocker();
 	if (def.id == 'usteer') return service_ownership_blocker('usteer', 'uSteer');
@@ -1549,6 +1556,7 @@ function review(args) {
 		}
 
 		if (op.value == 'remove') {
+			if (id == 'sqm') push(warnings, 'Removing the panel leaves Smart Queue settings and traffic shaping unchanged.');
 			let special = special_removal_blocker(def);
 			if (special) add_blocker(blockers, special);
 		}

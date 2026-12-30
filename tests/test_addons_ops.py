@@ -523,6 +523,8 @@ class Fixture:
         self.sqm_files = [
             self.www / 'cortex/sqm.js',
             self.rpcd / 'acl.d/easywrt-sqm.json',
+            self.rpcd / 'ucode/easywrt-sqm.uc',
+            self.usr_share / 'ucode/cortex/sqm.uc',
         ]
         self.addon_files = {
             'speedtest': self.integration_files,

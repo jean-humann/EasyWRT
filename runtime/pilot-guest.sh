@@ -89,8 +89,10 @@ usr/share/rpcd/ucode/easywrt-storage.uc
 usr/share/rpcd/acl.d/easywrt-storage.json
 www/luci-static/resources/cortex/sqm.js
 usr/share/rpcd/acl.d/easywrt-sqm.json
+usr/share/rpcd/ucode/easywrt-sqm.uc
+usr/share/ucode/cortex/sqm.uc
 "
-new_module_objects="cortex.latency cortex.clientid cortex.chanai easywrt.activity easywrt.analytics easywrt.cloud easywrt.storage"
+new_module_objects="cortex.latency cortex.clientid cortex.chanai easywrt.activity easywrt.analytics easywrt.cloud easywrt.storage easywrt.sqm"
 
 install_core() {
     v=$1
@@ -360,6 +362,8 @@ check_full_install() {
     pkg_owns easywrt-addon-storage usr/share/luci/menu.d/easywrt-storage.json
     pkg_owns easywrt-addon-sqm www/luci-static/resources/cortex/sqm.js
     pkg_owns easywrt-addon-sqm usr/share/rpcd/acl.d/easywrt-sqm.json
+    pkg_owns easywrt-addon-sqm usr/share/rpcd/ucode/easywrt-sqm.uc
+    pkg_owns easywrt-addon-sqm usr/share/ucode/cortex/sqm.uc
     for pkg in $optional_pkgs; do
         depends_on "$pkg" luci-theme-easywrt
     done
@@ -370,7 +374,7 @@ check_full_install() {
     rpcd_reload
     have_socket=0
     [ -s /usr/lib/ucode/socket.so ] && have_socket=1
-    required_objects="easywrt easywrt.update easywrt.addons easywrt.protection easywrt.usteer easywrt.aps cortex.clientid cortex.chanai easywrt.activity easywrt.analytics easywrt.cloud easywrt.storage"
+    required_objects="easywrt easywrt.update easywrt.addons easywrt.protection easywrt.usteer easywrt.aps cortex.clientid cortex.chanai easywrt.activity easywrt.analytics easywrt.cloud easywrt.storage easywrt.sqm"
     if [ "$have_socket" = 1 ]; then
         required_objects="$required_objects cortex.speedtest cortex.latency"
     else
@@ -393,6 +397,7 @@ check_full_install() {
     ubus -t 5 call cortex.hw hardware >/dev/null
     ubus -t 5 call easywrt.storage status >/dev/null
     ubus -t 5 call easywrt.cloud status >/dev/null
+    ubus -t 5 call easywrt.sqm status | grep -q '"ok": true'
     if [ ! -e /etc/easywrt-analytics/events.enabled ] && [ ! -e /etc/easywrt-analytics/regions.enabled ]; then
         check_no_analytics_daemon
     fi

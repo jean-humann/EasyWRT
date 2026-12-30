@@ -154,6 +154,8 @@ STORAGE = {
 SQM = {
     'www/luci-static/resources/cortex/sqm.js',
     'usr/share/rpcd/acl.d/easywrt-sqm.json',
+    'usr/share/rpcd/ucode/easywrt-sqm.uc',
+    'usr/share/ucode/cortex/sqm.uc',
 }
 
 

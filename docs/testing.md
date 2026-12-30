@@ -21,6 +21,8 @@ NODE_PATH=.work/tests/node_modules node --test tests/*.test.cjs cloudflare/worke
 
 Rebuild `dist/easywrt-files.tar.gz` after editing `overlay/`. The overlay test compares every file, including modes, with this archive. No donor firmware is needed.
 
+For [Smart Queues](features.md#smart-queues-development-build), run `python3 -m unittest tests.test_sqm_rpc` and `NODE_PATH=.work/tests/node_modules node --test tests/sqm-optional.test.cjs`. These use fixtures. Verify CAKE performance and actual IPv4/IPv6 traffic on a separate test network.
+
 **Check skipped tests.** For full coverage, provide native ucode builds in `.work/ctest/` and `.work/ctest25/`, each with `ucode` and its matching `fs.so` and `socket.so`. Some fixtures only search these directories, even if `ucode` is on `PATH`. AP pairing also needs `/usr/bin/ssh-keygen`. The protection RPC test accepts `UCODE` or looks for `.work/ctest25/ucode` then `ucode` on `PATH`.
 
 The standalone device identity fixture is not part of either runner. Run it against each available build:

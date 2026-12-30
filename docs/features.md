@@ -19,6 +19,14 @@ AdGuard Home and uSteer follow the same ownership rules. New installations are m
 
 After manually installing modules, reboot or run `/usr/libexec/easywrt-services start && /etc/init.d/rpcd reload`. Missing hardware or a stopped collector can still prevent readings even if the files are installed.
 
+## Smart Queues (development build)
+
+Install the Smart Queue add-on and OpenWrt’s **sqm-scripts** for your exact firmware. Use **Settings → Internet**, edit an existing connection and choose **Manual**. Apply any pending connection changes first. Enter download and upload in Mbit/s. A zero leaves that direction unshaped; both cannot be zero. A matching speed test can suggest 90% of the measured rates. Start with an unshaped wired test and check latency under load before adjusting.
+
+**Review Smart Queues changes** shows the interface and rates. Confirm separately from saving the connection. EasyWRT uses CAKE with `piece_of_cake.qos`. It checks for the upload queue and the redirected download queue where requested. Seeing queues or counters does not prove that every flow passes through them. Offloading may bypass shaping.
+
+Active external queues and changed EasyWRT queues are read-only. Turn off an owned queue before removing its connection. Turning it off keeps its rates. **Restore previous settings** undoes the last change if the saved configuration still matches. Removing the add-on leaves SQM running as configured.
+
 ## Access points
 
 **No Lookout, usteer, agent or additional web service is required for adoption.** Use a trusted HTTPS or SSH-forwarded LuCI session. On the controller only, install `openssh-client openssh-keygen` with APK or OPKG. This can switch the system's default SSH/SCP clients; EasyWRT never does this automatically.

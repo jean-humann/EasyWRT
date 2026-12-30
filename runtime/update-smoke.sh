@@ -239,7 +239,11 @@ ubus -t 10 wait_for easywrt.update
 
 # Core-only metadata must block the split update without changing packages.
 write_meta 20 0 19 20
-checked=$(ubus call easywrt.update check)
+# wait_for may see the previous rpcd just before it exits on reload.
+if ! checked=$(ubus call easywrt.update check 2>/dev/null); then
+    ubus -t 10 wait_for easywrt.update
+    checked=$(ubus call easywrt.update check)
+fi
 [ "$(echo "$checked" | jsonfilter -e '@.can_install')" = "false" ]
 [ "$(echo "$checked" | jsonfilter -e '@.why')" = "split_update" ]
 blocked=$(ubus call easywrt.update install)

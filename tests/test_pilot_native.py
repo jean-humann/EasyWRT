@@ -108,6 +108,7 @@ DNS_ACTIVITY = {
     'usr/libexec/easywrt-dns-control',
     'usr/share/easywrt/activity.json',
     'usr/share/easywrt/activity-notices.txt',
+    'usr/share/easywrt/device-apps.uc',
     'usr/share/rpcd/acl.d/easywrt-activity.json',
     'usr/share/rpcd/ucode/easywrt-activity.uc',
     'www/luci-static/resources/cortex/activity.js',
@@ -157,6 +158,8 @@ STORAGE = {
 SQM = {
     'www/luci-static/resources/cortex/sqm.js',
     'usr/share/rpcd/acl.d/easywrt-sqm.json',
+    'usr/share/rpcd/ucode/easywrt-sqm.uc',
+    'usr/share/ucode/cortex/sqm.uc',
 }
 NEW_PACKAGES = {
     'traffic': ('easywrt-addon-traffic', ['luci-theme-easywrt'], [], TRAFFIC),
