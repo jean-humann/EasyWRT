@@ -459,11 +459,11 @@ print(sprintf('%J', {{
 
         def region_unknown(path):
             data = json.loads(path.read_text())
-            return data['hourly'][str(hour)]['ZZ']['unknown']
+            return sum(b['ZZ']['unknown'] for b in data['hourly'].values() if 'ZZ' in b)
 
         def region_connections(path):
             data = json.loads(path.read_text())
-            return data['hourly'][str(hour)]['ZZ']['connections']
+            return sum(b['ZZ']['connections'] for b in data['hourly'].values() if 'ZZ' in b)
 
         proc = self.fx.start_service()
         try:
@@ -483,8 +483,8 @@ print(sprintf('%J', {{
         self.assertEqual(region_unknown(usb_regions), 600)
         self.assertEqual(region_connections(usb_regions), 2)
         data = json.loads(usb_regions.read_text())
-        self.assertEqual(data['daily'][str(day)]['ZZ']['unknown'], 600)
-        self.assertEqual(data['daily'][str(day)]['ZZ']['connections'], 2)
+        for field, total in (('unknown', 600), ('connections', 2)):
+            self.assertEqual(sum(b['ZZ'][field] for b in data['daily'].values() if 'ZZ' in b), total)
 
     def test_sampler_restart_while_pending_still_merges(self):
         fast_service(self.fx)
@@ -582,7 +582,7 @@ print(sprintf('%J', {
  device: { times: times, order: order,
   aOnline: bridge.c.a.online, bOnline: bridge.c.b.online,
   cOnline: bridge.c.c.online, cSignal: bridge.c.c.signal,
-  ap1: bridge.a.ap1, ap2: bridge.a.ap2,
+  ap1Kept: !exists(bridge.a, 'ap1'), ap2: bridge.a.ap2,
   last: mergedDoc.last, first: mergedDoc.first }
 }));
 ''')
@@ -597,7 +597,7 @@ print(sprintf('%J', {
         self.assertFalse(device['bOnline'])
         self.assertTrue(device['cOnline'])
         self.assertEqual(device['cSignal'], -60)
-        self.assertIsNone(device['ap1'])
+        self.assertTrue(device['ap1Kept'])
         self.assertEqual(device['ap2'], {'name': 'AP2', 'online': True})
         self.assertEqual(device['first'], 100)
         self.assertGreaterEqual(device['last'], 110)
@@ -711,6 +711,28 @@ print(sprintf('%J', r));
 """)
         hourly = json.loads(path.read_text())['hourly']
         self.assertEqual([b['US']['unknown'] for b in hourly.values() if 'US' in b], [1000])
+
+    def test_merge_includes_a_regional_sample_that_failed_to_save(self):
+        path, flag = self.pending_fixture('regions', self.saved_region(1000))
+        line = ('ipv4     2 tcp      6 100 ESTABLISHED src=192.168.1.10 dst=8.8.8.8 '
+                'sport=12345 dport=443 src=8.8.8.8 dst=192.168.1.10 sport=443 '
+                'dport=12345 [ASSURED] mark=0 packets=1 bytes={} use=1\\n')
+        self.fx.run_expr(f"""
+import * as fs from 'fs';
+import * as store from 'cortex.analyticsstore';
+import * as regional from 'cortex.regional';
+function sample(line) {{ fs.writefile('{self.fx.conntrack}', line); return regional.sample(); }}
+store.markPending();
+sample('{line.format(1000)}');
+sample('{line.format(1050)}');
+fs.chmod('{self.fx.ram_dir}', 0o777);
+sample('{line.format(1070)}');
+fs.chmod('{self.fx.ram_dir}', 0o700);
+fs.writefile('{flag}', '1');
+print(sprintf('%J', store.restore({{ regions: regional.merge }})));
+""")
+        hourly = json.loads(path.read_text())['hourly']
+        self.assertEqual(sum(r['unknown'] for b in hourly.values() for r in b.values()), 1070)
 
     def test_restore_waits_for_the_clock_after_boot(self):
         path, flag = self.pending_fixture('regions', self.saved_region(1000, ahead=7200))

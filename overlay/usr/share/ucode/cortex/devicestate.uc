@@ -563,8 +563,7 @@ export function merge(saved, live) {
 		if (a == null) da[id] = null;
 		else if (type(a) == 'object') da[id] = { name: a.name ?? id, online: !!a.online };
 	}
-	for (let id, a in prev.aps)
-		if (!exists(liveAps, id)) da[id] = null;
+	// An access point missing here may only be unpolled; capture() removes unpaired ones.
 	push(dlist, { t: bridgeT, c: dc, a: da });
 	let floor = bridgeT;
 	let liveD = type(live.d) == 'array' ? live.d : [];

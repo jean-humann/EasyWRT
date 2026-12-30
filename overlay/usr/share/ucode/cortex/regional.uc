@@ -833,6 +833,7 @@ function mergeBuckets(out, src) {
 // that returned after restore failed.
 export function merge(saved, live) {
 	if (type(saved) != 'object') return null;
+	if (dirty) live = loadState() ?? live;
 	let now = int(time());
 	let a = cleanState(saved, now).state;
 	let b = cleanState(live, now).state;
