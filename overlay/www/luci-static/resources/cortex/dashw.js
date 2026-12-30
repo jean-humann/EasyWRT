@@ -193,7 +193,7 @@ return baseclass.extend({
 						(v.nlbwRun && v.nlbwRun.denied) ? _('Traffic accounting is not available for this account') :
 						(v.nlbwRun && v.nlbwRun.absent) ? _('Traffic accounting is not installed') :
 						(v.nlbwRun && v.nlbwRun.ok === false && v.nlbwRun.error && v.nlbwRun.error !== 'empty') ? _('Traffic accounting is unavailable') :
-						_('No bandwidth monitor data yet') ]), null, 'u-w-half u-dringw');
+						_('No bandwidth monitor data yet') ]), null, 'u-w-half');
 			},
 			/* WiFi technology: clients per generation and band, their traffic, signal and number */
 			tech: () => {
@@ -227,7 +227,7 @@ return baseclass.extend({
 								E('td', { 'class': cls, 'data-tip': sig != null ? _('Median signal %d dBm').format(sig) : null }, [ word ]),
 								E('td', {}, [ String(e.n) ]), E('td') ]);
 						}) ]) ]) :
-					E('div', { 'class': 'u-wempty sm' }, [ _('No WiFi Clients') ]), null, 'u-w-half u-dringw');
+					E('div', { 'class': 'u-wempty sm' }, [ _('No WiFi Clients') ]), null, 'u-w-half');
 			},
 			/* Active Channels: every channel of each band, the ones the radios use lit */
 			channels: () => {
@@ -568,7 +568,7 @@ return baseclass.extend({
 
 			return E('div', { 'class': 'u-wpanel' }, [
 				cui.section(null, [
-					E('div', { 'class': `u-wlist${v.reorder ? ' on' : ''}` }, order.map((k) => E('div', { 'class': 'u-wpick', 'data-k': k }, [
+					E('div', { 'class': v.reorder ? 'on' : '' }, order.map((k) => E('div', { 'class': 'u-wpick', 'data-k': k }, [
 						v.reorder ? E('button', { 'type': 'button', 'class': 'u-wgrip', 'aria-label': _('Move %s (arrow keys)').format(names[k]),
 							'pointerdown': drag,
 							'keydown': (ev) => { if (/^Arrow(Up|Down)$/.test(ev.key)) { ev.preventDefault(); move(k, ev.key == 'ArrowUp' ? -1 : 1); } } }) : '',

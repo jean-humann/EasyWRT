@@ -312,7 +312,7 @@ function ethernetCard(opts) {
 		]);
 	}
 
-	return E('section', { 'class': 'u-hw-card u-hw-eth' }, [
+	return E('section', { 'class': 'u-hw-card' }, [
 		E('div', { 'class': 'u-hw-card-h' }, [
 			E('h2', {}, [ _('Ethernet') ]),
 			opts.onAllPorts ? E('button', { 'type': 'button', 'class': 'u-hw-link', 'click': opts.onAllPorts }, [ _('All ports') ]) : ''
@@ -351,7 +351,7 @@ function specsCard(opts) {
 	rows.push([ _('Kernel'), kernel || '-' ]);
 	const missing = opts.ap && (!opts.hardware || !Object.keys(opts.hardware).length);
 
-	return E('section', { 'class': 'u-hw-card u-hw-specs' }, [
+	return E('section', { 'class': 'u-hw-card' }, [
 		E('div', { 'class': 'u-hw-card-h' }, [ E('h2', {}, [ model ]) ]),
 		E('div', { 'class': 'u-hw-div' }),
 		live ? '' : E('div', { 'class': 'u-hw-temp' }, [

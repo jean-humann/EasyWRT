@@ -497,7 +497,7 @@ return baseclass.extend({
 
 		const fld = f.add(Object.assign({}, o, {
 			key, get: () => cur.slice(),
-			ctl: E('div', { 'class': 'u-wlist' }, [ rows, E('div', { 'class': 'u-wlist-add' }, [
+			ctl: E('div', {}, [ rows, E('div', { 'class': 'u-wlist-add' }, [
 				code || '', code ? E('datalist', { 'id': id }, o.code.map(([ c, t ]) => E('option', { 'value': c, 'label': t }))) : '', val,
 				E('button', { 'type': 'button', 'class': 'btn', 'click': add }, [ o.addLabel || _('Add') ]) ]) ]),
 			validate: (v) => pending() ? _('Select Add, or clear the new entry.') : v.map(o.item).filter(Boolean)[0] || null

@@ -1771,7 +1771,7 @@ return baseclass.extend({
 		const a = ART_MARK[n];
 		if (!a || !mark?.d) return null;
 		const s = a[2] * (WIDE_MARK.test(mark.key) ? 1.8 : 1);
-		const svg = svgEl('svg', { viewBox: '0 0 40 40', width: '100%', height: '100%', 'class': 'u-art-mark' });
+		const svg = svgEl('svg', { viewBox: '0 0 40 40', width: '100%', height: '100%' });
 		const g = svgEl('g', { transform: `translate(${a[0] - s / 2} ${a[1] - s / 2}) scale(${s / (mark.box || 24)})`, fill: a[3], stroke: 'none' });
 		mark.d.forEach((d) => g.appendChild(svgEl('path', { d })));
 		svg.appendChild(g);

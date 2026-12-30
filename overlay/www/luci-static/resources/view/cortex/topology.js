@@ -268,7 +268,7 @@ return view.extend({
 		const phonebar = cui.side([
 			cui.cap([ { id: 'topology', label: _('Topology'), icon: 'waypoints' }, { id: 'infra', label: _('Infrastructure'), icon: 'server-cog' } ],
 				this.mode, (v) => { this.mode = v; cui.store('cortex.topo.view', v); this.drawSide(); this.draw(); this.fit(); }),
-			E('div', { 'class': 'u-topo-help' }, [
+			E('div', {}, [
 				E('h2', {}, [ _('Network topology') ]),
 				E('p', {}, [ _('Click a device to open it. Click a blue dot to fold or expand a branch. Drag to pan; use the buttons to zoom.') ]),
 				E('p', { 'class': 'u-muted' }, [ _('Blue dot: fold or expand branch. Dashed line: logical link. Badge: unavailable. Reset view fits the whole tree on screen without changing any data.') ])
@@ -428,7 +428,6 @@ return view.extend({
 		const navRow = E('div', { 'class': 'u-tgl-row u-navrow' }, [ E('span', {}, [ _('Navigation Mode') ]), nav ]);
 
 		this.canvas.classList.toggle('u-pointer', o.mode == 'pointer');
-		document.body.classList.toggle('u-topo-infra', this.mode == 'infra');
 
 		if (this.mode == 'infra') {
 			dom.content(this.sideBox, [
