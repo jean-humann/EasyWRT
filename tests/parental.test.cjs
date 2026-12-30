@@ -286,7 +286,7 @@ test('empty list has a clear message and create action', async () => {
   const c = setup({ status: baseStatus({ enabled: false, config: { profiles: [], windows: [] }, table: { exists: false, owned: false, error: null }, cron: { present: false }, checked: false }) });
   await c.mount();
   assert.match(c.text(), /No profiles yet/);
-  assert.ok(c.buttons().some((b) => b.textContent === 'Create New'));
+  assert.ok(c.buttons(c.find('.ew-parental-status-card')).some((b) => b.textContent.includes('Create New')));
   assert.match(c.text(), /0 profiles saved/);
 });
 
@@ -296,7 +296,7 @@ test('table lists profile state and keeps Pause separate from Remove', async () 
   const table = c.find('.u-stbl');
   assert.ok(table);
   assert.match(table.textContent, /Kids Wi-Fi/);
-  assert.match(table.textContent, /Not paused/);
+  assert.match(table.textContent, /Active/);
   assert.match(table.textContent, /Whole network/);
   assert.match(table.textContent, /Mon–Tue · 22:00–07:00/);
   const pauseBtn = c.buttons(table).find((b) => b.textContent.includes('Pause'));
@@ -344,6 +344,19 @@ test('empty schedule time stays empty and is rejected before review', async () =
   c.fire(start, 'input');
   await c.click('Apply Changes', c.drawer);
   assert.match(c.drawer.textContent, /Enter a time \(HH:MM\) for each schedule/);
+  assert.ok(!c.calls.some((x) => x[0] === 'review'));
+});
+
+test('day selector rejects a schedule with no days before review', async () => {
+  const c = setup();
+  await c.mount();
+  c.find('.u-stbl tbody tr').click();
+  await tick(20);
+  const block = c.drawer.querySelector('.ew-parental-schedule');
+  const selected = [ ...block.querySelectorAll('.ew-parental-day[aria-pressed="true"]') ].map((b) => b.textContent);
+  for (const day of selected) await c.click(day, c.drawer.querySelector('.ew-parental-schedule'));
+  await c.click('Apply Changes', c.drawer);
+  assert.match(c.drawer.textContent, /Choose at least one day for each schedule/);
   assert.ok(!c.calls.some((x) => x[0] === 'review'));
 });
 
@@ -460,10 +473,15 @@ test('editing one profile in the drawer uses Form fields, device names, native t
   assert.equal(scheduleBlocks[0].querySelector('input[type=time]').value, '22:00');
   assert.equal(scheduleBlocks[0].querySelectorAll('input[type=time]')[1].value, '07:00');
   assert.equal(scheduleBlocks[1].querySelector('input[type=time]').value, '23:00');
+  const selectedDays = [ ...scheduleBlocks[0].querySelectorAll('.ew-parental-day[aria-pressed="true"]') ].map((b) => b.textContent);
+  assert.deepEqual(selectedDays, [ 'Mon', 'Tue' ]);
+  await c.click('Fri', scheduleBlocks[0]);
+  const daysAfter = [ ...c.drawer.querySelectorAll('.ew-parental-schedule')[0].querySelectorAll('.ew-parental-day[aria-pressed="true"]') ].map((b) => b.textContent);
+  assert.deepEqual(daysAfter, [ 'Mon', 'Tue', 'Fri' ]);
   // Add and remove schedules without leaving the drawer.
-  await c.click('Add schedule', c.drawer);
+  await c.click('Add', c.drawer);
   assert.equal(c.drawer.querySelectorAll('.ew-parental-schedule').length, 3);
-  await c.click('Remove schedule', c.drawer.querySelectorAll('.ew-parental-schedule')[2]);
+  await c.click('Remove', c.drawer.querySelectorAll('.ew-parental-schedule')[2]);
   assert.equal(c.drawer.querySelectorAll('.ew-parental-schedule').length, 2);
   const times = c.drawer.querySelector('.ew-parental-times');
   assert.ok(times);
@@ -480,6 +498,7 @@ test('editing one profile in the drawer uses Form fields, device names, native t
   assert.equal(review[1].profiles.find((p) => p.id === 'kids').name, 'Kids Wi-Fi Updated');
   assert.equal(review[1].windows.filter((w) => w.profile === 'kids').length, 2);
   assert.equal(review[1].windows.find((w) => w.id === 'school').start, '21:30');
+  assert.deepEqual(review[1].windows.find((w) => w.id === 'school').days, [ 'sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat' ].filter((d) => [ 'mon', 'tue', 'fri' ].includes(d)));
   await c.click('Save changes', c.modal());
   const apply = c.calls.find((x) => x[0] === 'apply');
   assert.ok(apply);
@@ -504,10 +523,19 @@ test('device picker keeps saved offline devices and offers a typed MAC fallback'
   const group = c.drawer.querySelector('[role=group][aria-label="Devices"]');
   assert.ok(group);
   const labels = [ ...group.querySelectorAll('label') ].map((l) => l.textContent);
-  assert.ok(labels.some((l) => /Kids tablet \(02:00:00:00:00:06\)/.test(l)));
-  assert.ok(labels.some((l) => /02:00:00:00:00:09 \(Offline\)/.test(l)));
+  assert.ok(labels.some((l) => /Kids tablet/.test(l) && /02:00:00:00:00:06/.test(l)));
+  assert.ok(labels.some((l) => /02:00:00:00:00:09/.test(l) && /Offline/.test(l)));
+  assert.ok(group.querySelectorAll('label .cx-icon').length >= 2);
   const offline = [ ...group.querySelectorAll('label') ].find((l) => /Offline/.test(l.textContent));
   assert.equal(offline.querySelector('input').checked, true);
+  const search = c.input('Search devices');
+  search.value = 'kids';
+  c.fire(search, 'input');
+  assert.equal(group.querySelectorAll('label').length, 1);
+  assert.match(group.querySelector('label').textContent, /Kids tablet/);
+  search.value = '';
+  c.fire(search, 'input');
+  assert.ok(group.querySelectorAll('label').length >= 2);
   assert.equal(c.input('Other MAC addresses').type, 'text');
 });
 
@@ -526,7 +554,7 @@ test('device enrolment via #device= preselects a named device and keeps the limi
   assert.match(c.drawer.textContent, /Only requests sent from these devices are blocked/);
   c.input('Name').value = 'Tablet';
   c.fire(c.input('Name'), 'input');
-  await c.click('Add', c.drawer);
+  await c.click('Add profile', c.drawer);
   const profile = c.calls.find((x) => x[0] === 'review')[1].profiles.at(-1);
   assert.equal(profile.scope, 'devices');
   assert.equal(profile.macs[0], '02:00:00:00:00:06');
@@ -551,12 +579,12 @@ test('typed MAC fallback validates input and is only used when no device is pick
   assert.ok(more);
   more.value = 'not-a-mac';
   c.fire(more, 'input');
-  await c.click('Add', c.drawer);
+  await c.click('Add profile', c.drawer);
   assert.match(c.drawer.textContent, /Enter valid MAC addresses/);
   assert.ok(!c.calls.some((x) => x[0] === 'review'));
   more.value = '02:00:00:00:00:aa';
   c.fire(more, 'input');
-  await c.click('Add', c.drawer);
+  await c.click('Add profile', c.drawer);
   const profile = c.calls.find((x) => x[0] === 'review')[1].profiles.at(-1);
   assert.deepEqual(profile.macs, ['02:00:00:00:00:aa']);
 });
@@ -624,7 +652,7 @@ test('prototype-named profile IDs render as ordinary profiles', async () => {
   }) });
   await c.mount();
   assert.match(c.text(), /Constructor/);
-  assert.match(c.text(), /Not paused/);
+  assert.match(c.text(), /Active/);
   assert.doesNotMatch(c.text(), /function Object/);
 });
 
@@ -672,7 +700,7 @@ test('periodic status refresh keeps focus and updates observed state after blur'
   await timer.fn();
   await tick(10);
   assert.equal(c.document.activeElement, pause);
-  assert.match(c.find('.u-stbl').textContent, /Not paused/);
+  assert.match(c.find('.u-stbl').textContent, /Active/);
   pause.blur();
   await new Promise((resolve) => setTimeout(resolve, 10));
   await tick(10);

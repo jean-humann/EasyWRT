@@ -99,6 +99,23 @@ function pauseLabel(m) {
 
 const WEEK_ORDER = [ 'mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun' ];
 
+function deviceKind(name) {
+	const n = String(name || '').toLowerCase();
+	if (/ipad|tablet|kindle|\btab\b/.test(n)) return 'tablet';
+	if (/\btv\b|androidtv|appletv|smarttv|chromecast|roku|firestick|shield|bravia/.test(n)) return 'tv';
+	if (/iphone|pixel|galaxy|phone/.test(n)) return 'phone';
+	if (/macbook|laptop|notebook|thinkpad|\bmac\b/.test(n) && !/imac|mac-?mini/.test(n)) return 'laptop';
+	if (/imac|mac-?mini|desktop|\bpc\b|workstation/.test(n)) return 'desktop';
+	if (/nas|server|raspberry|proxmox|synology|qnap|unraid/.test(n)) return 'server';
+	if (/speaker|echo|homepod|sonos/.test(n)) return 'speaker';
+	if (/printer|print/.test(n)) return 'printer';
+	if (/doorbell|camera|cam\b|tapo/.test(n)) return 'camera';
+	if (/console|playstation|xbox|switch/.test(n)) return 'console';
+	if (/watch/.test(n)) return 'watch';
+	if (/router|gateway|udm|access-?point|mesh/.test(n)) return 'router';
+	return 'generic';
+}
+
 function daySummary(days) {
 	const set = new Set((days || []).map((d) => text(d).toLowerCase()));
 	const picked = WEEK_ORDER.filter((d) => set.has(d));
@@ -396,20 +413,20 @@ return view.extend({
 				if (!data.MAC.test(mac) || seen.has(mac)) continue;
 				seen.add(mac);
 				const name = text(l.hostname) || text(l.ipaddr) || mac;
-				known.push([ mac, name === mac ? mac : `${name} (${mac})` ]);
+				known.push({ mac, name, note: name === mac ? '' : mac });
 			}
 			const savedMacs = p ? (p.macs || []).map((m) => text(m).toLowerCase()).filter(Boolean) : [];
 			for (const mac of savedMacs) {
 				if (seen.has(mac)) continue;
 				seen.add(mac);
-				known.push([ mac, `${mac} (${_('Offline')})` ]);
+				known.push({ mac, name: mac, note: _('Offline') });
 			}
 			const initialMacs = savedMacs.slice();
 			const prefill = text(prefillMac).toLowerCase();
 			if (creating && prefill && data.MAC.test(prefill)) {
 				if (!seen.has(prefill)) {
 					seen.add(prefill);
-					known.push([ prefill, `${prefill} (${_('Selected device')})` ]);
+					known.push({ mac: prefill, name: prefill, note: _('Selected device') });
 				}
 				if (!initialMacs.includes(prefill)) initialMacs.push(prefill);
 			}
@@ -426,9 +443,44 @@ return view.extend({
 			f.radios('scope', _('Applies to'), p?.scope || (prefill ? 'devices' : 'network'), [
 				[ 'network', _('Whole network') ], [ 'devices', _('Selected devices') ]
 			]);
-			f.multi('macs', _('Devices'), initialMacs, known, {
+			const selected = new Set(initialMacs);
+			const picker = E('div', { class: 'ew-parental-picker', role: 'group', 'aria-label': _('Devices') });
+			const search = E('input', { type: 'search', class: 'cbi-input-text', placeholder: _('Search devices'), 'aria-label': _('Search devices') });
+			const list = E('div', { class: 'ew-parental-device-list' });
+			const count = E('span', { class: 'ew-parental-picker-count' });
+			const paintPicker = () => {
+				const q = text(search.value).toLowerCase();
+				const items = known.filter((d) => !q || d.name.toLowerCase().includes(q) || d.mac.includes(q) || text(d.note).toLowerCase().includes(q));
+				list.replaceChildren(...(items.length ? items.map((d) => {
+					const on = selected.has(d.mac);
+					const box = E('input', { type: 'checkbox', checked: on ? '' : null, change: (ev) => {
+						const label = ev.currentTarget.closest('label');
+						if (ev.target.checked) selected.add(d.mac); else selected.delete(d.mac);
+						if (label) label.classList.toggle('sel', ev.target.checked);
+						count.textContent = selected.size ? _('%d selected').format(selected.size) : _('None selected');
+						f.changed();
+					} });
+					return E('label', { class: `ew-parental-device${on ? ' sel' : ''}` }, [
+						box,
+						data.icon(`d-${deviceKind(d.name)}`, 'cx-icon u-glyph'),
+						E('span', { class: 'ew-parental-device-text' }, [
+							E('strong', {}, [ d.name ]), d.note ? E('small', {}, [ d.note ]) : ''
+						])
+					]);
+				}) : [ E('p', { class: 'u-muted' }, [ _('No matching devices.') ]) ]));
+				count.textContent = selected.size ? _('%d selected').format(selected.size) : _('None selected');
+			};
+			search.addEventListener('input', paintPicker);
+			paintPicker();
+			picker.append(
+				E('div', { class: 'ew-parental-picker-head' }, [ E('strong', {}, [ _('Devices') ]), count ]),
+				search, list,
+				E('p', { class: 'u-muted ew-parental-picker-help' }, [ _('Only requests sent from these devices are blocked. Incoming traffic and devices using a different address may still get through.') ])
+			);
+			f.add({
+				key: 'macs', label: '', cls: 'ew-parental-devices-row', ctl: picker,
 				show: (v) => v.scope === 'devices',
-				help: _('Only requests sent from these devices are blocked. Incoming traffic and devices using a different address may still get through.'),
+				get: () => known.filter((d) => selected.has(d.mac)).map((d) => d.mac),
 				validate: (v, all) => all.scope !== 'devices' || chosen(all).length ? null : _('Select at least one device.')
 			});
 			f.input('more', _('Other MAC addresses'), '', {
@@ -446,7 +498,25 @@ return view.extend({
 						w.enabled = sv.enabled !== false;
 						f.changed();
 					});
-					sf.multi('days', _('Days'), w.days, DAY_CHOICES, { validate: (v) => v && v.length ? null : _('Choose at least one day.') });
+					const dayBox = E('div', { class: 'ew-parental-days', role: 'group', 'aria-label': _('Days') });
+					const paintDays = () => {
+						const on = new Set(w.days || []);
+						dayBox.replaceChildren(...DAY_CHOICES.map(([ d, label ]) => E('button', {
+							type: 'button', class: 'ew-parental-day', 'aria-pressed': on.has(d) ? 'true' : 'false',
+							click: () => {
+								if (on.has(d)) on.delete(d); else on.add(d);
+								w.days = DAYS.filter((x) => on.has(x));
+								paintDays();
+								sf.changed();
+							}
+						}, [ label ])));
+					};
+					sf.add({
+						key: 'days', label: _('Days'), ctl: dayBox,
+						get: () => (w.days || []).slice(),
+						validate: (v) => v && v.length ? null : _('Choose at least one day.')
+					});
+					paintDays();
 					const startForm = new set.Form(() => {
 						w.start = startForm.values().start;
 						f.changed();
@@ -466,20 +536,20 @@ return view.extend({
 					return E('div', { class: 'ew-parental-schedule' }, [
 						E('div', { class: 'ew-parental-schedule-head' }, [
 							E('strong', {}, [ _('Schedule %d').format(idx + 1) ]),
-							E('button', { type: 'button', class: 'btn u-bad', click: () => {
+							E('button', { type: 'button', class: 'btn u-bad', 'aria-label': _('Remove schedule %d').format(idx + 1), click: () => {
 								schedules.splice(idx, 1);
 								paintSchedules();
 								f.changed();
-							} }, [ data.icon('trash-2'), _('Remove schedule') ])
+							} }, [ data.icon('trash-2'), _('Remove') ])
 						]),
 						sf.node
 					]);
 				});
-				const add = E('button', { type: 'button', class: 'u-link', click: () => {
+				const add = E('button', { type: 'button', class: 'btn', 'aria-label': _('Add schedule'), click: () => {
 					schedules.push({ id: '', profile: p?.id || '', days: [ 'mon', 'tue', 'wed', 'thu', 'fri' ], start: '22:00', end: '07:00', enabled: true });
 					paintSchedules();
 					f.changed();
-				} }, [ data.icon('plus'), _('Add schedule') ]);
+				} }, [ data.icon('plus'), _('Add') ]);
 				schedBox.replaceChildren(
 					E('div', { class: 'ew-parental-schedules-head' }, [ E('strong', {}, [ _('Schedules') ]), add ]),
 					...(schedules.length ? blocks : [ E('p', { class: 'u-muted' }, [ _('No schedules. Access stays allowed until paused.') ]) ])
@@ -536,7 +606,7 @@ return view.extend({
 					refreshAndPaint();
 				};
 				const editor = set.editor({
-					title, form: f, creating, applyLabel: creating ? _('Add') : null,
+					title, form: f, creating, applyLabel: creating ? _('Add profile') : null,
 					back: done, saved: done,
 					save: async (v) => {
 						const config = buildConfig(v);
@@ -617,6 +687,8 @@ return view.extend({
 
 			const statusActions = [];
 			if (!state.readOnly) {
+				statusActions.push(E('button', { type: 'button', class: 'btn', disabled: state.busy ? '' : null,
+					click: () => edit(null) }, [ data.icon('plus'), _('Create New') ]));
 				if (s.recovery || (s.enabled && s.boot !== false && (s.runtime?.last_error || !s.checked || !s.cron?.present)))
 					statusActions.push(E('button', { type: 'button', class: 'btn', disabled: state.busy ? '' : null,
 						click: () => run(() => callRecover(), _('Parental controls were refreshed.')) }, [ data.icon('refresh-cw'), _('Repair') ]));
@@ -696,8 +768,9 @@ return view.extend({
 					if (s.checked === false) { label = _('Pause not verified'); cls = 'warn'; icon = 'triangle-alert'; }
 					else if (p.scope === 'devices') { label = _('Outgoing requests restricted'); cls = 'warn'; icon = 'ban'; }
 					else { label = _('Paused'); cls = 'warn'; icon = 'pause'; }
-				} else label = _('Not paused');
-				const main = cls ? E('span', { class: `u-chip ${cls}` }, [ data.icon(icon), label ]) : E('span', {}, [ label ]);
+				} else label = _('Active');
+				const main = cls ? E('span', { class: `u-chip ${cls}` }, [ data.icon(icon), label ])
+					: E('span', { class: 'ew-parental-active' }, [ data.icon('circle-check'), label ]);
 				const detail = active ? pauseText(s, active) : '';
 				return detail ? E('div', { class: 'u-two' }, [ main, E('small', {}, [ detail ]) ]) : main;
 			};
@@ -719,28 +792,25 @@ return view.extend({
 			};
 			const scheduleCell = (p) => {
 				const ws = windows.filter((w) => w.profile === p.id);
-				return ws.length ? E('div', { class: 'u-two' }, ws.map((w) => E('span', {}, [ scheduleText(w) ]))) : _('No schedule');
+				return ws.length ? E('div', { class: 'u-two' }, ws.map((w) => E('span', { class: 'ew-parental-line' }, [
+					data.icon('clock'), scheduleText(w)
+				]))) : _('No schedule');
 			};
 			const cols = [
 				[ _('Name'), (p) => E('strong', {}, [ p.name ]), 'ew-p-name' ],
-				[ _('Status'), statusCell, 'ew-p-status' ]
-			];
-			if (!state.readOnly) cols.push([ '', actionCell, 'ew-p-action' ]);
-			cols.push(
+				[ _('Status'), statusCell, 'ew-p-status' ],
 				[ _('Network'), (p) => E('div', { class: 'u-two' }, [
-					E('span', {}, [ netLabel(p.network) ]), E('small', {}, [ scopeLabel(p) ])
+					E('span', { class: 'ew-parental-line' }, [ data.icon('network'), netLabel(p.network) ]),
+					E('small', { class: 'ew-parental-line ew-parental-line-sub' }, [
+						p.scope === 'devices' ? data.icon('monitor-smartphone') : '', scopeLabel(p)
+					])
 				]), 'ew-p-net' ],
 				[ _('Schedule'), scheduleCell, 'ew-p-sched' ]
-			);
-			const table = set.table(cols, profiles, !state.readOnly ? (p) => edit(p) : null, _('No profiles yet.'));
-			const boxBody = state.readOnly ? table : [
-				table,
-				E('div', { class: 'ew-parental-box-actions' }, [
-					E('button', { type: 'button', class: 'btn', click: () => edit(null) }, [ data.icon('plus'), _('Create New') ])
-				])
 			];
+			if (!state.readOnly) cols.push([ '', actionCell, 'ew-p-action' ]);
+			const table = set.table(cols, profiles, !state.readOnly ? (p) => edit(p) : null, _('No profiles yet.'));
 
-			nodes.push(set.box(_('Profiles'), null, boxBody, null));
+			nodes.push(set.box(_('Profiles'), null, table, null));
 			root.replaceChildren(...nodes);
 		};
 
