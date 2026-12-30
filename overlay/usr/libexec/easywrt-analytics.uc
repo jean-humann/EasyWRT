@@ -47,25 +47,30 @@ if (!samplerLock || !samplerLock.lock('xn')) exit(1);
 // marker before an asynchronous stop completes, never checkpoint to the new one.
 let storageMode = type(store.pin) == 'function' ? store.pin() : mode();
 
-// The approved USB volume may mount after this service starts. Never
-// replace its history with an empty boot sample while waiting for it.
-while (!stopping && enabled()) {
-	if (attempt('restore', () => {
-		let r = store.restore();
-		return type(r) == 'object' && r && r.ok === true;
-	})) break;
-	for (let n = 0; n < INTERVAL && !stopping && enabled(); n++)
-		sleep(1000);
-}
-if (stopping || !enabled()) exit(0);
+// The approved USB volume may mount after this service starts. Capture to
+// RAM even while it is missing, and merge once the drive returns.
+const mergers = {
+	events: history.merge,
+	regions: regional.merge,
+	states: devicestate.merge
+};
+let ready = false;
 
 while (!stopping && enabled()) {
+	if (!ready) {
+		ready = attempt('restore', () => store.restore(mergers)?.ok === true);
+		if (!ready && !attempt('pending', () => store.markPending())) {
+			for (let n = 0; n < INTERVAL && !stopping && enabled(); n++)
+				sleep(1000);
+			continue;
+		}
+	}
 	if (regions_on()) attempt('regions', () => regional.sample());
 	if (events_on()) {
 		attempt('events', () => history.capture());
 		attempt('states', () => devicestate.capture());
 	}
-	attempt('checkpoint', () => {
+	if (ready) attempt('checkpoint', () => {
 		let r = store.checkpoint();
 		return !(type(r) == 'object' && r && r.error);
 	});
@@ -75,5 +80,5 @@ while (!stopping && enabled()) {
 }
 
 try {
-	if (mode() == storageMode) store.checkpoint(true);
+	if (ready && mode() == storageMode) store.checkpoint(true);
 } catch (e) {}
