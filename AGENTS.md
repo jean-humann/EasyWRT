@@ -1,6 +1,11 @@
 # UI rulebook
 
-Read [docs/ui-smells.md](docs/ui-smells.md) before any UI work and audit each screen against its checklist.
+Before any UI work, follow this order:
+
+1. Read [docs/ui-smells.md](docs/ui-smells.md) (decoration and copy) and [docs/ui-patterns.md](docs/ui-patterns.md) (layout, forms and page structure).
+2. Name the closest existing page and copy its structure and helpers. Settings pages use `cortex/set.js` (`set.box`, `set.table`, `set.Form`, `set.editor`) and `cortex/ui.js` (`cui.drawer`); do not hand-build forms or unstyled classes.
+3. List saved items first; edit one item in a drawer/editor. Keep state, immediate actions, saved fields and destructive actions separate.
+4. Add sample data for a new page in `demo/demo.js` and `demo/sample.js`, render it, and look at it at desktop and 390 px phone width in light and dark. Fix what is wrong before finishing.
 
 Summary rule: if a design choice only exists to show that its maker could make it, delete it.
 
@@ -8,6 +13,12 @@ Summary rule: if a design choice only exists to show that its maker could make i
 - Badges are only for non-default states.
 - Copy talks about the user's task, never our stack or our instructions, in plain words with no marketing verbs. Use text only where needed.
 - No monospace eyebrows, emoji in controls or headings, purple/aurora gradients, or cards nested in cards.
+- No hand-built label and input rows. Use `set.Form`.
+- No `u-*` or `ew-*` class without a rule in a shipped `.css` file.
+- No page of permanently open edit forms.
+- Let people pick known devices; typing a MAC address is only a fallback.
+- Use the right input type, such as `time` or `number`, sized for its value.
+- Put page-wide on/off and status at the top. Warn only about abnormal states.
 
 ## Engineering Philosophy — Keep It Simple
 
