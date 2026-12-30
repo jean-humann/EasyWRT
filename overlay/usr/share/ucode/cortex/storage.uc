@@ -146,6 +146,20 @@ function locked(action, mode) {
 	// Older paired routers explicitly opted into domain uploads. A legacy
 	// signed-link preference, by contrast, is not cloud consent.
 	let scope = remote && (cfg.scope == 'domains' || !exists(cfg, 'scope')) ? 'domains' : 'totals';
+	if (action == 'cloudPaired') {
+		if (!cloud) return { error: 'unavailable' };
+		if (!cloud('status').configured) return { error: 'not_configured' };
+		if (remote) return { ok: true };
+		let key = trim(fs.readfile('/proc/sys/kernel/random/uuid') || '');
+		if (!match(key, /^[a-f0-9-]{36}$/) || !atomic(pref, { mode: 'cloud', key, scope: 'totals' }))
+			return { error: 'save' };
+		let wasMedia = cfg.mode != 'ram' && cfg.mode != 'online' && cfg.mode != 'flash';
+		let old = target(cfg, wasMedia ? (scan().media || {}) : {});
+		if (cfg.mode != 'cloud') fs.unlink(approval);
+		if (sync) sync('forget');
+		let removed = cfg.mode == 'ram' || cfg.mode == 'online' || (old && (!fs.lstat(old.path) || fs.unlink(old.path)));
+		return { ok: true, orphan: !removed };
+	}
 	if (action == 'cloudScope') {
 		if (!cloud) return { error: 'unavailable' };
 		if (!remote || (mode !== 'domains' && mode !== 'totals')) return { error: 'invalid_scope' };
@@ -161,10 +175,13 @@ function locked(action, mode) {
 		if (!cloud) return { configured: false, provider: 'cloudflare', interval: 30, origin: '', url: '', curl: false, scope, collecting, active: false, lastUpload: null, lastError: null, available: false };
 		let info = cloud('status');
 		let synced = sync ? sync('status', null, cfg.key) : { lastUpload: null, lastError: null };
-		return { ...info, scope, collecting, active: remote && info.configured && info.curl && collecting, ...synced };
+		let dnsOff = info.provider == 'easywrt' && info.options && info.options.dns === false;
+		return { ...info, scope, collecting, active: remote && info.configured && info.curl && collecting && !dnsOff, ...synced };
 	}
 	if (action == 'sync' || action == 'seal') {
 		if (!remote || !collecting || !cloud || !sync) return { idle: true };
+		let info = cloud('status');
+		if (info.provider == 'easywrt' && info.options && info.options.dns === false) return { idle: true };
 		return sync(action, aggregate(ram, action == 'seal'), cfg.key, scope);
 	}
 	if (action == 'history') return remote && cloud ? cloud('history', mode) : { error: cloud ? 'not_configured' : 'unavailable' };
@@ -230,9 +247,16 @@ function locked(action, mode) {
 		}
 		if (mode != cfg.mode) fs.unlink(approval);
 		if ((remote || connect) && sync) sync('forget');
-		if (remote && cloud && !cloud('disconnect').ok) return { error: 'credentials' };
+		let dc = remote && cloud ? cloud('disconnect') : null;
+		if (dc && !dc.ok) {
+			let out = { error: 'credentials' };
+			if (length(dc.resume_failures)) out.resume_failures = dc.resume_failures;
+			return out;
+		}
 		let removed = remote || cfg.mode == 'ram' || cfg.mode == 'online' || (old && (!fs.lstat(old.path) || fs.unlink(old.path)));
-		return { ok: true, orphan: !removed, stopped: remote && !!cloud };
+		let out = { ok: true, orphan: !removed, stopped: remote && !!cloud };
+		if (dc && length(dc.resume_failures)) out.resume_failures = dc.resume_failures;
+		return out;
 	}
 	let source = enabled;
 	if (!old || !collecting) return {};
@@ -254,7 +278,7 @@ function locked(action, mode) {
 
 function once(action, mode) {
 	if (action == 'export') return { counts: aggregate(ram) };
-	if (action == 'usbApply' || action == 'connect' || action == 'save' || action == 'attach' || action == 'disconnect') fs.mkdir(dir, 0o700);
+	if (action == 'usbApply' || action == 'connect' || action == 'save' || action == 'attach' || action == 'disconnect' || action == 'cloudPaired') fs.mkdir(dir, 0o700);
 	let st = fs.lstat(dir);
 	if (!st && (action == 'status' || action == 'cloudStatus' || action == 'cloudDisconnect')) return locked(action);
 	if (st?.type != 'directory' || st.uid != fs.stat('/etc').uid || st.perm.group_write || st.perm.other_write) return { error: 'directory' };
