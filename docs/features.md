@@ -27,6 +27,19 @@ Install the Smart Queue add-on and OpenWrt’s **sqm-scripts** for your exact fi
 
 Active external queues and changed EasyWRT queues are read-only. Turn off an owned queue before removing its connection. Turning it off keeps its rates. **Restore previous settings** undoes the last change if the saved configuration still matches. Removing the add-on leaves SQM running as configured.
 
+## Parental controls (development build)
+
+Install the Parental controls add-on on the routing gateway. It needs firewall4, nftables and cron. Check the router’s time and time zone. Turn off software and hardware flow offloading before enabling controls. Installing the add-on does not activate any rules.
+
+In **Settings → Parental controls**, add a profile, pick its network and choose a whole network or selected devices. **Client Devices → Parental controls** prefills a device address. Add weekly schedules in router time; an overnight window belongs to its starting day. Review the scope and times, then confirm.
+
+- A whole-network pause blocks IPv4 and IPv6 forwarding **both ways**, including traffic between routed networks. It does not isolate peers on the same bridge or cut off the router’s own services.
+- A device rule matches outgoing traffic by source MAC on that network. It cannot block all incoming traffic. A changed address, a routed access point or another gateway can bypass it. Use a dedicated network for stronger coverage.
+- **Pause** adds a timer. **Resume** clears it without cancelling a schedule. **Allow temporarily** skips the profile’s schedule for the selected time, not other firewall rules. Saving profiles or rebooting clears timers.
+- Rules refresh every minute. If refresh stops, restrictions expire within three minutes. Turning controls off or removing the add-on keeps profiles and schedules. Review retained profiles to reactivate them after reinstallation.
+
+These controls do not change DNS, web filtering or the separate **Block** and **Disconnect** actions.
+
 ## VPN server
 
 Settings → VPN runs WireGuard servers for remote devices. It is the `easywrt-addon-vpn` add-on, added in r28 and installed from **Settings → Add-ons**. It needs `luci-proto-wireguard` and `wireguard-tools`: install them from **Settings → Management → Feature dependencies**, then restart the router so OpenWrt loads the protocol.
@@ -36,6 +49,7 @@ Settings → VPN runs WireGuard servers for remote devices. It is the `easywrt-a
 - Clients send all their traffic through the VPN. The tunnel is IPv4 only, so their IPv6 traffic is blocked rather than sent outside it.
 - If the WAN address is private or behind CGNAT, the page says so and asks for a public address or host name.
 - Removing the add-on hides the page. Existing servers keep running and can be managed in LuCI under Network → Interfaces.
+
 
 ## Access points
 

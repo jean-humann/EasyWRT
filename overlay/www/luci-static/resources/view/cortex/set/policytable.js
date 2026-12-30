@@ -143,10 +143,15 @@ return view.extend({
 		return Promise.all([
 			fw.load(),
 			set.quiet(uci.load('dhcp'), null),
+			set.quiet(ui.menu?.load(), null),
 			callUpnpStatus ? L.resolveDefault(callUpnpStatus(), null) : Promise.resolve(null),
 			L.resolveDefault(uci.load('upnpd'), null),
 			routeAllowed([ 'admin', 'services', 'upnp' ])
-		]).then(([ m, , upnpStatus, , upnpRoute ]) => [ m, upnpStatus, upnpRoute ]);
+		]).then(([ m, , tree, upnpStatus, , upnpRoute ]) => {
+			const route = tree?.children?.admin?.children?.settings?.children?.parental;
+			this.parental = !!route && route.satisfied !== false;
+			return [ m, upnpStatus, upnpRoute ];
+		});
 	},
 
 	render(loaded) {
@@ -431,7 +436,8 @@ return view.extend({
 			scopeNote,
 			routing ? set.links([ [ _('Routing table'), L.url('admin/settings/policy/routing') ], [ _('Internet connections'), L.url('admin/settings/internet') ], [ _('Routing rules in LuCI'), L.url('admin/network/routes') ] ])
 			: upnpView ? set.links([ this.upnpRoute ? [ _('Manage UPnP in LuCI'), L.url('admin/services/upnp') ] : null, [ _('Internet connections'), L.url('admin/settings/internet') ], [ _('Port forwards in LuCI'), L.url('admin/network/firewall/forwards') ] ])
-			: set.links([ [ _('Zones'), L.url('admin/settings/policy/zones') ], [ _('Firewall rules in LuCI'), L.url('admin/network/firewall/rules') ], upnpAvailable && this.upnpRoute ? [ _('UPnP in LuCI'), L.url('admin/services/upnp') ] : null ])
+			: set.links([ [ _('Zones'), L.url('admin/settings/policy/zones') ], [ _('Firewall rules in LuCI'), L.url('admin/network/firewall/rules') ], upnpAvailable && this.upnpRoute ? [ _('UPnP in LuCI'), L.url('admin/services/upnp') ] : null,
+				...(this.parental ? [ [ _('Parental controls'), L.url('admin/settings/parental') ] ] : []) ])
 		]);
 	},
 

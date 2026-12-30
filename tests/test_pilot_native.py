@@ -168,6 +168,15 @@ SQM = {
     'usr/share/rpcd/ucode/easywrt-sqm.uc',
     'usr/share/ucode/cortex/sqm.uc',
 }
+PARENTAL = {
+    'etc/init.d/easywrt-parental',
+    'usr/libexec/easywrt-parental',
+    'usr/share/ucode/cortex/parental.uc',
+    'usr/share/rpcd/ucode/easywrt-parental.uc',
+    'usr/share/rpcd/acl.d/easywrt-parental.json',
+    'usr/share/luci/menu.d/easywrt-parental.json',
+    'www/luci-static/resources/view/cortex/set/parental.js',
+}
 VPN = {
     'usr/share/luci/menu.d/easywrt-vpn.json',
     'usr/share/rpcd/acl.d/easywrt-vpn.json',
@@ -206,6 +215,7 @@ NEW_PACKAGES = {
     'cloud': ('easywrt-addon-cloud', ['luci-theme-easywrt', 'easywrt-addon-storage'], [], CLOUD),
     'storage': ('easywrt-addon-storage', ['luci-theme-easywrt'], [], STORAGE),
     'sqm': ('easywrt-addon-sqm', ['luci-theme-easywrt'], [], SQM),
+    'parental': ('easywrt-addon-parental', ['luci-theme-easywrt'], [], PARENTAL),
     'vpn': ('easywrt-addon-vpn', ['luci-theme-easywrt'], [], VPN),
     'multiwan': ('easywrt-addon-multiwan', ['luci-theme-easywrt'],
                  ['/etc/config/cortex-multiwan'], MULTIWAN),
@@ -568,7 +578,7 @@ esac
         result, exists, apks = self.run_with_fake_apk('root')
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertTrue(exists)
-        self.assertEqual(len(apks), 20 if self.catalog_signed else 19)
+        self.assertEqual(len(apks), 21 if self.catalog_signed else 20)
 
     def test_simulated_apk_rejects_unsafe_or_failed_inspection(self):
         for mode in ('nonroot', 'nonroot-group', 'xattrs', 'fail', 'empty'):

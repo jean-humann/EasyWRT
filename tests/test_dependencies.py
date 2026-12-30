@@ -37,8 +37,12 @@ PATHS = [
     '/usr/share/rpcd/ucode/easywrt-cloud.uc',
     '/usr/share/rpcd/ucode/easywrt-storage.uc',
     '/www/luci-static/resources/cortex/sqm.js',
+    '/usr/share/rpcd/ucode/easywrt-parental.uc',
     '/etc/init.d/sqm',
     '/usr/lib/sqm/piece_of_cake.qos',
+    '/sbin/fw4',
+    '/usr/sbin/nft',
+    '/sbin/nft',
     '/www/luci-static/resources/cortex/wg.js',
     '/www/luci-static/resources/protocol/wireguard.js',
     '/usr/bin/wg',
@@ -89,6 +93,9 @@ class DependenciesTest(unittest.TestCase):
     def full_runtime(self, protection=False, adguard=False):
         self.add('/etc/init.d/sqm', True)
         self.add('/usr/lib/sqm/piece_of_cake.qos')
+        self.add('/sbin/fw4', True)
+        self.add('/usr/sbin/nft', True)
+        self.add('/usr/share/rpcd/ucode/easywrt-parental.uc')
         self.add('/usr/bin/curl', True)
         self.add('/usr/sbin/nlbwmon', True)
         self.add('/usr/libexec/nlbwmon-action', True)
@@ -353,7 +360,7 @@ class DependenciesTest(unittest.TestCase):
                 modules = result['modules']
                 self.assertEqual(set(modules), {
                     'traffic', 'latency', 'clientid', 'chanai', 'dns-activity',
-                    'history', 'cloud', 'storage', 'sqm', 'vpn'})
+                    'history', 'cloud', 'storage', 'sqm', 'parental', 'vpn'})
                 for name, status in modules.items():
                     self.assertTrue(status['installed'], name)
                     self.assertTrue(status['healthy'], name)
@@ -369,6 +376,7 @@ class DependenciesTest(unittest.TestCase):
                 self.remove('/usr/sbin/nft')
                 modules = self.run_deps(exe, lib)['modules']
                 self.assertEqual(modules['sqm']['missing'], ['sqm-scripts'])
+                self.assertEqual(modules['parental']['missing'], ['nftables'])
 
                 self.remove('/www/luci-static/resources/cortex/nlbw.js')
                 self.remove('/usr/sbin/nlbwmon')

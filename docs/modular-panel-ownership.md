@@ -18,6 +18,7 @@ are unchanged. Every overlay file has one package owner.
 | `cloud` | `easywrt-addon-cloud` | core, `easywrt-addon-storage` | Optional Cloudflare history upload and credentials |
 | `storage` | `easywrt-addon-storage` | core | Log storage destination, USB preparation and mount guards |
 | `sqm` | `easywrt-addon-sqm` | core | Smart Queue settings and dashboard/Internet integration |
+| `parental` | `easywrt-addon-parental` | core | Timed network and device restrictions |
 | `vpn` | `easywrt-addon-vpn` | core | WireGuard servers, their clients and client configurations; needs `luci-proto-wireguard` at runtime |
 | `notify` | `easywrt-addon-notify` | core | Opt-in webhook notifications for router events |
 
@@ -140,6 +141,10 @@ still works without them.
 - `usr/share/rpcd/ucode/easywrt-notify.uc`
 - `usr/share/ucode/cortex/notify.uc`
 - `www/luci-static/resources/view/cortex/set/notify.js`
+
+### parental
+- `usr/share/ucode/cortex/parental.uc`, the `easywrt-parental.uc` rpcd plugin and its ACL own profile changes. The menu and `view/cortex/set/parental.js` ship together.
+- `/etc/init.d/easywrt-parental` and `/usr/libexec/easywrt-parental` reconcile the tagged cron line and private `inet easywrt_parental` table. Removal stops enforcement but keeps `/etc/config/easywrt_parental` and its ownership record.
 
 ## Explicit deferrals
 
