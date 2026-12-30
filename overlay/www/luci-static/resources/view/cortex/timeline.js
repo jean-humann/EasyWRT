@@ -550,16 +550,20 @@ return view.extend({
 	},
 
 	async refreshAnalytics() {
+		if (this.analyticsBusy) return;
+		this.analyticsBusy = true;
 		let reply = null;
-		try { reply = await Promise.resolve().then(() => callAnalytics()); } catch { reply = null; }
+		try { reply = await callAnalytics(); } catch { /* the add-on is optional */ }
+		this.analyticsBusy = false;
 		this.applyAnalytics(reply);
 	},
 
 	applyAnalytics(reply) {
 		if (!this.usbNote) return;
 		const show = !!reply && reply.events === true && reply.running === true &&
-			reply.usb === true && reply.usbReady === false;
+			reply.usb === true && reply.usbReady === false && typeof reply.pending === 'boolean';
 		this.usbNote.hidden = !show;
+		this.noHistory.hidden = show || this.first != null;
 	},
 
 	async refresh() {
@@ -1049,7 +1053,7 @@ return view.extend({
 		this.dateInput.max = today;
 		this.mDateInput.max = today;
 		this.mCat.value = this.category || '';
-		this.noHistory.hidden = this.first != null;
+		this.noHistory.hidden = this.first != null || !this.usbNote.hidden;
 
 		this.drawFilters(counts);
 		this.drawDevices(dateEvents);

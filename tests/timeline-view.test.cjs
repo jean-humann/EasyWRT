@@ -412,6 +412,7 @@ test('missing USB drive notice follows analytics status and stays hidden on erro
 		{ ...missing, usbReady: true },
 		{ ...missing, running: false },
 		{ ...missing, events: false },
+		{ ...missing, pending: undefined },
 		{},
 		'throw',
 	]) {
@@ -427,6 +428,17 @@ test('missing USB drive notice follows analytics status and stays hidden on erro
 	await slow.polls[0].fn();
 	assert.equal(rows(slow.root).length, 6);
 	assert.equal(note(slow.root).hidden, true);
+	assert.equal(slow.analyticsCalls.length, 1);
+
+	// Never ask to turn on recording that is already on.
+	const fresh = await setup({ analytics: missing });
+	await new Promise((r) => setTimeout(r, 0));
+	const shown = () => Array.from(fresh.root.querySelectorAll('.ew-tl-nohistory')).filter((p) => !p.hidden);
+	assert.equal(shown().length, 1);
+	assert.match(shown()[0].textContent, /approved drive/);
+	await fresh.polls[0].fn();
+	assert.equal(shown().length, 1);
+	assert.match(shown()[0].textContent, /approved drive/);
 });
 
 test('empty port filter, equivalent IPv6 addresses and failed client refresh', async () => {

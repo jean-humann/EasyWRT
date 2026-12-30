@@ -321,7 +321,7 @@ test('collection settings describe missing drive, pending and last save', async 
 	assert.doesNotMatch(copy, /memory|Collection is running/);
 
 	copy = read({ ...base, usbReady: true, pending: true });
-	assert.match(copy, /Adding history kept in memory to the drive/);
+	assert.match(copy, /Waiting to add history kept in memory to the drive/);
 	assert.doesNotMatch(copy, /Collection is running/);
 
 	copy = read({ ...base, usbReady: true, pending: true, running: false });

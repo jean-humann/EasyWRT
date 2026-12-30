@@ -144,7 +144,7 @@ function collectionSettings(status, refresh) {
 			else if (typeof s.pending !== 'boolean') message = _('The approved drive is missing. History is not being saved.');
 			else message = _('The approved drive is missing. New history is kept in memory and saved to the drive when it returns. A restart before then loses it.');
 		} else if (s.running && s.usb && s.pending === true) {
-			message = _('Adding history kept in memory to the drive.');
+			message = _('Waiting to add history kept in memory to the drive.');
 		} else if (s.running) {
 			const saved = Number.isFinite(Number(s.saved)) && Number(s.saved) > 0 && typeof data.ago === 'function'
 				? ' ' + _('Last saved %s.').format(data.ago(Number(s.saved))) : '';
