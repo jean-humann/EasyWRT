@@ -255,6 +255,85 @@ class AnalyticsStoreTest(unittest.TestCase):
                 self.assertEqual(json.loads((flash / 'regions.json').read_text()), {'a': 2})
                 self.assertEqual(json.loads((flash / 'events.json').read_text()), [{'t': 1}])
 
+    def test_pending_blocks_checkpoint_and_fails_safe(self):
+        for binary in BINS:
+            with self.subTest(binary=binary), tempfile.TemporaryDirectory() as tmp:
+                base = Path(tmp)
+                ram = base / 'ram'
+                flash = base / 'flash'
+                flash.mkdir(mode=0o700)
+                activity = base / 'activity'
+                activity.mkdir(mode=0o700)
+                (base / 'cortex').mkdir()
+                module = rewrite(SOURCE.read_text(), base, ram, flash, activity, base / 'usb')
+                (base / 'analyticsstore.uc').write_text(module)
+                run = runner(binary, base)
+                pending = ram / 'pending.json'
+
+                self.assertTrue(run('s.write("events", {live: 1})'))
+                self.assertTrue(run('s.markPending()'))
+                self.assertTrue(pending.exists())
+                self.assertEqual(pending.stat().st_mode & 0o777, 0o600)
+                self.assertEqual(run('s.checkpoint(true)'), {'error': 'pending'})
+                self.assertEqual(run('s.checkpoint(false)'), {'error': 'pending'})
+                self.assertFalse((flash / 'events.json').exists())
+
+                # Malformed pending files fail closed.
+                for bad in ('not json', '{"events": 5}', '{"bogus": ""}', '[1]'):
+                    pending.write_text(bad)
+                    os.chmod(pending, 0o600)
+                    self.assertFalse(run('s.markPending()'))
+                    self.assertEqual(run('s.restore()'), {'error': 'pending'})
+                    self.assertEqual(run('s.checkpoint(true)'), {'error': 'pending'})
+                    self.assertFalse((flash / 'events.json').exists())
+
+                # Corrupt saved history is never overwritten, even with a merger.
+                (flash / 'events.json').write_text('"bad"')
+                os.chmod(flash / 'events.json', 0o600)
+                pending.write_text('{"events": ""}')
+                os.chmod(pending, 0o600)
+                self.assertEqual(
+                    run('s.restore({events: (a, b) => ({a: a, b: b})})'),
+                    {'error': 'data'})
+                self.assertEqual((flash / 'events.json').read_text(), '"bad"')
+                self.assertEqual(run('s.read("events")'), {'live': 1})
+                self.assertTrue(pending.exists())
+                self.assertEqual(run('s.checkpoint(true)'), {'error': 'pending'})
+
+                # A valid saved file merges, clears pending and checkpoints.
+                (flash / 'events.json').write_text('{"saved": 1}')
+                os.chmod(flash / 'events.json', 0o600)
+                self.assertEqual(
+                    run('s.restore({events: (a, b) => ({saved: a.saved, live: b.live})})'),
+                    {'ok': True})
+                self.assertEqual(run('s.read("events")'), {'saved': 1, 'live': 1})
+                self.assertEqual(json.loads((flash / 'events.json').read_text()),
+                                 {'saved': 1, 'live': 1})
+                self.assertEqual(json.loads(pending.read_text()), {})
+                self.assertEqual(run('s.checkpoint(true)'), {'ok': True})
+
+                # Pending with no saved file only clears the entry.
+                (flash / 'events.json').unlink()
+                pending.write_text('{"events": ""}')
+                os.chmod(pending, 0o600)
+                self.assertEqual(run('s.restore({events: (a, b) => ({a: a, b: b})})'),
+                                 {'ok': True})
+                self.assertEqual(run('s.read("events")'), {'saved': 1, 'live': 1})
+                self.assertEqual(json.loads(pending.read_text()), {})
+
+                # A recorded stamp that differs from RAM means the merged write
+                # already landed: clear only and do not call the merger again.
+                (flash / 'events.json').write_text('{"n": 10}')
+                os.chmod(flash / 'events.json', 0o600)
+                self.assertTrue(run('s.write("events", {n: 11})'))
+                pending.write_text('{"events": "1:1:1"}')
+                os.chmod(pending, 0o600)
+                self.assertEqual(
+                    run('s.restore({events: (a, b) => ({n: a.n + b.n})})'),
+                    {'ok': True})
+                self.assertEqual(run('s.read("events")'), {'n': 11})
+                self.assertEqual(json.loads((flash / 'events.json').read_text()), {'n': 11})
+
     def test_switch_check_refuses_distinct_saved_history(self):
         for binary in BINS:
             with self.subTest(binary=binary), tempfile.TemporaryDirectory() as tmp:

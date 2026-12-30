@@ -526,6 +526,62 @@ export function capture(now) {
 	return store.write('states', doc);
 };
 
+// Join saved history with a live RAM history whose samples are disjoint.
+// The live keyframe becomes a bridging delta after the saved deltas.
+export function merge(saved, live) {
+	let key = copyState(saved.key);
+	let prev = lastState(saved);
+	let savedD = type(saved.d) == 'array' ? saved.d : [];
+	let base = 0;
+	for (let d in savedD) {
+		if (type(d) != 'object' || !d) continue;
+		let t = type(d.t) == 'int' ? d.t : (type(d.t) == 'double' ? int(d.t) : 0);
+		if (t > base) base = t;
+	}
+	for (let t in [ saved.first, saved.last ])
+		if (type(t) == 'int' && t > base) base = t;
+	let dlist = [];
+	for (let d in savedD) push(dlist, d);
+	let bridgeT = type(live.first) == 'int' ? live.first :
+		(type(live.last) == 'int' ? live.last : base);
+	if (bridgeT < base) bridgeT = base;
+	let dc = {}, da = {};
+	let liveClients = type(live.key) == 'object' && live.key &&
+		type(live.key.clients) == 'object' ? live.key.clients : {};
+	let liveAps = type(live.key) == 'object' && live.key &&
+		type(live.key.aps) == 'object' ? live.key.aps : {};
+	for (let mac, c in liveClients)
+		if (type(c) == 'object' && c) dc[mac] = cleanState(c);
+	for (let mac, p in prev.clients) {
+		if (exists(liveClients, mac)) continue;
+		let c = copyClient(p);
+		c.online = false;
+		c.since = p.online ? bridgeT : (type(p.since) == 'int' ? p.since : bridgeT);
+		dc[mac] = c;
+	}
+	for (let id, a in liveAps) {
+		if (a == null) da[id] = null;
+		else if (type(a) == 'object') da[id] = { name: a.name ?? id, online: !!a.online };
+	}
+	for (let id, a in prev.aps)
+		if (!exists(liveAps, id)) da[id] = null;
+	push(dlist, { t: bridgeT, c: dc, a: da });
+	let floor = bridgeT;
+	let liveD = type(live.d) == 'array' ? live.d : [];
+	for (let delta in liveD) {
+		if (type(delta) != 'object' || !delta) continue;
+		let t = type(delta.t) == 'int' ? delta.t :
+			(type(delta.t) == 'double' ? int(delta.t) : floor);
+		if (t < floor) t = floor;
+		else floor = t;
+		push(dlist, { t: t, c: delta.c || {}, a: delta.a || {} });
+	}
+	let last = length(dlist) ? dlist[length(dlist) - 1].t : bridgeT;
+	let first = type(saved.first) == 'int' ? saved.first : bridgeT;
+	let doc = { v: 1, first: first, last: last, key: key, d: dlist };
+	return prune(doc, store.limit('states'));
+};
+
 export function state(args) {
 	let req = type(args) == 'object' && args ? args.time : null;
 	let t = (type(req) == 'int' || type(req) == 'double') && req > 0 ? int(req) : null;

@@ -775,6 +775,77 @@ function remember(state, now) {
 		state: state, dropped: false, at: now } : null;
 }
 
+function mergeBuckets(out, src) {
+	for (let name in [ 'hourly', 'daily' ]) {
+		let buckets = src[name];
+		if (type(buckets) != 'object' || !buckets) continue;
+		for (let k, b in buckets) {
+			if (type(b) != 'object' || !b) continue;
+			let ob = out[name][k];
+			if (!ob) { ob = {}; out[name][k] = ob; }
+			for (let code, r in b) {
+				if (type(r) != 'object' || !r) continue;
+				let o = ob[code];
+				if (!o) {
+					o = { direct: 0, vpn: 0, unknown: 0, connections: 0, devices: {} };
+					ob[code] = o;
+				}
+				o.direct = addNum(o.direct, r.direct);
+				o.vpn = addNum(o.vpn, r.vpn);
+				o.unknown = addNum(o.unknown, r.unknown);
+				o.connections = addNum(o.connections, r.connections);
+				for (let field in [ 'providers', 'apps' ]) {
+					if (type(r[field]) != 'object' || !r[field]) continue;
+					o[field] ??= {};
+					for (let label, val in r[field]) {
+						if (exists(o[field], label)) o[field][label] = addNum(o[field][label], val);
+						else if (length(keys(o[field])) < MAX_PROVIDERS) o[field][label] = num(val);
+						else out.trimmed = true;
+					}
+				}
+				let devs = r.devices;
+				if (type(devs) != 'object' || !devs) continue;
+				for (let ip, d in devs) {
+					if (type(d) != 'object' || !d) continue;
+					let od = o.devices[ip];
+					if (!od) {
+						if (length(keys(o.devices)) >= MAX_DEVICES) {
+							out.trimmed = true;
+							continue;
+						}
+						od = { direct: 0, vpn: 0, unknown: 0, connections: 0 };
+						o.devices[ip] = od;
+					}
+					od.direct = addNum(od.direct, d.direct);
+					od.vpn = addNum(od.vpn, d.vpn);
+					od.unknown = addNum(od.unknown, d.unknown);
+					od.connections = addNum(od.connections, d.connections);
+				}
+			}
+		}
+	}
+}
+
+// Merge saved history with disjoint live RAM samples for an approved drive
+// that returned after restore failed. Clear stale module state so the next
+// read and sample use the merged result.
+export function merge(saved, live) {
+	dirty = null;
+	cached = null;
+	let now = int(time());
+	let a = cleanState(saved, now).state;
+	let b = cleanState(live, now).state;
+	let out = { v: 1, since: 0, hourly: {}, daily: {}, trimmed: a.trimmed || b.trimmed };
+	let since = 0;
+	for (let s in [ a.since, b.since ]) {
+		if (type(s) == 'int' && s > 0 && (!since || s < since)) since = s;
+	}
+	out.since = since;
+	mergeBuckets(out, a);
+	mergeBuckets(out, b);
+	return cleanState(out, now).state;
+}
+
 let appBytes;
 
 function recentApps() {

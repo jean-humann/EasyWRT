@@ -148,6 +148,60 @@ class Sandbox:
             raise AssertionError(f'service exited {proc.returncode}: {err}')
 
 
+USB_ID = '11111111-2222-3333-4444-555555555555'
+
+
+def fast_service(fx):
+    text = fx.service.read_text()
+    text = text.replace('sleep(1000)', 'sleep(20)')
+    text = text.replace('const INTERVAL = 30;', 'const INTERVAL = 2;')
+    fx.service.write_text(text)
+
+
+def setup_usb(fx, present):
+    point = fx.root / 'tmp/easywrt-log-drive/volume'
+    point.mkdir(parents=True, mode=0o700)
+    flag = fx.base / 'present'
+    if present:
+        flag.write_text('1')
+    (fx.root / 'sys/class/block/sda/device').mkdir(parents=True, exist_ok=True)
+    (fx.root / 'sys/serial').write_text('SER1')
+    (fx.modules / 'usb.uc').write_text(f"""import * as fs from 'fs';
+export function scan() {{
+ if (!fs.access('{flag}')) return {{media:{{}},volumes:[]}};
+ let s = fs.stat('{point}'), d = s.dev.major + ':' + s.dev.minor;
+ return {{managed: '99:' + d, volumes: [], media: {{
+  '{USB_ID}': {{path: '{point}', dev: d, identity: 'sda1:' + d + ':5:1000:ext4:{USB_ID}'}}
+ }}}};
+}};
+export function change() {{ return {{error: 'x'}}; }};
+export function detectUSB() {{ return {{}}; }};
+""")
+    fx.etc_dir.mkdir(mode=0o700, exist_ok=True)
+    fx.activity_dir.mkdir(mode=0o700, exist_ok=True)
+    approval = fx.activity_dir / 'reattach.json'
+    approval.write_text(json.dumps({'id': USB_ID, 'identity': f'SER1:1000:ext4:{USB_ID}'}))
+    approval.chmod(0o600)
+    return point, flag
+
+
+def marker(path, text='1'):
+    path.parent.mkdir(mode=0o700, exist_ok=True)
+    path.write_text(text)
+    path.chmod(0o600)
+
+
+def seed_events(path, events):
+    path.parent.mkdir(mode=0o700, exist_ok=True)
+    path.write_text(json.dumps(events))
+    path.chmod(0o600)
+
+
+def old_event(time_value, action):
+    return {'time': time_value, 'category': 'system', 'device': 'router',
+            'action': action, 'detail': '', 'signal': None, 'source': 'timeline'}
+
+
 @unittest.skipUnless(BINS, 'requires local .work/ctest25/ucode with fs.so')
 class AnalyticsRuntimeTest(unittest.TestCase):
     def setUp(self):
@@ -340,6 +394,269 @@ print(sprintf('%J', {{
         self.assertIn('192.168.1.20', persisted)
         self.assertNotIn('1.1.1.1', persisted)
         self.assertEqual(flash.stat().st_mode & 0o777, 0o600)
+
+
+    def test_usb_missing_start_captures_ram_and_merges_when_drive_returns(self):
+        fast_service(self.fx)
+        point, flag = setup_usb(self.fx, present=False)
+        usb_events = point / 'events.json'
+        seed_events(usb_events, [old_event(1767261500, 'Boot')])
+        marker(self.fx.etc_dir / 'usb.enabled')
+        events_marker = self.fx.etc_dir / 'events.enabled'
+        marker(events_marker)
+        self.fx.log_fixture.write_text(
+            'Mon Jan  1 10:00:00 2026 daemon.info hostapd: wlan0: AP-STA-CONNECTED '
+            'aa:bb:cc:dd:ee:ff signal -55 dBm\n')
+        ram = self.fx.ram_dir / 'events.json'
+        flash = self.fx.etc_dir / 'events.json'
+        proc = self.fx.start_service()
+        try:
+            self.fx.wait_for(lambda: ram.exists() and len(json.loads(ram.read_text())) == 1)
+            self.assertEqual([e['action'] for e in json.loads(ram.read_text())], ['Connected'])
+            self.assertFalse(flash.exists())
+            self.assertEqual([e['action'] for e in json.loads(usb_events.read_text())], ['Boot'])
+            self.assertTrue((self.fx.ram_dir / 'pending.json').exists())
+
+            flag.write_text('1')
+            self.fx.wait_for(
+                lambda: usb_events.exists() and len(json.loads(usb_events.read_text())) == 2)
+            self.fx.stop_service(proc, events_marker)
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+                proc.communicate()
+        saved = json.loads(usb_events.read_text())
+        self.assertEqual([e['action'] for e in saved], ['Boot', 'Connected'])
+        self.assertFalse(flash.exists())
+        self.assertEqual(len(json.loads(ram.read_text())), 2)
+
+    def test_usb_unplug_and_return_keeps_data_without_doubling_regions(self):
+        fast_service(self.fx)
+        point, flag = setup_usb(self.fx, present=True)
+        marker(self.fx.etc_dir / 'usb.enabled')
+        regions_marker = self.fx.etc_dir / 'regions.enabled'
+        marker(regions_marker)
+        now = int(time.time())
+        hour = now // 3600 * 3600
+        day = now // 86400 * 86400
+        old_region = {'direct': 0, 'vpn': 0, 'unknown': 100, 'connections': 1,
+                      'devices': {'192.168.1.10': {'direct': 0, 'vpn': 0,
+                                                    'unknown': 100, 'connections': 1}}}
+        old_state = {'v': 1, 'since': now - 100,
+                     'hourly': {str(hour): {'ZZ': old_region}},
+                     'daily': {str(day): {'ZZ': old_region}},
+                     'trimmed': False}
+        usb_regions = point / 'regions.json'
+        usb_regions.parent.mkdir(mode=0o700, exist_ok=True)
+        usb_regions.write_text(json.dumps(old_state))
+        usb_regions.chmod(0o600)
+        line = ('ipv4     2 tcp      6 100 ESTABLISHED src=192.168.1.10 dst=8.8.8.8 '
+                'sport=12345 dport=443 src=8.8.8.8 dst=192.168.1.10 sport=443 '
+                'dport=12345 [ASSURED] mark=0 packets=1 bytes={} use=1\n')
+        self.fx.conntrack.write_text(line.format(1000))
+        ram = self.fx.ram_dir / 'regions.json'
+
+        def region_unknown(path):
+            data = json.loads(path.read_text())
+            return data['hourly'][str(hour)]['ZZ']['unknown']
+
+        def region_connections(path):
+            data = json.loads(path.read_text())
+            return data['hourly'][str(hour)]['ZZ']['connections']
+
+        proc = self.fx.start_service()
+        try:
+            self.fx.wait_for(lambda: ram.exists() and region_connections(ram) == 2)
+            flag.unlink()
+            self.fx.conntrack.write_text(line.format(1500))
+            self.fx.wait_for(lambda: ram.exists() and region_unknown(ram) == 600)
+            self.assertEqual(region_unknown(usb_regions), 100)
+            flag.write_text('1')
+            self.fx.wait_for(lambda: True)
+            time.sleep(0.1)
+            self.fx.stop_service(proc, regions_marker)
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+                proc.communicate()
+        self.assertEqual(region_unknown(usb_regions), 600)
+        self.assertEqual(region_connections(usb_regions), 2)
+        data = json.loads(usb_regions.read_text())
+        self.assertEqual(data['daily'][str(day)]['ZZ']['unknown'], 600)
+        self.assertEqual(data['daily'][str(day)]['ZZ']['connections'], 2)
+
+    def test_sampler_restart_while_pending_still_merges(self):
+        fast_service(self.fx)
+        point, flag = setup_usb(self.fx, present=False)
+        usb_events = point / 'events.json'
+        seed_events(usb_events, [old_event(1767261500, 'Boot')])
+        marker(self.fx.etc_dir / 'usb.enabled')
+        events_marker = self.fx.etc_dir / 'events.enabled'
+        marker(events_marker)
+        self.fx.log_fixture.write_text(
+            'Mon Jan  1 10:00:00 2026 daemon.info hostapd: wlan0: AP-STA-CONNECTED '
+            'aa:bb:cc:dd:ee:ff signal -55 dBm\n')
+        ram = self.fx.ram_dir / 'events.json'
+        proc = self.fx.start_service()
+        try:
+            self.fx.wait_for(lambda: ram.exists() and len(json.loads(ram.read_text())) == 1)
+            self.fx.stop_service(proc, events_marker)
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+                proc.communicate()
+        self.assertTrue((self.fx.ram_dir / 'pending.json').exists())
+        self.assertEqual(len(json.loads(usb_events.read_text())), 1)
+
+        marker(events_marker)
+        proc = self.fx.start_service()
+        try:
+            flag.write_text('1')
+            self.fx.wait_for(
+                lambda: len(json.loads(usb_events.read_text())) == 2)
+            self.fx.stop_service(proc, events_marker)
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+                proc.communicate()
+        self.assertEqual([e['action'] for e in json.loads(usb_events.read_text())],
+                         ['Boot', 'Connected'])
+
+    def test_mergers_event_dedupe_cap_regional_add_and_device_bridge(self):
+        result = self.fx.run_expr('''
+import * as history from 'cortex.eventhistory';
+import * as regional from 'cortex.regional';
+import * as devicestate from 'cortex.devicestate';
+function ev(t, d) {
+ return { time: t, category: 'wifi', device: d, action: 'Connected',
+  detail: '', signal: -50, source: 'timeline' };
+}
+let saved = [ ev(100, 'aa:aa:aa:aa:aa:01'), ev(100, 'aa:aa:aa:aa:aa:01'), ev(200, 'aa:aa:aa:aa:aa:02') ];
+let live = [ ev(200, 'aa:aa:aa:aa:aa:02'), ev(50, 'aa:aa:aa:aa:aa:03') ];
+let mergedEvents = history.merge(saved, live);
+let manyA = [], manyB = [];
+for (let i = 0; i < 400; i++) push(manyA, ev(1000 + i, sprintf('aa:aa:aa:aa:aa:%02x', i % 200)));
+for (let i = 0; i < 400; i++) push(manyB, ev(2000 + i, sprintf('aa:aa:aa:aa:aa:%02x', i % 200)));
+let capped = history.merge(manyA, manyB);
+let now = int(time()), hour = int(now / 3600) * 3600, day = int(now / 86400) * 86400;
+function bucketState(unknown, devs, providers) {
+ let devices = {};
+ for (let d in devs) devices[d] = { direct: 0, vpn: 0, unknown: devs[d], connections: 1 };
+ let r = { direct: 0, vpn: 0, unknown: unknown, connections: 1, devices: devices, providers: providers };
+ return { v: 1, since: 0, hourly: { ['' + hour]: { US: r } }, daily: { ['' + day]: { US: r } }, trimmed: false };
+}
+let devsA = {}, devsB = {}, provA = {}, provB = {};
+for (let i = 0; i < 40; i++) { devsA['192.168.1.' + i] = 10; devsB['192.168.2.' + i] = 5; }
+for (let i = 0; i < 20; i++) { provA['p' + i] = 10; provB['p' + (i + 20)] = 5; }
+let regionSaved = bucketState(100, { '192.168.1.10': 100 }, { p1: 50 });
+let regionLive = bucketState(50, { '192.168.1.10': 50, '192.168.1.11': 25 }, { p1: 20, p2: 30 });
+regionLive.since = now - 50;
+let mergedRegion = regional.merge(regionSaved, regionLive);
+let cappedRegion = regional.merge(bucketState(100, devsA, provA), bucketState(100, devsB, provB));
+let a = { name: 'A', online: true, ip: '192.168.1.10', uplink: null, band: '5', ssid: 'x', signal: -50, since: 100 };
+let b = { name: 'B', online: true, ip: '192.168.1.11', uplink: null, band: '5', ssid: 'x', signal: -40, since: 100 };
+let c = { name: 'C', online: true, ip: '192.168.1.12', uplink: null, band: '2.4', ssid: 'y', signal: -60, since: 70 };
+let savedDoc = { v: 1, first: 100, last: 110, key: { clients: { a: a, b: b }, aps: { ap1: { name: 'AP', online: true } } },
+ d: [ { t: 110, c: { b: b }, a: {} } ] };
+let liveDoc = { v: 1, first: 50, last: 70, key: { clients: { c: c }, aps: { ap2: { name: 'AP2', online: true } } },
+ d: [ { t: 70, c: { c: c }, a: {} } ] };
+let mergedDoc = devicestate.merge(savedDoc, liveDoc);
+let times = [];
+for (let d in mergedDoc.d) push(times, d.t);
+let bridge = mergedDoc.d[1];
+let order = true;
+for (let i = 1; i < length(times); i++) if (times[i] < times[i - 1]) order = false;
+print(sprintf('%J', {
+ events: [length(mergedEvents), mergedEvents[0].time, mergedEvents[2].time],
+ cappedEvents: [length(capped), capped[0].time, capped[length(capped) - 1].time],
+ region: [mergedRegion.hourly['' + hour].US.unknown,
+  mergedRegion.hourly['' + hour].US.devices['192.168.1.10'].unknown,
+  mergedRegion.hourly['' + hour].US.devices['192.168.1.11'].unknown,
+  mergedRegion.hourly['' + hour].US.providers.p1,
+  mergedRegion.hourly['' + hour].US.providers.p2,
+  mergedRegion.since],
+ cappedRegion: [length(keys(cappedRegion.hourly['' + hour].US.devices)),
+  length(keys(cappedRegion.hourly['' + hour].US.providers)),
+  cappedRegion.trimmed],
+ device: { times: times, order: order,
+  aOnline: bridge.c.a.online, bOnline: bridge.c.b.online,
+  cOnline: bridge.c.c.online, cSignal: bridge.c.c.signal,
+  ap1: bridge.a.ap1, ap2: bridge.a.ap2,
+  last: mergedDoc.last, first: mergedDoc.first }
+}));
+''')
+        self.assertEqual(result['events'], [3, 50, 200])
+        self.assertEqual(result['cappedEvents'], [500, 1300, 2399])
+        self.assertEqual(result['region'], [150, 150, 25, 70, 30, result['region'][5]])
+        self.assertLessEqual(result['region'][5], int(time.time()))
+        self.assertEqual(result['cappedRegion'], [64, 24, True])
+        device = result['device']
+        self.assertTrue(device['order'])
+        self.assertFalse(device['aOnline'])
+        self.assertFalse(device['bOnline'])
+        self.assertTrue(device['cOnline'])
+        self.assertEqual(device['cSignal'], -60)
+        self.assertIsNone(device['ap1'])
+        self.assertEqual(device['ap2'], {'name': 'AP2', 'online': True})
+        self.assertEqual(device['first'], 100)
+        self.assertGreaterEqual(device['last'], 110)
+
+    def test_interrupted_regional_merge_replay_does_not_double_counters(self):
+        point, flag = setup_usb(self.fx, present=True)
+        marker(self.fx.etc_dir / 'usb.enabled')
+        now = int(time.time())
+        hour = now // 3600 * 3600
+        day = now // 86400 * 86400
+        def state(unknown):
+            r = {'direct': 0, 'vpn': 0, 'unknown': unknown, 'connections': 1,
+                 'devices': {'192.168.1.10': {'direct': 0, 'vpn': 0,
+                                               'unknown': unknown, 'connections': 1}}}
+            return {'v': 1, 'since': now - 100,
+                    'hourly': {str(hour): {'US': r}},
+                    'daily': {str(day): {'US': r}}, 'trimmed': False}
+        usb_regions = point / 'regions.json'
+        usb_regions.write_text(json.dumps(state(100)))
+        usb_regions.chmod(0o600)
+        self.fx.ram_dir.mkdir(mode=0o700)
+        ram_regions = self.fx.ram_dir / 'regions.json'
+        ram_regions.write_text(json.dumps(state(150)))
+        ram_regions.chmod(0o600)
+        # Recorded stamp differs from the merged RAM file: the write already landed.
+        pending = self.fx.ram_dir / 'pending.json'
+        pending.write_text(json.dumps({'regions': '1:1:1'}))
+        pending.chmod(0o600)
+        result = self.fx.run_expr('''
+import * as store from 'cortex.analyticsstore';
+import * as regional from 'cortex.regional';
+let r = store.restore({ regions: regional.merge });
+let s = store.read('regions');
+print(sprintf('%J', { r: r, unknown: s.hourly[keys(s.hourly)[0]].US.unknown,
+ connections: s.hourly[keys(s.hourly)[0]].US.connections }));
+''')
+        self.assertEqual(result['r'], {'ok': True})
+        self.assertEqual(result['unknown'], 150)
+        self.assertEqual(result['connections'], 1)
+        saved = json.loads(usb_regions.read_text())
+        self.assertEqual(saved['hourly'][str(hour)]['US']['unknown'], 150)
+        self.assertEqual(saved['hourly'][str(hour)]['US']['connections'], 1)
+
+        # Matching stamp means the merge did not land, so it retries and adds once.
+        usb_regions.write_text(json.dumps(state(100)))
+        ram_regions.write_text(json.dumps(state(50)))
+        ram_regions.chmod(0o600)
+        stamp = self.fx.run_expr(
+            "import * as store from 'cortex.analyticsstore'; print(sprintf('%J', store.stamp('regions')));")
+        pending.write_text(json.dumps({'regions': stamp}))
+        pending.chmod(0o600)
+        result = self.fx.run_expr('''
+import * as store from 'cortex.analyticsstore';
+import * as regional from 'cortex.regional';
+let r = store.restore({ regions: regional.merge });
+let s = store.read('regions');
+print(sprintf('%J', { r: r, unknown: s.hourly[keys(s.hourly)[0]].US.unknown }));
+''')
+        self.assertEqual(result['r'], {'ok': True})
+        self.assertEqual(result['unknown'], 150)
 
 
 if __name__ == '__main__':

@@ -75,7 +75,7 @@ export function history() {
 	return out;
 };
 
-export function capture() {
+function combine(saved, live) {
 	const out = [];
 	const seen = {};
 
@@ -88,15 +88,23 @@ export function capture() {
 		push(out, ev);
 	}
 
-	for (let ev in history()) add(ev);
-
-	let recent = [];
-	try { recent = timeline.recent(); } catch (e) { recent = []; }
-	if (type(recent) == 'array')
-		for (let ev in recent) add(ev);
+	if (type(saved) == 'array')
+		for (let ev in saved) add(ev);
+	if (type(live) == 'array')
+		for (let ev in live) add(ev);
 
 	sort(out, (a, b) => a.time - b.time);
-	const keep = length(out) > MAX_EVENTS ? slice(out, -MAX_EVENTS) : out;
+	return length(out) > MAX_EVENTS ? slice(out, -MAX_EVENTS) : out;
+}
+
+export function merge(saved, live) {
+	return combine(saved, live);
+}
+
+export function capture() {
+	let recent = [];
+	try { recent = timeline.recent(); } catch (e) { recent = []; }
+	const keep = combine(history(), recent);
 
 	if (!store.write('events', keep)) die('event history write failed');
 
