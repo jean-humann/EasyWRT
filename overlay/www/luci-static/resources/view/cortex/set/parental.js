@@ -89,7 +89,7 @@ function draftConfig(d) {
 
 function sameDraft(a, b) { return JSON.stringify(draftConfig(a)) === JSON.stringify(draftConfig(b)); }
 
-function memberFields(profile, state, paint) {
+function memberFields(profile, state, paint, invalidateReview) {
 	const devices = profile.scope === 'devices';
 	return [
 		E('label', {}, [ _('Applies to'), E('select', { class: 'cbi-input-select', 'aria-label': _('Applies to'),
@@ -103,7 +103,7 @@ function memberFields(profile, state, paint) {
 			]) ]),
 		devices ? E('label', {}, [ _('Device MAC addresses'), E('input', { class: 'cbi-input-text', type: 'text',
 			value: profile.macs, disabled: state.readOnly ? '' : null, 'aria-label': _('Device MAC addresses'),
-			placeholder: _('Separate addresses with commas'), input: (ev) => { profile.macs = ev.target.value; state.review = null; }
+			placeholder: _('Separate addresses with commas'), input: (ev) => { profile.macs = ev.target.value; invalidateReview(); }
 		}) ]) : '',
 		devices ? E('p', { class: 'u-warn' }, [ _('Device coverage is limited. Only requests sent from these MAC addresses are blocked. Incoming traffic and devices using a different address may still get through.') ]) : ''
 	];
@@ -150,21 +150,21 @@ function confirmAction(title, message, okLabel) {
 	});
 }
 
-function scheduleRow(s, state, w, paint) {
+function scheduleRow(s, state, w, paint, invalidateReview) {
 	const row = E('div', { class: 'ew-setting' });
 	const days = E('div', { class: 'ew-actions ew-days', role: 'group', 'aria-label': _('Days') }, DAYS.map((d) => {
 		const box = E('input', { type: 'checkbox', disabled: state.readOnly ? '' : null, checked: w.days.includes(d) ? '' : null,
 			change: (ev) => {
 				if (ev.target.checked) { if (!w.days.includes(d)) w.days.push(d); }
 				else w.days = w.days.filter((x) => x !== d);
-				state.review = null;
+				invalidateReview();
 			} });
 		return E('label', { class: 'u-fcheck' }, [ box, E('span', {}, [ DAY_LABEL[d] ]) ]);
 	}));
 	const start = E('input', { type: 'text', class: 'cbi-input-text', value: w.start, placeholder: '22:00',
-		'aria-label': _('Start time'), disabled: state.readOnly ? '' : null, input: (ev) => { w.start = ev.target.value; state.review = null; } });
+		'aria-label': _('Start time'), disabled: state.readOnly ? '' : null, input: (ev) => { w.start = ev.target.value; invalidateReview(); } });
 	const end = E('input', { type: 'text', class: 'cbi-input-text', value: w.end, placeholder: '07:00',
-		'aria-label': _('End time'), disabled: state.readOnly ? '' : null, input: (ev) => { w.end = ev.target.value; state.review = null; } });
+		'aria-label': _('End time'), disabled: state.readOnly ? '' : null, input: (ev) => { w.end = ev.target.value; invalidateReview(); } });
 	row.append(
 		E('div', { class: 'ew-actions ew-schedule-times' }, [
 			E('label', {}, [ _('From'), start ]),
@@ -206,16 +206,24 @@ return view.extend({
 		const fromClient = new URLSearchParams(window.location.hash.slice(1)).get('device');
 		let selected = /^(?:[0-9a-f]{2}:){5}[0-9a-f]{2}$/i.test(fromClient) ? fromClient : '';
 
-		const refresh = async () => {
+		const invalidateReview = () => {
+			state.review = null;
+			const old = root.querySelector('.ew-parental-review');
+			if (old) old.remove();
+		};
+
+		const refresh = async (resetDraft = false) => {
 			try {
 				const s = await callStatus();
 				state.status = s;
-				state.draft = draftFromStatus(s);
-				state.review = null;
+				if (resetDraft) {
+					state.draft = draftFromStatus(s);
+					state.review = null;
+				}
 			} catch (e) { state.error = _('Could not read parental controls state.'); }
 		};
 
-		const run = async (fn, okMessage) => {
+		const run = async (fn, okMessage, resetDraft = false) => {
 			if (state.busy || state.readOnly) return;
 			state.busy = true;
 			state.error = '';
@@ -225,10 +233,11 @@ return view.extend({
 				const r = await fn();
 				if (r && r.ok === true) {
 					state.message = typeof okMessage === 'function' ? okMessage(r) : okMessage;
-					await refresh();
+					await refresh(resetDraft);
 				} else {
 					state.error = errorText(r);
-					await refresh();
+					await refresh(false);
+					state.review = null;
 				}
 			} catch (e) {
 				state.error = _('The router did not answer. Check the connection and try again.');
@@ -269,7 +278,7 @@ return view.extend({
 			if (state.readOnly)
 				nodes.push(E('p', { class: 'u-muted' }, [ _('Read-only access. Changing parental controls requires administrator write access.') ]));
 
-			const activeBy = {};
+			const activeBy = Object.create(null);
 			for (const a of (s.active || [])) activeBy[a.profile] = a;
 
 			nodes.push(E('h3', {}, [ _('Network profiles') ]));
@@ -282,9 +291,9 @@ return view.extend({
 				const saved = s.config.profiles.find((x) => x.id === p.id);
 				const row = E('div', { class: 'ew-setting ew-parental-profile' });
 				const nameInput = E('input', { type: 'text', class: 'cbi-input-text', value: p.name, 'aria-label': _('Profile name'),
-					disabled: state.readOnly ? '' : null, input: (ev) => { p.name = ev.target.value; state.review = null; } });
+					disabled: state.readOnly ? '' : null, input: (ev) => { p.name = ev.target.value; invalidateReview(); } });
 				const netSelect = E('select', { class: 'cbi-input-select', 'aria-label': _('Network'),
-					disabled: state.readOnly ? '' : null, change: (ev) => { p.network = ev.target.value; state.review = null; } },
+					disabled: state.readOnly ? '' : null, change: (ev) => { p.network = ev.target.value; invalidateReview(); } },
 					(s.networks || []).map((n) => E('option', { value: n.name, selected: n.name === p.network ? '' : null },
 						[ n.device ? `${n.name} (${n.device})` : n.name ])));
 				if (!(s.networks || []).some((n) => n.name === p.network) && p.network)
@@ -293,7 +302,7 @@ return view.extend({
 					E('div', { class: 'ew-actions ew-parental-fields' }, [
 						E('label', {}, [ _('Name'), nameInput ]),
 						E('label', {}, [ _('Network'), netSelect ]),
-						...memberFields(p, state, paint)
+						...memberFields(p, state, paint, invalidateReview)
 					]),
 					E('div', { class: 'ew-parental-state' }, [
 						E('strong', {}, [ !saved ? _('Not saved') : allowed ? _('Allowed for %d more minutes').format(Math.ceil((s.allows[p.id] - s.time) / 60)) :
@@ -351,7 +360,7 @@ return view.extend({
 
 				const wins = state.draft.windows.filter((w) => w.profile === p.id);
 				if (wins.length) {
-					nodes.push(E('div', { class: 'ew-parental-windows' }, wins.map((w) => scheduleRow(s, state, w, paint))));
+					nodes.push(E('div', { class: 'ew-parental-windows' }, wins.map((w) => scheduleRow(s, state, w, paint, invalidateReview))));
 				}
 				if (!state.readOnly) {
 					nodes.push(E('div', { class: 'ew-actions' }, [
@@ -395,19 +404,25 @@ return view.extend({
 				nodes.push(E('h3', {}, [ _('Save changes') ]));
 				if (dirty) nodes.push(E('p', { class: 'u-muted' }, [ _('These changes are not saved yet.') ]));
 				const on = E('input', { type: 'checkbox', checked: state.draft.enabled ? '' : null,
-					change: (ev) => { state.draft.enabled = ev.target.checked; state.review = null; paint(); } });
+					change: (ev) => { state.draft.enabled = ev.target.checked; invalidateReview(); } });
 				nodes.push(E('label', { class: 'u-fcheck' }, [ on, E('span', {}, [ _('Enable parental controls') ]) ]));
 				nodes.push(E('div', { class: 'ew-actions' }, [
 					E('button', { type: 'button', class: 'btn primary', disabled: state.busy ? '' : null,
 						click: async () => {
 							if (state.busy) return;
+							const submitted = draftConfig(state.draft);
+							const submittedEnabled = state.draft.enabled === true;
 							state.busy = true; state.error = ''; state.message = ''; state.review = null;
 							paint();
 							try {
-								const r = await callReview(draftConfig(state.draft), state.draft.enabled === true);
-								if (!r || r.ok !== true) { state.error = errorText(r); state.review = null; }
-								else state.review = r;
-							} catch (e) { state.error = _('Could not review these changes.'); }
+								const r = await callReview(submitted, submittedEnabled);
+								const unchanged = JSON.stringify(draftConfig(state.draft)) === JSON.stringify(submitted) &&
+									(state.draft.enabled === true) === submittedEnabled;
+								if (!r || r.ok !== true) {
+									if (unchanged) state.error = errorText(r);
+									state.review = null;
+								} else state.review = unchanged ? r : null;
+							} catch (e) { state.error = _('Could not review these changes.'); state.review = null; }
 							state.busy = false;
 							paint();
 						} }, [ _('Review changes') ]),
@@ -415,7 +430,7 @@ return view.extend({
 						click: async () => {
 							const ok = await confirmAction(_('Turn off parental controls?'),
 								_('Turn off parental controls? Saved profiles and schedules are kept, but no networks will be paused.'), _('Turn off'));
-							if (ok) await run(() => callDisable(true), _('Parental controls are off. Saved profiles and schedules were kept.'));
+							if (ok) await run(() => callDisable(true), _('Parental controls are off. Saved profiles and schedules were kept.'), true);
 						} }, [ _('Turn off') ]) : '',
 					s.recovery || (s.enabled && s.boot !== false && (s.runtime?.last_error || !s.checked || !s.cron?.present)) ? E('button', { type: 'button', class: 'btn', disabled: state.busy ? '' : null,
 						click: () => run(() => callRecover(), _('Parental controls were refreshed.')) }, [ _('Repair') ]) : ''
@@ -438,7 +453,7 @@ return view.extend({
 						E('div', { class: 'ew-actions' }, [
 							E('button', { type: 'button', class: 'btn primary', disabled: state.busy ? '' : null,
 								click: () => run(() => callApply(draftConfig(state.draft), state.draft.enabled === true, true, r.fingerprint),
-									state.draft.enabled ? _('Parental controls are on.') : _('Changes saved.') ) }, [ okLabel ]),
+									state.draft.enabled ? _('Parental controls are on.') : _('Changes saved.'), true ) }, [ okLabel ]),
 							E('button', { type: 'button', class: 'btn', disabled: state.busy ? '' : null,
 								click: () => { state.review = null; paint(); } }, [ _('Cancel') ])
 						])
@@ -447,6 +462,33 @@ return view.extend({
 			}
 			root.replaceChildren(...nodes);
 		};
+
+		let observedTimer = null;
+		let observedDirty = false;
+		const updateObserved = async () => {
+			try {
+				const s = await callStatus();
+				if (!s) return;
+				state.status = s;
+				if (!root.isConnected) {
+					if (observedTimer) { window.clearInterval(observedTimer); observedTimer = null; }
+					return;
+				}
+				if (root.contains(document.activeElement)) { observedDirty = true; return; }
+				observedDirty = false;
+				paint();
+			} catch (e) {}
+		};
+		root.addEventListener('focusout', () => {
+			if (!observedDirty) return;
+			window.setTimeout(() => {
+				if (!root.contains(document.activeElement)) {
+					observedDirty = false;
+					paint();
+				}
+			}, 0);
+		});
+		observedTimer = window.setInterval(updateObserved, 30000);
 
 		paint();
 		return root;

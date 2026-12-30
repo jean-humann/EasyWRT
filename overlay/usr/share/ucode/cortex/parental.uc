@@ -20,6 +20,7 @@ const STATE_DIR = '/etc/easywrt-parental';
 const STATE_PATH = STATE_DIR + '/state.json';
 const RUNTIME_DIR = '/tmp/easywrt-parental';
 const RUNTIME_PATH = RUNTIME_DIR + '/state.json';
+const REMOVAL_LOCK = RUNTIME_DIR + '/removal.lock';
 const BATCH_PATH = RUNTIME_DIR + '/batch.nft';
 const INIT = '/etc/init.d/easywrt-parental';
 const HELPER_PATH = '/usr/libexec/easywrt-parental';
@@ -132,6 +133,11 @@ function atomic_write(path, data, mode) {
 		let ok = f.write(data) == length(data);
 		if (ok) f.flush();
 		f.close();
+		if (ok) {
+			let written = null;
+			try { written = fs.readfile(tmp, length(data) + 1); } catch (e) { written = null; }
+			if (written != data) ok = false;
+		}
 		if (!ok || !fs.chmod(tmp, mode)) { fs.unlink(tmp); return false; }
 		let existing = fs.lstat(path);
 		if (existing && existing.type != 'file') { fs.unlink(tmp); return false; }
@@ -145,7 +151,24 @@ function ensure_runtime_dir() {
 	if (!fs.lstat(RUNTIME_DIR)) {
 		if (!fs.mkdir(RUNTIME_DIR, 0o700) || !fs.chmod(RUNTIME_DIR, 0o700)) return false;
 	}
-	return private_dir(RUNTIME_DIR);
+	if (!private_dir(RUNTIME_DIR)) return false;
+	if (!fs.lstat(REMOVAL_LOCK)) {
+		let f = fs.open(REMOVAL_LOCK, 'wx', 0o600);
+		if (f) f.close();
+	}
+	return true;
+};
+
+function removal_busy() {
+	let st = fs.lstat(REMOVAL_LOCK);
+	if (!st) return false;
+	let f = null;
+	try { f = fs.open(REMOVAL_LOCK, 'r'); } catch (e) { f = null; }
+	if (!f) return false;
+	let busy = true;
+	try { busy = !f.lock('xn'); } catch (e) { busy = true; }
+	f.close();
+	return busy;
 };
 
 /* -------------------------------------------------------------------------
@@ -731,14 +754,17 @@ function default_runtime() {
 };
 
 function read_runtime() {
-	let raw = read_private(RUNTIME_PATH, 8192);
-	if (raw == null) return default_runtime();
-	let doc;
-	try { doc = json(raw); } catch (e) { return default_runtime(); }
-	if (type(doc) != 'object' || doc.schema != SCHEMA || type(doc.pauses) != 'object') return default_runtime();
+	let now = time(), mono = clock(true)[0];
 	let out = default_runtime();
+	out._wall = now;
+	out._mono = mono;
+	let raw = read_private(RUNTIME_PATH, 8192);
+	if (raw == null) return out;
+	let doc;
+	try { doc = json(raw); } catch (e) { return out; }
+	if (type(doc) != 'object' || doc.schema != SCHEMA || type(doc.pauses) != 'object') return out;
 	// Timers are local to this boot. A wall-clock correction must not extend access.
-	let now = time(), elapsed = clock(true)[0] - (doc.monotonic ?? 0);
+	let elapsed = mono - (doc.monotonic ?? 0);
 	if (elapsed >= 0 && type(doc.saved) == 'int') {
 		for (let kind in [ 'pauses', 'allows' ])
 			for (let id, exp in doc[kind] ?? {}) {
@@ -757,9 +783,21 @@ function read_runtime() {
 
 function write_runtime(st) {
 	if (!ensure_runtime_dir()) return false;
-	st.saved = time();
-	st.monotonic = clock(true)[0];
-	return atomic_write(RUNTIME_PATH, sprintf('%J', st), 0o600);
+	let wall = time(), mono = clock(true)[0];
+	let w1 = type(st._wall) == 'int' ? st._wall : wall;
+	let m1 = type(st._mono) == 'int' ? st._mono : mono;
+	let adjust = (wall - w1) - (mono - m1);
+	let out = {};
+	for (let k, v in st)
+		if (k != '_wall' && k != '_mono') out[k] = v;
+	for (let kind in [ 'pauses', 'allows' ]) {
+		out[kind] = {};
+		for (let id, exp in (st[kind] ?? {}))
+			out[kind][id] = type(exp) == 'int' ? exp + adjust : exp;
+	}
+	out.saved = wall;
+	out.monotonic = mono;
+	return atomic_write(RUNTIME_PATH, sprintf('%J', out), 0o600);
 };
 
 function clear_runtime() {
@@ -1011,14 +1049,15 @@ function set_boot(enabled) {
 	return system([ INIT, enabled ? 'enable' : 'disable' ]) == 0;
 };
 
-function locked(fn) {
+function locked(fn, allow_removal) {
 	let lock = ensure_runtime_dir() && fs.open(RUNTIME_DIR, 'r');
 	if (!lock || !lock.lock('x')) {
 		if (lock) lock.close();
 		return { ok: false, error: 'lock' };
 	}
 	let result;
-	try { result = fn(); }
+	if (!allow_removal && removal_busy()) result = { ok: false, error: 'lock' };
+	else try { result = fn(); }
 	catch (e) { result = { ok: false, error: 'exception' }; }
 	lock.close();
 	return result;
@@ -1111,7 +1150,8 @@ function override(args, pause) {
 		let rt = read_runtime(), before = read_runtime();
 		delete rt.pauses[id];
 		delete rt.allows[id];
-		if (minutes) rt[pause ? 'pauses' : 'allows'][id] = time() + minutes * 60;
+		let now = type(rt._wall) == 'int' ? rt._wall : time();
+		if (minutes) rt[pause ? 'pauses' : 'allows'][id] = now + minutes * 60;
 		if (!write_runtime(rt)) return { ok: false, error: 'runtime' };
 		let rr = reconcile_inner(config, {});
 		if (!rr.ok) {
@@ -1164,16 +1204,14 @@ export function stop() {
 	return locked(function() {
 		if (!fs.lstat(STATE_PATH) && !fs.lstat(CONFIG_PATH) && !fs.lstat(RUNTIME_PATH) && !cron_present())
 			return { ok: true, stopped: true };
-		let failures = [];
-		let c = cron_update(false, {});
-		if (!c.ok) push(failures, 'cron');
 		let d = delete_table();
-		if (!d.ok) push(failures, d.error ?? 'table');
+		if (!d.ok) return { ok: false, error: 'stop_failed', failures: [ d.error ?? 'table' ] };
+		let c = cron_update(false, {});
+		if (!c.ok) return { ok: false, error: 'stop_failed', failures: [ 'cron' ] };
 		let cr = clear_runtime();
-		if (!cr.ok) push(failures, 'runtime');
-		if (length(failures)) return { ok: false, error: 'stop_failed', failures: failures };
+		if (!cr.ok) return { ok: false, error: 'stop_failed', failures: [ 'runtime' ] };
 		return { ok: true, stopped: true };
-	});
+	}, true);
 };
 
 export const _test = {

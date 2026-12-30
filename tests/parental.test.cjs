@@ -20,6 +20,9 @@ function makeDom() {
   const dom = new JSDOM('<!doctype html><body></body>', { url: 'https://router.test/admin/settings/parental' });
   const { window } = dom;
   const { document } = window;
+  window.__intervals = [];
+  window.setInterval = (fn, ms) => { window.__intervals.push({ fn, ms, active: true }); return window.__intervals.length; };
+  window.clearInterval = (id) => { if (window.__intervals[id - 1]) window.__intervals[id - 1].active = false; };
   function E(tag, attrs, children = []) {
     const el = document.createElement(tag);
     for (const [key, val] of Object.entries(attrs || {})) {
@@ -56,7 +59,7 @@ function baseStatus(over = {}) {
   };
 }
 
-function setup({ status = baseStatus(), review, readonly = false } = {}) {
+function setup({ status = baseStatus(), review, readonly = false, handlers: extra = {} } = {}) {
   const { window, document, E } = makeDom();
   const calls = [];
   let current = status;
@@ -94,6 +97,7 @@ function setup({ status = baseStatus(), review, readonly = false } = {}) {
     },
     recover: async () => { calls.push(['recover']); return { ok: true, ...current }; }
   };
+  Object.assign(handlers, extra);
   const tree = { children: { admin: { children: { settings: { children: {
     parental: { satisfied: true, readonly }
   } } } } } };
@@ -254,4 +258,115 @@ test('turn off requires confirmation and keeps profiles visible', async () => {
   assert.deepEqual(c.calls.find((x) => x[0] === 'disable'), ['disable', true]);
   assert.match(c.text(), /Parental controls are off/);
   assert.equal(c.find('.ew-parental-profile input').value, 'Kids Wi-Fi');
+});
+
+test('editing profile fields removes the rendered review without moving focus', async () => {
+  const c = setup();
+  await c.mount();
+  const ev = (name) => new c.document.defaultView.Event(name, { bubbles: true });
+  const editAndCheck = async (selector, mutate) => {
+    await c.click('Review changes');
+    assert.ok(c.find('.ew-parental-review'));
+    const el = c.find(selector);
+    el.focus();
+    mutate(el);
+    assert.equal(c.find('.ew-parental-review'), null);
+    assert.equal(c.document.activeElement, el);
+  };
+  await editAndCheck('[aria-label="Profile name"]', (el) => { el.value = 'Edited'; el.dispatchEvent(ev('input')); });
+  await editAndCheck('[aria-label="Network"]', (el) => { el.value = 'lan'; el.dispatchEvent(ev('change')); });
+  await editAndCheck('[aria-label="Start time"]', (el) => { el.value = '23:00'; el.dispatchEvent(ev('input')); });
+  await editAndCheck('.ew-days input[type=checkbox]', (el) => { el.checked = !el.checked; el.dispatchEvent(ev('change')); });
+  const scope = c.find('[aria-label="Applies to"]');
+  scope.value = 'devices';
+  scope.dispatchEvent(ev('change'));
+  await tick();
+  await editAndCheck('[aria-label="Device MAC addresses"]', (el) => { el.value = '02:00:00:00:00:01'; el.dispatchEvent(ev('input')); });
+});
+
+test('delayed review response does not restore confirmation after draft changes', async () => {
+  let resolveReview;
+  const c = setup({
+    handlers: {
+      review: (config, enabled) => {
+        c.calls.push(['review', config, enabled]);
+        return new Promise((resolve) => { resolveReview = resolve; });
+      }
+    }
+  });
+  await c.mount();
+  const name = c.find('[aria-label="Profile name"]');
+  name.value = 'First';
+  name.dispatchEvent(new c.document.defaultView.Event('input', { bubbles: true }));
+  await c.click('Review changes');
+  const edited = c.find('[aria-label="Profile name"]');
+  edited.value = 'Second';
+  edited.dispatchEvent(new c.document.defaultView.Event('input', { bubbles: true }));
+  resolveReview({ ok: true, fingerprint: 'f'.repeat(64), blockers: [],
+    draft: { enabled: true, profiles: [{ id: 'kids', name: 'Second', network: 'kids' }], windows: [] },
+    changes: { profiles: 1, windows: 0 } });
+  await tick(20);
+  assert.equal(c.find('.ew-parental-review'), null);
+  assert.equal(c.find('[aria-label="Profile name"]').value, 'Second');
+});
+
+test('prototype-named profile IDs render as ordinary profiles', async () => {
+  const c = setup({ status: baseStatus({
+    config: { profiles: [{ id: 'constructor', name: 'Constructor', network: 'kids' }], windows: [] },
+    active: []
+  }) });
+  await c.mount();
+  assert.equal(c.find('.ew-parental-profile input').value, 'Constructor');
+  assert.match(c.text(), /Not paused/);
+  assert.doesNotMatch(c.text(), /function Object/);
+});
+
+test('status refresh preserves unsaved draft after rejected apply and pause', async () => {
+  const c = setup({
+    handlers: {
+      apply: async (...args) => {
+        c.calls.push(['apply', ...args]);
+        return { ok: false, blockers: [{ code: 'write', message: 'Could not save' }] };
+      }
+    }
+  });
+  await c.mount();
+  const name = c.find('[aria-label="Profile name"]');
+  name.value = 'Unsaved';
+  name.dispatchEvent(new c.document.defaultView.Event('input', { bubbles: true }));
+  await c.click('Review changes');
+  await c.click('Turn on parental controls');
+  assert.equal(c.find('[aria-label="Profile name"]').value, 'Unsaved');
+  await c.click('Pause', c.document.querySelector('.u-set'));
+  await c.click('Pause', c.find('.test-modal'));
+  await tick(20);
+  assert.equal(c.find('[aria-label="Profile name"]').value, 'Unsaved');
+});
+
+test('periodic status refresh keeps draft and focus, then updates observed state on blur', async () => {
+  const c = setup();
+  await c.mount();
+  const input = c.find('[aria-label="Profile name"]');
+  input.value = 'Unsaved';
+  input.dispatchEvent(new c.document.defaultView.Event('input', { bubbles: true }));
+  input.focus();
+  assert.equal(c.document.activeElement, input);
+  const win = c.document.defaultView;
+  const timer = win.__intervals.at(-1);
+  assert.ok(timer && timer.ms <= 60000);
+  const exp = 1767652260 + 3600;
+  c.setStatus(baseStatus({
+    time: 1767652260,
+    pauses: { kids: exp },
+    active: [{ profile: 'kids', reasons: ['manual'], manual_expires: exp, schedule: false }]
+  }));
+  await timer.fn();
+  await tick(10);
+  assert.equal(c.document.activeElement, input);
+  assert.equal(c.find('[aria-label="Profile name"]').value, 'Unsaved');
+  input.blur();
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  await tick(10);
+  assert.equal(c.find('[aria-label="Profile name"]').value, 'Unsaved');
+  assert.match(c.text(), /Manual pause, about 60 min left/);
 });

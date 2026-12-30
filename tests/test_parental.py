@@ -1,4 +1,5 @@
 """Host tests for parental controls validation, schedules, nft batches and recovery."""
+import fcntl
 import json
 import os
 from pathlib import Path
@@ -99,6 +100,9 @@ if args[:3] == ['delete', 'table', 'inet'] and args[3:] == ['easywrt_parental']:
 if len(args) == 3 and args[0] == '-c' and args[1] == '-f':
     sys.exit(validate(open(args[2]).read(), False))
 if len(args) == 2 and args[0] == '-f':
+    step = os.environ.get('PARENTAL_TEST_STEP_CLOCK_FILE')
+    if step:
+        open(step, 'w').write(os.environ.get('PARENTAL_TEST_STEP_CLOCK_VALUE', ''))
     sys.exit(validate(open(args[1]).read(), True))
 print('Error: unsupported fake nft args: ' + ' '.join(args), file=sys.stderr)
 sys.exit(1)
@@ -153,7 +157,7 @@ class Fixture:
             own = own.replace(old, "'" + str(self.root) + old[1:-1] + "'")
         (self.mod / 'service_ownership.uc').write_text(own)
 
-    def write_module(self, crontab_install=None, nft_path=None):
+    def write_module(self, crontab_install=None, nft_path=None, fake_clock=False):
         src = (OVERLAY / 'usr/share/ucode/cortex/parental.uc').read_text()
         init = self.root / 'fake-init'
         init.write_text(
@@ -204,6 +208,21 @@ class Fixture:
                           "const UBUS_PATHS = [ '/nonexistent/ubus' ];")
         inst = str(crontab_install or self.crontab_script)
         src = src.replace("const CRONTAB_INSTALL = 'crontab -';", "const CRONTAB_INSTALL = '" + inst + "';")
+        if fake_clock:
+            wall = str(self.root / 'clock-wall')
+            mono = str(self.root / 'clock-mono')
+            wrapper = (
+                "function __test_now() {\n"
+                f"\tlet raw = null;\n\ttry {{ raw = fs.readfile({wall!r}, 64); }} catch (e) {{ raw = null; }}\n"
+                "\tif (raw != null && match(trim(raw), /^-?[0-9]+$/)) return int(trim(raw));\n"
+                "\treturn time();\n};\n"
+                "function __test_mono() {\n"
+                f"\tlet raw = null;\n\ttry {{ raw = fs.readfile({mono!r}, 64); }} catch (e) {{ raw = null; }}\n"
+                "\tif (raw != null && match(trim(raw), /^-?[0-9]+$/)) return int(trim(raw));\n"
+                "\treturn clock(true)[0];\n};\n"
+            )
+            src = src.replace('time()', '__test_now()').replace('clock(true)[0]', '__test_mono()')
+            src = src.replace('const CONFIG_PATH =', wrapper + 'const CONFIG_PATH =')
         (self.mod / 'parental.uc').write_text(src)
         self.harness = self.root / 'harness.uc'
         self.harness.write_text(r"""'use strict';
@@ -730,6 +749,76 @@ class ParentalRuntimeTest(unittest.TestCase):
         self.assertNotIn('procd_open_instance', text)
         res = self.fx.run_helper('stop')
         self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+
+    def test_failed_stop_preserves_active_pause_runtime_and_cron(self):
+        self.fx.apply_draft(self.fx.draft(windows=[]))
+        r = self.fx.run('pause', {'profile': 'kids', 'minutes': 60, 'confirm': True})
+        self.assertTrue(r['ok'], r)
+        before = self.fx.runtime_path.read_text()
+        res = self.fx.run_helper('stop', env={'PARENTAL_TEST_FAIL_DELETE': '1'})
+        self.assertNotEqual(res.returncode, 0)
+        self.assertEqual(self.fx.runtime_path.read_text(), before)
+        self.assertIn('# easywrt-parental', self.fx.cron_text())
+        self.assertIn('table inet easywrt_parental', self.fx.table_text())
+
+    def test_removal_lock_blocks_parental_changes_until_released(self):
+        self.fx.apply_draft(self.fx.draft(windows=[]))
+        runtime = self.fx.root / 'tmp/easywrt-parental'
+        runtime.mkdir(parents=True, exist_ok=True)
+        runtime.chmod(0o700)
+        lock = runtime / 'removal.lock'
+        fd = os.open(lock, os.O_CREAT | os.O_RDWR, 0o600)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            r = self.fx.run('pause', {'profile': 'kids', 'minutes': 30, 'confirm': True})
+            self.assertFalse(r['ok'])
+            self.assertEqual(r['error'], 'lock')
+            r = self.fx.run('reconcile')
+            self.assertFalse(r['ok'])
+            self.assertEqual(r['error'], 'lock')
+        finally:
+            os.close(fd)
+        r = self.fx.run('pause', {'profile': 'kids', 'minutes': 30, 'confirm': True})
+        self.assertTrue(r['ok'], r)
+
+    def test_runtime_remaining_time_does_not_increase_on_backward_clock_step(self):
+        wall, mono = 2000000000, 1000
+        (self.fx.root / 'clock-wall').write_text(str(wall))
+        (self.fx.root / 'clock-mono').write_text(str(mono))
+        self.fx.write_module(fake_clock=True)
+        self.fx.apply_draft(self.fx.draft(windows=[]))
+        r = self.fx.run('pause', {'profile': 'kids', 'minutes': 60, 'confirm': True})
+        self.assertTrue(r['ok'], r)
+        env = {
+            'PARENTAL_TEST_STEP_CLOCK_FILE': str(self.fx.root / 'clock-wall'),
+            'PARENTAL_TEST_STEP_CLOCK_VALUE': str(wall - 3600),
+        }
+        r = self.fx.run('reconcile', env=env)
+        self.assertTrue(r['ok'], r)
+        st = self.fx.run('status')
+        left = st['pauses']['kids'] - st['time']
+        self.assertLessEqual(left, 3600)
+        self.assertGreater(left, 3500)
+
+    def test_runtime_failure_branch_does_not_extend_pause_on_backward_clock(self):
+        wall, mono = 2000000000, 1000
+        (self.fx.root / 'clock-wall').write_text(str(wall))
+        (self.fx.root / 'clock-mono').write_text(str(mono))
+        self.fx.write_module(fake_clock=True)
+        self.fx.apply_draft(self.fx.draft(windows=[]))
+        r = self.fx.run('pause', {'profile': 'kids', 'minutes': 60, 'confirm': True})
+        self.assertTrue(r['ok'], r)
+        env = {
+            'PARENTAL_TEST_STEP_CLOCK_FILE': str(self.fx.root / 'clock-wall'),
+            'PARENTAL_TEST_STEP_CLOCK_VALUE': str(wall - 3600),
+            'PARENTAL_TEST_FAIL_APPLY': '1',
+        }
+        r = self.fx.run('reconcile', env=env)
+        self.assertEqual(r['error'], 'nft_apply')
+        st = self.fx.run('status')
+        left = st['pauses']['kids'] - st['time']
+        self.assertLessEqual(left, 3600)
+        self.assertGreater(left, 3500)
 
 
 if __name__ == '__main__':

@@ -59,6 +59,7 @@ const STORAGE_PATH = '/overlay';
 const TMP_PATH = '/tmp';
 const PARENTAL_RUNTIME_DIR = TMP_PATH + '/easywrt-parental';
 const PARENTAL_RUNTIME_STATE = PARENTAL_RUNTIME_DIR + '/state.json';
+const PARENTAL_REMOVAL_LOCK = PARENTAL_RUNTIME_DIR + '/removal.lock';
 const WRITABLE_PATH = '/etc/config';
 
 const FEED_APK = '/etc/apk/repositories';
@@ -579,6 +580,39 @@ function restore_parental_runtime(raw) {
 		return false;
 	}
 	return true;
+}
+
+function begin_parental_removal() {
+	let st = lstat(PARENTAL_RUNTIME_DIR);
+	if (!st) {
+		if (!mkdir(PARENTAL_RUNTIME_DIR, 0o700) || !chmod(PARENTAL_RUNTIME_DIR, 0o700)) return { ok: false };
+		st = lstat(PARENTAL_RUNTIME_DIR);
+	}
+	if (!st || st.type != 'directory') return { ok: false };
+	let rl = null;
+	try { rl = open(PARENTAL_RUNTIME_DIR, 'r'); } catch (e) { rl = null; }
+	if (!rl) return { ok: false };
+	let rlocked = false;
+	try { rlocked = rl.lock('x'); } catch (e) { rlocked = false; }
+	if (!rlocked) { rl.close(); return { ok: false }; }
+	let f = null;
+	if (!lstat(PARENTAL_REMOVAL_LOCK))
+		f = open(PARENTAL_REMOVAL_LOCK, 'wx', 0o600);
+	if (!f) {
+		try { f = open(PARENTAL_REMOVAL_LOCK, 'r'); } catch (e) { f = null; }
+	}
+	let flocked = false;
+	if (f) {
+		try { flocked = f.lock('xn'); } catch (e) { flocked = false; }
+	}
+	if (!flocked) {
+		if (f) f.close();
+		rl.close();
+		return { ok: false };
+	}
+	let runtime = read_parental_runtime();
+	rl.close();
+	return { ok: true, lock: f, runtime: runtime };
 }
 
 function addon_def(id) {
@@ -2165,7 +2199,14 @@ function run_apply_job(job) {
 	let restore_parental = id == 'parental' &&
 		(operation == 'remove' || (operation == 'repair' && kind == 'ipk')) &&
 		sh(parental_init + ' enabled').rc == 0;
-	let parental_runtime = restore_parental ? read_parental_runtime() : null;
+	let parental_lock = null, parental_lock_busy = false, parental_runtime = null;
+	if (restore_parental && operation == 'remove') {
+		let started = begin_parental_removal();
+		if (!started.ok) parental_lock_busy = true;
+		else { parental_lock = started.lock; parental_runtime = started.runtime; }
+	} else if (restore_parental) {
+		parental_runtime = read_parental_runtime();
+	}
 	let restore_parental_state = function() {
 		let kept = restore_parental_runtime(parental_runtime);
 		let started = sh(parental_init + ' enable').rc == 0 &&
@@ -2205,6 +2246,9 @@ function run_apply_job(job) {
 				}
 			}
 		}
+	} else if (id == 'parental' && parental_lock_busy) {
+		why = 'Another parental controls change is in progress. Try again.';
+		err = 'busy';
 	} else if (id == 'parental' && sh(shq('/usr/libexec/easywrt-parental') + ' stop').rc != 0) {
 		// APK does not abort deletion when a pre-deinstall hook fails.
 		why = 'Could not stop parental controls. The add-on was not removed.';
@@ -2228,9 +2272,18 @@ function run_apply_job(job) {
 	}
 	if (why) {
 		if (sqm_lock) sqm_lock.close();
-		if (restore_parental && package_state(mgr, def.pkg).installed && !restore_parental_state()) {
-			why += ' Parental controls could not be restarted. Check the saved schedules.';
-			err = 'partial';
+		if (restore_parental && !parental_lock_busy && package_state(mgr, def.pkg).installed) {
+			let kept = restore_parental_runtime(parental_runtime);
+			if (parental_lock) { parental_lock.close(); parental_lock = null; }
+			let started = sh(parental_init + ' enable').rc == 0 &&
+				sh(shq('/usr/libexec/easywrt-parental') + ' start').rc == 0;
+			if (!kept || !started) {
+				why += ' Parental controls could not be restarted. Check the saved schedules.';
+				err = 'partial';
+			}
+		} else if (parental_lock) {
+			parental_lock.close();
+			parental_lock = null;
 		}
 		if (step) { step.status = 'failed'; step.detail = why; }
 		finish_job(job, {
@@ -2241,6 +2294,7 @@ function run_apply_job(job) {
 		return;
 	}
 	if (sqm_lock) sqm_lock.close();
+	if (parental_lock) { parental_lock.close(); parental_lock = null; }
 	if (restore_parental && operation == 'repair' &&
 	    (!package_state(mgr, def.pkg).installed || !restore_parental_state())) {
 		let msg = 'The package was repaired, but parental controls could not be restarted. Check the saved schedules.';

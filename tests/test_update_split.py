@@ -1331,6 +1331,20 @@ class SplitUpdateTest(unittest.TestCase):
         out = self.fx.run('validate', stdin=json.dumps(old))
         self.assertEqual(set(out['sets'][V20]), set(MODULES))
 
+    def test_missing_parental_set_blocks_before_install(self):
+        installed = {CORE: V19, 'easywrt-wifi': V19, 'easywrt-addon-parental': V19}
+        self.fx.state.write_text(json.dumps(installed))
+        doc = self.fx.metadata(modules=ALL_MODULES)
+        doc['sets'][V20].pop('parental')
+        self.fx.publish(doc)
+        checked = self.fx.run('check')
+        self.assertFalse(checked['can_install'], checked)
+        self.assertEqual(checked['why'], 'split_preflight')
+        started = self.fx.run('start')
+        self.assertFalse(started['ok'])
+        self.assertEqual(started['error'], 'split_preflight')
+        self.assertEqual(self.fx.mutations(), [])
+
     def test_older_installed_set_updates_when_target_adds_new_modules(self):
         doc = self.fx.metadata(modules=ALL_MODULES)
         for key in NEW_MODULES:

@@ -167,6 +167,10 @@ test('split_update, split_mismatch and rollback_failed show specific status and 
 	t.after(splitMismatch.close);
 	assert.match(splitMismatch.document.querySelector('[data-sec="updates"]').textContent, /installed EasyWRT packages are from different versions/);
 
+	const splitPreflight = setup(baseStatus({ why: 'split_preflight', can_install: false }));
+	t.after(splitPreflight.close);
+	assert.match(splitPreflight.document.querySelector('[data-sec="updates"]').textContent, /does not include a compatible package set/);
+
 	const rollback = setup(baseStatus({ why: null, can_install: false, job: { id: 'u1', from: '1.1.0-r18', to: '1.1.0-r19',
 		done: true, ok: false, error: 'rollback_failed', steps: [ { id: 'rollback', text: 'Restore 1.1.0-r18', status: 'failed' } ] } }));
 	t.after(rollback.close);

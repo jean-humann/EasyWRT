@@ -1282,6 +1282,7 @@ return view.extend({
 			cleanup_pending: _('Temporary update files could not be removed. Retry cleanup to finish.'),
 			split_update: _('This release cannot update the installed package set directly. Restore the previous version or use a compatible release.'),
 			split_mismatch: _('The installed EasyWRT packages are from different versions. Restore a matching set before updating.'),
+			split_preflight: _('This release does not include a compatible package set for the installed add-ons. Restore the previous version or wait for a compatible release.'),
 			recovery: _('The previous version could not be restored. Check the router before trying again.')
 		};
 		return text[code] || _('The update failed.');
@@ -1382,7 +1383,7 @@ return view.extend({
 
 		if (st.status == 'error')
 			rows.push(E('p', { class: 'u-warn' }, [ this.updError(st.error) ]));
-		if ([ 'interrupted', 'cleanup_pending', 'split_update', 'split_mismatch' ].includes(st.why))
+		if ([ 'interrupted', 'cleanup_pending', 'split_update', 'split_mismatch', 'split_preflight' ].includes(st.why))
 			rows.push(E('p', { class: 'u-warn' }, [ this.updError(st.why) ]));
 		else if (newer && st.can_install === false && st.why && st.why != 'running' && st.why != 'no_update')
 			rows.push(E('p', { class: 'u-warn' }, [ this.updError(st.why) ]));
