@@ -2887,6 +2887,222 @@
               ]
             }
           ]
+        },
+        {
+          "type": "frame",
+          "id": "cguMa",
+          "x": 0,
+          "y": 640,
+          "name": "Pause access · phone",
+          "width": 390,
+          "fill": "#131416",
+          "gap": 12,
+          "padding": 16,
+          "clip": true,
+          "children": [
+            {
+              "type": "frame",
+              "id": "dLMH0",
+              "name": "Pause modal",
+              "width": "fill_container",
+              "fill": "#1C1E21",
+              "cornerRadius": 8,
+              "layout": "vertical",
+              "gap": 14,
+              "padding": 20,
+              "children": [
+                {
+                  "type": "frame",
+                  "id": "I8l1D",
+                  "name": "Modal header",
+                  "width": "fill_container",
+                  "gap": 10,
+                  "alignItems": "center",
+                  "children": [
+                    {
+                      "type": "frame",
+                      "id": "zqcuI",
+                      "name": "Pause icon tile",
+                      "width": 32,
+                      "height": 32,
+                      "fill": "#3D2C0B",
+                      "cornerRadius": 6,
+                      "justifyContent": "center",
+                      "alignItems": "center",
+                      "children": [
+                        {
+                          "type": "icon",
+                          "id": "k6Ilyr",
+                          "name": "pause",
+                          "width": 16,
+                          "height": 16,
+                          "library": "lucide",
+                          "icon": "pause",
+                          "fill": "#F3B744"
+                        }
+                      ]
+                    },
+                    {
+                      "type": "text",
+                      "id": "LnXjO",
+                      "name": "Pause access?",
+                      "fill": "#F9FAFA",
+                      "fontFamily": "DM Sans",
+                      "fontSize": 16,
+                      "fontWeight": "600",
+                      "content": "Pause access?"
+                    }
+                  ]
+                },
+                {
+                  "type": "text",
+                  "id": "ZNBaC",
+                  "name": "Block requests from Kids tablet on lan for 1 hour? This will not block all incoming traffic.",
+                  "width": "fill_container",
+                  "fill": "#B8BFC7",
+                  "fontFamily": "DM Sans",
+                  "fontSize": 13,
+                  "fontWeight": "400",
+                  "content": "Block requests from Kids tablet on lan for 1 hour? This will not block all incoming traffic.",
+                  "textGrowth": "fixed-width"
+                },
+                {
+                  "type": "frame",
+                  "id": "K1lnS",
+                  "name": "Pause length field",
+                  "width": "fill_container",
+                  "layout": "vertical",
+                  "gap": 6,
+                  "children": [
+                    {
+                      "type": "text",
+                      "id": "V5920J",
+                      "name": "Pause length",
+                      "fill": "#B8BFC7",
+                      "fontFamily": "DM Sans",
+                      "fontSize": 12,
+                      "fontWeight": "500",
+                      "content": "Pause length"
+                    },
+                    {
+                      "type": "frame",
+                      "id": "F5SwxZ",
+                      "name": "Select",
+                      "width": "fill_container",
+                      "height": 44,
+                      "stroke": "#42474D",
+                      "strokeWidth": 1,
+                      "fill": "#131416",
+                      "cornerRadius": 4,
+                      "padding": [
+                        0,
+                        12
+                      ],
+                      "justifyContent": "space_between",
+                      "alignItems": "center",
+                      "children": [
+                        {
+                          "type": "text",
+                          "id": "WKtBE",
+                          "name": "1 hour",
+                          "fill": "#F9FAFA",
+                          "fontFamily": "DM Sans",
+                          "fontSize": 14,
+                          "fontWeight": "400",
+                          "content": "1 hour"
+                        },
+                        {
+                          "type": "icon",
+                          "id": "U9YHY2",
+                          "name": "chevron-down",
+                          "width": 16,
+                          "height": 16,
+                          "library": "lucide",
+                          "icon": "chevron-down",
+                          "fill": "#B8BFC7"
+                        }
+                      ]
+                    }
+                  ]
+                },
+                {
+                  "type": "frame",
+                  "id": "qLusC",
+                  "name": "Modal actions",
+                  "width": "fill_container",
+                  "gap": 8,
+                  "justifyContent": "end",
+                  "alignItems": "center",
+                  "children": [
+                    {
+                      "type": "frame",
+                      "id": "mYzw5",
+                      "name": "Button Cancel",
+                      "height": 44,
+                      "stroke": "#42474D",
+                      "strokeWidth": 1,
+                      "cornerRadius": 4,
+                      "padding": [
+                        0,
+                        16
+                      ],
+                      "justifyContent": "center",
+                      "alignItems": "center",
+                      "children": [
+                        {
+                          "type": "text",
+                          "id": "D12Vj",
+                          "name": "Cancel",
+                          "fill": "#F9FAFA",
+                          "fontFamily": "DM Sans",
+                          "fontSize": 13,
+                          "fontWeight": "500",
+                          "content": "Cancel"
+                        }
+                      ]
+                    },
+                    {
+                      "type": "frame",
+                      "id": "BeTJc",
+                      "name": "Button Pause",
+                      "height": 44,
+                      "fill": "#3587F2",
+                      "cornerRadius": 4,
+                      "gap": 6,
+                      "padding": [
+                        0,
+                        16
+                      ],
+                      "justifyContent": "center",
+                      "alignItems": "center",
+                      "children": [
+                        {
+                          "type": "icon",
+                          "id": "R2fXm",
+                          "name": "pause",
+                          "width": 14,
+                          "height": 14,
+                          "library": "lucide",
+                          "icon": "pause",
+                          "fill": "#FFFFFF"
+                        },
+                        {
+                          "type": "text",
+                          "id": "IyUaB",
+                          "name": "Pause",
+                          "fill": "#FFFFFF",
+                          "fontFamily": "DM Sans",
+                          "fontSize": 13,
+                          "fontWeight": "500",
+                          "content": "Pause"
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
         }
       ]
     }

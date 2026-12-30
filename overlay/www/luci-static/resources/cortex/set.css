@@ -938,15 +938,20 @@ button.u-link.u-wiz-skip-sm { display: none; color: var(--u-t3) !important; font
 .ew-parental-device-text small { color: var(--u-t3); font-size: 11px; line-height: 15px; }
 .ew-parental-device-list .u-muted { margin: 8px; }
 .ew-parental-picker-help { margin: 0; font-size: 11px; line-height: 16px; }
-.ew-parental-days { display: flex; flex-wrap: wrap; gap: 6px; }
-.ew-parental-day { min-width: 42px; min-width: 42px; height: 34px; padding: 0 8px; border: 1px solid var(--u-n04); border-radius: 6px; background: none; color: var(--u-t2); font-size: 12px; font-weight: 500; }
+.ew-parental-days { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 4px; }
+.ew-parental-day { width: auto; min-width: 0; height: 34px; padding: 0 4px; border: 1px solid var(--u-n04); border-radius: 6px; background: none; color: var(--u-t2); font-size: 12px; font-weight: 500; }
 .ew-parental-day[aria-pressed="true"] { border-color: var(--u-blue); background: var(--u-blue-tint); color: var(--u-blue); }
 .ew-parental-times { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; max-width: 292px; }
 .ew-parental-times .u-form { padding: 0; }
 .ew-parental-times .u-frow { padding: 4px 0; }
 .ew-parental-time .u-fctl { max-width: 140px; }
-.ew-parental-pause { display: grid; gap: 6px; margin: 12px 0; }
-.ew-parental-pause select { max-width: 180px; height: 36px; }
+.ew-parental-pause-detail { margin: 0; color: var(--u-t1); font-size: 13px; line-height: 20px; overflow-wrap: anywhere; }
+.ew-parental-pause { display: grid; gap: 8px; margin: 14px 0 18px; }
+.ew-parental-pause label { color: var(--u-t2); font-size: 12px; font-weight: 500; }
+.ew-parental-pause select { width: 100%; max-width: 240px; height: 40px; }
+.ew-parental-modal-actions { display: flex; align-items: center; justify-content: flex-end; gap: 8px; margin-top: 16px; }
+.ew-parental-modal-actions .btn { min-height: 40px; }
+.modal.ew-parental-pause-dialog { max-width: 420px; }
 .ew-parental-review p { margin: 0 0 6px; color: var(--u-t1); font-size: 13px; line-height: 20px; overflow-wrap: anywhere; }
 .ew-parental-review .u-muted { margin-top: 10px; }
 @media (max-width: 768px) {
@@ -980,6 +985,8 @@ button.u-link.u-wiz-skip-sm { display: none; color: var(--u-t3) !important; font
 	.ew-parental-editor .u-fctl > input, .ew-parental-editor .u-fctl > select { min-height: 44px; }
 	.ew-parental-editor .u-fcheck { min-height: 44px; }
 	.ew-parental-editor .ew-parental-picker input[type="search"] { min-height: 44px; }
+	.ew-parental-pause select { height: 44px; }
+	.ew-parental-modal-actions .btn { min-height: 44px; }
 	.ew-parental-editor .ew-parental-device { min-height: 44px; }
 	.ew-parental-editor .ew-parental-time .u-fctl { max-width: 100%; }
 }

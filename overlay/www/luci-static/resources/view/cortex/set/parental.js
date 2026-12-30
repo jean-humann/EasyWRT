@@ -231,7 +231,7 @@ function pauseDialog(p, mode) {
 		const id = `ew-parental-pause-${++nextId}`;
 		const select = E('select', { class: 'cbi-input-select', 'aria-label': _('Pause length'), id }, PAUSE_CHOICES.map((m) =>
 			E('option', { value: String(m), selected: m === 60 ? '' : null }, [ pauseLabel(m) ])));
-		const detail = E('p', {}, [ detailText(pauseLabel(Number(select.value))) ]);
+		const detail = E('p', { class: 'ew-parental-pause-detail' }, [ detailText(pauseLabel(Number(select.value))) ]);
 		select.addEventListener('change', () => { detail.textContent = detailText(pauseLabel(Number(select.value))); });
 		const close = (val) => {
 			if (done) return;
@@ -242,16 +242,16 @@ function pauseDialog(p, mode) {
 		ui.showModal(title, [
 			detail,
 			E('div', { class: 'ew-parental-pause' }, [
-				E('label', { for: id, class: 'u-muted' }, [ _('Pause length') ]),
+				E('label', { for: id }, [ _('Pause length') ]),
 				select
 			]),
-			E('div', { class: 'right' }, [
+			E('div', { class: 'right ew-parental-modal-actions' }, [
 				E('button', { type: 'button', class: 'btn', click: () => close(null) }, [ _('Cancel') ]),
 				E('button', { type: 'button', class: 'btn primary', click: () => close(Number(select.value)) }, [
 					data.icon(mode === 'pause' ? 'pause' : 'clock'), okLabel
 				])
 			])
-		]);
+		], 'ew-parental-pause-dialog');
 	});
 }
 
