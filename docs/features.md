@@ -25,7 +25,7 @@ Install the Smart Queue add-on and OpenWrt’s **sqm-scripts** for your exact fi
 
 **Review Smart Queues changes** shows the interface and rates. Confirm separately from saving the connection. EasyWRT uses CAKE with `piece_of_cake.qos`. It checks for the upload queue and the redirected download queue where requested. Seeing queues or counters does not prove that every flow passes through them. Offloading may bypass shaping.
 
-Active external queues and changed EasyWRT queues are read-only. Turn off an owned queue before removing its connection. Turning it off keeps its rates. **Restore previous settings** undoes the last change if the saved configuration still matches. Removing the add-on leaves SQM running as configured.
+Active external queues and changed EasyWRT queues are read-only. Turn off an owned queue before removing its connection. Turning it off keeps its rates. **Restore previous settings** undoes the last change if the saved configuration still matches. Removing the add-on leaves SQM running as configured. If **cake-autorate** is configured for a WAN interface, EasyWRT detects its service state and min/base/max bounds read-only and blocks fixed-rate edits or recovery overwrites on that interface.
 
 ## Parental controls (development build)
 

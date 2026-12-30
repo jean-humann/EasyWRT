@@ -45,6 +45,52 @@ const nine = (r) => {
 };
 const rateLine = (q) => _('↓ %s, ↑ %s Mbit/s').format(kbitToMbit(q?.download) || '-', kbitToMbit(q?.upload) || '-');
 
+function findAutorate(st, iface, q) {
+	if (q?.autorate) return q.autorate;
+	const list = st?.autorate?.instances;
+	if (!Array.isArray(list) || !list.length || !iface) return null;
+	const obs = q?.observed || (st?.observed?.queues || []).find((o) => (q?.id && o.id == q.id) || o.interface == iface) || null;
+	const ifb = obs?.ifb || null;
+	const matches = list.filter((inst) => inst && (
+		inst.ul_if == iface ||
+		inst.dl_if == iface ||
+		inst.dl_if == `ifb4${iface}` ||
+		(ifb && inst.dl_if == ifb)
+	));
+	return matches.find((inst) => inst.running) || matches[0] || null;
+}
+
+function formatAutorateDir(minK, baseK, maxK, adjust, staticK) {
+	if (adjust === false) {
+		const s = staticK != null ? kbitToMbit(staticK) : '';
+		if (s === '0') return _('unshaped');
+		return s !== '' ? _('%s Mbit/s (fixed)').format(s) : _('fixed');
+	}
+	const lo = minK != null ? kbitToMbit(minK) : '';
+	const hi = maxK != null ? kbitToMbit(maxK) : '';
+	if (lo !== '' && hi !== '' && Number(minK) > Number(maxK))
+		return null;
+	const base = baseK != null ? kbitToMbit(baseK) : '';
+	if (lo !== '' && hi !== '') {
+		if (lo === hi)
+			return base !== '' && base !== lo ? _('%s Mbit/s (base %s)').format(lo, base) : _('%s Mbit/s').format(lo);
+		return base !== '' ? _('%s–%s Mbit/s (base %s)').format(lo, hi, base) : _('%s–%s Mbit/s').format(lo, hi);
+	}
+	if (lo !== '')
+		return base !== '' ? _('min %s Mbit/s (base %s)').format(lo, base) : _('min %s Mbit/s').format(lo);
+	if (hi !== '')
+		return base !== '' ? _('max %s Mbit/s (base %s)').format(hi, base) : _('max %s Mbit/s').format(hi);
+	if (base !== '')
+		return _('base %s Mbit/s').format(base);
+	return null;
+}
+
+function autorateRangeParts(ar, q) {
+	const dl = formatAutorateDir(ar?.min_dl, ar?.base_dl, ar?.max_dl, ar?.adjust_dl, q?.download);
+	const ul = formatAutorateDir(ar?.min_ul, ar?.base_ul, ar?.max_ul, ar?.adjust_ul, q?.upload);
+	return [ dl ? `↓ ${dl}` : null, ul ? `↑ ${ul}` : null ].filter(Boolean);
+}
+
 function connectionChanged(v, connection) {
 	return v.proto !== connection.proto || v.port !== connection.port ||
 		v.tagged !== connection.tagged || (v.tagged && v.vlan !== connection.vlan);
@@ -102,14 +148,18 @@ return baseclass.extend({
 		const external = rec ? rec.external === true && !owned : false;
 		const enabled = rec ? rec.enabled === true : false;
 		const obs = rec && st?.observed?.queues ? st.observed.queues.filter((o) => o.id == rec.id)[0] : null;
+		const ar = findAutorate(st, iface, rec) || (rec?.interface && rec.interface != iface ? findAutorate(st, rec.interface, rec) : null);
 		return {
 			q: rec?.id || null,
-			sqm: owned && !drifted && enabled,
+			sqm: !ar && owned && !drifted && enabled,
 			sqmdown: kbitToMbit(rec?.download),
 			sqmup: kbitToMbit(rec?.upload),
+			downloadKbit: rec?.download ?? null,
+			uploadKbit: rec?.upload ?? null,
 			owned: owned,
 			drifted: drifted,
 			external: external,
+			autorate: ar,
 			interface: rec?.interface || iface || '',
 			configured: !!rec,
 			configuredEnabled: enabled,
@@ -131,6 +181,38 @@ return baseclass.extend({
 
 		if (!n || !this.status) {
 			f.text(_('Smart Queues'), E('span', {}, [ !n ? _('Save and apply this connection first.') : _('Smart Queue status is unavailable.') ]), { show: man });
+			return;
+		}
+
+		if (x.autorate) {
+			const ar = x.autorate;
+			const shown = x.interface || iface;
+			const rows = [
+				E('div', {}, [ ar.running
+					? _('Managed dynamically by cake-autorate (%s) — Running.').format(ar.instance)
+					: _('Managed dynamically by cake-autorate (%s) — Stopped.').format(ar.instance) ])
+			];
+			const parts = autorateRangeParts(ar, { download: x.downloadKbit, upload: x.uploadKbit });
+			if (parts.length)
+				rows.push(E('div', {}, [ parts.join(' · ') ]));
+			if (x.configured && x.configuredEnabled) {
+				if (x.live)
+					rows.push(E('div', {}, [ x.traffic
+						? _('Active CAKE queue on %s.').format(shown)
+						: _('Active CAKE queue on %s. No traffic observed yet.').format(shown) ]));
+				else
+					rows.push(E('div', {}, [ _('Configured, but the live queue was not found on %s.').format(shown) ]));
+			}
+			if (x.offload)
+				rows.push(E('div', {}, [ _('Firewall offloading is on. Offloaded traffic may skip the queue.') ]));
+			const footer = ar.running
+				? _('Fixed rates are read-only here while cake-autorate adjusts shaping dynamically.')
+				: _('Fixed rates are read-only here while cake-autorate is configured for this interface.');
+			rows.push(E('div', {}, [
+				E('span', {}, [ footer + ' ' ]),
+				E('a', { 'href': L.url('admin/network/sqm') }, [ _('Open SQM settings') ])
+			]));
+			f.text(_('Smart Queues'), E('div', { 'class': 'u-sinfo' }, [ E('div', {}, rows) ]), { show: man });
 			return;
 		}
 
@@ -210,7 +292,7 @@ return baseclass.extend({
 
 	/* compare the draft with the last applied state; never stage sqm UCI */
 	checkDraft(v, b) {
-		if (b?.external || b?.drifted) return;
+		if (!b || b.external || b.drifted || b.autorate) return;
 		const appliedOn = !!(b?.owned && b?.configuredEnabled);
 		const wantOn = v.sqm === true;
 		const dirty = appliedOn && b.connection && connectionChanged(v, b.connection);
@@ -311,7 +393,8 @@ return baseclass.extend({
 		const st = this.status;
 		let ownedQ = null;
 		if (st?.configured?.queues)
-			ownedQ = st.configured.queues.filter((q) => q.owned && q.enabled && (q.interface == iface || q.id == `ew_${n}`))[0];
+			ownedQ = st.configured.queues.filter((q) => q.owned && q.enabled && (q.interface == iface || q.id == `ew_${n}`) &&
+				!findAutorate(st, q.interface, q) && !(iface && iface != q.interface && findAutorate(st, iface, q)))[0];
 		else
 			ownedQ = uci.sections('sqm', 'queue').filter((q) => q.enabled == '1' && q['.name'] == `ew_${n}`)[0];
 		if (ownedQ)
@@ -488,12 +571,13 @@ return baseclass.extend({
 		});
 	},
 
-	/* pick an active WAN Smart Queue for the dashboard card, ignoring LAN/Guest caps */
-	_wanQueue(qs, v) {
-		const active = (qs || []).filter((x) => x.enabled == '1');
+	/* filter Smart Queues to WAN queues, ignoring LAN/Guest caps */
+	_wanQueues(qs, v, includeDisabled) {
+		const isEnabled = (x) => x?.enabled === true || x?.enabled == '1';
+		const list = (qs || []).filter((x) => x && (includeDisabled || isEnabled(x)));
 
-		if (!active.length)
-			return null;
+		if (!list.length)
+			return [];
 
 		const wanDevs = new Set();
 		const lanDevs = new Set();
@@ -578,11 +662,14 @@ return baseclass.extend({
 
 		wanDevs.forEach((d) => lanDevs.delete(d));
 
-		const wanMatch = active.find((x) => wanDevs.has(x.interface));
-		if (wanMatch)
-			return wanMatch;
+		const primary = list.filter((x) => wanDevs.has(x.interface));
+		const fallback = list.filter((x) => !wanDevs.has(x.interface) && !lanDevs.has(x.interface) && !/^br-/.test(x.interface || ''));
+		return primary.concat(fallback);
+	},
 
-		return active.find((x) => !lanDevs.has(x.interface) && !/^br-/.test(x.interface || '')) || null;
+	/* pick an active WAN Smart Queue for the dashboard card, ignoring LAN/Guest caps */
+	_wanQueue(qs, v) {
+		return this._wanQueues(qs, v)[0] || null;
 	},
 
 	/* dashboard Traffic Prioritization card; v.haveSqm: config present */
@@ -603,44 +690,99 @@ return baseclass.extend({
 				E('div', { 'class': 'u-wspeed-l' }, lines.map((t) => E('div', {}, [ t ])))
 			]);
 		}
-		let qs = st.configured?.queues || [];
+		const wanQs = this._wanQueues(st.configured?.queues || [], v, true);
 		const obs = st?.observed?.queues || [];
 		const offload = st?.observed?.offload?.risk === true;
-		const enabled = qs.filter((q) => q.enabled);
-		const anyExternal = enabled.some((q) => q.external);
-		const anyDrift = qs.some((q) => q.drifted);
+		const enabled = wanQs.filter((q) => q.enabled === true || q.enabled == '1');
+		const arState = st?.autorate || null;
+		const arInstances = Array.isArray(arState?.instances) ? arState.instances : [];
+		const arByQueue = enabled.map((q) => [ q, findAutorate(st, q.interface, q) ]);
+		const arMatched = arByQueue.filter(([, ar]) => !!ar);
 		const allLive = enabled.length > 0 && enabled.every((q) => obs.filter((o) => o.id == q.id)[0]?.live === true);
-		let state, lines = [];
-		if (!qs.length) {
-			state = _('Off');
-			lines.push(_('Turn on Smart Queues to limit traffic and reduce delays when the line is busy.'));
-		} else if (anyDrift) {
-			state = _('Changed outside EasyWRT');
-		} else if (anyExternal) {
-			state = _('Managed outside EasyWRT');
-		} else if (!enabled.length) {
-			state = _('Off');
-		} else if (!st) {
-			state = _('Configured');
-			lines.push(_('Live queue status is unavailable.'));
-		} else if (!allLive) {
-			state = _('Queue not found');
+		let badge, lines = [];
+
+		if (arMatched.length > 0) {
+			const arRunning = arMatched.every(([, ar]) => ar.running === true);
+			if (!arRunning) {
+				badge = E('span', { 'class': 'u-warn' }, [ _('cake-autorate stopped') ]);
+			} else if (!allLive) {
+				badge = E('span', { 'class': 'u-bad' }, [ _('Queue not found') ]);
+			} else {
+				badge = _('Dynamic (cake-autorate)');
+			}
+			arByQueue.forEach(([ q, ar ]) => {
+				if (ar) {
+					const parts = autorateRangeParts(ar, q);
+					lines.push(parts.length
+						? _('Smart Queues on %s (cake-autorate): %s.').format(q.interface || '?', parts.join(', '))
+						: _('Smart Queues on %s (cake-autorate).').format(q.interface || '?'));
+				} else {
+					lines.push(_('Smart Queues on %s: %s.').format(q.interface || '?', rateLine(q)));
+				}
+			});
+			if (!arRunning) {
+				lines.push(_('cake-autorate is stopped; shaping rates are not being adjusted dynamically.'));
+			} else if (!allLive) {
+				lines.push(_('Configured, but the live queue was not found.'));
+			} else {
+				const noTraffic = enabled.every((q) => obs.filter((o) => o.id == q.id)[0]?.traffic !== true);
+				lines.push(noTraffic ? _('Shaping rates adjust dynamically. No traffic observed yet.') : _('Shaping rates adjust dynamically.'));
+			}
+			if (wanQs.some((q) => q.drifted)) lines.push(_('The saved queue changed outside EasyWRT.'));
+			if (offload) lines.push(_('Firewall offloading is on; some traffic may skip the queue.'));
+		} else if (!enabled.length && arInstances.length > 0) {
+			const active = arInstances.filter((i) => i.running);
+			const arRunning = arState?.running === true && (active.length > 0 || !arInstances.some((i) => i.running === false));
+			const shown = arRunning && active.length ? active : arInstances;
+			badge = arRunning
+				? _('Dynamic (cake-autorate)')
+				: E('span', { 'class': 'u-warn' }, [ _('cake-autorate stopped') ]);
+			shown.forEach((ar) => {
+				const iface = ar.ul_if || ar.dl_if || ar.instance || '?';
+				const parts = autorateRangeParts(ar, null);
+				lines.push(parts.length
+					? _('Smart Queues on %s (cake-autorate): %s.').format(iface, parts.join(', '))
+					: _('Smart Queues on %s (cake-autorate).').format(iface));
+			});
+			lines.push(arRunning
+				? _('Managed dynamically by cake-autorate.')
+				: _('cake-autorate is stopped; shaping rates are not being adjusted dynamically.'));
+			if (wanQs.some((q) => q.drifted)) lines.push(_('The saved queue changed outside EasyWRT.'));
+			if (offload) lines.push(_('Firewall offloading is on; some traffic may skip the queue.'));
 		} else {
-			state = _('Running');
+			const anyExternal = enabled.some((q) => q.external);
+			const anyDrift = wanQs.some((q) => q.drifted);
+			let state;
+			if (!wanQs.length) {
+				state = _('Off');
+				lines.push(_('Turn on Smart Queues to limit traffic and reduce delays when the line is busy.'));
+			} else if (anyDrift) {
+				state = _('Changed outside EasyWRT');
+			} else if (anyExternal) {
+				state = _('Managed outside EasyWRT');
+			} else if (!enabled.length) {
+				state = _('Off');
+			} else if (!allLive) {
+				state = _('Queue not found');
+			} else {
+				state = _('Running');
+			}
+			badge = state;
+			enabled.forEach((q) => lines.push(_('Smart Queues on %s: %s.').format(q.interface || '?', rateLine(q))));
+			if (anyDrift) lines.push(_('The saved queue changed outside EasyWRT.'));
+			else if (anyExternal) lines.push(_('This queue is managed outside EasyWRT.'));
+			else if (enabled.length && allLive) {
+				const noTraffic = enabled.every((q) => obs.filter((o) => o.id == q.id)[0]?.traffic !== true);
+				lines.push(noTraffic ? _('The queue is running. No traffic observed yet.') : _('The queue is running.'));
+			} else if (enabled.length && !allLive) {
+				lines.push(_('Configured, but the live queue was not found.'));
+			}
+			if (offload) lines.push(_('Firewall offloading is on; some traffic may skip the queue.'));
 		}
-		enabled.forEach((q) => lines.push(_('Smart Queues on %s: %s.').format(q.interface || '?', rateLine(q))));
-		if (anyDrift) lines.push(_('The saved queue changed outside EasyWRT.'));
-		else if (anyExternal) lines.push(_('This queue is managed outside EasyWRT.'));
-		else if (st && enabled.length && allLive) {
-			const noTraffic = enabled.every((q) => obs.filter((o) => o.id == q.id)[0]?.traffic !== true);
-			lines.push(noTraffic ? _('The queue is running. No traffic observed yet.') : _('The queue is running.'));
-		} else if (st && enabled.length && !allLive) {
-			lines.push(_('Configured, but the live queue was not found.'));
-		}
-		if (offload) lines.push(_('Firewall offloading is on; some traffic may skip the queue.'));
+
 		return E('section', { 'class': 'u-box u-console' }, [
 			E('a', { 'class': 'u-kv u-wspeed-h', 'href': L.url('admin/settings/internet') }, [ E('span', {}, [ _('Traffic Prioritization') ]),
-				E('span', {}, [ state, cui.icon('chevron-right') ]) ]),
+				E('span', {}, [ badge, cui.icon('chevron-right') ]) ]),
 			E('div', { 'class': 'u-wspeed-l' }, lines.map((t) => E('div', {}, [ t ])))
 		]);
 	},
