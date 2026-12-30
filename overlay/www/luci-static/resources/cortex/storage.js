@@ -139,7 +139,9 @@ function editor(state, modal = false) {
 		} else if (rescan && result?.error === 'changed') failure = _('The drive changed during setup. Check its name, format and size before applying.');
 		if (result?.error === 'credentials') failure = _('The location changed, but the cloud token could not be removed. Check cloud settings.');
 		if (result?.error === 'service') failure = _('Uploads could not start. The previous saved copy may have been removed. Check the current location.');
-		const cleanup = result?.orphan ? warn(_('Your new location is saved. Delete the old copy from the previous drive before reusing it.')) : null;
+		const cleanup = result?.orphan ? warn(_('Your new location is saved. Delete the old copy from the previous drive before reusing it.'))
+			: result?.ok && Array.isArray(result.resume_failures) && result.resume_failures.length
+				? warn(_('Couldn\'t turn AdGuard protection back on. Turn it on in Protection.')) : null;
 		const previous = state.mode;
 		await refresh(result?.ok ? cleanup : warn(failure, true), !result?.ok && rescan);
 		if (result?.ok && modal && !result.orphan && state?.mode && !state.first && !state.error) return closePrompt();
