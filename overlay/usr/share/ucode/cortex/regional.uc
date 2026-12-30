@@ -1375,7 +1375,7 @@ export function flows(opts) {
 		rows: rows, total: total, matched: matched, capped: capped,
 		routeCounts: routeCounts, protocolsByRoute: protos
 	};
-}
+};
 
 function addAgg(map, code, r) {
 	let a = map[code];

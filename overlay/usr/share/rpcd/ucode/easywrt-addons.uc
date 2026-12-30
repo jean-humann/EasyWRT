@@ -479,7 +479,9 @@ const ADDONS = [
 		pkg: 'easywrt-addon-sqm',
 		files: [
 			WWW + '/cortex/sqm.js',
-			RPCD + '/acl.d/easywrt-sqm.json'
+			RPCD + '/acl.d/easywrt-sqm.json',
+			RPCD + '/ucode/easywrt-sqm.uc',
+			'/usr/share/ucode/cortex/sqm.uc'
 		],
 		route: 'admin/settings/internet',
 		dependencies: []
@@ -555,6 +557,16 @@ function pid() {
 	let r = sh('echo $PPID');
 	let q = trim(r.out);
 	return match(q, /^[0-9]+$/) ? q : '0';
+}
+
+function sqm_config_lock() {
+	let f = null;
+	try { f = open(CONFIG_DIR, 'r'); } catch (e) { f = null; }
+	if (!f) return null;
+	let ok = false;
+	try { ok = f.lock('xn'); } catch (e) { ok = false; }
+	if (!ok) { f.close(); return null; }
+	return f;
 }
 
 function parse_version(value) {
@@ -1290,6 +1302,11 @@ function service_ownership_blocker(service, label) {
 }
 
 function special_removal_blocker(def) {
+	if (def.id == 'sqm' && lstat(TRANSACTION_DIR + '/sqm.json')) {
+		let tx;
+		try { tx = json(readfile(TRANSACTION_DIR + '/sqm.json', 65536)); } catch (e) {}
+		if (tx?.state != 'applied') return 'Finish or recover the pending Smart Queue change before removal.';
+	}
 	if (def.id == 'speedtest' && speedtest_active()) return 'A speed test is running.';
 	if (def.id == 'adguard') return service_ownership_blocker('adguard', 'AdGuard Home') ?? adguard_removal_blocker();
 	if (def.id == 'usteer') return service_ownership_blocker('usteer', 'uSteer');
@@ -1710,6 +1727,7 @@ function review(args) {
 		}
 
 		if (op.value == 'remove') {
+			if (id == 'sqm') push(warnings, 'Removing the panel leaves Smart Queue settings and traffic shaping unchanged.');
 			let special = special_removal_blocker(def);
 			if (special) add_blocker(blockers, special);
 		}
@@ -2234,8 +2252,23 @@ function run_apply_job(job) {
 		}, null);
 		return;
 	}
+	let sqm_lock = null;
+	if (id == 'sqm' && operation == 'remove') {
+		sqm_lock = sqm_config_lock();
+		if (!sqm_lock) {
+			let why = 'Another Smart Queue change is in progress. Try again.';
+			if (step) { step.status = 'failed'; step.detail = why; }
+			finish_job(job, {
+				ok: false, error: 'busy', reason: why, blockers: [ why ], warnings: [],
+				operation: operation, ids: [ id ], applied: false,
+				results: [ { id: id, action: operation, ok: false, error: why } ]
+			}, job.owner);
+			return;
+		}
+	}
 	let pre = apply_preflight_locked(cat, id, operation);
 	if (!pre.ok) {
+		if (sqm_lock) sqm_lock.close();
 		if (step) { step.status = 'failed'; step.detail = pre.reason; }
 		finish_job(job, {
 			ok: false, error: pre.error, reason: pre.reason, blockers: pre.blockers,
@@ -2298,6 +2331,7 @@ function run_apply_job(job) {
 		}
 	}
 	if (why) {
+		if (sqm_lock) sqm_lock.close();
 		if (step) { step.status = 'failed'; step.detail = why; }
 		finish_job(job, {
 			ok: false, error: err, reason: why, blockers: [ why ], warnings: [],
@@ -2306,6 +2340,7 @@ function run_apply_job(job) {
 		}, job.owner);
 		return;
 	}
+	if (sqm_lock) sqm_lock.close();
 	if (step) { step.status = 'ok'; step.detail = null; }
 	/* History: add the Internet device to collectd now (best effort, no sample wait) */
 	if (id == 'history' && operation != 'remove' && access(HISTORY_HOOK, 'r'))

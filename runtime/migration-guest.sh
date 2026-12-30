@@ -191,6 +191,8 @@ easywrt-addon-storage www/luci-static/resources/cortex/storage.css
 easywrt-addon-storage www/luci-static/resources/cortex/storage.js
 easywrt-addon-storage www/luci-static/resources/view/cortex/set/storage.js
 easywrt-addon-sqm usr/share/rpcd/acl.d/easywrt-sqm.json
+easywrt-addon-sqm usr/share/rpcd/ucode/easywrt-sqm.uc
+easywrt-addon-sqm usr/share/ucode/cortex/sqm.uc
 easywrt-addon-sqm www/luci-static/resources/cortex/sqm.js
 easywrt-addon-vpn usr/share/luci/menu.d/easywrt-vpn.json
 easywrt-addon-vpn usr/share/rpcd/acl.d/easywrt-vpn.json

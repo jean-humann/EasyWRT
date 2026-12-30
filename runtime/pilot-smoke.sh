@@ -71,7 +71,7 @@ gzip -dc "$rootfs" > "$work/ram"
             cp "$r20/${pkg}_1.1.0-r20_all.ipk" "r20/"
         fi
     done
-    find . | cpio -o -H newc
+    find . | cpio -o -H newc -R 0:0
 ) >> "$work/ram"
 set +e
 "$boot" "$kernel" "$work/ram" | tee "$work/console.log"

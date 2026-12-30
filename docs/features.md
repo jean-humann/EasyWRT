@@ -19,6 +19,14 @@ AdGuard Home and uSteer follow the same ownership rules. New installations are m
 
 After manually installing modules, reboot or run `/usr/libexec/easywrt-services start && /etc/init.d/rpcd reload`. Missing hardware or a stopped collector can still prevent readings even if the files are installed.
 
+## Smart Queues (development build)
+
+Install the Smart Queue add-on and OpenWrt’s **sqm-scripts** for your exact firmware. Use **Settings → Internet**, edit an existing connection and choose **Manual**. Apply any pending connection changes first. Enter download and upload in Mbit/s. A zero leaves that direction unshaped; both cannot be zero. A matching speed test can suggest 90% of the measured rates. Start with an unshaped wired test and check latency under load before adjusting.
+
+**Review Smart Queues changes** shows the interface and rates. Confirm separately from saving the connection. EasyWRT uses CAKE with `piece_of_cake.qos`. It checks for the upload queue and the redirected download queue where requested. Seeing queues or counters does not prove that every flow passes through them. Offloading may bypass shaping.
+
+Active external queues and changed EasyWRT queues are read-only. Turn off an owned queue before removing its connection. Turning it off keeps its rates. **Restore previous settings** undoes the last change if the saved configuration still matches. Removing the add-on leaves SQM running as configured.
+
 ## VPN server
 
 Settings → VPN runs WireGuard servers for remote devices. It is the `easywrt-addon-vpn` add-on, added in r28 and installed from **Settings → Add-ons**. It needs `luci-proto-wireguard` and `wireguard-tools`: install them from **Settings → Management → Feature dependencies**, then restart the router so OpenWrt loads the protocol.

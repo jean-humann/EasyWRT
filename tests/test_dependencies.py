@@ -37,6 +37,8 @@ PATHS = [
     '/usr/share/rpcd/ucode/easywrt-cloud.uc',
     '/usr/share/rpcd/ucode/easywrt-storage.uc',
     '/www/luci-static/resources/cortex/sqm.js',
+    '/etc/init.d/sqm',
+    '/usr/lib/sqm/piece_of_cake.qos',
     '/www/luci-static/resources/cortex/wg.js',
     '/www/luci-static/resources/protocol/wireguard.js',
     '/usr/bin/wg',
@@ -85,6 +87,8 @@ class DependenciesTest(unittest.TestCase):
             target.unlink()
 
     def full_runtime(self, protection=False, adguard=False):
+        self.add('/etc/init.d/sqm', True)
+        self.add('/usr/lib/sqm/piece_of_cake.qos')
         self.add('/usr/bin/curl', True)
         self.add('/usr/sbin/nlbwmon', True)
         self.add('/usr/libexec/nlbwmon-action', True)
@@ -361,6 +365,10 @@ class DependenciesTest(unittest.TestCase):
                 self.assertEqual(modules['cloud']['missing'], ['curl'])
                 self.assertFalse(modules['latency']['healthy'])
                 self.assertEqual(modules['traffic']['missing'], [])
+                self.remove('/usr/lib/sqm/piece_of_cake.qos')
+                self.remove('/usr/sbin/nft')
+                modules = self.run_deps(exe, lib)['modules']
+                self.assertEqual(modules['sqm']['missing'], ['sqm-scripts'])
 
                 self.remove('/www/luci-static/resources/cortex/nlbw.js')
                 self.remove('/usr/sbin/nlbwmon')

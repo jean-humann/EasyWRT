@@ -584,7 +584,7 @@ return baseclass.extend({
 			.ctl.setAttribute('aria-label', _('MAC Address'));
 
 		if (this.have.sqm && this.sqm)
-			this.sqm.fields(f, x, ctx.speed);
+			this.sqm.fields(f, x, ctx.speed, { s, n, connection: r });
 
 		if (this.have.ddns)
 			this.ddns(f, n, man, ctx);
@@ -685,16 +685,16 @@ return baseclass.extend({
 		if (v.advmode == 'auto')
 			v = Object.assign({}, v, { macclone: false, mtu: v.mtu1500 && v.proto == 'pppoe' ? wan.PPPOE_MTU : '', service: '', ac: '', hostuniq: '',
 				lcpfail: '5', lcpint: '1', lcpadaptive: true, demand: '', padiattempts: '', paditimeout: '', pppdopts: '',
-				hostname: '', vendorid: '', clientid: '', sqm: false });
+				hostname: '', vendorid: '', clientid: '' });
 
 		const w = Object.assign({}, v, { macaddr: v.macclone ? v.macaddr : '' });
 
-		[ 'advmode', 'macclone', 'override', 'sqm', 'sqmdown', 'sqmup', 'ddns', 'mtudet' ].forEach((k) => delete w[k]);
+		[ 'advmode', 'macclone', 'override', 'sqm', 'sqmdown', 'sqmup', 'sqmact', 'ddns', 'mtudet' ].forEach((k) => delete w[k]);
+		if (this.have.sqm && this.sqm)
+			this.sqm.save(name, v, before || this.sqm.extras(null, null));
 		wan.save(n, w, ports);
 		if (n && v.metric !== undefined && v.metric !== (uci.get('network', n, 'metric') ?? ''))
 			set.put('network', n, 'metric', v.metric || null);
-		if (this.have.sqm && this.sqm)
-			this.sqm.save(name, v, before || this.sqm.extras(null, null));
 		if (this.have.ddns && v.ddns)
 			this.saveDdns(name, v.ddns);
 	},

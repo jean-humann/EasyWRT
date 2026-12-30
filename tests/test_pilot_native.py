@@ -115,6 +115,7 @@ DNS_ACTIVITY = {
     'usr/share/easywrt/activity.json',
     'usr/share/easywrt/device-apps.uc',
     'usr/share/easywrt/activity-notices.txt',
+    'usr/share/easywrt/device-apps.uc',
     'usr/share/rpcd/acl.d/easywrt-activity.json',
     'usr/share/rpcd/ucode/easywrt-activity.uc',
     'www/luci-static/resources/cortex/activity.js',
@@ -164,6 +165,8 @@ STORAGE = {
 SQM = {
     'www/luci-static/resources/cortex/sqm.js',
     'usr/share/rpcd/acl.d/easywrt-sqm.json',
+    'usr/share/rpcd/ucode/easywrt-sqm.uc',
+    'usr/share/ucode/cortex/sqm.uc',
 }
 VPN = {
     'usr/share/luci/menu.d/easywrt-vpn.json',

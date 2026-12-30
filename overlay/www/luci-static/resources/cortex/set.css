@@ -182,7 +182,7 @@
 /* two-column form: 256 px labels, 345 px controls, 40 px pitch */
 .u-form { padding: 4px 0; }
 .u-frow { display: grid; grid-template-columns: 256px minmax(0, 345px); column-gap: 0; min-height: 40px; }
-.u-frow[hidden] { display: none; }
+.u-frow[hidden], .u-sinfo [hidden], .u-sqmact [hidden] { display: none !important; }
 .u-flabel { padding: 10px 16px 0 0; color: var(--u-t2); font-size: 13px; line-height: 20px; }
 .u-fctl { padding: 4px 0; min-width: 0; }
 .u-fctl > input, .u-fctl > input[type="time"], .u-fctl > select, .u-pw > input { width: 100%; height: 32px; min-width: 0; }

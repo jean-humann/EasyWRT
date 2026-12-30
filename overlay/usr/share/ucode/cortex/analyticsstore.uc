@@ -114,7 +114,7 @@ export function stamp(key) {
 	let st = fs.lstat(RAM_DIR + '/' + key + '.json');
 	if (!privateFile(st, ramMax(key))) return null;
 	return st.size + ':' + st.mtime + ':' + st.inode;
-}
+};
 
 export function write(key, obj) {
 	if (!validKey(key)) return false;
