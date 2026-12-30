@@ -19,14 +19,14 @@ class CloudTest(unittest.TestCase):
             with self.subTest(binary=binary), tempfile.TemporaryDirectory() as tmp:
                 base = Path(tmp)
                 (base / 'cortex').mkdir()
-                (base / 'cortex/cloud.uc').write_text('export function usage_extra() {}')
-                (base / 'cortex/prepare.uc').write_text('export function preparation() {}')
+                (base / 'cortex/cloud.uc').write_text('export function usage_extra() {};')
+                (base / 'cortex/prepare.uc').write_text('export function preparation() {};')
                 (base / 'cortex/storage.uc').write_text('''
 export function storage(action) {
     print(action, "\\n");
     if (getenv('FAIL') == action) return { error: 'credentials' };
     return { ok: true, stopped: action == 'save' };
-}''')
+};''')
                 service = base / 'service'
                 service.write_text('''#!/bin/sh
 echo "$1" >> calls
