@@ -20,9 +20,9 @@ An `ew-*` or `u-*` class does nothing unless a shipped `.css` file has a rule fo
 ## Forms
 
 - Build forms with `new set.Form()`. Its rows are a 256 px label column plus a 345 px control column (`.u-frow`), and collapse to one column at 768 px. Inside `cui.drawer`, labels sit above their controls. Never hand-build `E('label', {}, [text, input])` rows.
-- Field methods take `(key, label, value, options)`. Useful options: `help`/`helpPopover`, `validate(value, values)`, `show(values)`, `adv`, `type` for inputs, `toggle: true` for a switch, `cls` on the row. `f.validate()` marks bad rows with `.u-ferr` before saving.
+- Signatures differ: `input(key, label, value, options)`, `check(key, label, value, text, options)`, and `select`, `multi`, `radios`, `cards`, `chips` and `order` take `(key, label, value, choices, options)`. Useful options: `help`/`helpPopover`, `validate(value, values)`, `show(values)`, `adv`, `type` for inputs, `toggle: true` for a switch, `cls` on the row. `f.validate()` marks bad rows with `.u-ferr` before saving.
 - Match the control to the value: `type: 'time'` for times (with `data.vHHMM`), `type: 'number'` for numbers, `f.select` for fixed choices, `f.multi` for days or devices, `f.check(..., { toggle: true })` for one on/off setting. Pick known devices from `set.leases()` with `f.multi` instead of asking for raw MAC addresses, and keep saved devices that are offline in the choices ([objects.js](../overlay/www/luci-static/resources/view/cortex/set/objects.js)); keep free text only as a fallback.
-- Size short fields for their content with `cls` and a max-width rule (for example `.u-rad-dbm`, [app.css](../overlay/www/luci-static/resources/cortex/app.css)), not a full-width column. Do not put labels beside inputs in a flex row; the Form grid aligns them.
+- Size short fields for their content instead of filling the column. Pass `cls` and add a `max-width` rule for that class's `.u-fctl`, scoped to where the form appears: `.u-set` for a page or `.u-psec-form` for a drawer. Do not put labels beside inputs in a flex row; the Form grid aligns them.
 
 ## Page anatomy
 
@@ -54,7 +54,7 @@ Keep these four apart:
 - **Loading:** `load()` covers initial render; for later requests show `role="status"` text ([addons.js](../overlay/www/luci-static/resources/view/cortex/set/addons.js), [management.js](../overlay/www/luci-static/resources/view/cortex/set/management.js)).
 - **Error:** catch failures and show `role="alert"` or `set.info` with a retry link ([accesspoints.js](../overlay/www/luci-static/resources/view/cortex/set/accesspoints.js), [activity.js](../overlay/www/luci-static/resources/view/cortex/set/activity.js)).
 - **Read-only:** hide or disable edit actions and say why in one line; still show saved details as text ([protection.js](../overlay/www/luci-static/resources/view/cortex/set/protection.js), [wifi.js](../overlay/www/luci-static/resources/view/cortex/set/wifi.js)).
-- **Narrow screen:** `.u-frow` collapses at 768 px, tables scroll in `.u-stbl-wrap`, controls get 44 px targets ([set.css](../overlay/www/luci-static/resources/cortex/set.css), [set.css](../overlay/www/luci-static/resources/cortex/set.css)). Put the name, status and row action in the first columns so they stay visible on a phone. Test at 390 px; do not add fixed widths.
+- **Narrow screen:** `.u-frow` collapses at 768 px, tables scroll in `.u-stbl-wrap`, and controls inside `.u-set` get 44 px targets ([set.css](../overlay/www/luci-static/resources/cortex/set.css)). `cui.drawer` sits outside `.u-set`, so check drawer controls and size them yourself. Put the name, status and row action in the first columns so they stay visible on a phone. Test at 390 px; do not add fixed widths.
 - **Dark mode:** use tokens from `easywrt/cascade.css` (`--u-t1`, `--u-t2`, `--u-t3`, `--u-div`, `--u-blue`, `--u-n02`, `--u-card`, `--u-red`, `--u-orange`, `--u-green`); `:root[data-darkmode="true"]` overrides them ([cascade.css](../overlay/www/luci-static/easywrt/cascade.css), [cascade.css](../overlay/www/luci-static/easywrt/cascade.css)). `body.u-fallback` supplies light tokens under another theme ([app.css](../overlay/www/luci-static/resources/cortex/app.css)). No hard-coded colours.
 
 ## Bad and good: Parental Controls
@@ -99,7 +99,9 @@ edit(p) {
   f.select('network', _('Network'), p?.network, this.networks.map((n) => [ n, n ]));
   f.radios('scope', _('Applies to'), p?.scope || 'network', [ [ 'network', _('Whole network') ], [ 'devices', _('Selected devices') ] ]);
   f.multi('macs', _('Devices'), saved, devices, { show: (v) => v.scope == 'devices',
-    validate: (v) => v.length ? null : _('Select at least one device.') });
+    validate: (v, all) => v.length || all.more ? null : _('Select at least one device.') });
+  f.input('more', _('Other MAC addresses'), '', { show: (v) => v.scope == 'devices',
+    validate: (v) => data.splitList(v).every((m) => data.MAC.test(m)) ? null : _('Separate MAC addresses with spaces.') });
   f.head(_('Schedule'));
   f.multi('days', _('Days'), p?.days || [], DAYS);
   f.input('start', _('Pause at'), p?.start || '22:00', { type: 'time', validate: data.vHHMM });
@@ -109,7 +111,7 @@ edit(p) {
     const done = () => { close(); this.list(); };
 
     return set.editor({ title, form: f, creating: !p, applyLabel: p ? null : _('Add'), back: done, saved: done,
-      save: (v) => this.save(p, v), remove: p ? () => this.remove(p) : null, removeLabel: _('Remove Profile') });
+      save: (v) => this.save(p, { ...v, macs: [ ...new Set(v.macs.concat(data.splitList(v.more.toLowerCase()))) ] }), remove: p ? () => this.remove(p) : null, removeLabel: _('Remove Profile') });
   });
 }
 ```
