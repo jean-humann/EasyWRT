@@ -432,6 +432,12 @@ test('editing one profile in the drawer uses Form fields, device names, native t
   assert.equal(c.drawer.querySelectorAll('.ew-parental-schedule').length, 3);
   await c.click('Remove schedule', c.drawer.querySelectorAll('.ew-parental-schedule')[2]);
   assert.equal(c.drawer.querySelectorAll('.ew-parental-schedule').length, 2);
+  const times = c.drawer.querySelector('.ew-parental-times');
+  assert.ok(times);
+  assert.equal(times.querySelectorAll('input[type=time]').length, 2);
+  const start = times.querySelector('input[type=time]');
+  start.value = '21:30';
+  c.fire(start, 'input');
   // Save changes through review and confirmation.
   c.input('Name').value = 'Kids Wi-Fi Updated';
   c.fire(c.input('Name'), 'input');
@@ -440,6 +446,7 @@ test('editing one profile in the drawer uses Form fields, device names, native t
   assert.ok(review);
   assert.equal(review[1].profiles.find((p) => p.id === 'kids').name, 'Kids Wi-Fi Updated');
   assert.equal(review[1].windows.filter((w) => w.profile === 'kids').length, 2);
+  assert.equal(review[1].windows.find((w) => w.id === 'school').start, '21:30');
   await c.click('Save changes', c.modal());
   const apply = c.calls.find((x) => x[0] === 'apply');
   assert.ok(apply);

@@ -879,7 +879,11 @@ button.u-link.u-wiz-skip-sm { display: none; color: var(--u-t3) !important; font
 .ew-parental-schedule-head strong { color: var(--u-t1); font-size: 13px; font-weight: 600; }
 .ew-parental-schedule .u-form { padding: 0; }
 .ew-parental-schedule .u-frow { padding: 4px 0; }
-.ew-parental-sched-row .u-flabel:empty { display: none; }
+.ew-parental-sched-row .u-flabel:empty,
+.ew-parental-times-row .u-flabel:empty { display: none; }
+.ew-parental-times { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; max-width: 292px; }
+.ew-parental-times .u-form { padding: 0; }
+.ew-parental-times .u-frow { padding: 4px 0; }
 .ew-parental-time .u-fctl { max-width: 140px; }
 .ew-parental-pause { display: grid; gap: 6px; margin: 12px 0; }
 .ew-parental-pause select { max-width: 180px; height: 36px; }

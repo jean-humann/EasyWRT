@@ -433,14 +433,25 @@ return view.extend({
 					const sf = new set.Form(() => {
 						const sv = sf.values();
 						w.days = sv.days || [];
-						w.start = sv.start || '00:00';
-						w.end = sv.end || '00:00';
 						w.enabled = sv.enabled !== false;
 						f.changed();
 					});
 					sf.multi('days', _('Days'), w.days, DAY_CHOICES, { validate: (v) => v && v.length ? null : _('Choose at least one day.') });
-					sf.input('start', _('Pause at'), w.start, { type: 'time', validate: data.vHHMM, cls: 'ew-parental-time' });
-					sf.input('end', _('Resume at'), w.end, { type: 'time', validate: data.vHHMM, cls: 'ew-parental-time' });
+					const startForm = new set.Form(() => {
+						w.start = startForm.values().start || '00:00';
+						f.changed();
+					});
+					startForm.input('start', _('Pause at'), w.start, { type: 'time', validate: data.vHHMM, cls: 'ew-parental-time' });
+					const endForm = new set.Form(() => {
+						w.end = endForm.values().end || '00:00';
+						f.changed();
+					});
+					endForm.input('end', _('Resume at'), w.end, { type: 'time', validate: data.vHHMM, cls: 'ew-parental-time' });
+					sf.add({
+						key: 'times', label: '', cls: 'ew-parental-times-row',
+						ctl: E('div', { class: 'ew-parental-times' }, [ startForm.node, endForm.node ]),
+						get: () => [ w.start, w.end ]
+					});
 					sf.check('enabled', _('Schedule'), w.enabled !== false, _('Enabled'));
 					return E('div', { class: 'ew-parental-schedule' }, [
 						E('div', { class: 'ew-parental-schedule-head' }, [
