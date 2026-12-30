@@ -976,11 +976,11 @@ function execute_action(act, args, st, now) {
 	if (act == 'adguard_pause') {
 		let action = args.client ? 'resume' : 'protection';
 		let value = args.client ? args.client : 'on';
+		let before = st.resumes;
 		st.resumes = filter(st.resumes, r => !(type(r) == 'object' && r.action == action && r.value == value));
-		let entry = { at: now + args.minutes * 60, action: action, value: value };
-		push(st.resumes, entry);
+		push(st.resumes, { at: now + args.minutes * 60, action: action, value: value });
 		if (!state_save(st)) {
-			st.resumes = filter(st.resumes, r => r != entry);
+			st.resumes = before;
 			return { ok: false, detail: 'AdGuard pause failed: storage' };
 		}
 		let res = args.client ? protection_call('pause', args.client) : protection_call('protection', 'off');

@@ -1448,6 +1448,9 @@ print(json.dumps({'columns': ['mac', 'rx_bytes', 'tx_bytes'],
 
     def test_adguard_pause_requires_saved_resume(self):
         self.assertEqual(self.uc('connect', provider='easywrt', token=self.token), {'ok': True})
+        earlier = {'at': int(time.time()) + 600, 'action': 'protection', 'value': 'on'}
+        self.write_state({'results': [], 'reboot': None, 'resumes': [earlier]})
+        self.vstate.unlink()
         self.vstate.mkdir()
         self.respond({'ok': True, 'actions': [
             {'id': 1, 'type': 'adguard_pause', 'args': {'minutes': 15}}]})
@@ -1455,7 +1458,7 @@ print(json.dumps({'columns': ['mac', 'rx_bytes', 'tx_bytes'],
         state = json.loads((self.conf / 'state.json').read_text())
         self.assertEqual(state['results'], [
             {'id': 1, 'ok': False, 'detail': 'AdGuard pause failed: storage'}])
-        self.assertEqual(state['resumes'], [])
+        self.assertEqual(state['resumes'], [earlier])
         ubus = self.base / 'ubus.log'
         self.assertFalse(ubus.exists())
 
