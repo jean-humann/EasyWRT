@@ -260,7 +260,7 @@ test('read-only mode shows saved details and warnings without write controls', a
   await c.mount();
   assert.match(c.text(), /Kids Wi-Fi/);
   assert.match(c.text(), /kids \(br-lan\.20\)/);
-  assert.match(c.text(), /Mon, Tue 22:00–07:00/);
+  assert.match(c.text(), /Mon–Tue · 22:00–07:00/);
   assert.match(c.text(), /Router time: Monday 22:30/);
   assert.match(c.text(), /Flow offloading is on/);
   assert.match(c.text(), /Read-only access/);
@@ -285,7 +285,7 @@ test('table lists profile state and keeps Pause separate from Remove', async () 
   assert.match(table.textContent, /Kids Wi-Fi/);
   assert.match(table.textContent, /Not paused/);
   assert.match(table.textContent, /Whole network/);
-  assert.match(table.textContent, /Mon, Tue 22:00–07:00/);
+  assert.match(table.textContent, /Mon–Tue · 22:00–07:00/);
   assert.ok(c.buttons(table).some((b) => b.textContent === 'Pause'));
   assert.ok(!c.buttons(table).some((b) => /Remove/.test(b.textContent)));
   table.querySelector('tbody tr').click();
@@ -294,10 +294,38 @@ test('table lists profile state and keeps Pause separate from Remove', async () 
   assert.ok(c.buttons(c.drawer).some((b) => b.textContent === 'Remove Profile'));
 });
 
+test('table groups schedules and shows device names with the top status card', async () => {
+  const c = setup({ status: baseStatus({
+    config: {
+      profiles: [
+        { id: 'kids', name: 'Kids Wi-Fi', network: 'kids', scope: 'network', macs: [] },
+        { id: 'tablet', name: 'Kids tablet', network: 'lan', scope: 'devices', macs: ['02:00:00:00:00:06', '02:00:00:00:00:99'] }
+      ],
+      windows: [
+        { id: 'wd', profile: 'kids', days: ['mon', 'tue', 'wed', 'thu', 'fri'], start: '21:00', end: '07:00', enabled: true },
+        { id: 'we', profile: 'kids', days: ['sat', 'sun'], start: '22:30', end: '08:00', enabled: true },
+        { id: 'daily', profile: 'tablet', days: ['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat'], start: '20:00', end: '07:00', enabled: true }
+      ]
+    }
+  }) });
+  await c.mount();
+  assert.match(c.text(), /Parental controls are on/);
+  assert.ok(c.find('input[aria-label="Parental controls"]'));
+  const table = c.find('.u-stbl');
+  assert.match(table.textContent, /Weekdays · 21:00–07:00/);
+  assert.match(table.textContent, /Weekends · 22:30–08:00/);
+  assert.match(table.textContent, /Every day · 20:00–07:00/);
+  assert.match(table.textContent, /Kids tablet, 02:00:00:00:00:99/);
+});
+
 test('turn on reviews, confirms with fingerprint, and applies', async () => {
   const c = setup({ status: baseStatus({ enabled: false, config: { profiles: [{ id: 'kids', name: 'Kids Wi-Fi', network: 'kids' }], windows: [] }, table: { exists: false, owned: false, error: null }, cron: { present: false } }) });
   await c.mount();
-  await c.click('Turn on');
+  const sw = c.find('input[aria-label="Parental controls"]');
+  assert.ok(sw);
+  sw.checked = true;
+  c.fire(sw, 'change');
+  await tick(25);
   assert.equal(c.calls.filter((x) => x[0] === 'review').length, 1);
   const modal = c.modal();
   assert.ok(modal);
@@ -316,7 +344,10 @@ test('turn on reviews, confirms with fingerprint, and applies', async () => {
 test('review blockers are shown and no confirm button appears', async () => {
   const c = setup({ status: baseStatus({ enabled: false }), review: { ok: false, blockers: [{ code: 'offload', message: 'Turn off flow offloading in Firewall settings before using parental controls.' }], draft: {}, changes: {} } });
   await c.mount();
-  await c.click('Turn on');
+  const sw = c.find('input[aria-label="Parental controls"]');
+  sw.checked = true;
+  c.fire(sw, 'change');
+  await tick(25);
   assert.match(c.text(), /Turn off flow offloading/);
   assert.equal(c.modal(), null);
   assert.ok(!c.buttons().some((b) => b.textContent === 'Turn on parental controls'));
@@ -335,7 +366,7 @@ test('manual pause and resume require confirmation and explain a remaining sched
   const pause = c.calls.find((x) => x[0] === 'pause');
   assert.deepEqual(pause, ['pause', 'kids', 60, true]);
   await tick(20);
-  assert.match(c.text(), /Manual pause, about 60 min left/);
+  assert.match(c.text(), /60 min left/);
   await c.click('Resume', c.find('.u-stbl'));
   const modal2 = c.modal();
   assert.match(modal2.textContent, /If a schedule is active/);
@@ -605,7 +636,7 @@ test('periodic status refresh keeps focus and updates observed state after blur'
   pause.blur();
   await new Promise((resolve) => setTimeout(resolve, 10));
   await tick(10);
-  assert.match(c.text(), /Manual pause, about 60 min left/);
+  assert.match(c.text(), /60 min left/);
 });
 
 test('periodic refresh leaves an open editor draft untouched', async () => {
@@ -629,7 +660,11 @@ test('periodic refresh leaves an open editor draft untouched', async () => {
 test('turn off requires confirmation and keeps profiles visible', async () => {
   const c = setup();
   await c.mount();
-  await c.click('Turn off', c.find('.ew-parental-head'));
+  const sw = c.find('input[aria-label="Parental controls"]');
+  assert.equal(sw.checked, true);
+  sw.checked = false;
+  c.fire(sw, 'change');
+  await tick(25);
   const modal = c.modal();
   assert.match(modal.textContent, /Saved profiles and schedules are kept/);
   await c.click('Turn off', modal);

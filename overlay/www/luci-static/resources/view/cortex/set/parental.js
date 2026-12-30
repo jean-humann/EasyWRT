@@ -97,9 +97,32 @@ function pauseLabel(m) {
 	return m < 60 ? _('%d minutes').format(m) : m === 60 ? _('1 hour') : _('%d hours').format(m / 60);
 }
 
+const WEEK_ORDER = [ 'mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun' ];
+
+function daySummary(days) {
+	const set = new Set((days || []).map((d) => text(d).toLowerCase()));
+	const picked = WEEK_ORDER.filter((d) => set.has(d));
+	if (!picked.length) return _('No days');
+	if (picked.length === 7) return _('Every day');
+	if (picked.length === 5 && [ 'mon', 'tue', 'wed', 'thu', 'fri' ].every((d) => set.has(d))) return _('Weekdays');
+	if (picked.length === 2 && set.has('sat') && set.has('sun')) return _('Weekends');
+	const runs = [];
+	let start = null, prev = null;
+	for (const d of picked) {
+		const idx = WEEK_ORDER.indexOf(d);
+		if (prev != null && idx === prev + 1) prev = idx;
+		else {
+			if (start != null) runs.push([ start, prev ]);
+			start = prev = idx;
+		}
+	}
+	if (start != null) runs.push([ start, prev ]);
+	return runs.map(([ a, b ]) => a === b ? DAY_LABEL[WEEK_ORDER[a]] : `${DAY_LABEL[WEEK_ORDER[a]]}–${DAY_LABEL[WEEK_ORDER[b]]}`).join(', ');
+}
+
 function scheduleText(w) {
-	const days = (w.days || []).map((d) => DAY_LABEL[d] || d).join(', ');
-	return w.enabled === false ? _('%s %s–%s (off)').format(days, w.start, w.end) : `${days} ${w.start}–${w.end}`;
+	const days = daySummary(w.days);
+	return w.enabled === false ? _('%s · %s–%s (off)').format(days, w.start, w.end) : `${days} · ${w.start}–${w.end}`;
 }
 
 function clockText(s) {
@@ -115,7 +138,7 @@ function pauseText(s, a) {
 	if (a.reasons.includes('manual')) {
 		const exp = s?.pauses?.[a.profile] || a.manual_expires;
 		const mins = exp ? Math.max(1, Math.ceil((exp - (s?.time || 0)) / 60)) : 0;
-		parts.push(mins ? _('Manual pause, about %d min left').format(mins) : _('Manual pause'));
+		parts.push(mins ? _('%d min left').format(mins) : _('Manual pause'));
 	}
 	if (a.reasons.includes('schedule')) parts.push(_('Paused by schedule'));
 	return parts.join('; ');
@@ -431,17 +454,18 @@ return view.extend({
 						sf.node
 					]);
 				});
-				const add = E('button', { type: 'button', class: 'btn', click: () => {
+				const add = E('button', { type: 'button', class: 'u-link', click: () => {
 					schedules.push({ id: '', profile: p?.id || '', days: [ 'mon', 'tue', 'wed', 'thu', 'fri' ], start: '22:00', end: '07:00', enabled: true });
 					paintSchedules();
 					f.changed();
 				} }, [ _('Add schedule') ]);
-				schedBox.replaceChildren(...blocks, schedules.length ? add : E('div', {}, [
-					E('p', { class: 'u-muted' }, [ _('No schedules. Access stays allowed until paused.') ]), add
-				]));
+				schedBox.replaceChildren(
+					E('div', { class: 'ew-parental-schedules-head' }, [ E('strong', {}, [ _('Schedules') ]), add ]),
+					...(schedules.length ? blocks : [ E('p', { class: 'u-muted' }, [ _('No schedules. Access stays allowed until paused.') ]) ])
+				);
 			};
 			f.add({
-				key: 'schedules', label: _('Schedules'), ctl: schedBox,
+				key: 'schedules', label: '', cls: 'ew-parental-sched-row', ctl: schedBox,
 				get: () => schedules.map((w) => ({
 					id: w.id || '', days: (w.days || []).slice(), start: w.start, end: w.end, enabled: w.enabled !== false
 				})),
@@ -564,24 +588,38 @@ return view.extend({
 				? _('%d %s · %d paused').format(profiles.length, pnoun, pausedCount)
 				: _('%d %s saved').format(profiles.length, pnoun);
 
-			const topActions = [];
+			const statusActions = [];
 			if (!state.readOnly) {
-				if (s.enabled)
-					topActions.push(E('button', { type: 'button', class: 'btn', disabled: state.busy ? '' : null, click: turnOff }, [ _('Turn off') ]));
-				else
-					topActions.push(E('button', { type: 'button', class: 'btn primary', disabled: state.busy ? '' : null, click: turnOn }, [ _('Turn on') ]));
 				if (s.recovery || (s.enabled && s.boot !== false && (s.runtime?.last_error || !s.checked || !s.cron?.present)))
-					topActions.push(E('button', { type: 'button', class: 'btn', disabled: state.busy ? '' : null,
+					statusActions.push(E('button', { type: 'button', class: 'btn', disabled: state.busy ? '' : null,
 						click: () => run(() => callRecover(), _('Parental controls were refreshed.')) }, [ _('Repair') ]));
+				const sw = E('input', { type: 'checkbox', class: 'u-toggle', role: 'switch', 'aria-label': _('Parental controls'),
+					checked: s.enabled ? '' : null, disabled: state.busy ? '' : null,
+					change: async (ev) => {
+						if (ev.target.checked) {
+							await turnOn();
+							if (!state.status?.enabled) ev.target.checked = false;
+						} else {
+							await turnOff();
+							if (state.status?.enabled) ev.target.checked = true;
+						}
+					} });
+				statusActions.push(E('label', { class: 'u-fcheck ew-parental-switch' }, [
+					E('span', {}, [ s.enabled ? _('On') : _('Off') ]), sw
+				]));
 			}
-			nodes.push(E('header', { class: 'ew-parental-head' }, [
-				E('h2', {}, [ _('Parental Controls') ]),
-				E('div', { class: 'ew-parental-summary' }, [
-					set.status(s.enabled, s.enabled ? _('On') : _('Off')),
-					E('span', {}, [ summary ])
+			const clk = clockText(s);
+			nodes.push(E('header', { class: 'ew-parental-head' }, [ E('h2', {}, [ _('Parental Controls') ]) ]));
+			nodes.push(set.box(null, null, E('div', { class: 'ew-parental-status-card' }, [
+				E('div', { class: 'ew-parental-status-text' }, [
+					E('strong', {}, [ s.enabled ? _('Parental controls are on') : _('Parental controls are off') ]),
+					E('div', { class: 'ew-parental-status-meta' }, [
+						E('span', {}, [ summary ]),
+						clk ? E('span', { class: 'u-muted' }, [ '· ' + clk ]) : ''
+					])
 				]),
-				topActions.length ? E('div', { class: 'ew-parental-actions' }, topActions) : ''
-			]));
+				statusActions.length ? E('div', { class: 'ew-parental-status-actions' }, statusActions) : ''
+			])));
 
 			if (s.drift || s.recovery || (s.enabled && (!s.cron?.present || s.checked === false))) {
 				nodes.push(E('p', { class: 'alert-message warning', role: 'alert' }, [
@@ -600,8 +638,6 @@ return view.extend({
 					_(' before using parental controls.')
 				]));
 			}
-			const clk = clockText(s);
-			if (clk) nodes.push(E('p', { class: 'u-muted' }, [ clk ]));
 			if (state.error) nodes.push(E('p', { class: 'alert-message error', role: 'alert' }, [ state.error ]));
 			if (state.message) nodes.push(E('p', { class: 'alert-message success', role: 'status' }, [ state.message ]));
 			if (state.readOnly)
@@ -612,6 +648,17 @@ return view.extend({
 			const netLabel = (name) => {
 				const n = (s.networks || []).find((x) => x.name === name);
 				return n?.device ? `${n.name} (${n.device})` : name;
+			};
+			const deviceLabel = (mac) => {
+				const lower = text(mac).toLowerCase();
+				const lease = state.leases.find((l) => text(l.macaddr).toLowerCase() === lower);
+				return lease ? (text(lease.hostname) || text(lease.ipaddr) || lower) : lower;
+			};
+			const scopeLabel = (p) => {
+				if (p.scope !== 'devices') return _('Whole network');
+				const names = (p.macs || []).map(deviceLabel).filter(Boolean);
+				if (!names.length) return _('Selected devices');
+				return names.length <= 2 ? names.join(', ') : _('%s +%d').format(names[0], names.length - 1);
 			};
 			const statusCell = (p) => {
 				const active = activeBy[p.id];
@@ -642,26 +689,22 @@ return view.extend({
 			};
 			const scheduleCell = (p) => {
 				const ws = windows.filter((w) => w.profile === p.id);
-				return ws.length ? E('div', {}, ws.map((w) => E('div', {}, [ scheduleText(w) ]))) : _('No schedule');
+				return ws.length ? E('div', { class: 'u-two' }, ws.map((w) => E('span', {}, [ scheduleText(w) ]))) : _('No schedule');
 			};
 			const cols = [
-				[ _('Name'), (p) => E('strong', {}, [ p.name ]) ],
-				[ _('Status'), statusCell ]
+				[ _('Name'), (p) => E('strong', {}, [ p.name ]), 'ew-p-name' ],
+				[ _('Status'), statusCell, 'ew-p-status' ]
 			];
-			if (!state.readOnly) cols.push([ '', actionCell ]);
+			if (!state.readOnly) cols.push([ '', actionCell, 'ew-p-action' ]);
 			cols.push(
-				[ _('Network'), (p) => {
-					const count = (p.macs || []).length;
-					const scope = p.scope === 'devices'
-						? _('%d %s').format(count, plural(count, _('device'), _('devices')))
-						: _('Whole network');
-					return E('div', { class: 'u-two' }, [ E('span', {}, [ netLabel(p.network) ]), E('small', {}, [ scope ]) ]);
-				} ],
-				[ _('Schedule'), scheduleCell ]
+				[ _('Network'), (p) => E('div', { class: 'u-two' }, [
+					E('span', {}, [ netLabel(p.network) ]), E('small', {}, [ scopeLabel(p) ])
+				]), 'ew-p-net' ],
+				[ _('Schedule'), scheduleCell, 'ew-p-sched' ]
 			);
 			const table = set.table(cols, profiles, !state.readOnly ? (p) => edit(p) : null, _('No profiles yet.'));
 
-			nodes.push(set.box(null, null, table, state.readOnly ? null : [
+			nodes.push(set.box(_('Profiles'), null, table, state.readOnly ? null : [
 				[ _('Create New'), () => edit(null) ]
 			]));
 			root.replaceChildren(...nodes);
