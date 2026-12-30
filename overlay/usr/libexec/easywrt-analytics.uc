@@ -25,7 +25,11 @@ signal('INT', () => { stopping = true; });
 function attempt(name, fn) {
 	let ok = false;
 	try { ok = fn() !== false; } catch (e) { ok = false; }
-	if (ok) { failed[name] = false; return true; }
+	if (ok) {
+		if (failed[name]) warn('easywrt-analytics: ' + name + ' recovered');
+		failed[name] = false;
+		return true;
+	}
 	if (failed[name]) return false;
 	failed[name] = true;
 	warn('easywrt-analytics: ' + name + ' failed');

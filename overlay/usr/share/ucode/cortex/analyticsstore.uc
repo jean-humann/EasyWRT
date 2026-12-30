@@ -276,6 +276,27 @@ export function usbReady() {
 	return t.mode == 'usb';
 };
 
+// Everything the status RPC shows, from one drive scan.
+export function usbInfo() {
+	let t = usbTarget(true);
+	let out = { ready: t.mode == 'usb', pending: true };
+	try {
+		let p = pendingRead();
+		out.pending = !p.ok || length(keys(p.entries)) > 0;
+		if (t.mode == 'usb') {
+			let saved = null;
+			for (let key in KEYS) {
+				let st = fs.lstat(t.path + '/' + key + '.json');
+				if (!st || !privateFile(st, keyMax(key, 'usb'))) continue;
+				if (saved == null || st.mtime > saved) saved = st.mtime;
+			}
+			if (saved != null) out.saved = saved;
+		}
+	} catch (e) {}
+	if (t.fd) t.fd.close();
+	return out;
+};
+
 // Sampler processes pin their storage mode at startup so a marker change
 // during an asynchronous stop cannot redirect an in-flight checkpoint.
 export function pin() {

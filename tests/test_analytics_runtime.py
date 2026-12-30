@@ -6,6 +6,7 @@ no state or marker file is written outside the temporary directory.
 """
 import json
 import os
+import re
 from pathlib import Path
 import shlex
 import shutil
@@ -148,6 +149,7 @@ class Sandbox:
                 raise AssertionError('service did not exit')
         if proc.returncode != 0:
             raise AssertionError(f'service exited {proc.returncode}: {err}')
+        return err
 
 
 USB_ID = '11111111-2222-3333-4444-555555555555'
@@ -472,6 +474,36 @@ print(sprintf('%J', {{
         self.assertEqual([e['action'] for e in saved], ['Boot', 'Connected'])
         self.assertFalse(flash.exists())
         self.assertEqual(len(json.loads(ram.read_text())), 2)
+
+    def test_failed_action_logs_recovery_once(self):
+        fast_service(self.fx)
+        point, flag = setup_usb(self.fx, present=False)
+        usb_events = point / 'events.json'
+        seed_events(usb_events, [old_event(1767261500, 'Boot')])
+        marker(self.fx.etc_dir / 'usb.enabled')
+        events_marker = self.fx.etc_dir / 'events.enabled'
+        marker(events_marker)
+        self.fx.log_fixture.write_text(
+            'Mon Jan  1 10:00:00 2026 daemon.info hostapd: wlan0: AP-STA-CONNECTED '
+            'aa:bb:cc:dd:ee:ff signal -55 dBm\n')
+        proc = self.fx.start_service()
+        try:
+            pending = self.fx.ram_dir / 'pending.json'
+            self.fx.wait_for(lambda: pending.exists())
+            time.sleep(0.1)
+            flag.write_text('1')
+            self.fx.wait_for(
+                lambda: len(json.loads(usb_events.read_text())) == 2)
+            err = self.fx.stop_service(proc, events_marker)
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+                proc.communicate()
+        lines = re.findall(r'easywrt-analytics: \w+ (?:failed|recovered)', err)
+        self.assertEqual(lines, [
+            'easywrt-analytics: restore failed',
+            'easywrt-analytics: restore recovered',
+        ])
 
     def test_usb_unplug_and_return_keeps_data_without_doubling_regions(self):
         fast_service(self.fx)
