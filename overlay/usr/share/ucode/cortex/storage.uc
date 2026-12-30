@@ -211,9 +211,11 @@ function locked(action, mode) {
 		return result;
 	}
 	let inventory = action == 'status' || action == 'save' || (cfg.mode != 'ram' && cfg.mode != 'online' && cfg.mode != 'flash') ? scan() : {};
+	let remount = action == 'reattach' || (action == 'restore' && collecting);
+	if (remount && inventory.managed && change('release', inventory.managed).ok) inventory = scan();
 	let media = inventory.media || {};
 	let old = target(cfg, media);
-	if (action == 'restore' && collecting && !old && match(cfg.mode || '', /^[a-fA-F0-9-]{36}$/)) {
+	if (remount && !old && match(cfg.mode || '', /^[a-fA-F0-9-]{36}$/)) {
 		let identity = approved(cfg.mode);
 		if (identity) {
 			let token = reattachToken(inventory, cfg.mode, identity);
@@ -223,6 +225,7 @@ function locked(action, mode) {
 			old = target(cfg, scan().media);
 		}
 	}
+	if (action == 'reattach') return old && cfg.mode != 'flash' ? { ok: true } : {};
 	if (action == 'status') {
 		return { mode: cfg.mode, collecting, choices: choices(media), ...detectUSB(), volumes: inventory.volumes, managed: inventory.managed, blockMissing: !fs.access('/sbin/block', 'x'), first, saved: old ? fs.lstat(old.path)?.mtime : null };
 	}

@@ -524,6 +524,7 @@ class Fixture:
             self.rpcd / 'acl.d/easywrt-cloud.json',
         ]
         self.storage_files = [
+            self.etc / 'hotplug.d/block/90-easywrt-storage',
             self.usr_libexec / 'easywrt-storage.uc',
             self.usr_libexec / 'easywrt-usb-prepare',
             self.rpcd / 'ucode/easywrt-storage.uc',

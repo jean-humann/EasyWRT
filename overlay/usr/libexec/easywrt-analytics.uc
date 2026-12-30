@@ -12,6 +12,7 @@ import * as devicestate from 'cortex.devicestate';
 const EVENTS = '/etc/easywrt-analytics/events.enabled';
 const REGIONS = '/etc/easywrt-analytics/regions.enabled';
 const USB = '/etc/easywrt-analytics/usb.enabled';
+const STORAGE = '/usr/libexec/easywrt-storage.uc';
 const INTERVAL = 30;
 const LOCK = '/etc/easywrt-analytics/.sampler.lock';
 
@@ -37,6 +38,10 @@ function events_on() { return on(EVENTS); }
 function regions_on() { return on(REGIONS); }
 function enabled() { return events_on() || regions_on(); }
 function mode() { return on(USB) ? 'usb' : 'flash'; }
+// Backstop for a missed hotplug event.
+function reattach() {
+	if (mode() == 'usb' && fs.access(STORAGE, 'x')) system([STORAGE, 'reattach']);
+}
 
 if (!enabled()) exit(0);
 // Hold through the final checkpoint; the settings RPC waits for process exit.
@@ -58,6 +63,7 @@ let ready = false;
 
 while (!stopping && enabled()) {
 	if (!ready) {
+		reattach();
 		ready = attempt('restore', () => store.restore(mergers)?.ok === true);
 		if (!ready && !attempt('pending', () => store.markPending())) {
 			for (let n = 0; n < INTERVAL && !stopping && enabled(); n++)
@@ -72,6 +78,7 @@ while (!stopping && enabled()) {
 	}
 	if (ready) attempt('checkpoint', () => {
 		let r = store.checkpoint();
+		if (r?.error == 'usb') reattach();
 		return !(type(r) == 'object' && r && r.error);
 	});
 

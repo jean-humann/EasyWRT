@@ -461,3 +461,271 @@ export function change"""
                 self.assertTrue(run('save', 'flash')['ok'])
                 self.assertFalse(marker.exists())
                 self.assertEqual(run('approveReattach')['error'], 'mode')
+
+
+@unittest.skipUnless(BUILDS, 'requires local ucode with fs.so')
+class StorageAutoReattachTest(unittest.TestCase):
+    def make_env(self, base, enabled=None):
+        conf = base / 'conf'
+        conf.mkdir()
+        if enabled:
+            (conf / 'enabled').write_text(enabled)
+        state = base / 'state.json'
+        key = base / 'uuid'
+        mounts = base / 'mounts'
+        mounts.touch()
+        umount_log = base / 'umount.log'
+        uuidfile = base / 'uuid.txt'
+        identifier = str(uuid.uuid4())
+        uuidfile.write_text(identifier)
+        (base / 'cortex').mkdir()
+        disk = base / 'disk'
+        disk.mkdir(mode=0o700)
+        device = disk.stat().st_dev
+        dev = f'{os.major(device)}:{os.minor(device)}'
+        nodes = base / 'sys/class/block'
+        nodes.mkdir(parents=True)
+        bydev = base / 'sys/dev/block'
+        bydev.mkdir(parents=True)
+        def add_device(name):
+            diskname = name.rstrip('0123456789')
+            real = base / f'usb1/{diskname}/{name}'
+            real.mkdir(parents=True)
+            (nodes / name).symlink_to(real)
+            (nodes / diskname).symlink_to(real.parent)
+            if (bydev / dev).is_symlink():
+                (bydev / dev).unlink()
+            (bydev / dev).symlink_to(real)
+            (real / 'dev').write_text(dev)
+            (real / 'size').write_text('200000')
+            (real / 'ro').write_text('0')
+            (real / 'holders').mkdir()
+            (real.parent / 'diskseq').write_text('42')
+            scsi = real.parent / 'port:1.0/host0/target0/0:0:0:0'
+            scsi.mkdir(parents=True)
+            (real.parent / 'device').symlink_to(scsi)
+            (real.parent / 'serial').write_text('drive-1')
+
+        add_device('sda1')
+        usb = (ROOT / 'overlay/usr/share/ucode/cortex/usb.uc').read_text()
+        start = usb.index('function probe(name) {')
+        end = usb.index('function privateDir()')
+        usb = usb[:start] + ("function probe(name) {\n"
+                             f"\treturn {{ id: trim(fs.readfile('{uuidfile}') || ''), kind: 'ext4' }};\n"
+                             "}\n\n") + usb[end:]
+        usb = (usb.replace('/proc/self/mountinfo', str(mounts))
+               .replace('/sys/', str(base / 'sys') + '/')
+               .replace('/tmp/easywrt-log-drive', str(base / 'private'))
+               .replace('system([', 'simulate([')
+               .replace('st.uid == 0', f'st.uid == {os.getuid()}')
+               .replace('st?.uid == 0', f'st?.uid == {os.getuid()}')
+               .replace("fs.lstat('/dev/' + name)?.type", "'block'")
+               .replace('fs.realpath(m[3]) != m[3]', 'false')
+               .replace("fs.access(m[3], 'w')", 'true')
+               .replace('path: m[3]', f"path: '{disk}'")
+               .replace('after.media[v.id]?.path == point', f"after.media[v.id]?.path == '{disk}'")
+               .replace(r'\/tmp\/easywrt-log-drive\/volume', str(base / 'private/volume').replace('/', r'\/')))
+        simulate = f"""
+function simulate(args) {{
+    if (args[0] == '/bin/umount') {{
+        fs.writefile('{umount_log}', join(' ', args) + '\\n');
+        fs.writefile('{mounts}', '');
+        return 0;
+    }}
+    let name = match(args[5] || '', /^\\/dev\\/(.*)$/)?.[1];
+    if (join(' ', args) != '/bin/mount -t ext4 -o rw,nodev,nosuid,noexec /dev/' + name + ' ' + point) return 1;
+    fs.writefile('{mounts}', '7 2 {dev} / ' + point + ' rw,nodev,nosuid,noexec - ext4 /dev/' + name + ' rw\\n');
+    return 0;
+}}
+export function scan() {{"""
+        usb = usb.replace('export function scan() {', simulate)
+        (base / 'cortex/usb.uc').write_text(usb)
+        module = (ROOT / 'overlay/usr/share/ucode/cortex/storage.uc').read_text()
+        module = (module.replace('/etc/easywrt-activity', str(conf))
+                  .replace('/tmp/easywrt-activity/state.json', str(state))
+                  .replace('/proc/sys/kernel/random/uuid', str(key))
+                  .replace('/proc/self/mountinfo', str(mounts))
+                  .replace("fs.stat('/etc').uid", str(os.getuid()))
+                  .replace("'/proc/self/fd/' + fd.fileno()", 'disk.path')
+                  .replace('st.uid != 0', f'st.uid != {os.getuid()}')
+                  .replace('file.uid != 0', f'file.uid != {os.getuid()}')
+                  .replace('/sys/class/block/', str(nodes) + '/')
+                  .replace('/etc/easywrt-analytics', str(base / 'analytics'))
+                  .replace('sleep(1000)', 'sleep(1)'))
+        (base / 'store.uc').write_text(module)
+        env = dict(base=base, conf=conf, state=state, key=key, mounts=mounts,
+                   umount_log=umount_log, uuidfile=uuidfile, identifier=identifier,
+                   dev=dev, disk=disk, add_device=add_device, nodes=nodes,
+                   bydev=bydev, point=base / 'private/volume')
+
+        def run(action, mode=''):
+            key.write_text(str(uuid.uuid4()))
+            expr = f'import {{ storage }} from "store"; print(storage("{action}", {json.dumps(mode)}));'
+            results = []
+            for binary in BUILDS:
+                results.append(json.loads(subprocess.check_output(
+                    [binary, '-L', str(binary.parent / '*.so'), '-L', str(base / '*.uc'), '-e', expr], timeout=3)))
+            return results[0]
+
+        env['run'] = run
+        return env
+
+    def approve(self, env, identity=None):
+        marker = env['conf'] / 'reattach.json'
+        marker.write_text(json.dumps({'id': env['identifier'],
+                                      'identity': identity or f"drive-1:200000:ext4:{env['identifier']}"}))
+        marker.chmod(0o600)
+        return marker
+
+    def set_mode(self, env):
+        (env['conf'] / 'storage.json').write_text(json.dumps(
+            {'mode': env['identifier'], 'key': str(uuid.uuid4())}))
+
+    def mount_stale(self, env, dev, name='sda1'):
+        env['mounts'].write_text(f"7 2 {dev} / {env['point']} rw,nodev,nosuid,noexec - ext4 /dev/{name} rw\n")
+        (env['base'] / 'private').mkdir(mode=0o700, exist_ok=True)
+        env['point'].mkdir(mode=0o700, exist_ok=True)
+        (env['base'] / 'private/owner').write_text(f'7:{dev}')
+
+    def test_reattach_mounts_with_dns_off_and_leaves_counts_and_preference(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            env = self.make_env(base, enabled='dnsmasq')
+            run = env['run']
+            token = run('status')['volumes'][0]['token']
+            self.assertTrue(run('usbApply', dict(token=token, id=env['identifier']))['ok'])
+            self.assertTrue(run('approveReattach')['ok'])
+            state_text = json.dumps(dict(since=int(time.time()), domains={'example.org': 4}, total=4, dropped=0))
+            env['state'].write_text(state_text)
+            self.assertTrue(run('checkpoint')['ok'])
+            pref = (env['conf'] / 'storage.json').read_text()
+            saved = list(env['disk'].glob('.easywrt-counts-*'))
+            self.assertEqual(len(saved), 1)
+            saved_text = saved[0].read_text()
+            # Simulate unplug: hotplug removes the mount and mountpoint.
+            env['mounts'].write_text('')
+            (base / 'private/owner').unlink()
+            env['point'].rmdir()
+            env['state'].unlink()
+            (env['conf'] / 'enabled').unlink()
+
+            self.assertEqual(run('reattach'), {'ok': True})
+            self.assertIn(str(env['point']), env['mounts'].read_text())
+            self.assertFalse(env['state'].exists())
+            self.assertEqual(saved[0].read_text(), saved_text)
+            self.assertEqual((env['conf'] / 'storage.json').read_text(), pref)
+
+    def test_replug_as_sdb1_cleans_stale_mount_and_attaches_new_name(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            env = self.make_env(base, enabled=None)
+            for name in ('sda1', 'sda'):
+                (env['nodes'] / name).unlink()
+            (env['bydev'] / env['dev']).unlink()
+            env['add_device']('sdb1')
+            self.set_mode(env)
+            self.approve(env)
+            self.mount_stale(env, '9:9')
+            self.assertEqual(env['run']('reattach'), {'ok': True})
+            self.assertIn(' -l ', env['umount_log'].read_text())
+            mounts = env['mounts'].read_text()
+            self.assertIn('/dev/sdb1', mounts)
+            self.assertIn(str(env['point']), mounts)
+            self.assertNotIn('9:9', mounts)
+
+    def test_existing_device_is_never_unmounted(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            env = self.make_env(base, enabled=None)
+            self.set_mode(env)
+            self.approve(env)
+            self.mount_stale(env, env['dev'])
+            before = env['mounts'].read_text()
+            self.assertEqual(env['run']('reattach'), {'ok': True})
+            self.assertFalse(env['umount_log'].exists())
+            self.assertEqual(env['mounts'].read_text(), before)
+
+    def test_reattach_requires_approval_and_matching_identity(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            env = self.make_env(base, enabled=None)
+            self.set_mode(env)
+            run = env['run']
+            # No approval.
+            self.assertEqual(run('reattach'), {})
+            self.assertEqual(env['mounts'].read_text(), '')
+            # Approval present mounts, manual disconnect cancels it.
+            self.approve(env)
+            self.assertEqual(run('reattach'), {'ok': True})
+            self.assertIn(str(env['point']), env['mounts'].read_text())
+            self.assertTrue(run('disconnect', run('status')['managed'])['ok'])
+            self.assertFalse((env['conf'] / 'reattach.json').exists())
+            env['mounts'].write_text('')
+            env['point'].exists() and env['point'].rmdir()
+            self.assertEqual(run('reattach'), {})
+            self.assertEqual(env['mounts'].read_text(), '')
+            # Wrong serial, size or UUID never mounts.
+            marker = self.approve(env)
+            serial = base / 'usb1/sda/serial'
+            size = base / 'usb1/sda/sda1/size'
+            for change, restore in [
+                (lambda: serial.write_text('other'), lambda: serial.write_text('drive-1')),
+                (lambda: size.write_text('200001'), lambda: size.write_text('200000')),
+                (lambda: env['uuidfile'].write_text(str(uuid.uuid4())),
+                 lambda: env['uuidfile'].write_text(env['identifier'])),
+            ]:
+                change()
+                self.assertEqual(run('reattach'), {})
+                self.assertEqual(env['mounts'].read_text(), '')
+                restore()
+            self.assertTrue(marker.exists())
+
+    def test_status_never_mounts_or_unmounts(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            env = self.make_env(base, enabled=None)
+            self.set_mode(env)
+            self.approve(env)
+            # Stale mount present: status leaves it alone.
+            self.mount_stale(env, '9:9')
+            stale = env['mounts'].read_text()
+            self.assertEqual(env['run']('status')['managed'], '7:9:9')
+            self.assertFalse(env['umount_log'].exists())
+            self.assertEqual(env['mounts'].read_text(), stale)
+            # No mount: status does not attach the approved drive.
+            env['mounts'].write_text('')
+            (base / 'private/owner').unlink()
+            env['point'].rmdir()
+            env['run']('status')
+            self.assertEqual(env['mounts'].read_text(), '')
+            self.assertFalse(env['umount_log'].exists())
+
+    def test_hotplug_hook_runs_reattach_only_for_sd_add_with_approval(self):
+        hook = (ROOT / 'overlay/etc/hotplug.d/block/90-easywrt-storage').read_text()
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            approval = base / 'reattach.json'
+            calls = base / 'calls'
+            cli = base / 'easywrt-storage.uc'
+            cli.write_text(f"#!/bin/sh\necho \"$@\" >> '{calls}'\n")
+            cli.chmod(0o700)
+            script = base / 'hook.sh'
+            script.write_text(hook.replace('/etc/easywrt-activity/reattach.json', str(approval))
+                                  .replace('/usr/libexec/easywrt-storage.uc', str(cli)))
+
+            def run(action, name):
+                env = os.environ.copy()
+                env['ACTION'] = action
+                env['DEVNAME'] = name
+                subprocess.run(['sh', str(script)], env=env, check=True, timeout=3)
+
+            run('add', 'sda1')
+            self.assertFalse(calls.exists())
+            approval.write_text('{}')
+            run('remove', 'sda1')
+            run('add', 'mmcblk0p1')
+            self.assertFalse(calls.exists())
+            run('add', 'sda1')
+            self.assertEqual(calls.read_text(), 'reattach\n')
+            run('add', 'sdb')
+            self.assertEqual(calls.read_text(), 'reattach\nreattach\n')

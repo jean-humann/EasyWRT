@@ -1,0 +1,5 @@
+# Managed by EasyWRT
+[ "${ACTION:-}" = add ] || exit 0
+case "${DEVNAME:-}" in sd*) ;; *) exit 0 ;; esac
+[ -f /etc/easywrt-activity/reattach.json ] || exit 0
+/usr/libexec/easywrt-storage.uc reattach >/dev/null 2>&1

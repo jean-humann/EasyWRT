@@ -67,6 +67,7 @@ class Sandbox:
 
         mapping = {
             '/usr/share/ucode/cortex/eventhistory.uc': self.modules / 'eventhistory.uc',
+            '/usr/libexec/easywrt-storage.uc': self.root / 'usr/libexec/easywrt-storage.uc',
             '/etc/easywrt-analytics': self.etc_dir,
             '/etc/easywrt-activity': self.activity_dir,
             '/tmp/easywrt-analytics': self.ram_dir,
@@ -396,6 +397,47 @@ print(sprintf('%J', {{
         self.assertNotIn('1.1.1.1', persisted)
         self.assertEqual(flash.stat().st_mode & 0o777, 0o600)
 
+
+    def test_sampler_requests_reattach_when_usb_missing_and_after_unplug(self):
+        fast_service(self.fx)
+        point, flag = setup_usb(self.fx, present=False)
+        usb_events = point / 'events.json'
+        seed_events(usb_events, [old_event(1767261500, 'Boot')])
+        marker(self.fx.etc_dir / 'usb.enabled')
+        events_marker = self.fx.etc_dir / 'events.enabled'
+        marker(events_marker)
+        calls = self.fx.base / 'reattach.calls'
+        cli = self.fx.root / 'usr/libexec/easywrt-storage.uc'
+        cli.write_text(f"#!/bin/sh\necho \"$1\" >> '{calls}'\n")
+        cli.chmod(0o700)
+        first = ('Mon Jan  1 10:00:00 2026 daemon.info hostapd: wlan0: AP-STA-CONNECTED '
+                 'aa:bb:cc:dd:ee:ff signal -55 dBm\n')
+        second = "Mon Jan  1 10:00:01 2026 daemon.notice netifd: Interface 'wan' is up\n"
+        self.fx.log_fixture.write_text(first)
+        ram = self.fx.ram_dir / 'events.json'
+        proc = self.fx.start_service()
+        try:
+            # Drive is missing at start: the sampler asks storage to remount it.
+            self.fx.wait_for(lambda: calls.exists() and 'reattach' in calls.read_text())
+            self.fx.wait_for(lambda: ram.exists() and len(json.loads(ram.read_text())) == 1)
+            flag.write_text('1')
+            self.fx.wait_for(
+                lambda: len(json.loads(usb_events.read_text())) == 2)
+            # Mid-run unplug: a failing checkpoint also asks for a remount.
+            before = calls.read_text().count('reattach')
+            flag.unlink()
+            self.fx.wait_for(lambda: calls.read_text().count('reattach') > before)
+            self.fx.log_fixture.write_text(first + second)
+            flag.write_text('1')
+            self.fx.wait_for(
+                lambda: ram.exists() and len(json.loads(ram.read_text())) == 3)
+            self.fx.stop_service(proc, events_marker)
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+                proc.communicate()
+        saved = json.loads(usb_events.read_text())
+        self.assertEqual([e['action'] for e in saved], ['Boot', 'Connected', 'WAN up'])
 
     def test_usb_missing_start_captures_ram_and_merges_when_drive_returns(self):
         fast_service(self.fx)
