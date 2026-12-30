@@ -29,6 +29,7 @@ function pairPoll() {
 			if (!storage('cloudDisconnect').ok) cloud('disconnect');
 			return { error: 'service' };
 		}
+		if (saved.orphan) result.orphan = true;
 	}
 	return result;
 }

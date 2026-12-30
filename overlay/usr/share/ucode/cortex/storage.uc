@@ -157,7 +157,7 @@ function locked(action, mode) {
 		let old = target(cfg, wasMedia ? (scan().media || {}) : {});
 		if (cfg.mode != 'cloud') fs.unlink(approval);
 		if (sync) sync('forget');
-		let removed = !old || !fs.lstat(old.path) || fs.unlink(old.path);
+		let removed = cfg.mode == 'ram' || cfg.mode == 'online' || (old && (!fs.lstat(old.path) || fs.unlink(old.path)));
 		return { ok: true, orphan: !removed };
 	}
 	if (action == 'cloudScope') {
@@ -248,7 +248,11 @@ function locked(action, mode) {
 		if (mode != cfg.mode) fs.unlink(approval);
 		if ((remote || connect) && sync) sync('forget');
 		let dc = remote && cloud ? cloud('disconnect') : null;
-		if (dc && !dc.ok) return { error: 'credentials' };
+		if (dc && !dc.ok) {
+			let out = { error: 'credentials' };
+			if (length(dc.resume_failures)) out.resume_failures = dc.resume_failures;
+			return out;
+		}
 		let removed = remote || cfg.mode == 'ram' || cfg.mode == 'online' || (old && (!fs.lstat(old.path) || fs.unlink(old.path)));
 		let out = { ok: true, orphan: !removed, stopped: remote && !!cloud };
 		if (dc && length(dc.resume_failures)) out.resume_failures = dc.resume_failures;

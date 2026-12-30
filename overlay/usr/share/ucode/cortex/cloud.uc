@@ -356,8 +356,10 @@ function is_num(v) {
 function read_text(path, limit) {
 	try {
 		let st = fs.stat(path);
-		if (!st || st.type != 'file' || st.size > limit) return null;
-		return fs.readfile(path, limit);
+		if (!st || st.type != 'file') return null;
+		let s = fs.readfile(path, limit + 1);
+		if (type(s) != 'string' || length(s) > limit) return null;
+		return s;
 	} catch (e) { return null; }
 }
 
@@ -479,7 +481,8 @@ function options_public(o) {
 }
 
 function cron_start() {
-	sh(CRON_INIT + ' enabled || ' + CRON_INIT + ' enable; ' + CRON_INIT + ' running || ' + CRON_INIT + ' start >/dev/null 2>&1');
+	if (sh(CRON_INIT + ' enabled || ' + CRON_INIT + ' enable >/dev/null 2>&1').rc != 0) return false;
+	return sh(CRON_INIT + ' running || ' + CRON_INIT + ' start >/dev/null 2>&1').rc == 0;
 }
 
 function cron_install(on) {
@@ -500,7 +503,11 @@ function cron_install(on) {
 			return false;
 		}
 	}
-	if (on) cron_start();
+	if (on && !cron_start()) {
+		common.crontab_update(null, '# easywrt-cloud-checkin', CRONTAB, CRONTAB_INSTALL, CRONTAB_LOCK);
+		common.crontab_update(null, '# easywrt-cloud-backup', CRONTAB, CRONTAB_INSTALL, CRONTAB_LOCK);
+		return false;
+	}
 	return true;
 }
 
@@ -830,7 +837,7 @@ function wan_collect(st, now) {
 }
 
 function to_count(v) {
-	if (is_num(v) && v >= 0 && v <= 1e12) return int(v);
+	if (is_num(v) && v >= 0 && v <= 9007199254740991) return int(v);
 	if (type(v) == 'string' && match(v, /^[0-9]+$/) && length(v) <= 15) return int(v);
 	return null;
 }
@@ -914,7 +921,7 @@ function run_resumes(st, now) {
 		    type(r.value) != 'string' || length(r.value) > 64) continue;
 		if (r.at > now) { push(keep, r); continue; }
 		let res = protection_call(r.action, r.value);
-		if (!res.ok && res.error != 'missing' && res.error != 'unsupported' && now - r.at < 86400) push(keep, r);
+		if (!res.ok && res.error != 'missing' && res.error != 'unsupported') push(keep, r);
 	}
 	st.resumes = keep;
 }
@@ -939,6 +946,20 @@ function action_args(act, raw) {
 	return null;
 }
 
+function durable_of(st) {
+	return { results: st.results, reboot: st.reboot, resumes: st.resumes };
+}
+
+function state_save(st) {
+	let raw = sprintf('%J', durable_of(st));
+	if (st._durable != raw) {
+		if (!save_private(STATE, raw)) return false;
+		st._durable = raw;
+	}
+	let vol = { wan: st.wan, rates: st.rates, cpu: st.cpu, devices: st.devices };
+	return save_private(VSTATE, sprintf('%J', vol));
+}
+
 function execute_action(act, args, st, now) {
 	if (act == 'reboot') return { ok: true, detail: 'rebooting' };
 	if (act == 'wifi_restart') {
@@ -953,12 +974,17 @@ function execute_action(act, args, st, now) {
 		return { ok: false, detail: 'Speed test failed: ' + err };
 	}
 	if (act == 'adguard_pause') {
-		let res = args.client ? protection_call('pause', args.client) : protection_call('protection', 'off');
-		if (!res.ok) return { ok: false, detail: 'AdGuard pause failed: ' + res.error };
 		let action = args.client ? 'resume' : 'protection';
 		let value = args.client ? args.client : 'on';
 		st.resumes = filter(st.resumes, r => !(type(r) == 'object' && r.action == action && r.value == value));
-		push(st.resumes, { at: now + args.minutes * 60, action: action, value: value });
+		let entry = { at: now + args.minutes * 60, action: action, value: value };
+		push(st.resumes, entry);
+		if (!state_save(st)) {
+			st.resumes = filter(st.resumes, r => r != entry);
+			return { ok: false, detail: 'AdGuard pause failed: storage' };
+		}
+		let res = args.client ? protection_call('pause', args.client) : protection_call('protection', 'off');
+		if (!res.ok) return { ok: false, detail: 'AdGuard pause failed: ' + res.error };
 		return { ok: true, detail: 'Paused for ' + args.minutes + ' minutes' };
 	}
 	return { ok: false, detail: 'unsupported action' };
@@ -967,10 +993,6 @@ function execute_action(act, args, st, now) {
 function add_result(st, id, ok, detail) {
 	if (st.results.length >= 20) st.results = slice(st.results, length(st.results) - 19);
 	push(st.results, { id: id, ok: ok === true, detail: clean_detail(detail) });
-}
-
-function durable_of(st) {
-	return { results: st.results, reboot: st.reboot, resumes: st.resumes };
 }
 
 function state_load() {
@@ -993,16 +1015,6 @@ function state_load() {
 	if (type(s) == 'object' && (exists(s, 'wan') || exists(s, 'rates') || exists(s, 'cpu') || exists(s, 'devices')))
 		st._durable = null;
 	return st;
-}
-
-function state_save(st) {
-	let raw = sprintf('%J', durable_of(st));
-	if (st._durable != raw) {
-		if (!save_private(STATE, raw)) return false;
-		st._durable = raw;
-	}
-	let vol = { wan: st.wan, rates: st.rates, cpu: st.cpu, devices: st.devices };
-	return save_private(VSTATE, sprintf('%J', vol));
 }
 
 function schedule_reboot() {
@@ -1261,6 +1273,8 @@ export function cloud(action, args) {
 		let result = request(t.tmp, c, 'POST', '/v1/checkin', sprintf('%J', payload));
 		let reply = result.ok ? decode(t.tmp + '/reply', 600000) : null;
 		drop_tmp(t);
+		let current = load_config();
+		if (!current || current.provider != 'easywrt') return { ok: true, skipped: true };
 		if (!result.ok) { st.devices = prevDevices; state_save(st); return result; }
 		if (type(reply) != 'object' || type(reply) == 'array') { st.devices = prevDevices; state_save(st); return { error: 'invalid_response' }; }
 		let sent = type(payload.results) == 'array' ? payload.results : [];

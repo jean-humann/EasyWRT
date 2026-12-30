@@ -846,6 +846,7 @@ print('200', end='')
         self.assertEqual(reqs[1], {'type': 'close'})
 
 
+@unittest.skipUnless(BUILDS, 'requires local ucode with fs.so')
 class StorageCloudPairingTest(unittest.TestCase):
     def test_cloud_paired_cleans_up_previous_storage(self):
         for binary in BUILDS:
@@ -980,6 +981,8 @@ with open('calls.jsonl', 'a') as f:
         'max_time': a[a.index('--max-time') + 1],
         'mime': mime, 'body': base64.b64encode(body).decode() if body is not None else None}) + '\n')
 out = Path(a[a.index('-o') + 1])
+if Path('drop_config').exists():
+    Path('conf/config.json').unlink()
 if method == 'GET' and path.startswith('/v1/backups/') and Path('backup_bytes').exists():
     out.write_bytes(Path('backup_bytes').read_bytes())
 elif method == 'PUT' and path.startswith('/v1/backups'):
@@ -1410,6 +1413,69 @@ print(json.dumps({'columns': ['mac', 'rx_bytes', 'tx_bytes'],
         self.uc('pair_poll')
         self.respond(dict(reply, code='bad code'))
         self.assertEqual(self.uc('pair_start'), {'error': 'invalid_response'})
+
+    def test_read_text_limits_content(self):
+        self.assertEqual(self.uc('connect', provider='easywrt', token=self.token), {'ok': True})
+        self.respond({'ok': True})
+        self.assertEqual(self.uc('checkin'), {'ok': True})
+        self.assertEqual(self.json_calls()[-1]['payload']['temp'], 42)
+        (self.thermal / 'thermal_zone0' / 'temp').write_text('42000' + ' ' * 60)
+        self.assertEqual(self.uc('checkin'), {'ok': True})
+        self.assertNotIn('temp', self.json_calls()[-1]['payload'])
+
+    def test_device_counts_accept_large_numeric_counters(self):
+        self.assertEqual(self.uc('connect', provider='easywrt', token=self.token), {'ok': True})
+        now = int(time.time())
+        self.write_state({'results': [], 'reboot': None, 'resumes': [], 'devices': {'next': now - 1, 'mac': {
+            'aa:bb:cc:dd:ee:01': {'rx': 1000, 'tx': 2000}}}})
+        self.nlbw_counts.write_text(json.dumps({
+            'aa:bb:cc:dd:ee:01': [2_000_000_000_001, 2_000_000_000_002]}))
+        self.respond({'ok': True})
+        self.assertEqual(self.uc('checkin'), {'ok': True})
+        self.assertEqual(self.json_calls()[-1]['payload']['devices'], [{
+            'mac': 'aa:bb:cc:dd:ee:01', 'name': 'Laptop',
+            'rx': 1_999_999_999_001, 'tx': 1_999_999_998_002}])
+
+    def test_resume_failures_retry_beyond_a_day(self):
+        self.assertEqual(self.uc('connect', provider='easywrt', token=self.token), {'ok': True})
+        now = int(time.time())
+        self.write_state({'results': [], 'reboot': None, 'resumes': [
+            {'at': now - 100000, 'action': 'resume', 'value': 'fail'},
+            {'at': now - 100000, 'action': 'resume', 'value': 'missing'}]})
+        self.respond({'ok': True})
+        self.assertEqual(self.uc('checkin'), {'ok': True})
+        self.assertEqual(self.read_state()['resumes'], [{'at': now - 100000, 'action': 'resume', 'value': 'fail'}])
+
+    def test_adguard_pause_requires_saved_resume(self):
+        self.assertEqual(self.uc('connect', provider='easywrt', token=self.token), {'ok': True})
+        self.vstate.mkdir()
+        self.respond({'ok': True, 'actions': [
+            {'id': 1, 'type': 'adguard_pause', 'args': {'minutes': 15}}]})
+        self.assertEqual(self.uc('checkin'), {'ok': True})
+        state = json.loads((self.conf / 'state.json').read_text())
+        self.assertEqual(state['results'], [
+            {'id': 1, 'ok': False, 'detail': 'AdGuard pause failed: storage'}])
+        self.assertEqual(state['resumes'], [])
+        ubus = self.base / 'ubus.log'
+        self.assertFalse(ubus.exists())
+
+    def test_checkin_skips_actions_when_disconnected_during_request(self):
+        self.assertEqual(self.uc('connect', provider='easywrt', token=self.token), {'ok': True})
+        self.respond({'ok': True, 'actions': [
+            {'id': 1, 'type': 'adguard_pause', 'args': {'minutes': 15}}]})
+        (self.base / 'drop_config').write_text('1')
+        self.assertEqual(self.uc('checkin'), {'ok': True, 'skipped': True})
+        self.assertFalse((self.base / 'ubus.log').exists())
+        self.assertFalse((self.conf / 'state.json').exists())
+
+    def test_cron_start_failure_removes_cloud_jobs(self):
+        self.cron.write_text('5 4 * * * /bin/other\n')
+        for check, action in [('enabled', 'enable'), ('running', 'start')]:
+            self.cron_init.write_text('#!/bin/sh\necho "$@" >> ' + str(self.base / 'cron.log')
+                + f'\n[ "$1" = {check} ] && exit 1\n[ "$1" = {action} ] && exit 1\nexit 0\n')
+            self.cron_init.chmod(0o700)
+            self.assertEqual(self.uc('connect', provider='easywrt', token=self.token), {'error': 'cron'})
+            self.assertEqual(self.cron.read_text().splitlines(), ['5 4 * * * /bin/other'])
 
     def test_checkin_state_split_and_failed_devices(self):
         self.assertEqual(self.uc('connect', provider='easywrt', token=self.token), {'ok': True})

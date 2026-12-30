@@ -90,6 +90,11 @@ function pairPanel(info, retry, h, state) {
 			try { result = await pairPoll(); } catch { result = null; }
 			if (!window.document.body.contains(box)) return;
 			if (result && result.ok && result.status === 'ok') {
+				const orphan = result.orphan
+					? warn(_('Your new location is saved. Delete the old copy from the previous drive before reusing it.')) : null;
+				status.replaceChildren(note(_('Connected. Loading cloud settings…')), ...(orphan ? [orphan] : []));
+				retry(orphan);
+			} else if (result && !result.ok && result.error === 'already_configured') {
 				status.replaceChildren(note(_('Connected. Loading cloud settings…')));
 				retry();
 			} else if (result && result.ok && result.status === 'pending') {
@@ -368,7 +373,7 @@ function cloud(state, info, commit, retry, h) {
 	const heading = E('h3', {}, [_('Connect Cloudflare')]);
 	root.append(heading);
 	if (!info.curl) {
-		root.append(note(_('Install curl on the router to use cloud storage.')), button(_('Check again'), retry));
+		root.append(note(_('Install curl on the router to use cloud storage.')), button(_('Check again'), () => retry()));
 		return root;
 	}
 
