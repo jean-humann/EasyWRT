@@ -227,9 +227,10 @@
 .u-chips button { min-width: 40px; height: 32px; padding: 0 10px; border: 1px solid var(--u-n04); border-radius: 4px; background: none; color: var(--u-t2); font-size: 13px; cursor: pointer; }
 .u-chips button[aria-checked="true"] { border-color: var(--u-blue); background: var(--u-blue-tint); color: var(--u-blue); }
 .u-fhead { margin: 20px 0 4px; color: var(--u-t1); font-size: 13px; font-weight: 600; }
-.u-fold { display: inline-flex; align-items: center; gap: 4px; height: 32px; margin-top: 4px; padding: 0; border: 0; background: none; color: var(--u-blue); font-size: 13px; cursor: pointer; }
-.u-fold .cx-icon { width: 14px; height: 14px; transition: transform .15s; }
-.u-fold[aria-expanded="true"] .cx-icon { transform: rotate(180deg); }
+button.u-fold { display: inline-flex; align-items: center; gap: 4px; height: 32px; margin-top: 4px; padding: 0; border: 0; background: none; color: var(--u-blue); font-size: 13px; cursor: pointer; }
+button.u-fold:hover, button.u-fold:focus-visible { color: var(--u-blue-2); }
+button.u-fold .cx-icon { width: 14px; height: 14px; transition: transform .15s; }
+button.u-fold[aria-expanded="true"] .cx-icon { transform: rotate(180deg); }
 .u-pw { position: relative; }
 .u-pw > input { padding-inline-end: 36px; }
 .u-pw .u-pw-reveal {
@@ -814,3 +815,41 @@ button.u-link.u-wiz-skip-sm { display: none; color: var(--u-t3) !important; font
 .u-call { display: inline-flex; align-items: center; gap: 4px; white-space: nowrap; }
 .u-call .cx-icon { width: 16px; height: 16px; }
 .u-call.u-bad { color: var(--u-red); }
+
+/* Settings mobile: scrollable tables, touch targets, disabled fields, 390px fit */
+.u-stbl-wrap { max-width: 100%; overflow-x: auto; -webkit-overflow-scrolling: touch; scrollbar-width: thin; scrollbar-color: var(--u-n06) transparent; }
+.u-stbl-wrap::-webkit-scrollbar { height: 6px; }
+.u-stbl-wrap::-webkit-scrollbar-thumb { background: var(--u-n06); border-radius: 3px; }
+.u-stbl-wrap:focus-visible { outline: 2px solid var(--u-blue); outline-offset: 2px; }
+.u-set :is(.u-sbox, .u-sbox-b, .u-sbox-inner, .u-frow, .u-fctl) { min-width: 0; }
+.u-set :is(input, select, textarea):disabled,
+.u-set :is(input, select, textarea)[readonly] { color: var(--u-t3); background: var(--u-n02); cursor: not-allowed; opacity: 1; }
+.u-set :is(input, select, textarea):disabled { border-color: var(--u-n03); }
+.u-set .u-frow:has(:disabled) :is(.u-flabel, .u-fhelp),
+.u-set .u-frow.u-ro :is(.u-flabel, .u-fhelp) { color: var(--u-t3); }
+.u-set .u-fhelp, .u-set .u-muted { overflow-wrap: anywhere; }
+@media (max-width: 768px) {
+	.u-stbl-wrap { padding-bottom: 2px; }
+	.u-stbl { min-width: max-content; }
+	.u-stbl :is(th, td) { padding-inline: 10px; }
+	.u-set button, .u-set .btn, .u-set a.btn, .u-set button.u-link, .u-set a.u-link { min-height: 44px; }
+	.u-set button { height: auto; }
+	.u-set :is(.u-sbox-fold, .u-back, .u-pw-reveal, .u-forder-btns > button, .u-mv button) { min-width: 44px; min-height: 44px; }
+	.u-set .u-pw-reveal { inset-block-start: 0; inset-inline-end: 0; }
+	.u-set :is(input:not([type="checkbox"]):not([type="radio"]), select, textarea) { min-height: 44px; }
+	.u-set :is(.u-fcheck, .u-card, .u-ap-permission, .u-slinks a, .u-slinks button.u-link) { min-height: 44px; }
+	.u-set .u-chips button { height: auto; min-height: 44px; }
+	.u-set .u-fold { height: auto; min-height: 44px; }
+	.u-set .u-mgmt-toggle { height: auto; min-height: 44px; }
+}
+@media (max-width: 480px) {
+	.u-set { box-sizing: border-box; max-width: 100%; padding-inline: 12px; }
+	.u-set .u-sbox { box-sizing: border-box; max-width: 100%; margin-inline: -12px; padding-inline: 12px; }
+	.u-mgmt-title { padding-left: 0; }
+	.u-mgmt-title .u-mgmt-setup { width: 100%; justify-content: center; }
+	.u-set :is(.u-form, .u-mgmt-settings, .u-mgmt-grid, .u-mgmt-side, .u-mgmt-pw, .u-setup-editor) { max-width: 100%; box-sizing: border-box; }
+	.u-set :is(pre, code, textarea) { max-width: 100%; overflow-wrap: anywhere; }
+	.u-mgmt .u-chips { flex-wrap: wrap; }
+	.u-upd-actions .btn, .u-mgmt-actions .btn { flex: 1 1 auto; }
+	.u-stbl-wrap { margin-inline: 0; }
+}

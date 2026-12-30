@@ -121,9 +121,11 @@ return view.extend({
 		this.isp = isp;
 		this.speedtest = speedtest;
 		this.mwan = mwan;
-		const speed = !!speedtest && location.hash == '#speedtest';
-		const latHash = location.hash == '#latency';
-		const mwanHash = !!this.multiwan && !!mwan && location.hash == '#multiwan';
+		const hash = location.hash;
+		let target = null;
+		if (hash === '#speedtest' && speedtest && sched) target = 'speedtest';
+		else if (hash === '#latency' && this.latency && lat) target = 'latency';
+		else if (hash === '#multiwan' && this.multiwan && mwan) target = 'multiwan';
 
 		this.lat = lat;
 		this.sched = sched;
@@ -132,15 +134,37 @@ return view.extend({
 		ifaces.forEach((i) => this.live[i.interface] = i);
 		this.ports = ports.map((p) => p.device).filter(Boolean);
 		this.snap = snap;
+		this.advanced = !!target;
 		this.root = E('div', { 'class': 'u-set' });
-		if (location.hash == '#new') this.edit(null);
-		else if (location.hash == '#wifi' && this.wifi) { this.list(); this.wifi.repeater.find() ? this.editWifi(this.wifi.repeater.find(), true) : this.editWifi(this.wifi.wifiwan.uplink()); }
+		if (!this.hashBound) {
+			this.hashBound = true;
+			window.addEventListener('hashchange', () => this.reveal());
+		}
+		if (hash == '#new') this.edit(null);
+		else if (hash == '#wifi' && this.wifi) { this.list(); this.wifi.repeater.find() ? this.editWifi(this.wifi.repeater.find(), true) : this.editWifi(this.wifi.wifiwan.uplink()); }
 		else this.list();
 
-		if (speed || (latHash && this.lat) || mwanHash)
-			requestAnimationFrame(() => document.getElementById(speed ? 'u-speedtest' : mwanHash ? 'u-multiwan' : 'u-latency')?.scrollIntoView());
+		if (target) this.show(target);
 
 		return this.root;
+	},
+
+	show(target) {
+		if (!this.adv) return;
+		this.advanced = true;
+		this.adv.hidden = false;
+		this.fold?.setAttribute('aria-expanded', 'true');
+		requestAnimationFrame(() => document.getElementById(target == 'speedtest' ? 'u-speedtest' : target == 'multiwan' ? 'u-multiwan' : 'u-latency')?.scrollIntoView({ block: 'start' }));
+	},
+
+	reveal() {
+		let target = null;
+		if (location.hash === '#speedtest' && this.speedtest && this.sched) target = 'speedtest';
+		else if (location.hash === '#latency' && this.latency && this.lat) target = 'latency';
+		else if (location.hash === '#multiwan' && this.multiwan && this.mwan) target = 'multiwan';
+		if (!target) return;
+		this.show(target);
+		history.replaceState(null, '', location.pathname);
 	},
 
 	wanZone: () => wan.wanZone(),
@@ -335,6 +359,12 @@ return view.extend({
 			adv.hidden = !adv.hidden;
 			ev.currentTarget.setAttribute('aria-expanded', String(!adv.hidden));
 		} }, [ _('Advanced'), data.icon('chevron-down') ]);
+		this.adv = adv;
+		this.fold = fold;
+		const tools = [
+			this.speedtest && this.sched ? [ _('Speed Test'), () => this.show('speedtest') ] : null,
+			this.latency && this.lat ? [ _('Internet Latency'), () => this.show('latency') ] : null
+		].filter(Boolean);
 		const wifi = this.wifi;
 		const rp = wifi ? wifi.repeater.find() : null;
 
@@ -361,9 +391,10 @@ return view.extend({
 					[ _('Speed'), (p) => p.up ? data.linkSpeed(p.speed) : null ],
 					[ _('Connection'), (p) => p.up ? _('Connected') : _('Not Connected') ]
 				], portRows)) : '',
-			this.speedtest && this.sched?.enabled ? set.info(_('Automatic speed tests are on. See Advanced → Speed Test.')) : '',
+			this.speedtest && this.sched?.enabled ? set.info(_('Automatic speed tests are on.')) : '',
 			wans.length || rp ? '' : set.info([ _('No Internet connection is configured on this router.'),
 				gw ? _('It reaches the Internet through %s on %s.').format(gw.gateway, data.netLabel(gw.iface.interface)) : '' ].filter(Boolean).join(' ')),
+			set.links(tools),
 			fold,
 			adv
 		]);

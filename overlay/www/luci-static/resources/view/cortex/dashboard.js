@@ -82,19 +82,6 @@ function missingActivity(deps) {
 	return deps.missing.activity.filter((p) => p === 'nlbwmon' || p === 'luci-app-nlbwmon');
 }
 
-function reviewPackages(review, fallback) {
-	const out = [];
-
-	[ review?.packages, review?.missing ].forEach((list) => {
-		if (!Array.isArray(list)) return;
-		list.forEach((p) => {
-			const name = typeof p === 'string' ? p : (p?.name || p?.id || '');
-			if (name && out.indexOf(name) < 0) out.push(name);
-		});
-	});
-
-	return out.length ? out : fallback;
-}
 
 function loadSpeedtest() {
 	const L = getLoader();
@@ -764,7 +751,7 @@ return view.extend({
 			_('%s free of %s').format(data.fmtBytes((d.avail ?? d.free) * 1024), data.fmtBytes(d.total * 1024))) : '';
 		dom.content(this.healthCard, [ _('Router health'), E('div', { 'class': 'u-rh-stats' }, [
 			trend(_('Processor'), cpu, 0), trend(_('Memory'), ram, 1)
-		]), bar(_('Connections'), stat.connections, stat.limit, `${stat.connections} / ${stat.limit}`),
+		]), bar(_('Tracked connection entries'), stat.connections, stat.limit, `${stat.connections} / ${stat.limit}`),
 		disk(_('Flash storage'), info?.root), disk(_('RAM disk'), info?.tmp) ]);
 	},
 
@@ -1075,13 +1062,12 @@ return view.extend({
 
 		if (haveNlbw)
 			return E('span', { 'data-tip': extra != null
-				? _('Traffic to and from outside the local networks in the current bandwidth monitor period (nlbwmon), including earlier restarts saved to the cloud.')
-				: _('Traffic to and from outside the local networks in the current bandwidth monitor period (nlbwmon).') }, [ data.fmtBytes(usage) ]);
+				? _('Traffic to and from outside the local networks in the current bandwidth monitor period, including earlier restarts saved to the cloud.')
+				: _('Traffic to and from outside the local networks in the current bandwidth monitor period.') }, [ data.fmtBytes(usage) ]);
 
 		if (missing.length) {
-			const list = missing.join(', ');
-			const tip = _('The bandwidth monitor packages (%s) are not installed. Open Settings > Management > Feature dependencies to install them.').format(list);
-			const attrs = { 'class': 'u-link', 'href': L.url('admin/settings/management'), 'data-tip': tip, 'aria-label': tip };
+			const tip = _('Traffic usage reporting is not installed. Open Add-ons to install the bandwidth monitor.');
+			const attrs = { 'class': 'u-link', 'href': L.url('admin/settings/addons'), 'data-tip': tip, 'aria-label': tip };
 
 			if (this.managementWritable !== false && !this.installBlocked && !this.install?.busy)
 				attrs.click = (ev) => { ev.preventDefault(); this.reviewFeatureInstall(); };
@@ -1090,8 +1076,8 @@ return view.extend({
 		}
 
 		if (this.nlbwRun && this.nlbwRun.absent) {
-			const tip = _('The bandwidth monitor helper is missing from this router. Reinstall the bandwidth monitor packages or open Settings > Management > Feature dependencies.');
-			const attrs = { 'class': 'u-link', 'href': L.url('admin/settings/management'), 'data-tip': tip, 'aria-label': tip };
+			const tip = _('The bandwidth monitor service is not installed on this router. Open Add-ons to install it.');
+			const attrs = { 'class': 'u-link', 'href': L.url('admin/settings/addons'), 'data-tip': tip, 'aria-label': tip };
 
 			if (this.managementWritable !== false && !this.installBlocked && !this.install?.busy)
 				attrs.click = (ev) => { ev.preventDefault(); this.reviewFeatureInstall(); };
@@ -1101,18 +1087,18 @@ return view.extend({
 
 		if (this.nlbwRun && this.nlbwRun.ok === false) {
 			if (this.nlbwRun.denied)
-				return E('span', { 'data-tip': _('Traffic accounting data is not available for this account. Check LuCI permissions.') }, [ '-' ]);
+				return E('span', { 'data-tip': _('Traffic accounting data is not available for this account. Check LuCI permissions.') }, [ _('Unavailable') ]);
 			if (this.nlbwRun.error && this.nlbwRun.error !== 'empty')
-				return E('span', { 'data-tip': _('Traffic accounting is unavailable. Check that nlbwmon is running and the router connection.') }, [ '-' ]);
+				return E('span', { 'data-tip': _('Traffic accounting is unavailable. Check that the bandwidth monitor service is running and the router connection.') }, [ _('Unavailable') ]);
 		}
 
 		if (this.deps && this.deps.ok === false)
-			return E('span', { 'data-tip': _('Could not check whether nlbwmon is installed. Open Settings > Management > Feature dependencies.') }, [ '-' ]);
+			return E('span', { 'data-tip': _('Could not check whether the bandwidth monitor is installed. Open Add-ons to check it.') }, [ _('Unavailable') ]);
 
 		if (!this.nlbwRun)
-			return E('span', { 'data-tip': _('Traffic accounting data is not available yet.') }, [ '-' ]);
+			return E('span', { 'data-tip': _('Traffic accounting data is not available yet.') }, [ _('Loading…') ]);
 
-		return E('span', { 'data-tip': _('nlbwmon is installed but has not recorded traffic data yet. Check that the service is running under Startup.') }, [ '-' ]);
+		return E('span', { 'data-tip': _('The bandwidth monitor is installed but has not recorded traffic data yet. Check that the service is running under Startup.') }, [ _('No data yet') ]);
 	},
 
 	updateUsage() {
@@ -1157,9 +1143,9 @@ return view.extend({
 				E('div', {}, [ E('strong', {}, [ _('Install is not available') ]), E('ul', {}, lines.map((line) => E('li', {}, [ line ]))) ])
 			]),
 			E('p', { 'class': 'u-muted' }, [
-				_('Install %s with the package manager, or open Settings > Management > Feature dependencies.').format((this.nlbwMissing || []).join(', '))
+				_('Install the bandwidth monitor from Add-ons, or ask an administrator to install it.')
 			]),
-			E('p', {}, [ E('a', { 'class': 'u-link', 'href': L.url('admin/settings/management') }, [ _('Settings > Management feature dependencies') ]) ]),
+			E('p', {}, [ E('a', { 'class': 'u-link', 'href': L.url('admin/settings/addons') }, [ _('Open Add-ons') ]) ]),
 			E('div', { 'class': 'button-row' }, [ close ])
 		]);
 	},
@@ -1167,7 +1153,6 @@ return view.extend({
 	confirmFeatureInstall(review) {
 		const mod = this.nlbwMod;
 		if (!mod) return;
-		const packages = reviewPackages(review, this.nlbwMissing);
 		const warnings = Array.isArray(review.warnings) ? review.warnings.filter(Boolean) : [];
 		const status = E('p', { 'class': 'u-muted', 'role': 'status' }, [ _('Ready to install.') ]);
 		const cancel = E('button', { 'type': 'button', 'class': 'btn', 'click': () => {
@@ -1195,7 +1180,7 @@ return view.extend({
 			}) : { ok: false, reason: _('Installing packages is not available on this router.') };
 
 			if (res.ok) {
-				status.textContent = _('Packages installed. Refreshing data…');
+				status.textContent = _('Bandwidth monitor installed. Refreshing data…');
 				this.install = { busy: true, status: status.textContent };
 				ui.hideModal();
 				await this.refreshNlbwAfterInstall();
@@ -1215,12 +1200,12 @@ return view.extend({
 			this.updateUsage();
 		} }, [ _('Install') ]);
 
-		ui.showModal(_('Install bandwidth monitor packages?'), [
-			E('p', {}, [ _('Install %s to show data usage and application totals?').format(packages.join(', ')) ]),
+		ui.showModal(_('Install bandwidth monitor?'), [
+			E('p', {}, [ _('Install the bandwidth monitor to show data usage and application totals?') ]),
 			...warnings.map((w) => E('p', { 'class': 'u-warn' }, [ w ])),
 			status,
 			E('p', { 'class': 'u-muted' }, [
-				E('a', { 'class': 'u-link', 'href': L.url('admin/settings/management') }, [ _('Settings > Management feature dependencies') ])
+				E('a', { 'class': 'u-link', 'href': L.url('admin/settings/addons') }, [ _('Open Add-ons') ])
 			]),
 			E('div', { 'class': 'button-row' }, [ cancel, confirm ])
 		]);
@@ -1471,7 +1456,7 @@ return view.extend({
 				...s.radios.map(widths)
 			]) : '',
 			this.qosCard(),
-			E('button', { 'type': 'button', 'class': 'u-link u-dlink', 'click': () => dashw.customize(this) }, [ _('Dashboard Widgets') ])
+			E('button', { 'type': 'button', 'class': 'u-link u-dlink', 'id': 'u-dash-widgets', 'aria-controls': 'u-dashw-panel', 'aria-expanded': 'false', 'click': () => dashw.customize(this) }, [ _('Dashboard Widgets') ])
 		]);
 
 		dashw.draw(this);
@@ -1518,7 +1503,7 @@ return view.extend({
 		const ok = (t) => E('span', { 'class': 'u-dok' }, [ t ]);
 		const warn = (t) => E('span', { 'class': 'u-dwarn' }, [ t ]);
 		const ip6 = this.uplinkIp6(s, ui);
-		const ms = (v) => v == null ? '-' : `${Math.round(v)} ms`;
+		const ms = (v) => v == null ? _('Not available') : `${Math.round(v)} ms`;
 
 		this.wpanel?.close();
 		this.lpanel?.close();
@@ -1547,7 +1532,7 @@ return view.extend({
 			dom.content(body, [
 				cui.section(sta ? _('WiFi Connectivity Details') : _('Wired Connectivity Details'), cui.kv([
 					[ _('Connection Status'), ui.up ? ok(_('Online')) : E('span', { 'class': 'u-bad' }, [ _('Offline') ]) ],
-					[ _('Service Provider'), isp ? this.ispTag(isp) : '-' ],
+					[ _('Service Provider'), isp ? this.ispTag(isp) : _('Not configured') ],
 					[ _('Interface'), data.netLabel(ui.interface) ],
 					[ sta ? _('WiFi Network') : _('Port'), E('a', { 'href': L.url('admin/settings/internet') }, [ sta ? `${sta.ssid || '-'} · ${sta.radio?.band || ''}` : (lower.name || ui.device || '-') ]) ],
 					[ _('Protocol'), (ui.proto || '-').toUpperCase() ],
@@ -1556,22 +1541,22 @@ return view.extend({
 				])),
 				cui.section(_('Connection'), cui.kv([
 					[ _('Throughput'), this.panelRate = E('span', {}, this.live ? this.rate2(this.live) : [ '—' ]) ],
-					...(this.latencyMod ? [ [ _('Latency'), ms(lat) ], [ _('Packet Loss'), lossNow == null ? '-' : `${+lossNow.toFixed(1)}%` ] ] : []),
-					[ win.full ? _('Internet Uptime (24h)') : _('Internet Uptime (%s)').format(win.range || '-'), uptime24 == null ? '-' : `${+uptime24.toFixed(2)}%` ],
-					[ _('Connected For'), ui.uptime ? data.fmtDuration(ui.uptime) : '-' ]
+					...(this.latencyMod ? [ [ _('Latency'), ms(lat) ], [ _('Packet Loss'), lossNow == null ? _('Not available') : `${+lossNow.toFixed(1)}%` ] ] : []),
+					[ win.full ? _('Internet Uptime (24h)') : _('Internet Uptime (%s)').format(win.range || '-'), uptime24 == null ? _('Not available') : `${+uptime24.toFixed(2)}%` ],
+					[ _('Connected For'), ui.uptime ? data.fmtDuration(ui.uptime) : _('Not available') ]
 				]), { extra: level ? E('span', { 'class': level == 'good' ? 'u-dok' : 'u-dwarn' }, [ this.latencyMod.fmt.label(level) ]) : null }),
 				sta ? cui.section(_('Physical & Link Details'), cui.kv([
-					[ _('Signal'), sta.signal != null ? `${sta.signal} dBm${data.signalLevel(sta.signal) ? ` · ${data.signalLevel(sta.signal).word}` : ''}` : '-' ],
-					[ _('Channel'), sta.channel ?? '-' ],
-					[ _('Link Rate'), sta.link?.rx?.rate ? `${data.fmtKbit(sta.link.rx.rate)} / ${data.fmtKbit(sta.link.tx?.rate)}` : '-' ]
+					[ _('Signal'), sta.signal != null ? `${sta.signal} dBm${data.signalLevel(sta.signal) ? ` · ${data.signalLevel(sta.signal).word}` : ''}` : _('Not available') ],
+					[ _('Channel'), sta.channel ?? _('Not available') ],
+					[ _('Link Rate'), sta.link?.rx?.rate ? `${data.fmtKbit(sta.link.rx.rate)} / ${data.fmtKbit(sta.link.tx?.rate)}` : _('Not available') ]
 				])) : cui.section(_('Physical & Link Details'), cui.kv([
-					[ _('Speed'), lower.speed ? ok(lower.speed) : '-' ],
-					[ _('Duplex'), lower.duplex || '-' ]
+					[ _('Speed'), lower.speed ? ok(lower.speed) : _('Not available') ],
+					[ _('Duplex'), lower.duplex || _('Not available') ]
 				])),
 				this.latencyMod && targets.length ? cui.section(_('SLA Monitor'), targets.map((t, i) => E('div', { 'class': 'u-sla' }, cui.kv([
 					[ _('Verification Server %d').format(i + 1), E('span', {}, [ E('i', { 'class': `u-sla-dot${t.current == null ? ' off' : ''}` }), ' ', `${t.method == 'tcp' || t.probe == 'tcp' ? 'TCP' : 'Ping'} (${t.host})` ]) ],
 					[ _('Latency'), ms(t.current) ],
-					[ win.full ? _('Availability') : _('Availability (%s)').format(win.range || '-'), avail[i] == null ? '-' : `${+avail[i].toFixed(2)}%` ]
+					[ win.full ? _('Availability') : _('Availability (%s)').format(win.range || '-'), avail[i] == null ? _('Not available') : `${+avail[i].toFixed(2)}%` ]
 				]))), { extra: up24.length ? (passing ? ok(_('Passing')) : warn(_('Degraded'))) : null }) : '',
 				this.sqmMod && q ? cui.section(_('Capacity'), cui.kv([
 					[ _('ISP Download Capacity'), data.fmtKbit(q.download) ],

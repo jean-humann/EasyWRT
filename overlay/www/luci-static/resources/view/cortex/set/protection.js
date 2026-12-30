@@ -635,6 +635,15 @@ return view.extend({
 			return !!(service?.config === true || service?.detected?.config === true ||
 				info?.config === true || info?.status?.config === true);
 		}
+		function installedOf(info, service) {
+			if (service?.ok !== false && typeof service?.installed === 'boolean') return service.installed === true;
+			if (info?.installed === true) return true;
+			if (info?.profile && info.profile !== 'none') return true;
+			return service?.ok !== false && (configPresent(info, service) || service?.detected?.present === true);
+		}
+		function needsManagedSetup(info, service) {
+			return info?.setup === true || !(service?.ok !== false && service?.ready === true && service?.setup !== true);
+		}
 		function canImport(info, service) {
 			if (service?.ok === false) return false;
 			if (service) {
@@ -698,7 +707,7 @@ return view.extend({
 			if (mode === 'managed') {
 				const origin = service?.ownership?.origin || info?.ownership?.origin || null;
 				rows.push(note(_('EasyWRT manages this AdGuard Home service.')));
-				if (service?.setup === true || info?.setup === true) {
+				if (info?.setup === true || needsManagedSetup(info, service)) {
 					rows.push(actions(button(_('Set up EasyWRT access'), () => serviceFlow('setup', 'managed', {}, _('Set up EasyWRT access?'), [
 						_('This creates a separate EasyWRT administrator, starts AdGuard Home if needed and routes DNS through it.')
 					], _('Set up'), _('Setting up AdGuard Home…'), { success: _('AdGuard Home setup finished.') }), 'btn primary')));
@@ -786,16 +795,22 @@ return view.extend({
 		}
 		function connect(info, service) {
 			const managed = ownershipOf(info, service) === 'managed';
+			const managedSetup = managed && needsManagedSetup(info, service);
 			const importControls = managed ? [] : importRows(info, service);
-			const primary = managed ? set.box(_('EasyWRT access'), null, [
+			const primary = managed ? set.box(_('EasyWRT access'), null, managedSetup ? [
 				note(_('This AdGuard Home service is managed by EasyWRT. Set up EasyWRT access to sign in and route DNS through it.')),
 				button(_('Set up EasyWRT access'), () => serviceFlow('setup', 'managed', {}, _('Set up EasyWRT access?'), [
 					_('This creates a separate EasyWRT administrator, starts AdGuard Home if needed and routes DNS through it.')
 				], _('Set up'), _('Setting up AdGuard Home…'), { success: _('AdGuard Home setup finished.') }), 'btn primary')
+			] : [
+				note(_('EasyWRT manages this AdGuard Home service. Sign in below to reconnect.')),
+				button(_('Refresh'), () => refresh(), 'btn', true)
 			]) : (importControls.length ? set.box(_('Import and manage'), null, importControls) : null);
 			const boxes = [primary, account()].filter(Boolean);
 			return [
-				E('h2', {}, [_('Connect AdGuard Home')]), note(_('AdGuard Home is running on this router, but EasyWRT isn’t connected to it. Choose how EasyWRT should sign in.')),
+				E('h2', {}, [managed && !managedSetup ? _('Reconnect to AdGuard Home') : _('Connect AdGuard Home')]),
+				note(managed && !managedSetup ? _('EasyWRT manages this AdGuard Home service. Sign in to reconnect.') :
+					_('AdGuard Home is running on this router, but EasyWRT isn’t connected to it. Choose how EasyWRT should sign in.')),
 				E('div', { class: 'ew-protection-grid' }, boxes),
 				note(_('Your OpenWrt password and AdGuard Home password are separate.'))
 			];
@@ -980,7 +995,7 @@ return view.extend({
 			dom.content(header, quick);
 			if (fast) return dom.content(body, overview(null, usage, clients));
 			const mode = ownershipOf(info, service);
-			const missing = info?.profile === 'none' && info.installed === false;
+			const missing = info?.profile === 'none' && info.installed === false && !installedOf(info, service);
 			const retained = missing && configPresent(info, service);
 			const depsMissing = deps && typeof deps === 'object' && deps.missing && typeof deps.missing === 'object' ? deps.missing : {};
 			const protectionMissing = [...new Set([...textList(info?.missing), ...textList(depsMissing.protection)])];
@@ -1023,7 +1038,7 @@ return view.extend({
 				} else rows.push(note(_('On your home network, open the router’s address on port 3000 to finish setup.')));
 				return dom.content(body, [set.box(_('Finish setting up AdGuard Home'), null, rows), pairing].filter(Boolean));
 			}
-			if (state?.error === 'auth' && !savedLogin(info, service) && mode !== 'connected' &&
+			if (!readOnly && state?.error === 'auth' && !savedLogin(info, service) && mode !== 'connected' &&
 				(canImport(info, service) || info?.installed !== false)) {
 				if (temporary) { temporary = null; password.value = ''; report('auth'); }
 				return dom.content(body, [...connect(info, service), pairing].filter(Boolean));

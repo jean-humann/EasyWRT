@@ -324,7 +324,7 @@ return view.extend({
 		const radio = ([ k, t ]) => E('label', { class: 'u-check' }, [
 			E('input', { type: 'radio', name: 'u-ptype', checked: this.type === k ? '' : null,
 				'change': () => { this.type = k; this.sel = {}; redraw(); } }),
-			E('span', {}, [ k == 'all' ? t : `${t} (${n(k)})` ]) ]);
+			E('span', {}, [ `${t} (${n(k)})` ]) ]);
 		/* one facet: its values with counts (over the rows the other filters leave) */
 		const facet = ([ k, title ]) => {
 			const cnt = new Map();
@@ -396,7 +396,7 @@ return view.extend({
 
 		dom.content(this.main, [
 			upnpNotice,
-			routing ? set.table([
+			routing ? E('div', { role: 'region', 'aria-label': _('Routing rules') }, [ set.table([
 				[ _('Priority'), r => r.priority ?? _('Auto') ],
 				[ _('Name'), r => [r.label, !r.enabled && _('Disabled')].filter(Boolean).join(' · ') || '-' ],
 				[ _('IP Version'), r => r.version ],
@@ -406,27 +406,27 @@ return view.extend({
 				[ _('Action'), r => r.action ],
 				[ _('Protocol'), r => r.proto ],
 				[ _('Destination port'), r => many(r.dport) ]
-			], shown, r => r.open(), n('pbr') ? _('No matching routing rules.') : _('No routing rules configured.'))
-			: upnpView ? set.table([
+			], shown, r => r.open(), typed.length ? _('No matching routing rules.') : _('No routing rules configured.')) ])
+			: upnpView ? E('div', { role: 'region', 'aria-label': _('UPnP leases') }, [ set.table([
 				[ _('Description'), (r) => E('span', { 'class': 'u-sc-name' }, [ r.name ]) ],
 				[ _('Protocol'), (r) => r.proto || '—' ],
 				[ _('External Port'), (r) => r.extport || '—' ],
 				[ _('Internal Target'), (r) => r.targetDisplay || '—' ],
 				[ _('Expires'), (r) => r.expiresText ]
-			], shown, (r) => r.open(), upnpEmpty)
-			: set.table([
+			], shown, (r) => r.open(), upnpEmpty) ])
+			: E('div', { role: 'region', 'aria-label': _('Policies') }, [ set.table([
 				[ _('Name'), (r) => E('span', { 'class': `u-sc-name${r.enabled ? '' : ' u-muted'}` }, [ r.name ]) ],
 				[ _('Policy Type'), (r) => r.sub ],
 				[ _('Action'), (r) => r.action ],
 				[ _('Protocol'), (r) => r.proto || '-' ],
-				[ _('Src. Zone'), (r) => r.srcZone || '-' ],
+				[ _('Source Zone'), (r) => r.srcZone || '-' ],
 				[ _('Source'), (r) => r.type == 'dns' ? '-' : many(r.src) ],
-				[ _('Dst. Zone'), (r) => r.dstZone || '-' ],
+				[ _('Destination Zone'), (r) => r.dstZone || '-' ],
 				[ _('Destination'), (r) => r.type == 'upnp' ? (r.dstDisplay || '-') : many(r.dst) ],
-				[ _('Dst. Port'), (r) => r.type == 'dns' ? '-' : many(r.dport) ],
+				[ _('Destination Port'), (r) => r.type == 'dns' ? '-' : many(r.dport) ],
 				[ _('Interface'), (r) => r.iface || '-' ],
 				[ fw.hitsHead(), (r) => fw.hitsCell(this.m, r, counts), 'u-fw-hits-col' ]
-			], shown, (r) => r.open(), _('No matching policies.')),
+			], shown, (r) => r.open(), typed.length ? _('No matching policies.') : _('No policies configured.')) ]),
 			foot,
 			scopeNote,
 			routing ? set.links([ [ _('Routing table'), L.url('admin/settings/policy/routing') ], [ _('Internet connections'), L.url('admin/settings/internet') ], [ _('Routing rules in LuCI'), L.url('admin/network/routes') ] ])

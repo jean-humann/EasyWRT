@@ -39,6 +39,24 @@ function eventType(program, msg) {
 	return program;
 }
 
+function familyOf(msg) {
+	const s = String(msg || '');
+
+	if (/\bipv6\b|inet6|dhcpv6|icmp6|icmpv6|router advertisement/i.test(s)) return 'IPv6';
+	if (/\bipv4\b|dhcpv4|\bicmp\b|\barp\b|\binet\b/i.test(s)) return 'IPv4';
+
+	return null;
+}
+
+function relatedLink(r) {
+	if (/^(dnsmasq|dnsmasq-dhcp|odhcpd)$/.test(r.prog)) return [ _('DNS Activity'), 'admin/settings/activity' ];
+	if (r.prog === 'netifd') return [ _('Internet settings'), 'admin/settings/internet' ];
+	if (r.prog === 'hostapd') return [ _('WiFi settings'), 'admin/settings/wifi' ];
+	if (r.prog === 'dropbear') return [ _('Security settings'), 'admin/settings/security' ];
+
+	return null;
+}
+
 function parse(text) {
 	const out = [];
 
@@ -59,6 +77,7 @@ function parse(text) {
 			level: LEVEL[m.prio] || 1,
 			prog: program,
 			event: eventType(program, m.msg),
+			family: familyOf(m.msg),
 			msg: m.msg
 		});
 	});
@@ -68,6 +87,10 @@ function parse(text) {
 
 function sevBar(n) {
 	return E('span', { 'class': `u-sev s${n}`, 'data-tip': LEVEL_NAME[n], 'role': 'img', 'aria-label': LEVEL_NAME[n] }, [ E('i'), E('i'), E('i'), E('i') ]);
+}
+
+function sevCell(n) {
+	return E('span', { 'class': 'u-sev-wrap' }, [ sevBar(n), ' ', E('span', { 'class': 'u-sev-t' }, [ LEVEL_NAME[n] ]) ]);
 }
 
 function when(d) {
@@ -102,13 +125,14 @@ return view.extend({
 		this.filters = {};
 		this.minLevel = 0;
 		this.hours = 0;
+		this.expanded = new Set();
 
 		this.table = new cui.Table([
 			{ key: 'cat', title: _('Category'), cls: 'u-c-cat' },
 			{ key: 'event', title: _('Event'), cls: 'u-c-prog' },
 			/* LG05: one dense line per event on every width; the list scrolls sideways */
-			{ key: 'msg', title: _('Description'), fixed: true, phone: true, action: true, cls: 'u-c-msg' },
-			{ key: 'level', title: _('Severity'), phone: true, render: (r) => sevBar(r.level) },
+			{ key: 'msg', title: _('Description'), fixed: true, phone: true, action: true, cls: 'u-c-msg', render: (r) => this.msgCell(r) },
+			{ key: 'level', title: _('Severity'), phone: true, render: (r) => sevCell(r.level) },
 			{ key: 't', title: _('Date / Time'), value: (r) => r.t.getTime(), render: (r) => when(r.t) }
 		], { id: 'logs', rowKey: 'id', noun: _('Events'), onclick: (r) => this.detail(r),
 			noData: [ _('No events yet'), _('The system log is empty.') ],
@@ -153,12 +177,52 @@ return view.extend({
 			this.summary, this.table.node, E('div', { class: 'u-tbl-bar' }, [this.table.foot, this.note])]);
 	},
 
+	msgCell(r) {
+		if (!(r.count > 1))
+			return r.msg;
+
+		const open = this.expanded.has(r.collapseKey);
+
+		return E('span', { 'class': 'u-log-msg' }, [
+			E('span', {}, [ r.msg ]), ' ',
+			E('span', { 'class': 'u-muted' }, [ _('%d repeats').format(r.count) ]), ' ',
+			E('button', { 'type': 'button', 'class': 'u-link', 'aria-expanded': String(open), 'click': (ev) => {
+				ev.stopPropagation();
+				this.toggleGroup(r.collapseKey);
+			} }, [ open ? _('Collapse') : _('Show all') ])
+		]);
+	},
+
+	toggleGroup(key) {
+		if (this.expanded.has(key)) this.expanded.delete(key); else this.expanded.add(key);
+		this.table.page = 0;
+		this.draw();
+	},
+
 	detail(event) {
+		const opener = typeof document !== 'undefined' ? document.activeElement : null;
+		const onKey = (ev) => { if (ev.key == 'Escape') { ev.preventDefault(); close(); } };
+		const close = () => {
+			document.removeEventListener('keydown', onKey, true);
+			ui.hideModal();
+			if (opener?.isConnected) opener.focus();
+		};
+		const link = relatedLink(event);
+		const rows = [
+			[ _('Program'), event.prog ],
+			[ _('Facility'), event.facility ],
+			[ _('Severity'), LEVEL_NAME[event.level] ]
+		];
+
+		if (event.family) rows.push([ _('Address family'), event.family ]);
+		rows.push([ _('Date / Time'), event.t.toLocaleString() ]);
+		if (link) rows.push([ _('Related'), E('a', { 'class': 'u-link', 'href': L.url(link[1]) }, [ link[0] ]) ]);
+
+		document.addEventListener('keydown', onKey, true);
 		ui.showModal(event.event, [
-			...cui.kv([ [ _('Program'), event.prog ], [ _('Facility'), event.facility ], [ _('Severity'), LEVEL_NAME[event.level] ],
-				[ _('Date / Time'), event.t.toLocaleString() ] ]),
+			...cui.kv(rows),
 			E('pre', {}, [ event.msg ]),
-			E('div', { 'class': 'button-row' }, [ E('button', { 'class': 'btn', 'click': ui.hideModal }, [ _('Close') ]) ])
+			E('div', { 'class': 'button-row' }, [ E('button', { 'class': 'btn', 'click': close }, [ _('Close') ]) ])
 		]);
 	},
 
@@ -190,7 +254,7 @@ return view.extend({
 		this.clear.hidden = !filtered;
 		this.export.disabled = !rows.length;
 		this.summary.textContent = !this.ok ? (available.length ? _('Refresh failed. Showing the last available events.') : _('Unable to read events. Try Refresh.')) :
-			_('%d of %d retained events').format(rows.length, available.length) + ' · ' + _('Refreshes every 15 seconds');
+			(rows.length > MAX ? _('Showing newest %d of %d retained events').format(MAX, rows.length) : _('%d retained events').format(rows.length)) + ' · ' + _('Refreshes every 15 seconds');
 
 		dom.content(this.groupsBox, GROUPS.map(([ id, title, fn ]) => {
 			const counts = Object.create(null);
@@ -212,9 +276,31 @@ return view.extend({
 		}));
 
 		this.filteredRows = rows;
-		this.table.update(rows.slice(0, MAX), filtered);
 
-		this.note.textContent = rows.length > MAX ? _('Newest %d of %d shown').format(MAX, rows.length) : '';
+		/* Collapse consecutive identical messages; expanding restores the raw rows. */
+		const grouped = [];
+		for (const r of rows) {
+			const key = `${r.prog}|${r.event}|${r.level}|${r.msg}`;
+			const last = grouped[grouped.length - 1];
+
+			if (last && last.collapseKey == key) { last.count++; last.members.push(r); }
+			else grouped.push({ ...r, collapseKey: key, count: 1, members: [ r ] });
+		}
+
+		const display = [];
+		for (const g of grouped) {
+			if (g.count > 1 && this.expanded.has(g.collapseKey))
+				g.members.forEach((m, i) => display.push(i == 0 ? { ...m, collapseKey: g.collapseKey, count: g.count } : m));
+			else if (g.count > 1)
+				display.push(g);
+			else
+				display.push(g.members[0]);
+		}
+
+		this.table.update(display.slice(0, MAX), filtered);
+
+		this.note.textContent = rows.length > MAX ?
+			_('The table shows the newest %d events; Download CSV includes all %d retained events. The System Log and Kernel Log pages show their own last 1000 lines.').format(MAX, rows.length) : '';
 	},
 
 	handleSave: null,
