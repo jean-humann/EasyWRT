@@ -52,9 +52,19 @@ function fakeForm(E) {
     err: E('div', { 'class': 'u-ferr' })
   });
   Form.prototype.input = function (key, label, val, o) { const f = field(key, label, val, o); f.set = (v) => { f.val = v; }; f.get = () => f.val; this.rows.push(f); return f; };
-  Form.prototype.check = function (key, label, val, text, o) { const f = field(key, label, val, o); f.ctl = E('label', {}, [f.ctl]); f.text = text; f.get = () => f.val; this.rows.push(f); return f; };
-  Form.prototype.select = function (key, label, val, choices, o) { const f = field(key, label, val, o); this.rows.push(f); return f; };
-  Form.prototype.radios = function (key, label, val, choices, o) { const f = field(key, label, val, o); this.rows.push(f); return f; };
+  Form.prototype.check = function (key, label, val, text, o) {
+    const f = field(key, label, val, o);
+    const input = f.ctl;
+    input.checked = !!val;
+    input.addEventListener('change', () => { f.val = input.checked; });
+    f.ctl = E('label', {}, [input]);
+    f.text = text;
+    f.get = () => input.checked;
+    this.rows.push(f);
+    return f;
+  };
+  Form.prototype.select = function (key, label, val, choices, o) { const f = field(key, label, val, o); f.set = (v) => { f.val = v; }; f.get = () => f.val; this.rows.push(f); return f; };
+  Form.prototype.radios = function (key, label, val, choices, o) { const f = field(key, label, val, o); f.set = (v) => { f.val = v; }; f.get = () => f.val; this.rows.push(f); return f; };
   Form.prototype.text = function (label, node, o) { const f = field(null, label, null, o); f.ctl = node; this.rows.push(f); return f; };
   Form.prototype.head = function (title, o) { const f = field(null, title, null, o); this.rows.push(f); return f; };
   Form.prototype.add = function (f, label) {
@@ -393,6 +403,105 @@ test('partial apply failure refreshes status so recovery becomes available', asy
   await tick(); await tick(); await tick();
   assert.equal(statusCalls, 2);
   assert.equal(row.ctl.querySelectorAll('button')[1].hidden, false);
+});
+
+test('reviewed disable proceeds with a dirty connection while enable and update stay blocked', async () => {
+  const status = ownedStatus();
+  const handlers = {
+    review: async (action) => ({ ok: true, can_apply: true, action, base: 'newbase', before: { download: '100000', upload: '20000' }, after: { download: '100000', upload: '20000' }, steps: [], warnings: [], blockers: [] })
+  };
+  const ctx = makeContext({ present: true, status, handlers });
+  await ctx.mod.load();
+  const { form } = ctx.mod.build(wanSection, ctxFor());
+  form.values = () => ({ advmode: 'manual', proto: 'pppoe', port: 'eth2', tagged: false, vlan: '', sqm: false });
+  const row = form.rows.find((r) => r.key === 'sqmact');
+  row.ctl.querySelector('button').dispatchEvent(new ctx.window.Event('click'));
+  await tick(); await tick(); await tick();
+  assert.ok(ctx.calls.rpc.some(([m, action]) => m === 'review' && action === 'disable'));
+  assert.ok(ctx.calls.modal, 'disable review opens confirmation even with a dirty connection');
+  assert.doesNotMatch(row.ctl.textContent, /Apply the connection changes first/);
+});
+
+test('read-only SQM editor still offers recovery for a recoverable transaction', async () => {
+  const status = ownedStatus({
+    configured: { queues: [{ id: 'wanq', interface: 'eth0', enabled: true, download: '100000', upload: '20000', owned: false, drifted: false, external: true }], owned: false, external: true, mixed: false, orphans: [] },
+    observed: { tc: true, offload: { risk: false }, queues: [{ id: 'wanq', interface: 'eth0', live: true, traffic: false }] },
+    problem: 'external', recoverable: true, restore_wan: 'wan'
+  });
+  let recoverCalls = 0;
+  const handlers = {
+    recover: async () => { recoverCalls++; return { ok: true, status: ownedStatus() }; }
+  };
+  const ctx = makeContext({ present: true, sqmSections: [{ '.name': 'wanq', interface: 'eth0', enabled: '1', download: '100000', upload: '20000' }], status, handlers });
+  await ctx.mod.load();
+  const { form } = ctx.mod.build(wanSection, ctxFor());
+  const row = form.rows.find((r) => r.key === null && r.ctl?.textContent?.includes('read-only'));
+  assert.ok(row);
+  const restore = [...row.ctl.querySelectorAll('button')].find((b) => b.textContent === 'Restore previous settings');
+  assert.ok(restore);
+  assert.equal(restore.hidden, false);
+  restore.dispatchEvent(new ctx.window.Event('click'));
+  await tick(); await tick();
+  const wrap = ctx.E('div', {}, ctx.calls.modal.content);
+  [...wrap.querySelectorAll('button')].find((b) => b.textContent === 'Restore').dispatchEvent(new ctx.window.Event('click'));
+  await tick(); await tick(); await tick();
+  assert.equal(recoverCalls, 1);
+});
+
+test('partial recovery failure refreshes status before showing the retry message', async () => {
+  const status = ownedStatus({ recoverable: true, restore_wan: 'wan' });
+  const updated = ownedStatus({ recoverable: true, restore_wan: 'wan' });
+  let statusCalls = 0;
+  const handlers = {
+    status: async () => { statusCalls++; return statusCalls === 1 ? status : updated; },
+    recover: async () => ({ ok: false, partial: true, error: 'transaction', blockers: ['Settings restored. Retry to clear the recovery record.'] })
+  };
+  const ctx = makeContext({ present: true, status, handlers });
+  await ctx.mod.load();
+  const { form } = ctx.mod.build(wanSection, ctxFor());
+  const row = form.rows.find((r) => r.key === 'sqmact');
+  const restore = [...row.ctl.querySelectorAll('button')].find((b) => b.textContent === 'Restore previous settings');
+  restore.dispatchEvent(new ctx.window.Event('click'));
+  await tick(); await tick();
+  const wrap = ctx.E('div', {}, ctx.calls.modal.content);
+  [...wrap.querySelectorAll('button')].find((b) => b.textContent === 'Restore').dispatchEvent(new ctx.window.Event('click'));
+  await tick(); await tick(); await tick();
+  assert.equal(statusCalls, 2);
+  assert.match(row.ctl.textContent, /Retry to clear the recovery record/);
+  assert.equal(restore.hidden, false);
+});
+
+test('form checkbox sync updates values() for enable and disable', async () => {
+  for (const enabled of [false, true]) {
+    const queue = (on) => ({ id: 'ew_wan', interface: 'eth0', enabled: on, download: '100000', upload: '20000', qdisc: 'cake', script: 'piece_of_cake.qos', owned: true, drifted: false, external: false });
+    const makeStatus = (on) => ownedStatus({
+      configured: { queues: [queue(on)], owned: true, external: false, mixed: false, orphans: [] },
+      observed: { tc: true, offload: { risk: false }, queues: [{ id: 'ew_wan', live: on, traffic: on }] },
+      recoverable: true, restore_wan: 'wan'
+    });
+    const status = makeStatus(enabled);
+    const target = makeStatus(!enabled);
+    const handlers = {
+      review: async (action) => ({ ok: true, can_apply: true, action, base: 'newbase', before: { download: '100000', upload: '20000' }, after: { download: '100000', upload: '20000' }, steps: [], warnings: [], blockers: [] }),
+      apply: async () => ({ ok: true, status: target }),
+      disable: async () => ({ ok: true, status: target })
+    };
+    const ctx = makeContext({ present: true, status, handlers });
+    await ctx.mod.load();
+    const { form } = ctx.mod.build(wanSection, ctxFor());
+    const check = form.rows.find((r) => r.key === 'sqm');
+    const input = check.ctl.querySelector('input');
+    input.checked = !enabled;
+    input.dispatchEvent(new ctx.window.Event('change'));
+    assert.equal(form.values().sqm, !enabled);
+    const row = form.rows.find((r) => r.key === 'sqmact');
+    row.ctl.querySelector('button').dispatchEvent(new ctx.window.Event('click'));
+    await tick(); await tick(); await tick();
+    const wrap = ctx.E('div', {}, ctx.calls.modal.content);
+    [...wrap.querySelectorAll('button')].find((b) => b.textContent === 'Apply').dispatchEvent(new ctx.window.Event('click'));
+    await tick(); await tick(); await tick();
+    assert.equal(form.values().sqm, !enabled);
+  }
 });
 
 test('extras prefers an enabled external queue over a disabled owned queue on the same interface', async () => {

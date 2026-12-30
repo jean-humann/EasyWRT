@@ -324,6 +324,33 @@ class SqmRpcTest(unittest.TestCase):
         self.assertFalse(a['ok'])
         self.assertFalse(self.fx.sqm_config.exists())
 
+    def test_transaction_preserves_secret_like_queue_ids(self):
+        self.fx.network_config.write_text(
+            "config interface 'wan'\n\toption proto 'dhcp'\n\toption device 'eth0'\n\n"
+            "config interface 'wan2'\n\toption proto 'pppoe'\n\toption device 'eth1'\n\n"
+            "config interface 'tokenwan'\n\toption proto 'dhcp'\n\toption device 'eth2'\n")
+        self.fx.firewall_config.write_text(
+            "config defaults\n\toption flow_offloading '0'\n\toption flow_offloading_hw '0'\n"
+            "config zone\n\toption name 'wan'\n\tlist network 'wan'\n"
+            "\tlist network 'wan2'\n\tlist network 'tokenwan'\n")
+        opts = {'wan': 'tokenwan', 'download': '90', 'upload': '18'}
+        r = self.fx.run('review', 'enable', opts)
+        self.assertTrue(r['can_apply'], r)
+        a = self.fx.run('apply', 'enable', dict(opts, base=r['base'], confirm=True))
+        self.assertTrue(a['ok'], a)
+        self.assertIn("config queue 'ew_tokenwan'", self.fx.sqm_config.read_text())
+        r2 = self.fx.run('review', 'update', {'wan': 'tokenwan', 'download': '80', 'upload': '15'})
+        self.assertTrue(r2['can_apply'], r2)
+        a2 = self.fx.run('apply', 'update', {'wan': 'tokenwan', 'download': '80', 'upload': '15',
+                                             'base': r2['base'], 'confirm': True})
+        self.assertTrue(a2['ok'], a2)
+        tx = json.loads((self.fx.etc / 'easywrt/transactions/sqm.json').read_text())
+        self.assertIn('ew_tokenwan', tx['prev_ownership']['queues'])
+        self.assertIn('ew_tokenwan', tx['after_queues'])
+        rec = self.fx.run('recover', {'confirm': True})
+        self.assertTrue(rec['ok'], rec)
+        self.assertEqual(self.fx.run('status')['configured']['queues'][0]['download'], '90000')
+
     def test_disable_and_verify_rollback(self):
         r = self.fx.run('review', 'enable', {'wan': 'wan', 'download': '90', 'upload': '18'})
         self.assertTrue(self.fx.run('apply', 'enable', {'wan': 'wan', 'download': '90', 'upload': '18', 'base': r['base'], 'confirm': True})['ok'])

@@ -128,12 +128,23 @@ return baseclass.extend({
 		}
 
 		if (x.external || x.drifted) {
-			const msg = x.drifted
+			const notice = x.drifted
 				? _('Smart Queue settings changed outside EasyWRT. They are read-only here.')
 				: _('This connection has a Smart Queue managed outside EasyWRT. It is read-only here.');
+			const recMsg = E('span', { 'class': 'u-muted' });
+			const recBtn = E('button', { 'type': 'button', 'class': 'u-link' }, [ _('Restore previous settings') ]);
+			recBtn.hidden = !this.status.recoverable || this.status.restore_wan !== n;
+			const sync = (st) => {
+				this.status = st;
+				Object.assign(x, this.extras(s, n));
+				recBtn.hidden = !st?.recoverable || st.restore_wan !== n;
+				f.changed();
+			};
+			recBtn.addEventListener('click', () => this.recover(recMsg, sync));
 			f.text(_('Smart Queues'), E('div', { 'class': 'u-sinfo' }, [
-				E('span', {}, [ msg + ' ' ]),
-				E('a', { 'href': L.url('admin/network/sqm') }, [ _('Open SQM settings') ])
+				E('span', {}, [ notice + ' ' ]),
+				E('a', { 'href': L.url('admin/network/sqm') }, [ _('Open SQM settings') ]),
+				' ', recBtn, ' ', recMsg
 			]), { show: man });
 			return;
 		}
@@ -194,17 +205,20 @@ return baseclass.extend({
 	checkDraft(v, b) {
 		if (b?.external || b?.drifted) return;
 		const appliedOn = !!(b?.owned && b?.configuredEnabled);
-		if (appliedOn && b.connection && connectionChanged(v, b.connection))
+		const wantOn = v.sqm === true;
+		const dirty = appliedOn && b.connection && connectionChanged(v, b.connection);
+		if (dirty && !(v.sqm === false))
 			throw new Error(_('Turn off Smart Queues before changing the connection port, VLAN or protocol.'));
 		if (v.sqm === undefined) return;
-		const wantOn = v.sqm === true;
 		if (wantOn) {
 			if (!appliedOn)
 				throw new Error(_('Review and apply the Smart Queue for this connection separately before saving it.'));
 			if ((v.sqmdown || '') != (b.sqmdown || '') || (v.sqmup || '') != (b.sqmup || ''))
 				throw new Error(_('Review and apply the Smart Queue rate changes separately before saving this connection.'));
 		} else if (appliedOn) {
-			throw new Error(_('Turn off Smart Queues separately after review before saving this connection.'));
+			throw new Error(dirty
+				? _('Turn off Smart Queues before changing the connection port, VLAN or protocol.')
+				: _('Turn off Smart Queues separately after review before saving this connection.'));
 		}
 	},
 
@@ -217,11 +231,11 @@ return baseclass.extend({
 		const v = f.values();
 		msg.textContent = '';
 		if (!n) { msg.textContent = _('Save and apply this connection first, then set up Smart Queues.'); return; }
-		const netDirty = !connection || connectionChanged(v, connection);
-		if (netDirty) { msg.textContent = _('Apply the connection changes first, then review Smart Queues.'); return; }
 		const appliedOn = !!(x.owned && x.configuredEnabled && !x.drifted);
 		const action = v.sqm === true ? (appliedOn ? 'update' : 'enable') : (appliedOn ? 'disable' : null);
 		if (!action) { msg.textContent = _('No Smart Queue change to apply.'); return; }
+		const netDirty = !connection || connectionChanged(v, connection);
+		if (netDirty && action != 'disable') { msg.textContent = _('Apply the connection changes first, then review Smart Queues.'); return; }
 		const options = { wan: n };
 		if (action != 'disable') { options.download = v.sqmdown; options.upload = v.sqmup; }
 		btn.disabled = true;
@@ -260,7 +274,17 @@ return baseclass.extend({
 
 	recover(msg, sync) {
 		const run = () => Promise.resolve(callRecover({ confirm: true, base: this.status.base })).then((res) => {
-			if (!res?.ok) { msg.textContent = (res?.blockers || [ res?.reason || _('The previous settings could not be restored.') ]).join(' '); return; }
+			if (!res?.ok) {
+				const text = (res?.blockers || [ res?.reason || _('The previous settings could not be restored.') ]).join(' ');
+				if (res?.partial) {
+					return Promise.resolve(callStatus()).then((st) => {
+						if (st?.ok) sync(st);
+						msg.textContent = text;
+					}).catch(() => { msg.textContent = text; });
+				}
+				msg.textContent = text;
+				return;
+			}
 			sync(res.status);
 			msg.textContent = _('Previous Smart Queue settings restored.');
 		}).catch((e) => { msg.textContent = e?.message || _('The previous settings could not be restored.'); });
