@@ -20,6 +20,53 @@ BUILDS = sorted(ROOT.glob('.work/ctest*/ucode'))
 
 @unittest.skipUnless(BUILDS, 'requires local ucode with fs.so')
 class CloudTest(unittest.TestCase):
+    def test_cloud_service_lifecycle(self):
+        for binary in BUILDS:
+            with self.subTest(binary=binary), tempfile.TemporaryDirectory() as tmp:
+                base = Path(tmp)
+                (base / 'cortex').mkdir()
+                (base / 'cortex/cloud.uc').write_text('export function cloud() { return { ok: true }; }; export function usage_extra() {};')
+                (base / 'cortex/prepare.uc').write_text('export function preparation() {};')
+                (base / 'cortex/storage.uc').write_text('''
+export function storage(action) {
+    print(action, "\\n");
+    if (getenv('FAIL') == action) return { error: 'credentials' };
+    return { ok: true, stopped: action == 'save' };
+};''')
+                service = base / 'service'
+                service.write_text('''#!/bin/sh
+echo "$1" >> calls
+if [ "$1" = enabled ]; then [ "$ENABLED" = yes ]; else [ "$1" != "$FAIL" ]; fi
+''')
+                service.chmod(0o755)
+                for plugin in ('cloud', 'storage'):
+                    src = (ROOT / f'overlay/usr/share/rpcd/ucode/easywrt-{plugin}.uc').read_text()
+                    (base / f'{plugin}.uc').write_text(src.replace('/etc/init.d/easywrt-cloud', str(service)))
+
+                def run(method, fail='', enabled='no'):
+                    plugin = 'storage' if method == 'save' else 'cloud'
+                    (base / 'calls').write_text('')
+                    expr = f'''let p = loadfile('{plugin}.uc')()['easywrt.{plugin}'];
+                        print(p.{method}.call({{ args: {{ mode: 'ram' }} }}));'''
+                    out = subprocess.check_output([binary, '-L', str(binary.parent / '*.so'), '-L', str(base / '*.uc'),
+                        '-e', expr], cwd=base, env=dict(os.environ, FAIL=fail, ENABLED=enabled), text=True, timeout=3)
+                    return (base / 'calls').read_text().split(), out
+
+                self.assertEqual(run('connect')[0], ['enabled', 'enable', 'start'])
+                self.assertEqual(run('connect', 'connect')[0], [])
+                for failure, calls in [('enable', ['enabled', 'enable']), ('start', ['enabled', 'enable', 'start', 'disable'])]:
+                    actual, out = run('connect', failure)
+                    self.assertEqual(actual, calls)
+                    self.assertIn('cloudDisconnect', out)
+                    self.assertIn('service', out)
+                self.assertEqual(run('connect', 'start', 'yes')[0], ['enabled', 'start'])
+                self.assertEqual(run('disconnect', 'cloudDisconnect')[0], [])
+                for method in ('disconnect', 'save'):
+                    self.assertEqual(run(method)[0], ['stop', 'disable'])
+                    calls, out = run(method, 'stop')
+                    self.assertEqual(calls, ['stop', 'disable'])
+                    self.assertIn('service_stop', out)
+
     def test_cloud(self):
         for binary in BUILDS:
             with self.subTest(binary=binary), tempfile.TemporaryDirectory() as tmp:

@@ -159,7 +159,20 @@ class DnsControlTest(unittest.TestCase):
             control = base / 'dns-control'
             control.write_text(src)
             control.chmod(0o755)
-            service_script = '#!/bin/sh\n' + f'echo "$1" >> "{calls_service}"\n' + f'[ "$1" != start ] || [ ! -f "{fail_start}" ] || exit 1\n' + 'exit 0\n'
+            boot, running = base / 'boot', base / 'running'
+            service_script = f'''#!/bin/sh
+case "$1" in
+    enabled) test -f "{boot}"; exit $? ;;
+    running) test -f "{running}"; exit $? ;;
+esac
+echo "$1" >> "{calls_service}"
+case "$1" in
+    enable) touch "{boot}" ;;
+    disable) rm -f "{boot}" ;;
+    start) [ ! -f "{fail_start}" ] && touch "{running}" ;;
+    stop) rm -f "{running}" ;;
+esac
+'''
             storage_script = '#!/bin/sh\n' + f'echo "$1" >> "{calls_storage}"\n' + f'[ "$1" != clear ] || [ ! -f "{fail_clear}" ] || exit 1\n' + 'exit 0\n'
             service.write_text(service_script)
             service.chmod(0o755)
@@ -181,10 +194,26 @@ class DnsControlTest(unittest.TestCase):
             self.assertEqual(run('dnsmasq').returncode, 0)
             self.assertEqual((conf / 'enabled').read_text().strip(), 'dnsmasq')
             self.assertEqual(cache.stat().st_mode & 0o777, 0o700)
-            self.assertEqual(lines(calls_service), ['stop', 'start'])
-            calls_service.unlink(missing_ok=True)
+            self.assertEqual(lines(calls_service), ['stop', 'enable', 'start'])
+            self.assertTrue(boot.exists() and running.exists())
+            calls_service.unlink()
             self.assertEqual(run('dnsmasq').returncode, 0)
             self.assertEqual(lines(calls_service), [])
+
+            # Older installs retained the source but not the boot link after a reboot.
+            boot.unlink()
+            running.unlink()
+            (cache / 'state.json').write_text('{"keep":1}')
+            fail_start.touch()
+            self.assertNotEqual(run('dnsmasq').returncode, 0)
+            self.assertFalse(boot.exists())
+            self.assertEqual((conf / 'enabled').read_text().strip(), 'dnsmasq')
+            fail_start.unlink()
+            calls_service.unlink()
+            self.assertEqual(run('dnsmasq').returncode, 0)
+            self.assertEqual(lines(calls_service), ['enable', 'start'])
+            self.assertEqual((cache / 'state.json').read_text(), '{"keep":1}')
+            calls_service.unlink()
 
             self.assertEqual(run('adguard').returncode, 0)
             self.assertEqual((conf / 'enabled').read_text().strip(), 'adguard')
@@ -232,9 +261,15 @@ class DnsControlTest(unittest.TestCase):
             self.assertEqual(run('off').returncode, 0)
             self.assertFalse((conf / 'enabled').exists())
             self.assertFalse(cache.exists())
-            self.assertEqual(lines(calls_service), ['stop'])
+            self.assertEqual(lines(calls_service), ['stop', 'disable'])
+            self.assertFalse(boot.exists())
             self.assertEqual(lines(calls_storage), ['clear'])
             self.assertEqual(log.read_text(), '{"keep":true}\n')
+
+            fail_start.touch()
+            self.assertNotEqual(run('dnsmasq').returncode, 0)
+            self.assertFalse(boot.exists())
+            self.assertFalse((conf / 'enabled').exists())
 
 class InitScriptTest(unittest.TestCase):
     def test_start_service_requires_explicit_valid_marker(self):

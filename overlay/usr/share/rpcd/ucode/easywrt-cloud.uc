@@ -7,11 +7,18 @@ const service = '/etc/init.d/easywrt-cloud';
 function select(action, args) {
 	let result = storage(action, args);
 	if (result.ok && action == 'connect') {
-		if (system([service, 'start']) != 0) {
-			if (!storage('cloudDisconnect').ok) cloud('disconnect');
-			return { error: 'service' };
+		let enabled = system([service, 'enabled']) == 0;
+		let ready = enabled || system([service, 'enable']) == 0;
+		if (!ready || system([service, 'start']) != 0) {
+			if (ready && !enabled) system([service, 'disable']);
+			let rollback = storage('cloudDisconnect');
+			if (!rollback.ok) cloud('disconnect');
+			return rollback.ok ? { error: 'service' } : rollback;
 		}
-	} else if (result.ok && (result.stopped || action == 'disconnect') && access(service, 'x')) system([service, 'stop']);
+	} else if (result.ok && action == 'cloudDisconnect' && access(service, 'x')) {
+		let stopped = system([service, 'stop']) == 0;
+		if (system([service, 'disable']) != 0 || !stopped) return { error: 'service_stop' };
+	}
 	return result;
 }
 /* each read is a request to the cloud; the router uploads at the configured interval */
