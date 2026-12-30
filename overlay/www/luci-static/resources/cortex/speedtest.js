@@ -319,7 +319,7 @@ return baseclass.extend({
 				[ _('Path'), (r) => path(r), 'hide-sm' ],
 				[ _('Engine'), (r) => engine(r.engine) || '-', 'hide-sm' ],
 				[ _('Started By'), (r) => r.trigger == 'schedule' ? _('Schedule') : _('Manual'), 'hide-sm' ]
-			], hist.slice(0, 20), null, _('No speed tests yet. Run one from the dashboard.'))
+			], hist.slice(0, 20), null, _('No speed tests yet. Run one below to see results here.'))
 		];
 	}
 });

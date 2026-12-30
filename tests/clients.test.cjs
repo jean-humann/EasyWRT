@@ -92,9 +92,9 @@ test('Data Usage column keeps valid zeroes and distinguishes missing, denied, un
 	ctx = await clients(() => ({ aps: [] }), { snap: { clients: [row()], nlbwState: { state: 'unavailable' } },
 		nlbw: { dependencies: async () => ({ ok: true, missing: { activity: ['nlbwmon', 'luci-app-nlbwmon'] } }) } });
 	let cell = ctx.view.usageCell(row());
-	assert.equal(cell.children[0], '-');
+	assert.equal(cell.children[0], 'Not installed');
 	assert.match(cell.attrs['data-tip'], /not installed/i);
-	assert.match(cell.attrs['data-tip'], /Management/);
+	assert.match(cell.attrs['data-tip'], /Add-ons/);
 
 	ctx = await clients(() => ({ aps: [] }), { snap: { clients: [row()], nlbwState: { state: 'denied' } }, nlbw: { dependencies: async () => base } });
 	cell = ctx.view.usageCell(row());
@@ -227,7 +227,7 @@ test('the Live Rate cell draws mirrored bars and compact rates, and sorts by the
 	view.rates = { A: [ [ 0, 0 ], [ 3.7e6, 445e3 ] ] };
 	const cell = view.liveCell({ mac: 'A' });
 	const text = n => n == null ? '' : typeof n != 'object' ? String(n) : [].concat(n.children || []).flat(Infinity).map(text).join('');
-	assert.equal(text(cell.children[1]), '↑3.7M↓445K');
+	assert.equal(text(cell.children[1]), '↑3.7 Mbps↓445 Kbps');
 	const [ mid, up, down ] = svg[0].kids;
 	assert.equal(svg[0].attrs.viewBox, '0 0 110 26');
 	assert.equal(mid.attrs.d, 'M0 13H110');

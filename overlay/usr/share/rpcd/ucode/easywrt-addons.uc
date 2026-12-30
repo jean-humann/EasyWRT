@@ -313,7 +313,7 @@ const ADDONS = [
 			'/usr/libexec/easywrt-traffic-persist',
 			RPCD + '/acl.d/easywrt-traffic.json'
 		],
-		route: 'admin/settings/internet',
+		route: 'admin/insights',
 		dependencies: []
 	},
 	{
@@ -330,7 +330,7 @@ const ADDONS = [
 			'/usr/share/ucode/cortex/latency.uc',
 			WWW + '/cortex/latency.js'
 		],
-		route: 'admin/settings/internet',
+		route: 'admin/settings/internet#latency',
 		dependencies: []
 	},
 	{

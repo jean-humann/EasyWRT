@@ -40,6 +40,22 @@ const FEATURE_TITLE = {
 };
 const ADDON_DEPS = { usteer: [ 'wifi' ], chanai: [ 'wifi' ], cloud: [ 'storage' ] };
 const MODE_TITLE = { single: _('Single AP'), multiap: _('Multi AP'), router: _('Router only') };
+const PACKAGE_NAMES = {
+	wifi: _('Wi-Fi controls'), multiap: _('Access Points'), speedtest: _('Speed Test'),
+	adguard: _('AdGuard Home'), usteer: _('uSteer'), traffic: _('Traffic Analytics'),
+	cloud: _('Cloud History'), storage: _('Log Storage'), history: _('Traffic History'),
+	sqm: _('Smart Queue'), latency: _('Latency Monitor'), dns: _('DNS Activity'),
+	clientid: _('Device Names'), chanai: _('Channel AI')
+};
+/* Narrow screens keep the step list visible above the content instead of hiding the sidebar. */
+const MOBILE_STEPS_CSS = '@media(max-width:768px){' +
+	'.u-wiz-side{display:block;position:static;height:auto;gap:0;padding:0 0 12px;border-right:0;overflow:visible}' +
+	'.u-wiz-side>.u-wiz-brand,.u-wiz-side>.u-muted,.u-wiz-side>.u-wiz-skip{display:none}' +
+	'.u-wiz-steps{display:flex;gap:4px;overflow-x:auto;padding:0 0 2px}' +
+	'.u-wiz-steps li{flex:none}.u-wiz-steps li+li::before{display:none}' +
+	'.u-wiz-steps button{width:auto;min-height:40px;padding:4px 8px;font-size:12px}' +
+	'.u-wiz-dot{width:24px;height:24px}' +
+	'.u-wiz-prog button.u-wiz-skip-sm{min-height:40px;padding:0 4px;align-items:center}}';
 const ENC_LABEL = {
 	none: _('Open'), owe: _('Enhanced Open'), psk: _('WPA'), psk2: _('WPA2'), sae: _('WPA3'),
 	'sae-mixed': _('WPA2/WPA3'), 'psk-mixed': _('WPA/WPA2')
@@ -60,6 +76,25 @@ function isSessionError(e) {
 
 function text(v, fallback) {
 	return v == null || v === '' ? (fallback || '') : String(v);
+}
+
+/* Plain feature names for package ids; internal package names never reach the page. */
+function packageName(id, fallback) {
+	const key = String(id || '');
+	if (PACKAGE_NAMES[key]) return PACKAGE_NAMES[key];
+	const slug = key.replace(/^easywrt-(?:addon-)?/, '').replace(/[-_]+/g, ' ').trim();
+	const label = slug || text(fallback, key);
+	return label ? label.charAt(0).toUpperCase() + label.slice(1) : key;
+}
+
+function plainText(value) {
+	return text(value, '').replace(/\beasywrt-(?:addon-)?([a-z0-9][a-z0-9_-]*)\b/gi, (m, slug) => packageName(slug));
+}
+
+function packageLabel(id, p, it) {
+	const raw = text(p?.name || it?.name, '');
+	if (raw && raw !== id && !/^easywrt-/.test(raw)) return raw;
+	return packageName(id, raw || id);
 }
 
 function normalizeModeReview(raw, target) {
@@ -1342,6 +1377,7 @@ return view.extend({
 
 		const content = this.stepContent();
 		const main = E('div', { class: 'u-wiz-main' }, [
+			E('style', {}, [ MOBILE_STEPS_CSS ]),
 			progress,
 			E('div', { class: 'u-wiz-head' }, [
 				E('h2', { tabindex: '-1' }, [ content.title ]),
@@ -1463,8 +1499,8 @@ return view.extend({
 		else if (this.isOffline()) body.push(this.notice(_('The router is marked offline. Plugins that need OpenWrt packages will be skipped for now; you can install them later in Settings → Management.'), false));
 		body.push(E('p', {}, [ this.link(_('Change internet settings'), 'admin/settings/internet') ]));
 		return {
-			title: _('Connection'),
-			subtitle: _('Check how this router is connected to the internet. Nothing has been changed yet.'),
+			title: _('Welcome to Guided setup'),
+			subtitle: _('Set up EasyWRT on this router. Check what EasyWRT found on %s. Nothing has been changed yet.').format(this.board?.model || this.board?.hostname || _('this router')),
 			body,
 			actions: this.actionBar([ this.button(_('Get started'), () => this.start(), true) ])
 		};
@@ -1477,7 +1513,7 @@ return view.extend({
 		const singleDisabled = rstate !== 'present';
 		const options = [
 			{ value: 'single', title: _('Single AP'), desc: _('This router provides Wi-Fi for your home. Adds Wi-Fi settings.'),
-				disabled: singleDisabled, tag: rstate === 'present' ? _('Recommended for this router') : (rstate === 'none' ? _('No local Wi-Fi radios were found') : _('Wi-Fi hardware could not be checked')) },
+				disabled: singleDisabled, tag: rstate === 'present' ? (this.mode === 'single' ? _('Recommended for this router') : _('Hardware default')) : (rstate === 'none' ? _('No local Wi-Fi radios were found') : _('Wi-Fi hardware could not be checked')) },
 			{ value: 'multiap', title: _('Multi AP'), desc: _('This router plus other access points. Adds Wi-Fi settings and a page to pair and manage them.'),
 				disabled: false, tag: rstate === 'none' ? _('Controller only; local Wi-Fi controls stay hidden') : '' },
 			{ value: 'router', title: _('Router only'), desc: _('No Wi-Fi settings. For a wired router, or when another device runs your Wi-Fi.'),
@@ -1545,9 +1581,9 @@ return view.extend({
 			const notes = [];
 			/* the state label next to the name already says Installed / Needs repair */
 			if (info.installed) { /* nothing more to say */ }
-			else if (info.broken) { if (info.reason) notes.push(info.reason); }
+			else if (info.broken) { if (info.reason) notes.push(plainText(info.reason)); }
 			else {
-				if (info.disabled && info.reason) notes.push(info.reason);
+				if (info.disabled && info.reason) notes.push(plainText(info.reason));
 				if (p.id === 'cloud' && this.addons.includes('storage') && !this.isInstalled('storage'))
 					notes.push(this.autoAdded.has('storage') ? _('Log Storage is added automatically because Cloud History needs it.') : _('Requires Log Storage.'));
 				if (p.id === 'storage' && this.addons.includes('cloud') && !this.isInstalled('storage'))
@@ -1556,7 +1592,7 @@ return view.extend({
 					notes.push(_('Wi-Fi is installed with this setup.'));
 				if (info.feature && !info.disabled && !info.broken) {
 					if (offline) notes.push(_('OpenWrt packages will be skipped while offline. You can install them later in Settings → Management.'));
-					else if (Array.isArray(info.missing) && info.missing.length) notes.push(_('OpenWrt packages will be downloaded: %s.').format(info.missing.join(', ')));
+					else if (Array.isArray(info.missing) && info.missing.length) notes.push(_('OpenWrt packages will be downloaded: %s.').format(plainText(info.missing.join(', '))));
 					else if (info.missing == null) notes.push(_('OpenWrt packages will be downloaded when this is installed.'));
 				}
 			}
@@ -1577,8 +1613,8 @@ return view.extend({
 				input || E('span', { class: 'u-wiz-pdot', 'aria-hidden': 'true' }, [ '·' ]),
 				/* LuCI's E() does not flatten nested arrays */
 				E('div', {}, [
-					E('div', { class: 'u-wiz-phead' }, [ E('strong', {}, [ info.name ]), state ]),
-					E('p', {}, [ info.summary ])
+					E('div', { class: 'u-wiz-phead' }, [ E('strong', {}, [ plainText(info.name) ]), state ]),
+					E('p', {}, [ plainText(info.summary) ])
 				].concat(notes.filter(Boolean).map((n) => E('p', { class: 'u-wiz-pnote' }, [ n ]))))
 			]);
 		}).filter(Boolean);
@@ -1606,10 +1642,12 @@ return view.extend({
 				])
 			])))
 		] : [];
-		const count = this.addons.filter((id) => !this.isInstalled(id)).length;
-		const summary = count
-			? _('%d plugin%s selected.').format(count, count === 1 ? '' : 's')
-			: _('No plugins selected.');
+		const required = this.requiredIds();
+		const requiredText = required.length
+			? _('Required for %s: %s.').format(MODE_TITLE[this.mode] || _('setup'), required.map((id) => packageName(id)).join(', ')) : '';
+		const summary = this.addons.length
+			? _('%d optional add-on%s selected.').format(this.addons.length, this.addons.length === 1 ? '' : 's')
+			: _('No optional add-ons selected.');
 		const free = caps.free_kb != null ? _('Free storage: %s.').format(kbText(caps.free_kb)) : '';
 		const actions = [ this.button(_('Back'), () => this.back()) ];
 		if (offline || !this.inv) actions.push(this.button(_('Try again'), async () => {
@@ -1627,7 +1665,7 @@ return view.extend({
 			title: _('Choose plugins'),
 			subtitle: _('All plugins are optional. Pick only what you need now; you can add or remove them later in Settings → Add-ons.'),
 			body: [ banner, list ].concat(depList, [
-				E('p', { class: 'u-muted' }, [ [ summary, free ].filter(Boolean).join(' ') ])
+				E('p', { class: 'u-muted' }, [ [ summary, requiredText, free ].filter(Boolean).join(' ') ])
 			]),
 			actions: this.actionBar(actions)
 		};
@@ -1643,24 +1681,31 @@ return view.extend({
 		if (this.reviewError) body.push(this.notice(this.reviewError, true));
 		const blockers = this.review?.blockers || [];
 		const warnings = this.review?.warnings || [];
-		const blockerText = blockers.length ? blockers.join(' ') : (!this.review?.can_apply && !this.reviewError && !loading && this.review?.reason ? this.review.reason : '');
+		const blockerText = plainText(blockers.length ? blockers.join(' ') : (!this.review?.can_apply && !this.reviewError && !loading && this.review?.reason ? this.review.reason : ''));
 		if (blockerText) body.push(this.notice(blockerText, true));
-		warnings.forEach((w) => body.push(this.notice(w, true)));
+		const required = this.requiredIds();
+		const requiredText = required.length
+			? _('Required for %s: %s.').format(MODE_TITLE[this.mode] || _('setup'), required.map((id) => packageName(id)).join(', ')) : '';
+		const summary = this.addons.length
+			? _('%d optional add-on%s selected.').format(this.addons.length, this.addons.length === 1 ? '' : 's')
+			: _('No optional add-ons selected.');
+		body.push(E('p', { class: 'u-muted' }, [ [ summary, requiredText ].filter(Boolean).join(' ') ]));
+		warnings.forEach((w) => body.push(this.notice(plainText(w), true)));
 		if (applied && !applied.ok) {
-			body.push(this.notice(text(applied.reason, _('Some items could not be installed.')), true));
-			(applied.warnings || []).forEach((w) => body.push(this.notice(w, true)));
+			body.push(this.notice(plainText(text(applied.reason, _('Some items could not be installed.'))), true));
+			(applied.warnings || []).forEach((w) => body.push(this.notice(plainText(w), true)));
 		} else if (applied && applied.ok) {
-			body.push(this.notice(text(applied.reason, _('Installation finished.')), false));
-			(applied.warnings || []).forEach((w) => body.push(this.notice(w, true)));
+			body.push(this.notice(plainText(text(applied.reason, _('Installation finished.'))), false));
+			(applied.warnings || []).forEach((w) => body.push(this.notice(plainText(w), true)));
 		}
 		if (applied) {
 			const rows = applied.items.map((it) => {
 				const status = it.status === 'ok' ? (it.kind === 'addon' ? _('Installed') : _('Done'))
 					: it.status === 'skipped' ? _('Skipped')
 						: it.status === 'failed' ? _('Failed') : _('Waiting');
-				const detail = [ it.detail, it.reason ].filter(Boolean).join(' · ');
+				const detail = plainText([ it.detail, it.reason ].filter(Boolean).join(' · '));
 				const tone = it.status === 'ok' ? 'ok' : it.status === 'failed' ? 'bad' : it.status === 'skipped' ? 'warn' : 'off';
-				return this.infoRow(it.name, detail, status, tone);
+				return this.infoRow(plainText(it.name), detail, status, tone);
 			});
 			body.push(this.factCard(_('Installation results'), rows.length ? rows : [ E('p', { class: 'u-muted' }, [ _('Nothing to install.') ]) ]));
 		} else if (!loading && !this.reviewError && this.review) {
@@ -1674,23 +1719,23 @@ return view.extend({
 						: it.action === 'keep' ? _('Kept')
 							: it.action === 'unavailable' ? _('Unavailable')
 								: installed ? _('Already installed') : _('Will be installed');
-				const detail = it.reason || p?.reason || p?.summary || '';
+				const detail = plainText(it.reason || p?.reason || p?.summary || '');
 				const tone = broken || it.action === 'unavailable' ? 'bad'
 					: it.action === 'remove' ? 'warn'
 						: installed || it.action === 'keep' ? 'ok' : 'info';
-				return this.infoRow(p?.name || it.name || it.id, detail, state, tone);
+				return this.infoRow(packageLabel(it.id, p, it), detail, state, tone);
 			}) : [];
 			const featureRows = (this.review.featurePlans || []).map((fp) => {
 				const status = fp.skippedOffline ? _('Will be skipped') : fp.canApply ? _('Will be downloaded') : _('Unavailable');
-				const detail = [ fp.packages?.length ? _('Packages: %s').format(fp.packages.join(', ')) : '', fp.reason || '' ].filter(Boolean).join(' · ');
+				const detail = plainText([ fp.packages?.length ? _('Packages: %s').format(fp.packages.join(', ')) : '', fp.reason || '' ].filter(Boolean).join(' · '));
 				return this.infoRow(fp.name, detail, status, fp.skippedOffline ? 'warn' : fp.canApply ? 'info' : 'bad');
 			});
 			if (planRows.length || featureRows.length) {
 				if (planRows.length) body.push(this.factCard(this.review.operation === 'mode' ? _('Mode and plugins') : _('Plugins'), planRows));
 				if (featureRows.length) body.push(this.factCard(_('OpenWrt packages'), featureRows));
 			} else if (this.plan.length) {
-				const planRows = this.plan.map((it) => this.infoRow(it.name,
-					it.detail || '', it.kind === 'addon' ? _('Will be installed') : _('Will be changed'), 'info'));
+				const planRows = this.plan.map((it) => this.infoRow(plainText(it.name),
+					plainText(it.detail || ''), it.kind === 'addon' ? _('Will be installed') : _('Will be changed'), 'info'));
 				body.push(this.factCard(this.review.operation === 'mode' ? _('Mode and plugins') : _('Plugins'), planRows));
 			} else {
 				body.push(E('p', { class: 'u-muted' }, [ _('Nothing new needs to be installed for this choice.') ]));
@@ -1794,8 +1839,8 @@ return view.extend({
 				const status = it.status === 'ok' ? (it.kind === 'addon' ? _('Installed') : _('Done'))
 					: it.status === 'skipped' ? _('Skipped')
 						: it.status === 'failed' ? _('Failed') : _('Not installed');
-				const detail = [ it.detail, it.reason ].filter(Boolean).join(' · ');
-				rows.push(this.infoRow(it.name, detail, status,
+				const detail = plainText([ it.detail, it.reason ].filter(Boolean).join(' · '));
+				rows.push(this.infoRow(plainText(it.name), detail, status,
 					it.status === 'ok' ? 'ok' : it.status === 'failed' ? 'bad' : it.status === 'skipped' ? 'warn' : 'off'));
 			});
 		} else {
@@ -1804,7 +1849,7 @@ return view.extend({
 				const p = this.pkg(id);
 				if (!p) return;
 				const installed = this.isInstalled(id);
-				rows.push(this.infoRow(p.name || id, p.summary || '', installed ? _('Installed') : _('Not installed'), installed ? 'ok' : 'off'));
+				rows.push(this.infoRow(plainText(p.name || id), plainText(p.summary || ''), installed ? _('Installed') : _('Not installed'), installed ? 'ok' : 'off'));
 			});
 		}
 		if (!rows.length) rows.push(this.infoRow(_('Plugins'), _('No plugins were selected.')));

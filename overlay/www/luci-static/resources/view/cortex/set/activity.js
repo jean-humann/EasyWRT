@@ -11,14 +11,16 @@ const labels = { apps: _('Top Apps'), sites: _('Top Websites'), domains: _('Top 
 const date = t => t ? new Date(t * 1000).toLocaleString() : '—';
 const sources = { adguard: _('AdGuard Home'), dnsmasq: _('dnsmasq') };
 function allowedRoutes() {
-	const none = { protection: false, storage: false };
+	const none = { protection: false, storage: false, dhcp: false };
 	if (typeof ui == 'undefined' || !ui.menu?.load) return Promise.resolve(none);
 	return Promise.resolve(ui.menu.load()).then((tree) => {
 		const node = name => [ 'admin', 'settings', name ].reduce((n, key) => n?.children?.[key], tree);
 		const protection = node('protection'), storage = node('storage');
+		const dhcp = [ 'admin', 'network', 'dhcp' ].reduce((n, key) => n?.children?.[key], tree);
 		return {
 			protection: !!protection && protection.satisfied !== false,
-			storage: !!storage && storage.satisfied !== false
+			storage: !!storage && storage.satisfied !== false,
+			dhcp: !!dhcp && dhcp.satisfied !== false
 		};
 	}).catch(() => none);
 }
@@ -29,7 +31,7 @@ const read = () => !localOnly && typeof activity.withUploaded === 'function' ? a
 return view.extend({
 	load() { return Promise.all([set.useStyles(), read(), allowedRoutes()]); },
 	render([, state, routes]) {
-		routes = routes || { protection: false, storage: false };
+		routes = routes || { protection: false, storage: false, dhcp: false };
 		const root = E('div', { class: 'u-set u-ov ew-activity' });
 		let tab = Object.keys(labels).includes(location.hash.slice(1)) ? location.hash.slice(1) : 'apps';
 		let revision = 0;
@@ -38,12 +40,12 @@ return view.extend({
 			if (revision === id) { state = next; draw(); }
 		};
 		const configure = source => {
-			const title = source === 'clear' ? _('Reset EasyWRT counts') : source === 'off' ? _('Stop and clear activity') : _('Collect from %s').format(sources[source]);
-			const details = source === 'clear' ? _('Start new counters. This does not delete the original DNS log.') : source === 'off' ?
-				_('Stop the collector and remove its RAM database. Your DNS resolver and its logs will not change.') :
+			const title = source === 'clear' ? _('Reset counts?') : source === 'off' ? _('Stop and clear activity?') : _('Collect from %s').format(sources[source]);
+			const details = source === 'clear' ? _('Start new counters from zero. Current counts are cleared; the DNS log, resolver settings and stored history are kept.') : source === 'off' ?
+				_('Stop the collector and remove its RAM database. Current counts and in-memory rankings are cleared. Your DNS resolver and its logs are not changed.') :
 				_('Activity includes private domain names for the whole network. Changing sources clears current counts.') +
 				(source === 'adguard' ? ' ' + _('Insights matches devices to DNS answers in memory for up to ten minutes. Regional history keeps service totals by country.') : '');
-			const submit = E('button', { type: 'button', class: 'btn cbi-button-positive', click: async () => {
+			const submit = E('button', { type: 'button', class: source === 'off' ? 'btn cbi-button-negative important' : 'btn cbi-button-positive', click: async () => {
 				submit.disabled = true;
 				try {
 					const reply = await activity.configure(source);
@@ -63,14 +65,17 @@ return view.extend({
 			const ok = s.available && !s.stale && !s.unavailable;
 			const status = !s.enabled ? _('Off') : ok ? sources[s.source] : activity.message(s);
 			const sourceInfo = [set.status(ok, status),
-				E('p', {}, [s.source === 'adguard' ? _('Counts update when AdGuard Home writes its log.') : _('Enable dnsmasq query logging in DHCP and DNS. This logs addresses and domains.')]),
+				E('p', {}, [s.source === 'adguard' ? _('Counts update when AdGuard Home writes its log.') :
+					_('Enable dnsmasq query logging in DHCP and DNS. dnsmasq is the router\'s DNS forwarder; query logging records the addresses and domains requested here.')]),
 				E('p', {}, [_('Counts include background queries, not visits. They reset daily.')])];
 			if (s.source === 'adguard' && s.updated) sourceInfo.push(E('p', {}, [_('Last log write: '), date(s.updated)]));
 			if (s.dropped || s.partial) sourceInfo.push(E('p', {}, [_('Partial data: the log or 2,000-domain memory limit was reached.')]));
 			const actions = [routes.storage && [_('Log Storage'), L.url('admin/settings/storage')], s.adguard && routes.protection && [_('AdGuard Home'), L.url('admin/settings/protection')],
+				s.source !== 'adguard' && routes.dhcp && [_('DHCP and DNS settings'), L.url('admin/network/dhcp')],
 				s.adguard && s.source !== 'adguard' && [_('Use AdGuard Home'), () => configure('adguard')],
 				s.source !== 'dnsmasq' && [_('Use dnsmasq'), () => configure('dnsmasq')],
-				s.enabled && [_('Reset counts'), () => configure('clear')], s.enabled && [_('Stop and clear'), () => configure('off')]];
+				s.enabled && [_('Reset counts'), () => configure('clear')], s.enabled && [_('Stop and clear'), () => configure('off')],
+				!ok && [_('Refresh'), refresh]];
 			const content = [set.box(_('DNS Activity'), null, sourceInfo, actions)];
 			if (s.enabled) {
 				const cols = [[_('Name'), r => E('span', { class: 'ew-activity-name' }, [
