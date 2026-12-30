@@ -134,9 +134,26 @@ function collectionSettings(status, refresh) {
 		return box;
 	}
 	function describe(s) {
-		note.textContent = [ s.usb && s.usbReady === false ? _('The approved drive is unavailable. History is not being saved.') : '',
-			!s.geoip ? _('Country data is not installed, so regions cannot be shown.') : '',
-			s.events || s.regions ? (s.running ? _('Collection is running.') : _('Collection is starting or stopped.')) : _('Nothing is being recorded. Turn on Keep timeline events or Sample regional traffic.')
+		const collecting = s.events || s.regions;
+		const missing = s.usb && s.usbReady === false;
+		let message;
+		if (!collecting) {
+			message = _('Nothing is being recorded. Turn on Keep timeline events or Sample regional traffic.');
+		} else if (missing) {
+			if (!s.running) message = _('The approved drive is missing and nothing is being recorded.');
+			else if (typeof s.pending !== 'boolean') message = _('The approved drive is missing. History is not being saved.');
+			else message = _('The approved drive is missing. New history is kept in memory and saved to the drive when it returns. A restart before then loses it.');
+		} else if (s.running && s.usb && s.pending === true) {
+			message = _('Adding history kept in memory to the drive.');
+		} else if (s.running) {
+			const saved = Number.isFinite(Number(s.saved)) && Number(s.saved) > 0 && typeof data.ago === 'function'
+				? ' ' + _('Last saved %s.').format(data.ago(Number(s.saved))) : '';
+			message = _('Collection is running.') + saved;
+		} else {
+			message = _('Collection is starting or stopped.');
+		}
+		note.textContent = [ message,
+			!s.geoip ? _('Country data is not installed, so regions cannot be shown.') : ''
 		].filter(Boolean).join(' ');
 	}
 	describe(status);

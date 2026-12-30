@@ -88,9 +88,19 @@ async function setup(opts = {}) {
 
 	const stateCalls = [];
 	const changeCalls = [];
+	const analyticsCalls = [];
 	let changes = opts.changes;
+	let analytics = opts.analytics;
 	const rpc = {
 		declare: (spec) => {
+			if (spec.object === 'easywrt.analytics' && spec.method === 'status') return async () => {
+				analyticsCalls.push(true);
+				if (analytics === 'throw') throw new Error('denied');
+				if (analytics === 'hang') return new Promise(() => {});
+				return analytics === undefined
+					? { events: true, regions: false, usb: false, geoip: true, running: true }
+					: analytics;
+			};
 			assert.equal(spec.object, 'easywrt.timeline');
 			if (spec.method === 'state') return async (time) => {
 				stateCalls.push(time);
@@ -132,7 +142,8 @@ async function setup(opts = {}) {
 	const root = view.render(loaded);
 	window.document.body.appendChild(root);
 	return {
-		window, root, view, polls, calls, stateCalls, changeCalls,
+		window, root, view, polls, calls, stateCalls, changeCalls, analyticsCalls,
+		setAnalytics: (v) => { analytics = v; },
 		setChanges: (v) => { changes = v; },
 		setEvents: (v) => { eventsReply = v; },
 		setFail: (v) => { fail = v; },
@@ -370,6 +381,52 @@ test('ip device selection follows the client once a refreshed snapshot resolves 
 	await ctx.polls[0].fn();
 	assert.equal(view.deviceKey, 'mac:AA:BB:CC:DD:EE:99');
 	assert.equal(rows(root).length, 1);
+});
+
+test('missing USB drive notice follows analytics status and stays hidden on errors', async () => {
+	const missing = { events: true, regions: false, usb: true, geoip: true, running: true, usbReady: false, pending: true };
+	const note = (root) => Array.from(root.querySelectorAll('.ew-tl-nohistory')).find((p) => /drive/.test(p.textContent));
+
+	const ctx = await setup({ analytics: missing });
+	await new Promise((r) => setTimeout(r, 0));
+	const el = note(ctx.root);
+	assert.ok(el);
+	assert.equal(el.hidden, false);
+	assert.match(el.textContent, /approved drive is missing/);
+	assert.match(el.textContent, /kept in memory/);
+	assert.match(el.textContent, /saved to the drive when it returns/);
+	assert.match(el.textContent, /restart before then loses it/);
+
+	// Existing refresh updates and hides it without a new timer.
+	ctx.setAnalytics({ ...missing, usbReady: true, pending: false });
+	await ctx.polls[0].fn();
+	await new Promise((r) => setTimeout(r, 0));
+	assert.equal(note(ctx.root).hidden, true);
+	ctx.setAnalytics(missing);
+	await ctx.polls[0].fn();
+	await new Promise((r) => setTimeout(r, 0));
+	assert.equal(note(ctx.root).hidden, false);
+
+	// Normal, stopped, events off, empty object and RPC errors show nothing.
+	for (const value of [
+		{ ...missing, usbReady: true },
+		{ ...missing, running: false },
+		{ ...missing, events: false },
+		{},
+		'throw',
+	]) {
+		const other = await setup({ analytics: value });
+		await new Promise((r) => setTimeout(r, 0));
+		assert.equal(note(other.root).hidden, true);
+		assert.equal(rows(other.root).length, 6);
+	}
+
+	// A hanging analytics call does not delay or break the page or its refresh.
+	const slow = await setup({ analytics: 'hang' });
+	assert.equal(rows(slow.root).length, 6);
+	await slow.polls[0].fn();
+	assert.equal(rows(slow.root).length, 6);
+	assert.equal(note(slow.root).hidden, true);
 });
 
 test('empty port filter, equivalent IPv6 addresses and failed client refresh', async () => {

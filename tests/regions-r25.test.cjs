@@ -33,6 +33,10 @@ function E(tag, attrs, children) {
 const data = {
 	fmtBytes(n) { n = +n || 0; const u = [ 'B', 'KB', 'MB', 'GB', 'TB' ]; let i = 0; while (n >= 1000 && i < 3) { n /= 1000; i++; } return `${n >= 100 || i === 0 ? n.toFixed(0) : n.toFixed(1)} ${u[i]}`; },
 	fmtDateTime(sec) { return `date(${sec})`; },
+	ago(sec) {
+		const m = Math.max(0, Math.round((Date.now() / 1000 - sec) / 60));
+		return m === 0 ? 'just now' : `${m} minutes ago`;
+	},
 	icon(name) { return E('svg', { 'class': 'cx-icon', 'data-icon': name }); },
 	loadCss() { return Promise.resolve(); }
 };
@@ -294,6 +298,53 @@ test('regions r25: loading, table, drill-down, filters, states and map', { timeo
 	await tick();
 	assert.equal(boxes[2].checked, false);
 	assert.match(text(settings2), /different history/);
+});
+
+test('collection settings describe missing drive, pending and last save', async () => {
+	responder = async () => ({ access: false });
+	const read = (s) => text(mod.collectionSettings(s));
+	const base = { events: true, regions: false, usb: true, geoip: true, running: true, usbReady: false, pending: false };
+
+	let copy = read(base);
+	assert.match(copy, /approved drive is missing/);
+	assert.match(copy, /kept in memory/);
+	assert.match(copy, /saved to the drive when it returns/);
+	assert.match(copy, /restart before then loses it/);
+	assert.doesNotMatch(copy, /Collection is running/);
+
+	copy = read({ ...base, events: false, regions: true });
+	assert.match(copy, /kept in memory/);
+	assert.doesNotMatch(copy, /Collection is running/);
+
+	copy = read({ ...base, running: false });
+	assert.match(copy, /drive is missing and nothing is being recorded/);
+	assert.doesNotMatch(copy, /memory|Collection is running/);
+
+	copy = read({ ...base, usbReady: true, pending: true });
+	assert.match(copy, /Adding history kept in memory to the drive/);
+	assert.doesNotMatch(copy, /Collection is running/);
+
+	copy = read({ ...base, usbReady: true, pending: true, running: false });
+	assert.equal(copy, 'Collection is starting or stopped.');
+
+	const saved = Math.floor(Date.now() / 1000) - 120;
+	copy = read({ ...base, usbReady: true, pending: false, saved });
+	assert.match(copy, /Collection is running\./);
+	assert.match(copy, /Last saved 2 minutes ago\./);
+
+	copy = read({ ...base, usbReady: true, pending: false });
+	assert.equal(copy, 'Collection is running.');
+
+	// Older backend without pending/saved still reads sensibly.
+	copy = read({ events: true, regions: false, usb: true, geoip: true, running: true, usbReady: false });
+	assert.match(copy, /drive is missing\. History is not being saved/);
+	assert.doesNotMatch(copy, /memory/);
+	copy = read({ events: true, regions: false, usb: true, geoip: true, running: true, usbReady: true });
+	assert.equal(copy, 'Collection is running.');
+
+	copy = read({ events: false, regions: false, usb: false, geoip: false, running: false });
+	assert.match(copy, /Nothing is being recorded/);
+	assert.match(copy, /Country data is not installed/);
 });
 
 test('regions r25: country data download and attribution', { timeout: 10000 }, async () => {
