@@ -230,7 +230,9 @@ function pauseDialog(p, mode) {
 			]),
 			E('div', { class: 'right' }, [
 				E('button', { type: 'button', class: 'btn', click: () => close(null) }, [ _('Cancel') ]),
-				E('button', { type: 'button', class: 'btn primary', click: () => close(Number(select.value)) }, [ okLabel ])
+				E('button', { type: 'button', class: 'btn primary', click: () => close(Number(select.value)) }, [
+					data.icon(mode === 'pause' ? 'pause' : 'clock'), okLabel
+				])
 			])
 		]);
 	});
@@ -262,12 +264,20 @@ return view.extend({
 		const fromClient = new URLSearchParams(window.location.hash.slice(1)).get('device');
 		const selected = data.MAC.test(fromClient || '') ? fromClient.toLowerCase() : '';
 
+		const READ_ERROR = _('Could not read parental controls state.');
 		const refresh = async () => {
 			try {
 				const s = await callStatus();
-				if (s) state.status = s;
+				if (!s) throw new Error('empty');
+				state.status = s;
+				state.failed = false;
+				if (state.error === READ_ERROR) state.error = '';
 				return true;
-			} catch (e) { state.error = _('Could not read parental controls state.'); return false; }
+			} catch (e) {
+				state.error = READ_ERROR;
+				if (!state.status) state.failed = true;
+				return false;
+			}
 		};
 
 		const refreshAndPaint = async () => {
@@ -438,12 +448,12 @@ return view.extend({
 					});
 					sf.multi('days', _('Days'), w.days, DAY_CHOICES, { validate: (v) => v && v.length ? null : _('Choose at least one day.') });
 					const startForm = new set.Form(() => {
-						w.start = startForm.values().start || '00:00';
+						w.start = startForm.values().start;
 						f.changed();
 					});
 					startForm.input('start', _('Pause at'), w.start, { type: 'time', validate: data.vHHMM, cls: 'ew-parental-time' });
 					const endForm = new set.Form(() => {
-						w.end = endForm.values().end || '00:00';
+						w.end = endForm.values().end;
 						f.changed();
 					});
 					endForm.input('end', _('Resume at'), w.end, { type: 'time', validate: data.vHHMM, cls: 'ew-parental-time' });
@@ -456,11 +466,11 @@ return view.extend({
 					return E('div', { class: 'ew-parental-schedule' }, [
 						E('div', { class: 'ew-parental-schedule-head' }, [
 							E('strong', {}, [ _('Schedule %d').format(idx + 1) ]),
-							E('button', { type: 'button', class: 'u-link u-bad', click: () => {
+							E('button', { type: 'button', class: 'btn u-bad', click: () => {
 								schedules.splice(idx, 1);
 								paintSchedules();
 								f.changed();
-							} }, [ _('Remove schedule') ])
+							} }, [ data.icon('trash-2'), _('Remove schedule') ])
 						]),
 						sf.node
 					]);
@@ -469,7 +479,7 @@ return view.extend({
 					schedules.push({ id: '', profile: p?.id || '', days: [ 'mon', 'tue', 'wed', 'thu', 'fri' ], start: '22:00', end: '07:00', enabled: true });
 					paintSchedules();
 					f.changed();
-				} }, [ _('Add schedule') ]);
+				} }, [ data.icon('plus'), _('Add schedule') ]);
 				schedBox.replaceChildren(
 					E('div', { class: 'ew-parental-schedules-head' }, [ E('strong', {}, [ _('Schedules') ]), add ]),
 					...(schedules.length ? blocks : [ E('p', { class: 'u-muted' }, [ _('No schedules. Access stays allowed until paused.') ]) ])
@@ -565,23 +575,29 @@ return view.extend({
 					})() : null
 				});
 				editor.classList.add('ew-parental-editor');
+				const removeBtn = editor.querySelector('.u-frow .u-link.u-bad');
+				if (removeBtn) removeBtn.prepend(data.icon('trash-2'));
 				return editor;
+			}, () => {
+				if (!state.openDrawer) return;
+				state.openDrawer = false;
+				if (root.isConnected) paint();
 			});
 		};
 
-		const rowButton = (label, fn) => E('button', {
-			type: 'button', class: 'btn', disabled: state.busy ? '' : null,
+		const rowButton = (label, icon, fn, cls) => E('button', {
+			type: 'button', class: `btn${cls ? ' ' + cls : ''}`, disabled: state.busy ? '' : null,
 			keydown: (ev) => ev.stopPropagation(),
 			click: (ev) => { ev.stopPropagation(); if (!state.busy) fn(); }
-		}, [ label ]);
+		}, [ icon ? data.icon(icon) : '', label ]);
 
 		const paint = () => {
 			const s = state.status;
 			const nodes = [];
 			if (state.failed && !s) {
 				nodes.push(E('header', { class: 'ew-parental-head' }, [ E('h2', {}, [ _('Parental Controls') ]) ]));
-				nodes.push(E('p', { class: 'alert-message error', role: 'alert' }, [ _('Could not read parental controls state.') ]));
-				nodes.push(E('button', { type: 'button', class: 'btn', click: () => { state.failed = false; state.error = ''; refreshAndPaint(); } }, [ _('Refresh') ]));
+				nodes.push(E('p', { class: 'alert-message error', role: 'alert' }, [ state.error || READ_ERROR ]));
+				nodes.push(E('button', { type: 'button', class: 'btn', click: () => refreshAndPaint() }, [ _('Refresh') ]));
 				root.replaceChildren(...nodes);
 				return;
 			}
@@ -603,7 +619,7 @@ return view.extend({
 			if (!state.readOnly) {
 				if (s.recovery || (s.enabled && s.boot !== false && (s.runtime?.last_error || !s.checked || !s.cron?.present)))
 					statusActions.push(E('button', { type: 'button', class: 'btn', disabled: state.busy ? '' : null,
-						click: () => run(() => callRecover(), _('Parental controls were refreshed.')) }, [ _('Repair') ]));
+						click: () => run(() => callRecover(), _('Parental controls were refreshed.')) }, [ data.icon('refresh-cw'), _('Repair') ]));
 				const sw = E('input', { type: 'checkbox', class: 'u-toggle', role: 'switch', 'aria-label': _('Parental controls'),
 					checked: s.enabled ? '' : null, disabled: state.busy ? '' : null,
 					change: async (ev) => {
@@ -674,13 +690,14 @@ return view.extend({
 			const statusCell = (p) => {
 				const active = activeBy[p.id];
 				const allowed = s.allows?.[p.id] > s.time;
-				let label, cls = '';
-				if (allowed) { label = _('Allowed for %d more minutes').format(Math.max(1, Math.ceil((s.allows[p.id] - s.time) / 60))); cls = 'info'; }
+				let label, cls = '', icon = '';
+				if (allowed) { label = _('Allowed for %d more minutes').format(Math.max(1, Math.ceil((s.allows[p.id] - s.time) / 60))); cls = 'info'; icon = 'clock'; }
 				else if (active) {
-					if (s.checked === false) { label = _('Pause not verified'); cls = 'warn'; }
-					else { label = p.scope === 'devices' ? _('Outgoing requests restricted') : _('Paused'); cls = 'warn'; }
+					if (s.checked === false) { label = _('Pause not verified'); cls = 'warn'; icon = 'triangle-alert'; }
+					else if (p.scope === 'devices') { label = _('Outgoing requests restricted'); cls = 'warn'; icon = 'ban'; }
+					else { label = _('Paused'); cls = 'warn'; icon = 'pause'; }
 				} else label = _('Not paused');
-				const main = cls ? set.chip(label, cls) : E('span', {}, [ label ]);
+				const main = cls ? E('span', { class: `u-chip ${cls}` }, [ data.icon(icon), label ]) : E('span', {}, [ label ]);
 				const detail = active ? pauseText(s, active) : '';
 				return detail ? E('div', { class: 'u-two' }, [ main, E('small', {}, [ detail ]) ]) : main;
 			};
@@ -691,10 +708,12 @@ return view.extend({
 				const allowed = s.allows?.[p.id] > s.time;
 				const actions = [];
 				if (manual || allowed) {
-					actions.push(rowButton(allowed ? _('End temporary access') : _('Resume'), () => resumeProfile(p, allowed)));
+					actions.push(rowButton(allowed ? _('End temporary access') : _('Resume'),
+						allowed ? 'rotate-ccw' : 'play', () => resumeProfile(p, allowed),
+						allowed ? 'ew-parental-btn-pause' : 'ew-parental-btn-resume'));
 				} else {
-					actions.push(rowButton(_('Pause'), () => pauseProfile(p)));
-					if (active?.schedule) actions.push(rowButton(_('Allow temporarily'), () => allowTemporarily(p)));
+					actions.push(rowButton(_('Pause'), 'pause', () => pauseProfile(p), 'ew-parental-btn-pause'));
+					if (active?.schedule) actions.push(rowButton(_('Allow temporarily'), 'clock', () => allowTemporarily(p), 'ew-parental-btn-allow'));
 				}
 				return E('div', { class: 'ew-parental-actions' }, actions);
 			};
@@ -714,10 +733,14 @@ return view.extend({
 				[ _('Schedule'), scheduleCell, 'ew-p-sched' ]
 			);
 			const table = set.table(cols, profiles, !state.readOnly ? (p) => edit(p) : null, _('No profiles yet.'));
+			const boxBody = state.readOnly ? table : [
+				table,
+				E('div', { class: 'ew-parental-box-actions' }, [
+					E('button', { type: 'button', class: 'btn', click: () => edit(null) }, [ data.icon('plus'), _('Create New') ])
+				])
+			];
 
-			nodes.push(set.box(_('Profiles'), null, table, state.readOnly ? null : [
-				[ _('Create New'), () => edit(null) ]
-			]));
+			nodes.push(set.box(_('Profiles'), null, boxBody, null));
 			root.replaceChildren(...nodes);
 		};
 

@@ -130,15 +130,23 @@ function setup({ status = baseStatus(), review, readonly = false, leases = DEFAU
   };
   const drawerEl = document.createElement('aside');
   drawerEl.className = 'test-drawer u-psec-form';
-  const drawerState = { title: null, open: false };
+  const drawerState = { title: null, open: false, close: null };
   const cui = {
-    drawer(title, build) {
+    drawer(title, build, onclose) {
       drawerEl.replaceChildren();
       drawerState.title = title;
-      const close = () => { drawerEl.replaceChildren(); drawerState.open = false; };
+      let open = true;
+      const close = () => {
+        if (!open) return;
+        open = false;
+        drawerEl.replaceChildren();
+        drawerState.open = false;
+        if (onclose) onclose();
+      };
       const node = build(close);
       drawerEl.append(node);
       drawerState.open = true;
+      drawerState.close = close;
       return { close };
     }
   };
@@ -242,12 +250,17 @@ test('absent add-on renders an honest unavailable message', async () => {
   assert.equal(c.find('button'), null);
 });
 
-test('status failure shows an error with a working refresh', async () => {
-  let fail = true;
-  const c = setup({ handlers: { status: async () => { c.calls.push(['status']); if (fail) { fail = false; throw new Error('offline'); } return baseStatus(); } } });
+test('status failure stays failed through a failed retry, then Refresh recovers', async () => {
+  let attempts = 0;
+  const c = setup({ handlers: { status: async () => { c.calls.push(['status']); attempts++; if (attempts <= 2) throw new Error('offline'); return baseStatus(); } } });
   await c.mount();
   assert.ok(c.find('[role=alert]'));
   assert.match(c.text(), /Could not read parental controls state/);
+  assert.ok(c.buttons().some((b) => b.textContent === 'Refresh'));
+  await c.click('Refresh');
+  assert.ok(c.find('[role=alert]'));
+  assert.match(c.text(), /Could not read parental controls state/);
+  assert.ok(c.buttons().some((b) => b.textContent === 'Refresh'));
   await c.click('Refresh');
   await tick(20);
   assert.match(c.text(), /Kids Wi-Fi/);
@@ -286,7 +299,10 @@ test('table lists profile state and keeps Pause separate from Remove', async () 
   assert.match(table.textContent, /Not paused/);
   assert.match(table.textContent, /Whole network/);
   assert.match(table.textContent, /Mon–Tue · 22:00–07:00/);
-  assert.ok(c.buttons(table).some((b) => b.textContent === 'Pause'));
+  const pauseBtn = c.buttons(table).find((b) => b.textContent.includes('Pause'));
+  assert.ok(pauseBtn);
+  assert.match(pauseBtn.className, /ew-parental-btn-pause/);
+  assert.ok(pauseBtn.querySelector('.cx-icon'));
   assert.ok(!c.buttons(table).some((b) => /Remove/.test(b.textContent)));
   table.querySelector('tbody tr').click();
   await tick(20);
@@ -316,6 +332,19 @@ test('table groups schedules and shows device names with the top status card', a
   assert.match(table.textContent, /Weekends · 22:30–08:00/);
   assert.match(table.textContent, /Every day · 20:00–07:00/);
   assert.match(table.textContent, /Kids tablet, 02:00:00:00:00:99/);
+});
+
+test('empty schedule time stays empty and is rejected before review', async () => {
+  const c = setup();
+  await c.mount();
+  c.find('.u-stbl tbody tr').click();
+  await tick(20);
+  const start = c.drawer.querySelector('.ew-parental-times input[type=time]');
+  start.value = '';
+  c.fire(start, 'input');
+  await c.click('Apply Changes', c.drawer);
+  assert.match(c.drawer.textContent, /Enter a time \(HH:MM\) for each schedule/);
+  assert.ok(!c.calls.some((x) => x[0] === 'review'));
 });
 
 test('turn on reviews, confirms with fingerprint, and applies', async () => {
@@ -367,6 +396,10 @@ test('manual pause and resume require confirmation and explain a remaining sched
   assert.deepEqual(pause, ['pause', 'kids', 60, true]);
   await tick(20);
   assert.match(c.text(), /60 min left/);
+  const resumeBtn = c.buttons(c.find('.u-stbl')).find((b) => b.textContent.includes('Resume'));
+  assert.ok(resumeBtn);
+  assert.match(resumeBtn.className, /ew-parental-btn-resume/);
+  assert.ok(resumeBtn.querySelector('.cx-icon'));
   await c.click('Resume', c.find('.u-stbl'));
   const modal2 = c.modal();
   assert.match(modal2.textContent, /If a schedule is active/);
@@ -662,6 +695,28 @@ test('periodic refresh leaves an open editor draft untouched', async () => {
   assert.equal(c.drawerState.open, true);
   assert.equal(c.input('Name').value, 'Draft');
   assert.equal(c.document.activeElement, name);
+});
+
+test('closing the drawer externally clears open state and lets the overview refresh', async () => {
+  const c = setup();
+  await c.mount();
+  c.find('.u-stbl tbody tr').click();
+  await tick(20);
+  assert.equal(c.drawerState.open, true);
+  c.drawerState.close();
+  await tick(10);
+  assert.equal(c.drawerState.open, false);
+  const exp = 1767652260 + 3600;
+  c.setStatus(baseStatus({
+    time: 1767652260,
+    pauses: { kids: exp },
+    active: [{ profile: 'kids', reasons: ['manual'], manual_expires: exp, schedule: false }]
+  }));
+  const timer = c.document.defaultView.__intervals.at(-1);
+  await timer.fn();
+  await tick(10);
+  assert.match(c.text(), /Paused/);
+  assert.match(c.text(), /60 min left/);
 });
 
 test('turn off requires confirmation and keeps profiles visible', async () => {
