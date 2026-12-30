@@ -307,13 +307,13 @@ test('collection settings describe missing drive, pending and last save', async 
 
 	let copy = read(base);
 	assert.match(copy, /approved drive is missing/);
-	assert.match(copy, /kept in memory/);
+	assert.match(copy, /kept on the router/);
 	assert.match(copy, /saved to the drive when it returns/);
-	assert.match(copy, /restart before then loses it/);
+	assert.match(copy, /power cut before then can lose up to a day/);
 	assert.doesNotMatch(copy, /Collection is running/);
 
 	copy = read({ ...base, events: false, regions: true });
-	assert.match(copy, /kept in memory/);
+	assert.match(copy, /kept on the router/);
 	assert.doesNotMatch(copy, /Collection is running/);
 
 	copy = read({ ...base, running: false });

@@ -598,6 +598,152 @@ print(sprintf('%J', {{
         self.assertEqual([e['action'] for e in json.loads(usb_events.read_text())],
                          ['Boot', 'Connected'])
 
+    def reboot(self):
+        shutil.rmtree(self.fx.ram_dir)
+
+    def run_service(self, enabled, ready):
+        marker(enabled)
+        proc = self.fx.start_service()
+        try:
+            self.fx.wait_for(ready)
+            # procd stops the service with TERM on an orderly reboot.
+            proc.terminate()
+            return proc.communicate(timeout=6)[1]
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+                proc.communicate()
+
+    def test_reboot_with_the_drive_missing_keeps_new_events(self):
+        fast_service(self.fx)
+        point, flag = setup_usb(self.fx, present=False)
+        usb = point / 'events.json'
+        seed_events(usb, [old_event(1767261500, 'Boot')])
+        marker(self.fx.etc_dir / 'usb.enabled')
+        enabled = self.fx.etc_dir / 'events.enabled'
+        ram = self.fx.ram_dir / 'events.json'
+        copy = self.fx.etc_dir / 'unsaved-events.json'
+        log = ('Mon Jan  1 10:0{}:00 2026 daemon.info hostapd: wlan0: AP-STA-CONNECTED '
+               'aa:bb:cc:dd:ee:ff signal -55 dBm\n')
+        # Two reboots in a row, each with a fresh system log.
+        for n in (1, 2):
+            self.fx.log_fixture.write_text(log.format(n))
+            self.run_service(enabled, lambda: ram.exists() and len(json.loads(ram.read_text())) == n)
+            self.assertEqual(copy.stat().st_mode & 0o777, 0o600)
+            self.assertEqual(len(json.loads(copy.read_text())['data']), n)
+            self.assertEqual(len(json.loads(usb.read_text())), 1)
+            self.reboot()
+
+        self.fx.log_fixture.write_text('')
+        flag.write_text('1')
+        self.run_service(enabled, lambda: len(json.loads(usb.read_text())) == 3)
+        self.assertEqual([e['action'] for e in json.loads(usb.read_text())],
+                         ['Boot', 'Connected', 'Connected'])
+        self.assertFalse(copy.exists())
+        self.assertFalse((self.fx.etc_dir / 'events.json').exists())
+
+    def region_total(self, path):
+        hourly = json.loads(path.read_text())['hourly']
+        return sum(r['unknown'] for b in hourly.values() for r in b.values())
+
+    def test_unplug_then_reboot_keeps_traffic_without_doubling_it(self):
+        path, flag = self.pending_fixture('regions', self.saved_region(1000))
+        flag.write_text('1')
+        copy = self.fx.etc_dir / 'unsaved-regions.json'
+        code = """
+import * as fs from 'fs';
+import * as store from 'cortex.analyticsstore';
+import * as regional from 'cortex.regional';
+let mergers = { regions: regional.merge };
+"""
+        # RAM already includes the drive's 1000 when it is pulled at 1500.
+        kept = self.fx.run_expr(code + f"""
+store.pin(); store.restore(mergers);
+fs.unlink('{flag}');
+let s = {json.dumps(self.saved_region(1500))};
+store.write('regions', s);
+print(sprintf('%J', [store.checkpoint().error, store.keepUnsaved(true)]));
+""")
+        self.assertEqual(kept, ['usb', True])
+        self.assertFalse(json.loads(copy.read_text())['pending'])
+        self.reboot()
+        flag.write_text('1')
+        self.assertEqual(self.fx.run_expr(code + """
+store.pin();
+print(sprintf('%J', [store.loadUnsaved(), store.restore(mergers), store.checkpoint(true)]));
+"""), [{'ok': True}] * 3)
+        self.assertEqual(self.region_total(path), 1500)
+        self.assertFalse(copy.exists())
+
+    def test_missing_at_boot_then_reboot_adds_traffic_once(self):
+        path, flag = self.pending_fixture('regions', self.saved_region(1000))
+        copy = self.fx.etc_dir / 'unsaved-regions.json'
+        code = """
+import * as store from 'cortex.analyticsstore';
+import * as regional from 'cortex.regional';
+let mergers = { regions: regional.merge };
+store.pin();
+"""
+        self.assertTrue(self.fx.run_expr(code + f"""
+store.markPending();
+store.write('regions', {json.dumps(self.saved_region(500))});
+print(sprintf('%J', store.keepUnsaved()));
+"""))
+        flag.write_text('1')
+        for _ in range(2):
+            self.reboot()
+            self.assertEqual(self.fx.run_expr(code + """
+print(sprintf('%J', [store.loadUnsaved(), store.restore(mergers)]));
+"""), [{'ok': True}] * 2)
+            self.assertEqual(self.region_total(path), 1500)
+            self.assertFalse(copy.exists())
+
+    def test_full_size_history_fits_in_the_router_copy(self):
+        self.pending_fixture('events', [])
+        code = "import * as store from 'cortex.analyticsstore'; store.pin();"
+        self.assertEqual(self.fx.run_expr(code + """
+let pad = 'x'; while (length(pad) < 524288) pad += pad;
+let empty = length(sprintf('%J', ['']));
+print(sprintf('%J', [store.write('events', [substr(pad, 0, 524288 - empty)]), store.keepUnsaved()]));
+"""), [True, True])
+        self.reboot()
+        self.assertEqual(self.fx.run_expr(code + """
+let r = store.loadUnsaved();
+print(sprintf('%J', [r, length(sprintf('%J', store.read('events')))]));
+"""), [{'ok': True}, 524288])
+
+    def test_router_copy_is_only_for_its_own_drive_and_survives_a_failed_save(self):
+        path, flag = self.pending_fixture('events', [old_event(1767261500, 'Boot')])
+        copy = self.fx.etc_dir / 'unsaved-events.json'
+        code = "import * as store from 'cortex.analyticsstore'; store.pin();"
+        new = json.dumps([old_event(1767261600, 'New')])
+        self.assertTrue(self.fx.run_expr(
+            code + f"store.markPending(); store.write('events', {new}); print(sprintf('%J', store.keepUnsaved()));"))
+        first = copy.stat().st_mtime_ns
+        self.assertTrue(self.fx.run_expr(code + "print(sprintf('%J', store.keepUnsaved()));"))
+        self.assertEqual(copy.stat().st_mtime_ns, first)  # At most once a day.
+
+        # A read-only drive must not use up the copy.
+        self.reboot()
+        flag.write_text('1')
+        point = path.parent
+        point.chmod(0o500)
+        try:
+            self.assertEqual(self.fx.run_expr(
+                code + f"store.write('events', {new}); print(sprintf('%J', store.checkpoint(true)));"),
+                {'error': 'write'})
+        finally:
+            point.chmod(0o700)
+        self.assertTrue(copy.exists())
+
+        self.reboot()
+        approval = self.fx.activity_dir / 'reattach.json'
+        approval.write_text(json.dumps({'id': USB_ID, 'identity': f'OTHER:1000:ext4:{USB_ID}'}))
+        self.assertEqual(self.fx.run_expr(
+            code + "print(sprintf('%J', [store.loadUnsaved(), store.read('events')]));"),
+            [{'ok': True}, None])
+        self.assertTrue(copy.exists())
+
     def test_mergers_event_dedupe_cap_regional_add_and_device_bridge(self):
         result = self.fx.run_expr('''
 import * as history from 'cortex.eventhistory';
