@@ -486,7 +486,6 @@ return baseclass.extend({
 			const bytes = data.fmtBytes(h.bytes);
 
 			return E('span', {
-				'class': 'u-fw-hits',
 				'data-tip': _('%s packets (%s) since the last firewall reload.').format(pkts, bytes)
 			}, [ pkts, ' ', E('span', { 'class': 'u-muted' }, [ `(${bytes})` ]) ]);
 		}

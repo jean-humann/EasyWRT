@@ -90,7 +90,7 @@ function sevBar(n) {
 }
 
 function sevCell(n) {
-	return E('span', { 'class': 'u-sev-wrap' }, [ sevBar(n), ' ', E('span', { 'class': 'u-sev-t' }, [ LEVEL_NAME[n] ]) ]);
+	return E('span', {}, [ sevBar(n), ' ', E('span', {}, [ LEVEL_NAME[n] ]) ]);
 }
 
 function when(d) {
@@ -128,8 +128,8 @@ return view.extend({
 		this.expanded = new Set();
 
 		this.table = new cui.Table([
-			{ key: 'cat', title: _('Category'), cls: 'u-c-cat' },
-			{ key: 'event', title: _('Event'), cls: 'u-c-prog' },
+			{ key: 'cat', title: _('Category') },
+			{ key: 'event', title: _('Event') },
 			/* LG05: one dense line per event on every width; the list scrolls sideways */
 			{ key: 'msg', title: _('Description'), fixed: true, phone: true, action: true, cls: 'u-c-msg', render: (r) => this.msgCell(r) },
 			{ key: 'level', title: _('Severity'), phone: true, render: (r) => sevCell(r.level) },
@@ -183,7 +183,7 @@ return view.extend({
 
 		const open = this.expanded.has(r.collapseKey);
 
-		return E('span', { 'class': 'u-log-msg' }, [
+		return E('span', {}, [
 			E('span', {}, [ r.msg ]), ' ',
 			E('span', { 'class': 'u-muted' }, [ _('%d repeats').format(r.count) ]), ' ',
 			E('button', { 'type': 'button', 'class': 'u-link', 'aria-expanded': String(open), 'click': (ev) => {

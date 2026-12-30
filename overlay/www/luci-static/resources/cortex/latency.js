@@ -233,7 +233,7 @@ const Editor = baseclass.extend({
 		this.max = learn(this.st).max || known.max;
 		this.rows = (Array.isArray(this.st.targets) ? this.st.targets : []).filter((t) => t && typeof t == 'object')
 			.map((t) => ({ id: t.id, name: t.name, host: t.host, enabled: t.enabled !== false, method: t.method, saved: t }));
-		this.list = E('div', { 'class': 'u-lat-elist' });
+		this.list = E('div');
 		this.msg = E('div', { 'class': 'u-lat-emsg', 'role': 'status', 'aria-live': 'polite' });
 		this.addBtn = E('button', { 'type': 'button', 'class': 'btn u-lat-add', 'click': () => this.add() }, [ data.icon('plus'), _('Add Target') ]);
 		this.resetBtn = E('button', { 'type': 'button', 'class': 'u-link', 'click': () => this.reset() }, [ _('Reset to Defaults') ]);
@@ -557,7 +557,7 @@ const Widget = baseclass.extend({
 
 			r = this.rows[t.id] = {
 				host: t.host, chart: c, det,
-				ico: E('span', { 'class': 'u-lat-icow' }),
+				ico: E('span'),
 				name: E('strong', {}),
 				sub: E('span', { 'class': 'u-lat-sub' }),
 				val: E('span', { 'class': 'u-lat-val' }),
@@ -584,7 +584,7 @@ const Widget = baseclass.extend({
 		r.val.setAttribute('data-tip', tip);
 		dom.content(r.val, [
 			E('strong', { 'aria-hidden': 'true' }, [ t.current != null ? num(t.current) : '-' ]),
-			E('span', { 'class': 'u-lat-unit', 'aria-hidden': 'true' }, [ t.current != null ? ' ms' : '' ]),
+			E('span', { 'aria-hidden': 'true' }, [ t.current != null ? ' ms' : '' ]),
 			E('span', { 'class': 'u-cx-sr' }, [ `${t.name}: ${t.current != null ? ms(t.current) : _('no answer')}, ${LEVEL[lv]}. ${tip}.` ])
 		]);
 		r.btn.setAttribute('aria-label', _('Details for %s').format(t.name));
@@ -670,7 +670,7 @@ const Widget = baseclass.extend({
 			E('p', { 'class': 'u-lat-intro' }, [ _('The router measures its latency to these hosts every minute. Enter a host name or IP address; up to %d targets.').format(ed.max) ]),
 			ed.node,
 			E('div', { 'class': 'button-row u-lat-mbar' }, [
-				E('a', { 'href': `${L.url('admin/settings/internet')}#latency`, 'class': 'u-lat-more-link' }, [ _('More settings') ]),
+				E('a', { 'href': `${L.url('admin/settings/internet')}#latency` }, [ _('More settings') ]),
 				E('button', { 'type': 'button', 'class': 'btn', 'click': cancel }, [ _('Cancel') ]),
 				save
 			])
@@ -743,7 +743,7 @@ return baseclass.extend({
 		dom.content(wrap, [
 			set.info(_('The dashboard shows the latency from this router to these hosts, below the throughput chart. Hosts that do not answer ping (ICMP) are measured by the time a TCP connection to port %d takes. The router fetches a site icon only when you request it. Saving applies these settings immediately.').format((learn(st), known.tcp_port))),
 			ed.node,
-			E('div', { 'class': 'u-sacts u-lat-sacts' }, [ save ])
+			E('div', { 'class': 'u-sacts' }, [ save ])
 		]);
 
 		return wrap;

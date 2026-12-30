@@ -413,14 +413,14 @@ return view.extend({
 				[ _('Destination port'), r => many(r.dport) ]
 			], shown, r => r.open(), typed.length ? _('No matching routing rules.') : _('No routing rules configured.')) ])
 			: upnpView ? E('div', { role: 'region', 'aria-label': _('UPnP leases') }, [ set.table([
-				[ _('Description'), (r) => E('span', { 'class': 'u-sc-name' }, [ r.name ]) ],
+				[ _('Description'), (r) => E('span', {}, [ r.name ]) ],
 				[ _('Protocol'), (r) => r.proto || '—' ],
 				[ _('External Port'), (r) => r.extport || '—' ],
 				[ _('Internal Target'), (r) => r.targetDisplay || '—' ],
 				[ _('Expires'), (r) => r.expiresText ]
 			], shown, (r) => r.open(), upnpEmpty) ])
 			: E('div', { role: 'region', 'aria-label': _('Policies') }, [ set.table([
-				[ _('Name'), (r) => E('span', { 'class': `u-sc-name${r.enabled ? '' : ' u-muted'}` }, [ r.name ]) ],
+				[ _('Name'), (r) => E('span', { 'class': r.enabled ? '' : 'u-muted' }, [ r.name ]) ],
 				[ _('Policy Type'), (r) => r.sub ],
 				[ _('Action'), (r) => r.action ],
 				[ _('Protocol'), (r) => r.proto || '-' ],

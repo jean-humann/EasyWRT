@@ -306,7 +306,7 @@ return view.extend({
 				...extra ]);
 
 			if (!fl.length)
-				return E('div', { 'class': 'u-cp-band' }, [ head([]), E('div', { 'class': 'u-muted' }, [ _('The driver did not report a channel list.') ]) ]);
+				return E('div', {}, [ head([]), E('div', { 'class': 'u-muted' }, [ _('The driver did not report a channel list.') ]) ]);
 
 			const ai = this.aiRadio(name);
 			const caps = this.caps(d);
@@ -372,7 +372,7 @@ return view.extend({
 
 			notes.forEach((t) => allNotes.push(`${BAND[d.band] || d.band}: ${t}`));
 
-			return E('div', { 'class': 'u-cp-band' }, [
+			return E('div', {}, [
 				head([ E('span', { 'class': 'u-muted' }, [ `${lo}-${hi} MHz` ]), live ? '' : set.chip(_('Radio Off'), 'off'),
 					this.cpEdit[name] ? set.chip(_('Not saved')) : '' ]),
 				E('div', { 'class': 'u-cp-grid', 'style': `grid-template-columns:56px repeat(${fl.length}, minmax(14px, 1fr))` }, [

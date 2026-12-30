@@ -128,7 +128,7 @@ const Table = baseclass.extend({
 		const end = Math.min(start + this.pageSize, list.length);
 
 		const head = E('tr', {}, cols.map((c) => E('th', {
-			'class': [ c.cls, c.phone ? 'u-ph' : '', s.key == c.key ? 'sorted' : '' ].join(' '),
+			'class': [ c.cls || '', s.key == c.key ? 'sorted' : '' ].join(' '),
 			'scope': 'col',
 			'data-tip': c.tip || null,
 			'style': c.w ? `width:${c.w}px;min-width:${c.w}px` : null,
@@ -159,7 +159,7 @@ const Table = baseclass.extend({
 					const v = c.render ? c.render(r) : this.value(c, r);
 					const content = (v == null || v === '') ? '-' : v;
 
-					return E('td', { 'class': [ c.cls, c.phone ? 'u-ph' : '' ].join(' '), 'data-label': c.title, 'style': c.w ? `max-width:${c.w}px` : null }, [
+					return E('td', { 'class': c.cls || '', 'data-label': c.title, 'style': c.w ? `max-width:${c.w}px` : null }, [
 						openable && c.action ? E('button', {
 							'type': 'button', 'class': 'u-tbl-action', 'data-table-focus': `row:${r[key]}`
 						}, [ content ]) : content

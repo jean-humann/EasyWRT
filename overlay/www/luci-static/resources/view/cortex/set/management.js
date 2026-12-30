@@ -475,7 +475,7 @@ return view.extend({
 					extras.push(this.featureAlternative());
 				}
 			}
-			rows.push(E('div', { class: 'u-feat' }, [ row, ...extras ]));
+			rows.push(E('div', {}, [ row, ...extras ]));
 		}
 		if (this.featureNotice) {
 			rows.push(E('p', { class: this.featureNotice.tone, role: this.featureNotice.tone === 'u-warn' ? 'alert' : 'status' }, [ this.featureNotice.text ]));
@@ -1100,7 +1100,7 @@ return view.extend({
 	},
 
 	networkSetup() {
-		this.modeBody = E('div', { class: 'u-mgmt-mode' });
+		this.modeBody = E('div');
 		const box = set.box(_('Network setup'), null, [ this.modeBody ]);
 		box.dataset.sec = 'network';
 		this.drawNetwork();

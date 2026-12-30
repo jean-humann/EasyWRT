@@ -166,7 +166,7 @@ function scheduleRow(s, state, w, paint, invalidateReview) {
 	const end = E('input', { type: 'text', class: 'cbi-input-text', value: w.end, placeholder: '07:00',
 		'aria-label': _('End time'), disabled: state.readOnly ? '' : null, input: (ev) => { w.end = ev.target.value; invalidateReview(); } });
 	row.append(
-		E('div', { class: 'ew-actions ew-schedule-times' }, [
+		E('div', { class: 'ew-actions' }, [
 			E('label', {}, [ _('From'), start ]),
 			E('label', {}, [ _('To'), end ]),
 			E('span', { class: 'u-muted' }, [ _('Overnight times end on the next day.') ])
@@ -202,7 +202,7 @@ return view.extend({
 			message: '',
 			error: ''
 		};
-		const root = E('div', { class: 'u-set ew-parental' });
+		const root = E('div', { class: 'u-set' });
 		const fromClient = new URLSearchParams(window.location.hash.slice(1)).get('device');
 		let selected = /^(?:[0-9a-f]{2}:){5}[0-9a-f]{2}$/i.test(fromClient) ? fromClient : '';
 
@@ -299,12 +299,12 @@ return view.extend({
 				if (!(s.networks || []).some((n) => n.name === p.network) && p.network)
 					netSelect.append(E('option', { value: p.network, selected: '' }, [ p.network ]));
 				row.append(
-					E('div', { class: 'ew-actions ew-parental-fields' }, [
+					E('div', { class: 'ew-actions' }, [
 						E('label', {}, [ _('Name'), nameInput ]),
 						E('label', {}, [ _('Network'), netSelect ]),
 						...memberFields(p, state, paint, invalidateReview)
 					]),
-					E('div', { class: 'ew-parental-state' }, [
+					E('div', {}, [
 						E('strong', {}, [ !saved ? _('Not saved') : allowed ? _('Allowed for %d more minutes').format(Math.ceil((s.allows[p.id] - s.time) / 60)) :
 							active ? (s.checked === false ? _('Pause not verified') : saved.scope === 'devices' ? _('Outgoing requests restricted') : _('Paused')) : _('Not paused') ]),
 						active ? E('span', { class: 'u-muted' }, [ ' — ' + pauseText(s, active) ]) : ''
@@ -360,7 +360,7 @@ return view.extend({
 
 				const wins = state.draft.windows.filter((w) => w.profile === p.id);
 				if (wins.length) {
-					nodes.push(E('div', { class: 'ew-parental-windows' }, wins.map((w) => scheduleRow(s, state, w, paint, invalidateReview))));
+					nodes.push(E('div', {}, wins.map((w) => scheduleRow(s, state, w, paint, invalidateReview))));
 				}
 				if (!state.readOnly) {
 					nodes.push(E('div', { class: 'ew-actions' }, [
@@ -379,7 +379,7 @@ return view.extend({
 				const newName = E('input', { type: 'text', class: 'cbi-input-text', placeholder: _('e.g. Kids Wi-Fi'), 'aria-label': _('New profile name') });
 				const newNet = E('select', { class: 'cbi-input-select', 'aria-label': _('New profile network') },
 					(s.networks || []).map((n) => E('option', { value: n.name }, [ n.device ? `${n.name} (${n.device})` : n.name ])));
-				nodes.push(E('div', { class: 'ew-setting ew-parental-add' }, [
+				nodes.push(E('div', { class: 'ew-setting' }, [
 					selected ? E('p', { class: 'u-muted' }, [ _('New device profile for %s. Choose its network.').format(selected) ]) : '',
 					E('label', {}, [ _('Profile name'), newName ]),
 					E('label', {}, [ _('Network'), newNet ]),
