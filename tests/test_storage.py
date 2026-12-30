@@ -1,8 +1,10 @@
+import fcntl
 import json
 import os
 from pathlib import Path
 import subprocess
 import tempfile
+import threading
 import time
 import unittest
 import uuid
@@ -465,6 +467,8 @@ export function change"""
 
 @unittest.skipUnless(BUILDS, 'requires local ucode with fs.so')
 class StorageAutoReattachTest(unittest.TestCase):
+    binary = BUILDS[0] if BUILDS else None
+
     def make_env(self, base, enabled=None):
         conf = base / 'conf'
         conf.mkdir()
@@ -561,11 +565,8 @@ export function scan() {{"""
         def run(action, mode=''):
             key.write_text(str(uuid.uuid4()))
             expr = f'import {{ storage }} from "store"; print(storage("{action}", {json.dumps(mode)}));'
-            results = []
-            for binary in BUILDS:
-                results.append(json.loads(subprocess.check_output(
-                    [binary, '-L', str(binary.parent / '*.so'), '-L', str(base / '*.uc'), '-e', expr], timeout=3)))
-            return results[0]
+            return json.loads(subprocess.check_output(
+                [self.binary, '-L', str(self.binary.parent / '*.so'), '-L', str(base / '*.uc'), '-e', expr], timeout=3))
 
         env['run'] = run
         return env
@@ -680,6 +681,20 @@ export function scan() {{"""
                 restore()
             self.assertTrue(marker.exists())
 
+    def test_reattach_waits_for_a_busy_lock(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            env = self.make_env(Path(tmp))
+            self.set_mode(env)
+            self.approve(env)
+            store = Path(tmp) / 'store.uc'
+            store.write_text(store.read_text().replace('sleep(1)', 'sleep(200)'))
+            fd = os.open(env['conf'], os.O_RDONLY)
+            fcntl.flock(fd, fcntl.LOCK_EX)
+            timer = threading.Timer(0.3, os.close, (fd,))
+            timer.start()
+            self.assertEqual(env['run']('reattach'), {'ok': True})
+            timer.join()
+
     def test_status_never_mounts_or_unmounts(self):
         with tempfile.TemporaryDirectory() as tmp:
             base = Path(tmp)
@@ -717,7 +732,8 @@ export function scan() {{"""
                 env = os.environ.copy()
                 env['ACTION'] = action
                 env['DEVNAME'] = name
-                subprocess.run(['sh', str(script)], env=env, check=True, timeout=3)
+                # The hook runs the helper in the background; wait for it here.
+                subprocess.run(['sh', '-c', '. "$0"; wait', str(script)], env=env, check=True, timeout=3)
 
             run('add', 'sda1')
             self.assertFalse(calls.exists())
@@ -729,3 +745,8 @@ export function scan() {{"""
             self.assertEqual(calls.read_text(), 'reattach\n')
             run('add', 'sdb')
             self.assertEqual(calls.read_text(), 'reattach\nreattach\n')
+
+
+@unittest.skipUnless(len(BUILDS) > 1, 'requires both local ucode builds')
+class StorageAutoReattachOtherBuildTest(StorageAutoReattachTest):
+    binary = BUILDS[-1] if BUILDS else None

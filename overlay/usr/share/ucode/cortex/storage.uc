@@ -195,7 +195,7 @@ function locked(action, mode) {
 	if (connect && !cloud) return { error: 'unavailable' };
 	if (connect && (remote || cloud('status').configured)) return { error: 'already_connected' };
 	if (remote && action == 'clear') return { ok: true };
-	if (remote && (action == 'checkpoint' || action == 'restore')) return {};
+	if (remote && (action == 'checkpoint' || action == 'restore' || action == 'reattach')) return {};
 	if (action == 'usbApply') {
 		let id = mode?.id, token = mode?.token;
 		if (type(id) != 'string' || !match(id, /^[a-fA-F0-9-]{36}$/) || type(token) != 'string') return { error: 'disk' };
@@ -297,7 +297,8 @@ function once(action, mode) {
 export function storage(action, mode) {
 	let result = once(action, mode);
 	// A late USB drive must not block disconnects or settings changes.
-	for (let i = 0; action == 'restore' && result.retry && i < 5; i++) {
+	// A hotplug event comes once, so do not drop it because the lock is busy.
+	for (let i = 0; i < 5 && ((action == 'restore' && result.retry) || (action == 'reattach' && result.error == 'lock')); i++) {
 		sleep(1000);
 		result = once(action, mode);
 	}
