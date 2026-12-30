@@ -27,6 +27,8 @@ function execute() {
 		for (let disk in scan().volumes) {
 			if (disk.id !== result.id || confirmation !== 'ERASE ' + disk.name || disk.kind !== 'ext4') continue;
 			let saved = storage('usbApply', { id: disk.id, token: disk.mounted ? '' : disk.token });
+			// The new filesystem also triggers an automatic remount check.
+			if (saved.error == 'lock') break;
 			return saved.ok ? { ok: true, orphan: saved.orphan } : { error: 'formatted' };
 		}
 		sleep(250);

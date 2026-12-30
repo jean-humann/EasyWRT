@@ -51,6 +51,7 @@ function ui(cloudAvailable = true, responses = {}) {
 
 test('storage and cloud own separate files, RPCs and ACL grants', () => {
   for (const file of [
+    'etc/hotplug.d/block/90-easywrt-storage',
     'usr/libexec/easywrt-storage.uc',
     'usr/libexec/easywrt-usb-prepare',
     'usr/share/rpcd/ucode/easywrt-storage.uc',

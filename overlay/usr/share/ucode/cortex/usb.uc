@@ -96,9 +96,18 @@ export function change(action, token) {
 		fs.rmdir(point);
 		return { ok: true };
 	}
+	// An unplugged drive can leave its mount behind, which blocks attaching it again.
+	if (action == 'release') {
+		if (current.managed != token || fs.access('/sys/dev/block/' + join(':', slice(split(token, ':'), 1))) ||
+		    system(['/bin/umount', '-l', point]) != 0) return { error: 'busy' };
+		fs.unlink(marker);
+		fs.rmdir(point);
+		return { ok: true };
+	}
 	for (let v in current.volumes) {
 		if (v.token !== token) continue;
 		fs.mkdir(base, 0o700);
+		fs.rmdir(point);
 		if (!privateDir() || !fs.mkdir(point, 0o700)) return { error: 'directory' };
 		if (system(['/bin/mount', '-t', v.kind, '-o', 'rw,nodev,nosuid,noexec', '/dev/' + v.name, point]) != 0) {
 			fs.rmdir(point);

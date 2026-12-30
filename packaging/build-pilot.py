@@ -160,6 +160,7 @@ CLOUD = frozenset({
     'usr/share/rpcd/acl.d/easywrt-cloud.json',
 })
 STORAGE = frozenset({
+    'etc/hotplug.d/block/90-easywrt-storage',
     'usr/libexec/easywrt-storage.uc',
     'usr/libexec/easywrt-usb-prepare',
     'usr/share/rpcd/ucode/easywrt-storage.uc',

@@ -104,6 +104,7 @@ independent; neither requires the other.
   `easywrt-storage.json`.
 
 ### storage
+- `etc/hotplug.d/block/90-easywrt-storage`
 - `usr/libexec/easywrt-storage.uc`
 - `usr/libexec/easywrt-usb-prepare`
 - `usr/share/rpcd/ucode/easywrt-storage.uc`
