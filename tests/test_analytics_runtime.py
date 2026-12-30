@@ -734,6 +734,27 @@ print(sprintf('%J', store.restore({{ regions: regional.merge }})));
         hourly = json.loads(path.read_text())['hourly']
         self.assertEqual(sum(r['unknown'] for b in hourly.values() for r in b.values()), 1070)
 
+    def test_restore_includes_regional_samples_that_never_reached_memory(self):
+        path, flag = self.pending_fixture('regions', self.saved_region(1000))
+        line = ('ipv4     2 tcp      6 100 ESTABLISHED src=192.168.1.10 dst=8.8.8.8 '
+                'sport=12345 dport=443 src=8.8.8.8 dst=192.168.1.10 sport=443 '
+                'dport=12345 [ASSURED] mark=0 packets=1 bytes={} use=1\\n')
+        self.fx.run_expr(f"""
+import * as fs from 'fs';
+import * as store from 'cortex.analyticsstore';
+import * as regional from 'cortex.regional';
+function sample(line) {{ fs.writefile('{self.fx.conntrack}', line); return regional.sample(); }}
+store.markPending();
+fs.chmod('{self.fx.ram_dir}', 0o777);
+sample('{line.format(1000)}');
+sample('{line.format(1070)}');
+fs.chmod('{self.fx.ram_dir}', 0o700);
+fs.writefile('{flag}', '1');
+print(sprintf('%J', store.restore({{ regions: regional.merge }})));
+""")
+        hourly = json.loads(path.read_text())['hourly']
+        self.assertEqual(sum(r['unknown'] for b in hourly.values() for r in b.values()), 1070)
+
     def test_restore_waits_for_the_clock_after_boot(self):
         path, flag = self.pending_fixture('regions', self.saved_region(1000, ahead=7200))
         flag.write_text('1')

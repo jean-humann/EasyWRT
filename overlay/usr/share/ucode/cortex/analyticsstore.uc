@@ -451,7 +451,8 @@ export function restore(mergers) {
 					if (!st) { push(plan, { key, action: 'clear' }); continue; }
 					let saved = loadSaved(path, st, max);
 					if (saved == null) { result = { error: 'data' }; break; }
-					if (ram == null) {
+					// Regional samples can exist without a RAM file when every write failed.
+					if (ram == null && key != 'regions') {
 						push(plan, { key, action: 'load', val: saved });
 						continue;
 					}
