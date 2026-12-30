@@ -374,9 +374,26 @@ function clean_tx(value, depth) {
 	return null;
 }
 
+function clean_queue_map(raw) {
+	let out = {};
+	if (type(raw) != 'object') return out;
+	for (let sid, digest in raw) {
+		if (type(sid) == 'string' && match(sid, /^[A-Za-z0-9_]{1,64}$/) &&
+		    type(digest) == 'string' && match(digest, /^[0-9a-f]{64}$/))
+			out[sid] = digest;
+	}
+	return out;
+}
+
 function sanitize_tx(tx) {
 	if (type(tx) != 'object') return null;
 	let cleaned = clean_tx(tx, 0);
+	// Queue section IDs are validated configuration names, not secrets.
+	if (type(tx.prev_ownership) == 'object' && type(cleaned.prev_ownership) == 'object' &&
+	    type(tx.prev_ownership.queues) == 'object')
+		cleaned.prev_ownership.queues = clean_queue_map(tx.prev_ownership.queues);
+	if (type(tx.after_queues) == 'object')
+		cleaned.after_queues = clean_queue_map(tx.after_queues);
 	let raw = sprintf('%J', cleaned);
 	return length(raw) <= MAX_TX ? cleaned : null;
 }
@@ -415,7 +432,8 @@ export function update_tx(name, patch) {
 	if (type(patch) != 'object') return { ok: false, error: 'patch' };
 	let current = read_tx(name);
 	if (!current) return { ok: false, error: 'missing' };
-	let next = clean_tx(current, 0);
+	let next = {};
+	for (let key, val in current) next[key] = val;
 	for (let key, val in patch) next[key] = val;
 	let clean = sanitize_tx(next);
 	if (!clean) return { ok: false, error: 'tx' };

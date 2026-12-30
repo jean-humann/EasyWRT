@@ -2570,6 +2570,24 @@ class AddonsOpsTest(unittest.TestCase):
         self.assertEqual(state.read_text(), payload)
         self.assertEqual(state.stat().st_mode & 0o777, 0o600)
 
+    def test_sqm_removal_uses_sqm_mutation_lock(self):
+        import fcntl
+        fx = self.new_fixture(self.base_packages(), catalog_ids=('sqm',))
+        fx.install_addon('sqm')
+        fd = os.open(fx.config, os.O_RDONLY)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            args = {'operation': 'remove', 'ids': ['sqm'], 'confirm': True}
+            failed = fx.run(self.exe, 'apply', **args)
+            self.assertFalse(failed['ok'])
+            self.assertEqual(failed['error'], 'busy')
+            self.assertIn('easywrt-addon-sqm', fx.packages())
+        finally:
+            os.close(fd)
+        removed = fx.run(self.exe, 'apply', operation='remove', ids=['sqm'], confirm=True)
+        self.assertTrue(removed['ok'], removed)
+        self.assertNotIn('easywrt-addon-sqm', fx.packages())
+
     def test_new_module_install_remove_and_retained_config(self):
         simple = ('traffic', 'latency', 'clientid', 'dns-activity', 'history', 'analytics', 'sqm')
         fx = self.new_fixture(self.base_packages(), catalog_ids=tuple(ADDON_PACKAGES))

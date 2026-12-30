@@ -588,7 +588,7 @@ function section_for(list, sid) {
 
 function with_lock(fn) {
 	let lock = fs.open(CONFIG_DIR, 'r');
-	if (!lock || !lock.lock('x')) {
+	if (!lock || !lock.lock('xn')) {
 		if (lock) lock.close();
 		return { ok: false, error: 'lock', reason: 'Could not lock Smart Queue settings.' };
 	}

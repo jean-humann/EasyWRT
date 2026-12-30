@@ -516,6 +516,16 @@ function pid() {
 	return match(q, /^[0-9]+$/) ? q : '0';
 }
 
+function sqm_config_lock() {
+	let f = null;
+	try { f = open(CONFIG_DIR, 'r'); } catch (e) { f = null; }
+	if (!f) return null;
+	let ok = false;
+	try { ok = f.lock('xn'); } catch (e) { ok = false; }
+	if (!ok) { f.close(); return null; }
+	return f;
+}
+
 function parse_version(value) {
 	if (type(value) != 'string') return null;
 	let v = trim(value);
@@ -2123,8 +2133,23 @@ function run_apply_job(job) {
 		}, null);
 		return;
 	}
+	let sqm_lock = null;
+	if (id == 'sqm' && operation == 'remove') {
+		sqm_lock = sqm_config_lock();
+		if (!sqm_lock) {
+			let why = 'Another Smart Queue change is in progress. Try again.';
+			if (step) { step.status = 'failed'; step.detail = why; }
+			finish_job(job, {
+				ok: false, error: 'busy', reason: why, blockers: [ why ], warnings: [],
+				operation: operation, ids: [ id ], applied: false,
+				results: [ { id: id, action: operation, ok: false, error: why } ]
+			}, job.owner);
+			return;
+		}
+	}
 	let pre = apply_preflight_locked(cat, id, operation);
 	if (!pre.ok) {
+		if (sqm_lock) sqm_lock.close();
 		if (step) { step.status = 'failed'; step.detail = pre.reason; }
 		finish_job(job, {
 			ok: false, error: pre.error, reason: pre.reason, blockers: pre.blockers,
@@ -2202,6 +2227,7 @@ function run_apply_job(job) {
 		}
 	}
 	if (why) {
+		if (sqm_lock) sqm_lock.close();
 		if (restore_parental && package_state(mgr, def.pkg).installed && !restore_parental_state()) {
 			why += ' Parental controls could not be restarted. Check the saved schedules.';
 			err = 'partial';
@@ -2214,6 +2240,7 @@ function run_apply_job(job) {
 		}, job.owner);
 		return;
 	}
+	if (sqm_lock) sqm_lock.close();
 	if (restore_parental && operation == 'repair' &&
 	    (!package_state(mgr, def.pkg).installed || !restore_parental_state())) {
 		let msg = 'The package was repaired, but parental controls could not be restarted. Check the saved schedules.';
