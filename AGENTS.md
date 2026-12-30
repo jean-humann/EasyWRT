@@ -20,6 +20,10 @@ Summary rule: if a design choice only exists to show that its maker could make i
 - Use the right input type, such as `time` or `number`, sized for its value.
 - Put page-wide on/off and status at the top. Warn only about abnormal states.
 
+## Commits and pull requests
+
+Follow [CONTRIBUTING.md](CONTRIBUTING.md#commits): Conventional Commits, the pull request template, and marked before and after screenshots for every visible change. Never claim a test or screenshot you did not make.
+
 ## Engineering Philosophy — Keep It Simple
 
 Always choose the simplest solution that correctly solves the requested problem.
