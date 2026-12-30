@@ -94,7 +94,7 @@ function geoCode(ip, cache) {
 
 function loadState() {
 	// A restore or merge replaced the file, so the unsaved copy is stale.
-	if (dirty && store.stamp('regions') !== dirtyStamp) dirty = null;
+	if (dirty && store.stamp?.('regions') !== dirtyStamp) dirty = null;
 	if (dirty) return dirty;
 	try {
 		let d = store.read('regions');
@@ -111,7 +111,7 @@ function saveState(d) {
 		}
 	} catch (e) {}
 	dirty = d;
-	dirtyStamp = store.stamp('regions');
+	dirtyStamp = store.stamp?.('regions');
 	return false;
 }
 
