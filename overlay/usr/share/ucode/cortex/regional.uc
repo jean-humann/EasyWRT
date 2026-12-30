@@ -57,7 +57,7 @@ const PREV_TTL = 120;
 const MAX_BYTES = 1000000000000000;
 
 let prev = {};
-let dirty = null;
+let dirty = null, dirtyStamp = null;
 let cached = null;
 
 function num(v) {
@@ -93,6 +93,8 @@ function geoCode(ip, cache) {
 }
 
 function loadState() {
+	// A restore or merge replaced the file, so the unsaved copy is stale.
+	if (dirty && store.stamp('regions') !== dirtyStamp) dirty = null;
 	if (dirty) return dirty;
 	try {
 		let d = store.read('regions');
@@ -109,6 +111,7 @@ function saveState(d) {
 		}
 	} catch (e) {}
 	dirty = d;
+	dirtyStamp = store.stamp('regions');
 	return false;
 }
 
@@ -827,11 +830,9 @@ function mergeBuckets(out, src) {
 }
 
 // Merge saved history with disjoint live RAM samples for an approved drive
-// that returned after restore failed. Clear stale module state so the next
-// read and sample use the merged result.
+// that returned after restore failed.
 export function merge(saved, live) {
-	dirty = null;
-	cached = null;
+	if (type(saved) != 'object') return null;
 	let now = int(time());
 	let a = cleanState(saved, now).state;
 	let b = cleanState(live, now).state;
@@ -844,7 +845,7 @@ export function merge(saved, live) {
 	mergeBuckets(out, a);
 	mergeBuckets(out, b);
 	return cleanState(out, now).state;
-}
+};
 
 let appBytes;
 

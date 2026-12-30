@@ -98,8 +98,8 @@ function combine(saved, live) {
 }
 
 export function merge(saved, live) {
-	return combine(saved, live);
-}
+	return type(saved) == 'array' ? combine(saved, live) : null;
+};
 
 export function capture() {
 	let recent = [];

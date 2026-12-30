@@ -73,6 +73,7 @@ class Sandbox:
             '/tmp/easywrt-log-drive': self.root / 'tmp/easywrt-log-drive',
             '/sbin/logread': self.logread,
             '/proc/net/': str(self.proc) + '/',
+            '/proc/uptime': self.root / 'proc/uptime',
             '/sys/': str(self.root / 'sys') + '/',
         }
         for src in sorted(CORTEX.glob('*.uc')):
@@ -657,6 +658,107 @@ print(sprintf('%J', { r: r, unknown: s.hourly[keys(s.hourly)[0]].US.unknown }));
 ''')
         self.assertEqual(result['r'], {'ok': True})
         self.assertEqual(result['unknown'], 150)
+
+    def saved_region(self, unknown, ahead=0):
+        now = int(time.time()) + ahead
+        r = {'direct': 0, 'vpn': 0, 'unknown': unknown, 'connections': 1, 'devices': {}}
+        return {'v': 1, 'since': now - 100, 'hourly': {str(now // 3600 * 3600): {'US': r}},
+                'daily': {str(now // 86400 * 86400): {'US': r}}, 'trimmed': False}
+
+    def pending_fixture(self, name, saved):
+        point, flag = setup_usb(self.fx, present=False)
+        marker(self.fx.etc_dir / 'usb.enabled')
+        marker(self.fx.etc_dir / f'{name}.enabled')
+        path = point / f'{name}.json'
+        path.write_text(json.dumps(saved))
+        path.chmod(0o600)
+        return path, flag
+
+    def test_interrupted_restore_then_capture_keeps_saved_history(self):
+        # The restore stopped after recording its stamp and before writing RAM.
+        path, flag = self.pending_fixture('events', [old_event(1767261500, 'Boot')])
+        self.fx.ram_dir.mkdir(mode=0o700)
+        marker(self.fx.ram_dir / 'pending.json', '{"events": "none"}')
+        code = """
+import * as store from 'cortex.analyticsstore';
+import * as history from 'cortex.eventhistory';
+"""
+        self.fx.log_fixture.write_text(
+            'Mon Jan  1 10:00:00 2026 daemon.info hostapd: wlan0: AP-STA-CONNECTED '
+            'aa:bb:cc:dd:ee:ff signal -55 dBm\n')
+        self.assertTrue(self.fx.run_expr(
+            code + "let ok = store.markPending(); history.capture(); print(sprintf('%J', ok));"))
+        flag.write_text('1')
+        self.assertEqual(self.fx.run_expr(
+            code + "print(sprintf('%J', store.restore({ events: history.merge })));"), {'ok': True})
+        self.assertEqual([e['action'] for e in json.loads(path.read_text())], ['Boot', 'Connected'])
+
+    def test_unsaved_regional_sample_does_not_replace_restored_history(self):
+        path, flag = self.pending_fixture('regions', self.saved_region(1000))
+        # A file in place of the RAM directory makes the first sample fail to save.
+        self.fx.ram_dir.write_text('')
+        self.fx.run_expr(f"""
+import * as fs from 'fs';
+import * as store from 'cortex.analyticsstore';
+import * as regional from 'cortex.regional';
+regional.sample();
+fs.unlink('{self.fx.ram_dir}');
+fs.writefile('{flag}', '1');
+let r = store.restore({{ regions: regional.merge }});
+regional.sample();
+store.checkpoint(true);
+print(sprintf('%J', r));
+""")
+        hourly = json.loads(path.read_text())['hourly']
+        self.assertEqual([b['US']['unknown'] for b in hourly.values() if 'US' in b], [1000])
+
+    def test_restore_waits_for_the_clock_after_boot(self):
+        path, flag = self.pending_fixture('regions', self.saved_region(1000, ahead=7200))
+        flag.write_text('1')
+        ahead = time.time() + 7200
+        os.utime(path, (ahead, ahead))
+        uptime = self.fx.root / 'proc/uptime'
+        code = """
+import * as store from 'cortex.analyticsstore';
+import * as regional from 'cortex.regional';
+print(sprintf('%J', store.restore({ regions: regional.merge })));
+"""
+        uptime.write_text('30.00 20.00\n')
+        before = path.read_text()
+        self.assertEqual(self.fx.run_expr(code), {'error': 'clock'})
+        self.assertEqual(path.read_text(), before)
+        # A clock that never syncs must not block saving for good.
+        uptime.write_text('900.00 20.00\n')
+        self.assertEqual(self.fx.run_expr(code), {'ok': True})
+
+    def test_merge_refuses_saved_data_of_the_wrong_type(self):
+        self.assertEqual(self.fx.run_expr("""
+import * as history from 'cortex.eventhistory';
+import * as regional from 'cortex.regional';
+print(sprintf('%J', [ history.merge({}, []), regional.merge([], {}) ]));
+"""), [None, None])
+
+    def test_leaving_a_missing_drive_merges_older_router_history(self):
+        self.fx.etc_dir.mkdir(mode=0o700)
+        flash = self.fx.etc_dir / 'events.json'
+        seed_events(flash, [old_event(1767261500, 'Boot')])
+        live = json.dumps([old_event(1767261600, 'Live')])
+        result = self.fx.run_expr(f"""
+import * as store from 'cortex.analyticsstore';
+import * as history from 'cortex.eventhistory';
+store.markPending();
+store.write('events', {live});
+print(sprintf('%J', [ store.switchCheck(), store.restore({{ events: history.merge }}) ]));
+""")
+        self.assertEqual(result, [{'ok': True}, {'ok': True}])
+        self.assertEqual([e['action'] for e in json.loads(flash.read_text())], ['Boot', 'Live'])
+        # An interrupted merge may already be in RAM, so it is still a conflict.
+        seed_events(flash, [old_event(1767261500, 'Boot')])
+        marker(self.fx.ram_dir / 'pending.json', '{"events": "1:1:1"}')
+        self.assertEqual(self.fx.run_expr(
+            "import * as store from 'cortex.analyticsstore'; print(sprintf('%J', store.switchCheck()));"),
+            {'error': 'conflict'})
+
 
 
 if __name__ == '__main__':

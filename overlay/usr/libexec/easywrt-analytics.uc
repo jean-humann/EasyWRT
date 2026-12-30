@@ -58,21 +58,11 @@ let ready = false;
 
 while (!stopping && enabled()) {
 	if (!ready) {
-		let ok = false;
-		try {
-			let r = store.restore(mergers);
-			ok = type(r) == 'object' && r && r.ok === true;
-		} catch (e) { ok = false; }
-		attempt('restore', () => ok);
-		if (ok) ready = true;
-		else {
-			let marked = false;
-			try { marked = store.markPending(); } catch (e) { marked = false; }
-			if (!marked) {
-				for (let n = 0; n < INTERVAL && !stopping && enabled(); n++)
-					sleep(1000);
-				continue;
-			}
+		ready = attempt('restore', () => store.restore(mergers)?.ok === true);
+		if (!ready && !attempt('pending', () => store.markPending())) {
+			for (let n = 0; n < INTERVAL && !stopping && enabled(); n++)
+				sleep(1000);
+			continue;
 		}
 	}
 	if (regions_on()) attempt('regions', () => regional.sample());

@@ -136,7 +136,7 @@ function ramWrite(name, data, max) {
 	} catch (e) { ok = false; }
 	lock.close();
 	return ok;
-};
+}
 
 export function write(key, obj) {
 	if (!validKey(key)) return false;
@@ -175,10 +175,25 @@ function pendingWrite(entries) {
 	return ramWrite('pending.json', data, PENDING_MAX);
 }
 
+// A recorded stamp means a merge was interrupted. If the RAM file changed since,
+// the merged write landed; otherwise it must run again. Settle this before any
+// capture, which would change the stamp too.
+function settle(entries) {
+	let landed = false, changed = false;
+	for (let key in keys(entries)) {
+		if (entries[key] == '') continue;
+		let cur = stamp(key);
+		if (cur != null && cur != entries[key]) { delete entries[key]; landed = true; }
+		else entries[key] = '';
+		changed = true;
+	}
+	return { ok: !changed || pendingWrite(entries), landed };
+}
+
 // Record keys whose RAM data lacks the target's saved history before capture.
 export function markPending() {
 	let p = pendingRead();
-	if (!p.ok) return false;
+	if (!p.ok || !settle(p.entries).ok) return false;
 	let changed = false;
 	for (let key in KEYS) {
 		if (read(key) != null) continue;
@@ -188,7 +203,7 @@ export function markPending() {
 	}
 	if (!changed) return true;
 	return pendingWrite(p.entries);
-}
+};
 
 // Keep the parts of a scan identity that survive a reboot or re-enumeration.
 // This matches the persisted approval written by storage.uc.
@@ -361,7 +376,7 @@ export function switchCheck() {
 	let t = target();
 	if (t.skipped) return { ok: true };
 	if (t.error) return { error: t.error };
-	let result = { ok: true };
+	let result = { ok: true }, pending = pendingRead();
 	try {
 		for (let key in KEYS) {
 			let max = keyMax(key, t.mode);
@@ -377,12 +392,22 @@ export function switchCheck() {
 			let saved = encode(val, max);
 			if (saved == null) { result = { error: 'data' }; break; }
 			let ram = read(key);
+			// Restore merges pending keys, so different saved history is not a conflict.
+			// An interrupted merge may already have landed, so that still counts as one.
+			if (pending.ok && pending.entries[key] === '') continue;
 			if (ram != null && saved != encode(ram, max)) { result = { error: 'conflict' }; break; }
 		}
 	} catch (e) { result = { error: 'storage' }; }
 	if (t.fd) t.fd.close();
 	return result;
 };
+
+// Without an RTC the clock can start behind the saved history until NTP syncs,
+// and collectors drop buckets that look like the future.
+function clockUnset(st) {
+	let up = fs.readfile('/proc/uptime', 32);
+	return !!up && +split(up, ' ')[0] < 600 && st.mtime > time() + 60;
+}
 
 function loadSaved(path, st, max) {
 	if (!privateFile(st, max)) return null;
@@ -405,27 +430,23 @@ export function restore(mergers) {
 		if (changed()) result = { error: 'changed' };
 		else {
 			let p = pendingRead();
-			if (!p.ok) result = { error: 'pending' };
+			let settled = p.ok ? settle(p.entries) : null;
+			if (!settled?.ok) result = { error: 'pending' };
 			else {
-				let plan = [], merged = false;
+				let plan = [], merged = settled.landed;
 				for (let key in KEYS) {
 					let ram = read(key);
 					let isPending = exists(p.entries, key);
 					let max = keyMax(key, t.mode);
 					let path = t.path + '/' + key + '.json';
 					let st = fs.lstat(path);
+					if (!isPending && (ram != null || !st)) continue;
+					if (st && clockUnset(st)) { result = { error: 'clock' }; break; }
 					if (!isPending) {
-						if (ram != null || !st) continue;
 						let saved = loadSaved(path, st, max);
 						if (saved == null) { result = { error: 'data' }; break; }
 						push(plan, { key, action: 'load', val: saved });
 						continue;
-					}
-					let entry = p.entries[key];
-					if (entry != '') {
-						let cur = stamp(key);
-						let landed = entry == 'none' ? cur != null : cur != entry;
-						if (landed) { push(plan, { key, action: 'clear', checkpoint: true }); continue; }
 					}
 					if (!st) { push(plan, { key, action: 'clear' }); continue; }
 					let saved = loadSaved(path, st, max);
@@ -446,7 +467,6 @@ export function restore(mergers) {
 						if (item.action == 'clear') {
 							delete p.entries[key];
 							if (!pendingWrite(p.entries)) { result = { error: 'pending' }; break; }
-							if (item.checkpoint) merged = true;
 							continue;
 						}
 						let isPending = exists(p.entries, key);
@@ -459,7 +479,7 @@ export function restore(mergers) {
 						if (isPending) {
 							delete p.entries[key];
 							if (!pendingWrite(p.entries)) { result = { error: 'pending' }; break; }
-							merged = true;
+							if (item.action == 'merge') merged = true;
 						}
 					}
 				}
