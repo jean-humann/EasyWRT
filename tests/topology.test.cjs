@@ -230,6 +230,14 @@ const garage = (extra) => ({ id: 'g1', mac: GARAGE, name: 'Garage', address: '10
 	uplink: { device: 'wan', kind: 'ethernet', peer: ROUTER, confirmed: true }, ...extra });
 const apIds = (node) => ids(node).filter((id) => id.startsWith('ap:'));
 
+test('a port MAC places the AP without duplicating it as a client', async () => {
+	const view = await topology(() => ({ aps: [ garage({ ports: [ { mac: GARAGE2.toLowerCase() } ] }) ] }),
+		undefined, [ { mac: GARAGE2, port: 'lan1', online: true } ]);
+	const lan = branches(view)['port:lan1'];
+	assert.deepEqual(apIds(lan), [ 'ap:g1' ]);
+	assert.ok(!ids(lan).includes(GARAGE2));
+});
+
 test('an AP reporting another AP as its uplink peer hangs under it', async () => {
 	const view = await topology(() => ({ aps: [ garage(), { id: 'g2', mac: GARAGE2, name: 'Garage-2', online: true, clients: [ { mac: 'S' } ],
 		uplink: { device: 'wan', kind: 'ethernet', peer: GARAGE.toLowerCase(), confirmed: true } } ] }), undefined,
@@ -293,4 +301,73 @@ test('chaining keeps current placement when no rule applies or the rules loop', 
 	// An AP on a port by itself stays on the port.
 	const alone = await topology(() => ({ aps: [ garage() ] }), undefined, [ { mac: GARAGE, port: 'lan1', online: true } ]);
 	assert.deepEqual(apIds(branches(alone)['port:lan1']), [ 'ap:g1' ]);
+});
+
+test('multi-hop 802.11s mesh chains via mesh_macs, shows mesh signal, and hides mesh radio duplicates', async () => {
+	const ROOT_MESH = 'AA:00:00:00:00:12', HOP1_LAN = 'AA:00:00:00:00:03', HOP1_MESH = 'AA:00:00:00:00:13', HOP2_LAN = 'AA:00:00:00:00:04', HOP2_MESH = 'AA:00:00:00:00:14';
+	const view = await topology(() => ({ aps: [
+		garage({ mesh_macs: [ ROOT_MESH ] }),
+		{ id: 'h1', mac: HOP1_LAN, mesh_macs: [ HOP1_MESH ], name: 'Hop-1', online: true, clients: [],
+			hardware: { mesh: [ { device: 'mesh0', peer: ROOT_MESH, signal: -62 } ] },
+			uplink: { device: 'mesh0', kind: 'mesh', peer: ROOT_MESH, confirmed: true } },
+		{ id: 'h2', mac: HOP2_LAN, mesh_macs: [ HOP2_MESH ], name: 'Hop-2', online: true, clients: [ { mac: 'S' } ],
+			hardware: { mesh: [ { device: 'mesh0', peer: HOP1_MESH, signal: -54 } ] },
+			uplink: { device: 'mesh0', kind: 'mesh', peer: HOP1_MESH, confirmed: true } }
+	] }), undefined, [
+		{ mac: GARAGE, port: 'lan1', online: true },
+		{ mac: HOP1_LAN, port: 'lan1', online: true },
+		{ mac: HOP2_LAN, port: 'lan1', online: true },
+		{ mac: HOP1_MESH, port: 'lan1', online: true }
+	]);
+	const tree = branches(view);
+	assert.deepEqual(apIds(tree['port:lan1']), [ 'ap:g1' ]);
+	assert.equal(tree['port:lan1'].children.some((c) => c.id === HOP1_MESH), false);
+	const root = tree['port:lan1'].children.find((c) => c.id === 'ap:g1');
+	assert.deepEqual(apIds(root), [ 'ap:h1' ]);
+	const h1 = root.children[0];
+	assert.equal(h1.mesh, true);
+	assert.equal(h1.logical, false);
+	assert.equal(h1.link, 'Mesh · -62 dBm');
+	assert.deepEqual(apIds(h1), [ 'ap:h2' ]);
+	const h2 = h1.children[0];
+	assert.equal(h2.mesh, true);
+	assert.equal(h2.link, 'Mesh · -54 dBm');
+	assert.deepEqual(ids(h2), [ 'S' ]);
+	view.opts.signal = false;
+	assert.equal(branches(view)['port:lan1'].children.find((c) => c.id === 'ap:g1').children[0].link, 'Mesh');
+});
+
+test('batman-adv next hops chain through APs and end at a wired gateway AP or the controller', async () => {
+	const GATE = '02:00:00:00:00:D0', GATE_MESH = '02:00:00:00:00:D1';
+	const HOP1 = '02:00:00:00:00:E0', HOP1_MESH = '02:00:00:00:00:E1', HOP2 = '02:00:00:00:00:F0', CONTROLLER = '02:00:00:00:00:C1';
+	const snapshot = (first) => () => ({ aps: [
+		{ id: 'gate', mac: GATE, mesh_macs: [ GATE_MESH ], name: 'Gateway AP', online: true, clients: [],
+			uplink: { device: 'eth0', kind: 'ethernet', peer: '02:00:00:00:00:01', confirmed: true } },
+		{ id: 'h1', mac: HOP1, mesh_macs: [ HOP1_MESH ], name: 'Hop-1', online: true, clients: [], uplink: { confirmed: true, ...first } },
+		{ id: 'h2', mac: HOP2, name: 'Hop-2', online: true, clients: [],
+			hardware: { mesh: [ { device: 'phy2-mesh0', peer: HOP1_MESH, signal: -54 } ] },
+			uplink: { device: 'phy2-mesh0', kind: 'mesh', peer: HOP1_MESH, confirmed: true } }
+	] });
+	const port = [ { mac: GATE, port: 'lan1', online: true } ];
+
+	let tree = branches(await topology(snapshot({ device: 'phy2-mesh0', kind: 'mesh', peer: GATE_MESH }), undefined, port));
+	const gate = tree['port:lan1'].children.find((n) => n.id === 'ap:gate');
+	assert.deepEqual(ids(gate), [ 'ap:h1' ]);
+	assert.equal(gate.children[0].mesh, true);
+	assert.deepEqual(ids(gate.children[0]), [ 'ap:h2' ]);
+	assert.equal(gate.children[0].children[0].link, 'Mesh · -54 dBm');
+
+	// A wired batman-adv hop is a bridge path, not a wireless mesh link.
+	tree = branches(await topology(snapshot({ device: 'eth0', kind: 'ethernet', peer: GATE_MESH }), undefined, port));
+	const wired = tree['port:lan1'].children.find((n) => n.id === 'ap:gate').children[0];
+	assert.equal(wired.mesh, false);
+	assert.equal(wired.link, 'Bridge path');
+
+	const view = await topology(snapshot({ device: 'phy2-mesh0', kind: 'mesh', peer: CONTROLLER }), undefined, port);
+	assert.deepEqual(ids(branches(view)['ap:h1']), [ 'ap:h2' ]);
+	view.snap.wifaces = [ { mode: 'mesh', up: true, ifname: 'phy2-mesh0', radio: view.snap.radios[0] } ];
+	view.snap.devices = { 'phy2-mesh0': { mac: CONTROLLER } };
+	const direct = branches(view)['radio:local'].children.find((n) => n.id === 'ap:h1');
+	assert.equal(direct.link, 'Mesh · phy2-mesh0');
+	assert.deepEqual(ids(direct), [ 'ap:h2' ]);
 });

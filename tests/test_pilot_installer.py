@@ -39,6 +39,9 @@ PACKAGES = (
     ('easywrt-addon-storage', 'luci-theme-easywrt'),
     ('easywrt-addon-sqm', 'luci-theme-easywrt'),
     ('easywrt-addon-parental', 'luci-theme-easywrt'),
+    ('easywrt-addon-vpn', 'luci-theme-easywrt'),
+    ('easywrt-addon-multiwan', 'luci-theme-easywrt'),
+    ('easywrt-addon-notify', 'luci-theme-easywrt'),
     ('easywrt-pilot-catalog', 'luci-theme-easywrt'),
 )
 NOOP = b'#!/bin/sh\nexit 0\n'
@@ -59,6 +62,15 @@ elif isinstance(cur, (dict, list)):
     print(json.dumps(cur))
 else:
     print(cur)
+'''
+# A full catalog check starts jsonfilter nearly 100 times. Avoid a Python startup per field.
+if shutil.which('jq'):
+    JSONFILTER = '''#!/bin/sh
+[ "$1" = -i ] && [ "$3" = -e ] || exit 1
+exec jq -r --arg expr "$4" '
+    getpath([$expr | scan("[A-Za-z0-9_-]+")]) |
+    if . == null then error("missing field") else . end
+' "$2"
 '''
 USIGN = '''#!/usr/bin/env python3
 import base64, pathlib, subprocess, sys, tempfile
@@ -160,6 +172,9 @@ def make_fixture(base, version, *, missing_dep=False):
         'storage': ('easywrt-addon-storage', ['luci-theme-easywrt']),
         'sqm': ('easywrt-addon-sqm', ['luci-theme-easywrt']),
         'parental': ('easywrt-addon-parental', ['luci-theme-easywrt']),
+        'vpn': ('easywrt-addon-vpn', ['luci-theme-easywrt']),
+        'multiwan': ('easywrt-addon-multiwan', ['luci-theme-easywrt']),
+        'notify': ('easywrt-addon-notify', ['luci-theme-easywrt']),
     }
     catalog = {
         'schema': 1,

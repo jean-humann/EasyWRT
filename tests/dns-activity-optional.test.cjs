@@ -35,16 +35,17 @@ function menuTree(settings = {}) {
   return { children: { admin: { children: { settings: { children: settings } } } } };
 }
 
-function activityView({ storageRoute = false, protectionRoute = false, adguard = true, source = 'dnsmasq', state, menuReject = false } = {}) {
+function activityView({ storageRoute = false, protectionRoute = false, adguard = true, source = 'dnsmasq', state, menuReject = false, uploaded } = {}) {
   const { window, document, E } = makeDom();
   const calls = { configure: 0 };
+  let modal = null;
   const tree = menuTree({
     ...(storageRoute ? { storage: { satisfied: true } } : {}),
     ...(protectionRoute ? { protection: { satisfied: true } } : {})
   });
   const snap = state === null ? null : {
     enabled: true, source, available: true, total: 10, unique: 2, since: 1,
-    adguard, apps: [], sites: [], domains: []
+    adguard, apps: [], sites: [], domains: [], ...state
   };
   const env = {
     view: { extend: o => o }, E, _: s => s, window, document,
@@ -53,12 +54,13 @@ function activityView({ storageRoute = false, protectionRoute = false, adguard =
     poll: { add() {} },
     ui: {
       menu: { load: menuReject ? async () => { throw new Error('menu unavailable'); } : async () => tree },
-      showModal() {}, hideModal() {}, addNotification() {}
+      showModal(title, content) { modal = content; }, hideModal() {}, addNotification() {}
     },
     L: { url: (...parts) => '/' + parts.join('/') },
     recognition: { ranking: () => [], app: () => E('span') },
     activity: {
       snapshot: async () => snap,
+      ...(uploaded ? { withUploaded: async () => ({ ...snap, ...uploaded }) } : {}),
       configure: async () => { calls.configure++; return { ok: true }; },
       message: () => 'ok'
     },
@@ -67,13 +69,13 @@ function activityView({ storageRoute = false, protectionRoute = false, adguard =
       status: (live, text) => E('span', {}, [text]),
       box: (title, icon, body, actions) => E('section', {}, [
         E('h3', {}, [title]), ...(body || []),
-        ...((actions || []).filter(Boolean).map(a => Array.isArray(a) ? E('a', { href: typeof a[1] === 'string' ? a[1] : null }, [a[0]]) : a))
+        ...((actions || []).filter(Boolean).map(a => Array.isArray(a) ? E('a', { href: typeof a[1] === 'string' ? a[1] : null, click: typeof a[1] === 'function' ? a[1] : null }, [a[0]]) : a))
       ]),
       table: () => E('table')
     }
   };
   const view = new Function(...Object.keys(env), readResource('view/cortex/set/activity.js'))(...Object.values(env));
-  return { view, E, window, document, calls };
+  return { view, E, window, document, calls, modal: () => modal };
 }
 
 test('DNS Activity files stay self-contained and never write the AdGuard log or service config', () => {
@@ -126,6 +128,27 @@ test('activity.js works without optional modules or L helpers', async () => {
   assert.deepEqual(await activity.configure('off'), { ok: true, args: ['off'] });
 });
 
+test('DNS Activity shows uploaded Cloudflare history when the module provides it', async () => {
+  const local = activityView();
+  assert.match(local.view.render(await local.view.load()).textContent, /10 queries · 2 domains · since/);
+  const up = activityView({ uploaded: { uploaded: true, total: 900 } });
+  assert.match(up.view.render(await up.view.load()).textContent, /900 queries · uploaded history from Cloudflare/);
+});
+
+test('DNS Activity reset shows the new local counters, not uploaded history', async () => {
+  const v = activityView({ uploaded: { uploaded: true, total: 900 } });
+  const root = v.view.render(await v.view.load());
+  assert.match(root.textContent, /900 queries · uploaded history from Cloudflare/);
+  const reset = [...root.querySelectorAll('a')].find(a => a.textContent === 'Reset counts');
+  reset.dispatchEvent(new v.window.Event('click'));
+  const submit = v.modal().flatMap(el => [...el.querySelectorAll('button')]).find(b => b.className.includes('cbi-button-positive'));
+  submit.dispatchEvent(new v.window.Event('click'));
+  for (let i = 0; i < 10; i++) await tick();
+  assert.equal(v.calls.configure, 1);
+  assert.match(root.textContent, /10 queries · 2 domains · since/);
+  assert.doesNotMatch(root.textContent, /uploaded history/);
+});
+
 test('DNS Activity hides absent storage and protection routes while keeping the AdGuard collector', async () => {
   const absent = activityView({ storageRoute: false, protectionRoute: false });
   const root = absent.view.render(await absent.view.load());
@@ -165,6 +188,19 @@ test('DNS Activity renders safely when the menu or snapshot is unavailable', asy
   assert.equal(unavailable.calls.configure, 0);
 });
 
+
+test('an opted-in collector without a snapshot can be resumed without resetting counts', async () => {
+  for (const source of ['adguard', 'dnsmasq']) {
+    const v = activityView({ source, state: { available: false } });
+    const root = v.view.render(await v.view.load());
+    const resume = [...root.querySelectorAll('a')].find(a => a.textContent === 'Resume collection');
+    assert.ok(resume);
+    assert.equal(v.calls.configure, 0);
+    resume.click();
+    const submit = v.modal().flatMap(el => [...el.querySelectorAll('button')]).at(-1);
+    assert.equal(submit.textContent, source === 'adguard' ? 'Collect from AdGuard Home' : 'Collect from dnsmasq');
+  }
+});
 
 test('DNS Activity guidance follows the selected source rather than the AdGuard capability flag', async () => {
   const adguard = activityView({ source: 'adguard', adguard: false });

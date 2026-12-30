@@ -1,0 +1,10 @@
+# Webhook notifications. Off until enabled with a webhook URL.
+# An optional access token is kept in /etc/easywrt-notify.secret, not here.
+
+config notify 'main'
+	option enabled '0'
+	option url ''
+	option wan_restored '1'
+	option ap_offline '1'
+	option new_device '1'
+	option update_failed '1'

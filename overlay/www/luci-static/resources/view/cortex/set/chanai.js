@@ -104,7 +104,7 @@ function rollback(p) {
 		E('p', {}, [_('Channel AI checks the connection after 1 and 5 minutes. If a check fails, it tries to return to channel %d as soon as it is safe.').format(p.current.channel)])]);
 }
 
-const inventory = rpc.declare({ object: 'easywrt.aps', method: 'list', reject: true });
+const inventory = rpc.declare({ object: 'easywrt.aps', method: 'list', params: ['light'], reject: true });
 const remoteRead = rpc.declare({ object: 'easywrt.aps', method: 'channel_read', params: ['mac', 'action'], reject: true });
 const remoteWrite = rpc.declare({ object: 'easywrt.aps', method: 'channel_write', params: ['mac', 'action', 'radio', 'plan_id'], reject: true });
 
@@ -119,7 +119,7 @@ async function routeAllowed(path) {
 
 const isObj = (v) => !!v && typeof v == 'object' && !Array.isArray(v);
 const paired = (allowed = false) => allowed
-	? inventory().then(x => (isObj(x) && Array.isArray(x.aps) ? x.aps : []).filter(a => isObj(a) && a.source === 'native' && !a.pending)).catch(() => [])
+	? inventory(true).then(x => (isObj(x) && Array.isArray(x.aps) ? x.aps : []).filter(a => isObj(a) && a.source === 'native' && !a.pending)).catch(() => [])
 	: Promise.resolve([]);
 const status = (ap, allowed = true) => ap
 	? (allowed ? remoteRead(ap.mac, 'status').then(s => isObj(s) && Array.isArray(s.radios) && s.radios.every(isObj) ? s : null).catch(() => null) : Promise.resolve(null))
@@ -192,7 +192,7 @@ return view.extend({
 		}, 'u-cap-sm');
 		radio.setAttribute('aria-label', _('Radio'));
 		this.current = E('div', { role: 'status' });
-		this.scan = E('button', { type: 'button', class: 'btn', click: () => this.confirmOptimize(chanai.radio(this.st, this.sel)) }, [_('Scan now')]);
+		this.scan = E('button', { type: 'button', class: 'btn', id: 'chanai-scan-btn', 'aria-describedby': 'chanai-scan-help', click: () => this.confirmOptimize(chanai.radio(this.st, this.sel)) }, [_('Scan now')]);
 		this.alerts = E('div');
 		this.env = E('div');
 		this.scanKey = null;
@@ -358,7 +358,11 @@ return view.extend({
 		}
 
 		const open = this.live.querySelector('.ew-limits')?.open;
-		this.scan.disabled = this.scanning || !!this.optimizeBlock(r);
+		const block = this.optimizeBlock(r);
+		this.scan.disabled = this.scanning || !!block;
+		this.scan.title = block || '';
+		if (block) this.scan.setAttribute('aria-describedby', 'chanai-scan-help');
+		else this.scan.removeAttribute('aria-describedby');
 		dom.content(this.current, st ? this.statusBox(r) : set.info(_('Channel AI is not answering. Showing saved settings.')));
 		const active = st?.enabled && st.running && r?.up && !STALE[r.state];
 		dom.content(this.alerts, [this.note?.radio === this.sel ? this.noteNode(r) : '',
@@ -387,7 +391,8 @@ return view.extend({
 		let what;
 
 		if (state == 'off')
-			what = _('Channel AI is off. Turn it on in Scan settings.');
+			what = [ _('Channel AI is off. Turn on Channel AI under Scan settings, then save and apply.'),
+				E('button', { type: 'button', class: 'u-link', click: () => this.openSettings() }, [ _('Open Scan settings') ]) ];
 		else if (state == 'stopped')
 			what = _('Channel AI is not running, so nothing below is live. Check that it is enabled and that the router supports it, then apply the change.');
 		else if (!r?.up)
@@ -436,17 +441,25 @@ return view.extend({
 			watching ? _('Channel AI is monitoring') : chanai.STATE[state] || state]),
 			E('small', {}, [[band, channel && _('Ch %d').format(channel), current?.width && width(current.width),
 				scanned && _('Scanned %s').format(scanned)].filter(Boolean).join(' · ')]),
-			what ? E('p', {}, [what]) : '', block && current?.enabled_ai && !busy(r) ? set.info(block) : ''];
+			what ? E('p', {}, [what]) : '', block ? E('div', { id: 'chanai-scan-help' }, [set.info(block)]) : ''];
+	},
+
+	openSettings() {
+		const box = this.root.querySelector('.ew-ai-settings');
+		if (!box) return;
+		box.open = true;
+		box.scrollIntoView?.({ block: 'nearest' });
+		box.querySelector('input[type=checkbox]')?.focus();
 	},
 
 	/* Why a manual scan cannot run now, or null. */
 	optimizeBlock(r) {
 		const st = this.st;
 
-		if (!st?.enabled) return _('Turn Channel AI on first.');
-		if (!st.running) return _('Channel AI is not running yet.');
+		if (!st?.enabled) return _('Turn on Channel AI under Scan settings, then save and apply.');
+		if (!st.running) return _('Channel AI is not running yet. Save and apply to start it.');
 		if (!r?.up) return _('Turn this radio on first.');
-		if (!r.enabled_ai) return _('This radio is left out of Channel AI.');
+		if (!r.enabled_ai) return _('This radio is left out of Channel AI. Include it under Scan settings.');
 		if (STALE[r.state]) return _('Channel AI is not running yet.');
 		if (busy(r) || (this.pending && this.pending.radio == r.name)) return _('Channel AI is busy with this radio. Wait for it to finish.');
 		if (r.scan?.supported === false) return chanai.error('scan_unsupported');
@@ -583,22 +596,33 @@ return view.extend({
 	},
 
 	chanBox(r, band, open) {
-		const chips = r.channels.map((c) => {
+		const stateOf = (c) => {
 			const now = r.running && r.up && c.channel == r.channel;
-			const tip = now ? _('In use now') : c.usable ? _('Channel AI may use this channel') : (chanai.CHAN_REASON[c.reason] || sentence(c.reason) || _('Not usable'));
+			if (now) return 'now';
+			if (!c.usable) return c.reason == 'plan' ? 'off' : 'na';
+			return c.dfs ? 'dfs' : 'on';
+		};
+		const stateLabel = { now: _('In use'), on: _('Enabled'), dfs: _('DFS'), off: _('Left out'), na: _('Not available') };
+		const chips = r.channels.map((c) => {
+			const state = stateOf(c);
+			const detail = state == 'na' ? (chanai.CHAN_REASON[c.reason] || sentence(c.reason) || _('Not usable')) : '';
+			const tip = detail ? `${stateLabel[state]}: ${detail}` : stateLabel[state];
+			const text = `${c.channel} (${c.freq} MHz): ${tip}`;
 
-			return set.chip(String(c.channel), now ? 'u-ai-now' : c.usable ? '' : 'off', { 'title': `${c.channel} (${c.freq} MHz): ${tip}` });
+			return set.chip(String(c.channel), `u-ai-${state}`, { 'title': text, 'aria-label': text, 'data-state': state });
 		});
 		const why = {};
 
 		r.channels.forEach((c) => { if (!c.usable && c.reason) (why[c.reason] ??= []).push(c.channel); });
 
 		const caps = chanai.caps(r, this.rinfo[this.sel]?.iwinfo, band, true);
+		const key = [['u-ai-now', _('In use')], ['u-ai-on', _('Enabled')], ['u-ai-dfs', _('DFS')], ['u-ai-off', _('Left out')], ['u-ai-na', _('Not available')]];
 		return panel(_('Channel plan'), chanai.BAND[band] || r.name, [
 			E('div', { class: 'ew-ai-value' }, [E('strong', {}, [r.up && r.channel ? _('Channel %d').format(r.channel) : ch(r)]),
 				[r.width && width(r.width), r.running && r.up && r.channel && _('in use')].filter(Boolean).join(' · ')]),
 			E('div', { class: 'ew-ai-channels' }, chips),
-			legend([['ok', _('In use')], ['info', _('Allowed')], ['', _('Unavailable')]]),
+			E('div', { class: 'ew-ai-key' }, key.map(([ cls, label ]) =>
+				E('span', {}, [ E('i', { class: `ew-ai-swatch ${cls}`, 'aria-hidden': 'true' }), label ]))),
 			E('div', { class: 'ew-ai-line ew-ai-links' }, [
 				this.ap || !this.wifiRoute ? '' : E('a', { class: 'u-link', href: `${L.url('admin/settings/wifi')}#plan` }, [_('Edit Channel Plan')]),
 				E('details', { class: 'ew-limits', open: open ? '' : null }, [E('summary', {}, [_('Channel limits')]),
@@ -635,7 +659,7 @@ return view.extend({
 		const p100 = (v) => String(Math.round((+v || 0) * 100));
 		const std = joinList(chanai.default2g(this.st), _('%s and %s'));
 
-		f.check('enabled', _('Channel AI'), !!c.enabled, _('Monitor supported radios'),
+		f.check('enabled', _('Channel AI'), !!c.enabled, _('Enable Channel AI'),
 			{ help: _('Monitoring alone does not change channels. Nightly scans, automatic switching and saving a channel are separate options.') });
 		if (radios.length)
 			f.multi('radios', _('Radios'), radios.filter((r) => c.radios?.[r.name]?.enabled !== false).map((r) => r.name),
@@ -714,7 +738,7 @@ return view.extend({
 		});
 		f.refresh();
 
-		return E('details', { class: 'ew-ai-settings', open: c.enabled ? null : '' }, [
+		return E('details', { class: 'ew-ai-settings', id: 'chanai-settings', open: c.enabled ? null : '' }, [
 			E('summary', {}, [_('Configure scan settings')]), f.node,
 			E('div', { 'class': 'u-frow' }, [ E('div', { 'class': 'u-flabel' }), E('div', { 'class': 'u-sacts' }, [ btn, msg ]) ])
 		]);

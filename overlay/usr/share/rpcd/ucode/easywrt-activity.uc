@@ -86,6 +86,31 @@ function snapshot() {
 		return { ...out, ...ranked.value, available: true, updated: state.updated, partial: state.partial || false, unavailable: state.unavailable || false };
 	} catch (e) { out.error = 'database'; return out; }
 }
+/* the last day of uploaded Cloudflare history, ranked like the local log;
+   kept for five minutes because each read is a request to the Worker.
+   easywrt.cloud runs in this rpcd, so it is called deferred. */
+let uploaded_cache, bus;
+function uploaded(req) {
+	let source = fs.lstat(marker)?.type == 'file' ? trim(fs.readfile(marker, 32) || '') : '';
+	if (source != 'adguard' && source != 'dnsmasq') return { available: false };
+	if (uploaded_cache && time() - uploaded_cache.at < 300 && time() >= uploaded_cache.at) return uploaded_cache.value;
+	const done = (h) => {
+		let out = { available: false };
+		try {
+			if (type(h?.domains) == 'array' && type(h.total) == 'int' && h.windows > 0) {
+				let domains = {};
+				for (let r in h.domains) if (type(r?.name) == 'string' && type(r.queries) == 'int') domains[r.name] = r.queries;
+				catalog();
+				out = { ...rank({ domains }), total: h.total, available: true, uploaded: true };
+			}
+		} catch (e) {}
+		uploaded_cache = { at: time(), value: out };
+		return out;
+	};
+	bus ??= require('ubus').connect();
+	let call = bus?.defer('easywrt.cloud', 'history', { days: 1 }, (rc, h) => req.reply(done(rc == 0 ? h : null)));
+	return call ?? done(null);
+}
 function configure(req) {
 	const mode = req.args.source;
 	if (mode != 'adguard' && mode != 'dnsmasq' && mode != 'off' && mode != 'clear') return { error: 'invalid' };
@@ -94,5 +119,5 @@ function configure(req) {
 	return system(['/usr/libexec/easywrt-dns-control', mode]) == 0 ? { ok: true } : { error: 'configure' };
 }
 return { 'easywrt.activity': {
-	snapshot: { call: snapshot }, configure: { args: { source: '' }, call: configure }
+	snapshot: { call: snapshot }, uploaded: { call: uploaded }, configure: { args: { source: '' }, call: configure }
 } };

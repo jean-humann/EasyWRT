@@ -1,0 +1,68 @@
+name: Host checks
+
+on: pull_request
+
+permissions:
+  contents: read
+
+concurrency:
+  group: host-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: >-
+      ${{ matrix.suite == 'node' && 'Node.js, activity catalog & device identity'
+          || format('Python tests (shard {0} of 8)', matrix.suite) }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: [node, 1, 2, 3, 4, 5, 6, 7, 8]
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Build both native ucode fixtures
+        run: |
+          if ! pkg-config --exists json-c; then
+            sudo apt-get update -q
+            sudo apt-get install -y libjson-c-dev
+          fi
+          build() {
+            dir=.work/$1
+            mkdir -p "$dir/src"
+            curl -fsSL --retry 3 "https://codeload.github.com/jow-/ucode/tar.gz/$2" -o "$dir/src.tar.gz"
+            echo "$3  $dir/src.tar.gz" | sha256sum -c -
+            tar xzf "$dir/src.tar.gz" -C "$dir/src" --strip-components=1
+            cmake -S "$dir/src" -B "$dir"
+            cmake --build "$dir" --parallel 4 --target ucode fs_lib socket_lib
+          }
+          build ctest 3f64c8089bf3ea4847c96b91df09fbfcaec19e1d 888139a6d2f770e78a6ac88c28e2397c0c64f0017aca216f9f6a5d52de31f5c8
+          build ctest25 b885dd0fe1e974551fb1233ca5f3aa74d80b74d9 0fdc7fade30dec8e1ce0feae216f27c69cfb51ce6a43aa9e0ffcfecf23900a91
+      - name: Build the overlay
+        if: matrix.suite != 'node'
+        run: python3 build.py
+      - name: Run Python tests (shard ${{ matrix.suite }})
+        if: matrix.suite != 'node'
+        run: python3 tools/test-shard.py ${{ matrix.suite }} $((${{ strategy.job-total }} - 1))
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        if: matrix.suite == 'node'
+        with:
+          node-version: 22
+      - name: Check the activity catalog
+        if: matrix.suite == 'node'
+        run: python3 packaging/activity_catalog.py --check
+      - name: Check device identity on both ucode versions
+        if: matrix.suite == 'node'
+        run: |
+          for d in .work/ctest .work/ctest25; do
+            "$d/ucode" -L "$PWD/$d/*.so" -L "$PWD/overlay/usr/share/ucode/*.uc" tests/identity.uc
+          done
+      - name: Install Node.js test dependencies
+        if: matrix.suite == 'node'
+        run: npm install --prefix .work/tests --no-save --ignore-scripts --no-audit jsdom@26.1.0
+      - name: Run Node.js UI and Cloudflare worker tests
+        if: matrix.suite == 'node'
+        run: NODE_PATH=.work/tests/node_modules node --test --test-reporter=spec tests/*.test.cjs cloudflare/worker.test.mjs

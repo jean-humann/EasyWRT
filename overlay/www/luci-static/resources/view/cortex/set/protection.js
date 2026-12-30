@@ -14,6 +14,7 @@ const pair = rpc.declare({ object: 'easywrt.protection', method: 'pair', params:
 const unpair = rpc.declare({ object: 'easywrt.protection', method: 'unpair', nobatch: true });
 
 const snapshot = rpc.declare({ object: 'easywrt.protection', method: 'snapshot', params: ['user', 'password'], nobatch: true });
+const services = rpc.declare({ object: 'easywrt.protection', method: 'services', params: ['user', 'password'], nobatch: true });
 const configure = rpc.declare({ object: 'easywrt.protection', method: 'configure', params: ['user', 'password', 'action', 'value'], nobatch: true });
 const adguardState = rpc.declare({ object: 'easywrt.addons', method: 'adguard_service_state' });
 const adguardReview = rpc.declare({ object: 'easywrt.addons', method: 'adguard_service_review', params: ['action', 'choice', 'options'] });
@@ -119,6 +120,11 @@ const providers = {
 	OpenDNS: 'doh.opendns.com', Wikimedia: 'wikimedia-dns.org', AliDNS: 'dns.alidns.com',
 	'Tencent DNSPod': 'doh.pub'
 };
+const serviceGroups = {
+	ai: _('AI'), cdn: _('Content delivery'), dating: _('Dating'), gambling: _('Gambling'), gaming: _('Gaming'),
+	hosting: _('Hosting'), messenger: _('Messaging'), privacy: _('Privacy'), shopping: _('Shopping'),
+	social_network: _('Social networks'), software: _('Software'), streaming: _('Streaming')
+};
 const lightweight = ['adblock-fast', 'dnsproxy', 'https-dns-proxy'];
 const reasons = {
 	FilteredBlackList: _('Block rule'), FilteredSafeBrowsing: _('Safe browsing'),
@@ -141,6 +147,8 @@ const errors = {
 	unsupported: _('This option is not available here. Use AdGuard Home directly.'),
 	domain: _('Enter a domain or an HTTP(S) URL, not an IP address or a filter expression.'),
 	duplicate: _('That entry already exists.'), missing: _('Entry no longer exists. Refresh this page.'),
+	paused: _('Filtering is paused for this device. Resume it before changing blocked services.'),
+	service: _('AdGuard Home no longer offers one of these services. Refresh this page, then try again.'),
 	upstream: _('Enter up to eight HTTPS resolver URLs with a hostname and path, one per line, without credentials or query strings.')
 };
 function publicURL(value) {
@@ -334,6 +342,59 @@ function overview(state, activity, clients) {
 	];
 }
 
+const banipStatuses = {
+	active: _('Active'), paused: _('Paused'), stopped: _('Stopped'),
+	disabled: _('Disabled'), processing: _('Updating'), error: _('Error'),
+	unavailable: _('Unavailable')
+};
+function banipStatusLabel(status) {
+	if (typeof status !== 'string' || !status) return _('Unavailable');
+	return banipStatuses[status] || (status.charAt(0).toUpperCase() + status.slice(1));
+}
+function banipBox(banip, allowed) {
+	if (!banip || banip.installed !== true) return '';
+	const luciHref = typeof L !== 'undefined' && L && typeof L.url === 'function'
+		? L.url('admin/services/banip') : '/cgi-bin/luci/admin/services/banip';
+	const title = allowed && banip.luci === true
+		? E('div', { class: 'ew-actions' }, [label(_('banIP')), E('a', { class: 'u-link', href: luciHref }, [_('Open in LuCI')])])
+		: _('banIP');
+	if (banip.available !== true || banip.status === 'unavailable') {
+		return set.box(title, null, [
+			line(E('div', { class: 'ew-grow' }, [E('strong', {}, [_('Status')])]), _('Unavailable')),
+			note(_('banIP is installed, but its runtime status is unavailable. Start or reload banIP, then refresh.'))
+		]);
+	}
+	const entries = Number.isFinite(banip.entries) ? banip.entries.toLocaleString() : _('Unavailable');
+	const feeds = Array.isArray(banip.feeds) ? banip.feeds : null;
+	const localLists = Array.isArray(banip.local_lists) ? banip.local_lists : [];
+	let feedCount = _('Unavailable'), feedHint = '';
+	if (feeds) {
+		feedCount = String(feeds.length);
+		if (feeds.length) {
+			feedHint = feeds.join(', ');
+			if (localLists.length) feedHint += ' · ' + _('local: %s').format(localLists.join(', '));
+		} else if (localLists.length) {
+			feedHint = _('Local lists only: %s').format(localLists.join(', '));
+		} else {
+			feedHint = _('No external feeds active.');
+		}
+	}
+	const lr = banip.last_run && typeof banip.last_run === 'object' ? banip.last_run : null;
+	const lastRun = lr ? [text(lr.at), text(lr.mode), text(lr.duration)].filter(Boolean).join(' · ') : '';
+	return set.box(title, null, [
+		line(E('div', { class: 'ew-grow' }, [E('strong', {}, [_('Status')])]), banipStatusLabel(banip.status)),
+		line(E('div', { class: 'ew-grow' }, [
+			E('strong', {}, [_('Loaded entries')]),
+			note(_('Loaded entries in banIP sets, not blocked connections.'))
+		]), entries),
+		line(E('div', { class: 'ew-grow' }, [
+			E('strong', {}, [_('Active feeds')]),
+			feedHint ? note(feedHint) : ''
+		].filter(Boolean)), feedCount),
+		line(E('div', { class: 'ew-grow' }, [E('strong', {}, [_('Last run')])]), lastRun || _('Unavailable'))
+	]);
+}
+
 async function readPanel(args) {
 	const [info, service, deps] = await Promise.all([
 		engine().catch(() => null),
@@ -391,6 +452,71 @@ return view.extend({
 			finally { busy = header.inert = body.inert = false; }
 		}
 		for (const node of [header, message, body]) root.appendChild(node);
+		async function editServices(client, protection) {
+			if (busy || readOnly) return;
+			busy = header.inert = body.inert = true;
+			message.textContent = _('Loading services…');
+			const result = await services(...(temporary || ['', ''])).catch(() => null);
+			busy = header.inert = body.inert = false;
+			if (!Array.isArray(result?.services)) return report(result?.error);
+			message.textContent = '';
+			const chosen = new Set(result.services.map(s => s.id).filter(id => client.services?.includes(id)));
+			const groups = new Map();
+			for (const service of result.services) {
+				const box = E('input', { type: 'checkbox', style: 'width:16px;min-width:16px;flex:0 0 16px;margin:0', checked: chosen.has(service.id) ? '' : null,
+					change: ev => ev.target.checked ? chosen.add(service.id) : chosen.delete(service.id) });
+				const title = serviceGroups[service.group] || _('Other');
+				if (!groups.has(title)) groups.set(title, []);
+				groups.get(title).push({ name: service.name, node: E('label', { style: 'display:flex;align-items:center;gap:8px;padding:4px 0' }, [box, service.name]) });
+			}
+			const sections = [...groups].map(([title, items]) => ({ items,
+				node: E('fieldset', { style: 'border:0;margin:0 0 12px;padding:0' }, [groups.size > 1 ? E('legend', {}, [title]) : '', ...items.map(i => i.node)]) }));
+			const none = E('p', { style: sections.length ? 'display:none' : 'display:block' }, [sections.length ? _('No matching services.') : _('No services available.')]);
+			const show = (node, visible, display = 'block') => { node.style.display = visible ? display : 'none'; };
+			const search = E('input', { type: 'search', placeholder: _('Search services'), 'aria-label': _('Search services'), input: () => {
+				const query = search.value.trim().toLowerCase();
+				let found = false;
+				for (const section of sections) {
+					let any = false;
+					for (const item of section.items) {
+						const match = item.name.toLowerCase().includes(query);
+						show(item.node, match, 'flex');
+						any ||= match;
+					}
+					show(section.node, any);
+					found ||= any;
+				}
+				show(none, !found);
+			} });
+			const custom = E('div', {}, [note(_('This replaces the global list for this device. Leave everything clear to block no services.')), search,
+				E('div', { style: 'max-height:40vh;overflow:auto;margin:12px 0' }, [none, ...sections.map(s => s.node)])]);
+			const incomplete = !sections.length || client.services?.some(id => !chosen.has(id));
+			if (sections.length && incomplete) custom.appendChild(note(_('Some blocked services are missing. Reload the list before saving.')));
+			const save = button(_('Save'), () => {
+				const global = mode.value === 'global';
+				ui.hideModal();
+				return refresh('client_services', JSON.stringify(global ? { name: client.name, global } :
+					{ name: client.name, global, services: [...chosen] }));
+			}, 'btn primary');
+			const updateMode = () => {
+				show(custom, mode.value === 'custom');
+				save.disabled = mode.value === 'custom' && incomplete;
+			};
+			const mode = E('select', { 'aria-label': _('Service list'), change: updateMode }, [
+				E('option', { value: 'global' }, [_('Use the global list')]), E('option', { value: 'custom' }, [_('Choose for this device')])
+			]);
+			mode.value = client.globalServices ? 'global' : 'custom';
+			updateMode();
+			ui.showModal(_('Blocked services for %s').format(client.name), [
+				note(_('DNS-based service blocking (AdGuard Home). Apps that use a VPN, encrypted DNS or fixed IP addresses can bypass it.')),
+				protection ? '' : note(_('AdGuard Home protection is off, so nothing is blocked until you turn it on.')),
+				mode, custom,
+				E('div', { class: 'button-row' }, [
+					button(_('Cancel'), () => ui.hideModal(), 'btn', true),
+					save
+				])
+			], 'ew-guard-modal');
+		}
 		async function reviewService(action, choice, options) {
 			try { return await adguardReview(action, choice, options || {}); }
 			catch (_) { return null; }
@@ -509,6 +635,15 @@ return view.extend({
 			return !!(service?.config === true || service?.detected?.config === true ||
 				info?.config === true || info?.status?.config === true);
 		}
+		function installedOf(info, service) {
+			if (service?.ok !== false && typeof service?.installed === 'boolean') return service.installed === true;
+			if (info?.installed === true) return true;
+			if (info?.profile && info.profile !== 'none') return true;
+			return service?.ok !== false && (configPresent(info, service) || service?.detected?.present === true);
+		}
+		function needsManagedSetup(info, service) {
+			return info?.setup === true || !(service?.ok !== false && service?.ready === true && service?.setup !== true);
+		}
 		function canImport(info, service) {
 			if (service?.ok === false) return false;
 			if (service) {
@@ -572,7 +707,7 @@ return view.extend({
 			if (mode === 'managed') {
 				const origin = service?.ownership?.origin || info?.ownership?.origin || null;
 				rows.push(note(_('EasyWRT manages this AdGuard Home service.')));
-				if (service?.setup === true || info?.setup === true) {
+				if (info?.setup === true || needsManagedSetup(info, service)) {
 					rows.push(actions(button(_('Set up EasyWRT access'), () => serviceFlow('setup', 'managed', {}, _('Set up EasyWRT access?'), [
 						_('This creates a separate EasyWRT administrator, starts AdGuard Home if needed and routes DNS through it.')
 					], _('Set up'), _('Setting up AdGuard Home…'), { success: _('AdGuard Home setup finished.') }), 'btn primary')));
@@ -660,16 +795,22 @@ return view.extend({
 		}
 		function connect(info, service) {
 			const managed = ownershipOf(info, service) === 'managed';
+			const managedSetup = managed && needsManagedSetup(info, service);
 			const importControls = managed ? [] : importRows(info, service);
-			const primary = managed ? set.box(_('EasyWRT access'), null, [
+			const primary = managed ? set.box(_('EasyWRT access'), null, managedSetup ? [
 				note(_('This AdGuard Home service is managed by EasyWRT. Set up EasyWRT access to sign in and route DNS through it.')),
 				button(_('Set up EasyWRT access'), () => serviceFlow('setup', 'managed', {}, _('Set up EasyWRT access?'), [
 					_('This creates a separate EasyWRT administrator, starts AdGuard Home if needed and routes DNS through it.')
 				], _('Set up'), _('Setting up AdGuard Home…'), { success: _('AdGuard Home setup finished.') }), 'btn primary')
+			] : [
+				note(_('EasyWRT manages this AdGuard Home service. Sign in below to reconnect.')),
+				button(_('Refresh'), () => refresh(), 'btn', true)
 			]) : (importControls.length ? set.box(_('Import and manage'), null, importControls) : null);
 			const boxes = [primary, account()].filter(Boolean);
 			return [
-				E('h2', {}, [_('Connect AdGuard Home')]), note(_('AdGuard Home is running on this router, but EasyWRT isn’t connected to it. Choose how EasyWRT should sign in.')),
+				E('h2', {}, [managed && !managedSetup ? _('Reconnect to AdGuard Home') : _('Connect AdGuard Home')]),
+				note(managed && !managedSetup ? _('EasyWRT manages this AdGuard Home service. Sign in to reconnect.') :
+					_('AdGuard Home is running on this router, but EasyWRT isn’t connected to it. Choose how EasyWRT should sign in.')),
 				E('div', { class: 'ew-protection-grid' }, boxes),
 				note(_('Your OpenWrt password and AdGuard Home password are separate.'))
 			];
@@ -837,7 +978,7 @@ return view.extend({
 			return set.box(_('Router sign-in helper packages'), null, rows);
 		}
 
-		function draw(state, info, usage, clients, service, deps) {
+		function drawContent(state, info, usage, clients, service, deps) {
 			message.textContent = readOnly ? _('Read-only access. Changing protection settings requires administrator write access.') : '';
 			const fast = lightweight.includes(info?.profile);
 			const title = fast ? (info.profile === 'adblock-fast' ? _('Ad blocking (adblock-fast)') : info.profile + ' + adblock-fast') : _('AdGuard Home');
@@ -854,7 +995,7 @@ return view.extend({
 			dom.content(header, quick);
 			if (fast) return dom.content(body, overview(null, usage, clients));
 			const mode = ownershipOf(info, service);
-			const missing = info?.profile === 'none' && info.installed === false;
+			const missing = info?.profile === 'none' && info.installed === false && !installedOf(info, service);
 			const retained = missing && configPresent(info, service);
 			const depsMissing = deps && typeof deps === 'object' && deps.missing && typeof deps.missing === 'object' ? deps.missing : {};
 			const protectionMissing = [...new Set([...textList(info?.missing), ...textList(depsMissing.protection)])];
@@ -897,7 +1038,7 @@ return view.extend({
 				} else rows.push(note(_('On your home network, open the router’s address on port 3000 to finish setup.')));
 				return dom.content(body, [set.box(_('Finish setting up AdGuard Home'), null, rows), pairing].filter(Boolean));
 			}
-			if (state?.error === 'auth' && !savedLogin(info, service) && mode !== 'connected' &&
+			if (!readOnly && state?.error === 'auth' && !savedLogin(info, service) && mode !== 'connected' &&
 				(canImport(info, service) || info?.installed !== false)) {
 				if (temporary) { temporary = null; password.value = ''; report('auth'); }
 				return dom.content(body, [...connect(info, service), pairing].filter(Boolean));
@@ -997,11 +1138,14 @@ return view.extend({
 			if (!Array.isArray(state.clients)) devices.push(note(errors.unsupported));
 			else {
 				if (!state.clients.length) devices.push(note(_('Add a persistent client in AdGuard Home to control filtering for a device.')));
-				else devices.push(note(_('Pausing stops filtering, Safe Search and service blocks until you resume. DNS and logging keep running.')));
+				else devices.push(note(_('Pausing stops filtering, Safe Search and service blocks until you resume. DNS and logging keep running.')), note(_('Only devices saved as clients in AdGuard Home are listed.')));
 				for (const client of state.clients) {
 					const action = client.paused ? _('Resume') : _('Pause');
-					const hint = client.paused ? _('Paused until you resume filtering.') :
-						client.global ? _('Uses global settings.') : _('Uses custom settings.');
+					const range = client.ids?.some(id => id.includes('/'));
+					const editable = !client.paused && !range && typeof client.globalServices === 'boolean';
+					const hint = client.paused ? _('Paused until you resume filtering. Blocked services can’t be changed while paused.') :
+						[client.global ? _('Uses global settings.') : _('Uses custom settings.'),
+							client.globalServices === false ? _('Blocked services: %d.').format((client.services || []).length) : ''].filter(Boolean).join(' ');
 					devices.push(line(E('div', { class: 'ew-grow' }, [
 						E('strong', {}, [client.name]), note(hint),
 						E('details', { class: 'ew-client-zoom' }, [
@@ -1009,7 +1153,7 @@ return view.extend({
 							note((client.ids || []).join(', ')),
 							...clientBlocks(client, state.blocks)
 						])
-					]), !client.paused && client.ids?.some(id => id.includes('/')) ? note(_('Network range · manage in AdGuard Home')) : button(action, () => refresh(client.paused ? 'resume' : 'pause', client.name,
+					]), editable ? button(_('Blocked services'), () => editServices(client, state.protection)) : '', !client.paused && range ? note(_('Network range · manage in AdGuard Home')) : button(action, () => refresh(client.paused ? 'resume' : 'pause', client.name,
 						client.paused ? _('Resume filtering for %s?').format(client.name) :
 							_('Pause filtering, Safe Search, parental controls, safe browsing and service blocks for %s until you manually resume protection?').format(client.name)))));
 				}
@@ -1029,7 +1173,17 @@ return view.extend({
 					}))
 				]));
 		}
-		routeWritable([ 'admin', 'settings', 'protection' ]).then(w => {
+		let banipAllowed = false;
+		function draw(state, info, usage, clients, service, deps) {
+			drawContent(state, info, usage, clients, service, deps);
+			const banip = banipBox(info?.banip, banipAllowed);
+			if (banip) body.appendChild(banip);
+		}
+		Promise.all([
+			routeWritable([ 'admin', 'settings', 'protection' ]),
+			routeAllowed([ 'admin', 'services', 'banip' ])
+		]).then(([w, allowed]) => {
+			banipAllowed = allowed;
 			if (!w) readOnly = true;
 			return refresh();
 		}).catch(() => refresh());

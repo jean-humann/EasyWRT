@@ -46,8 +46,13 @@ MULTIAP = frozenset({
     'www/luci-static/resources/view/cortex/set/accesspoints.js',
 })
 WIFI = frozenset({
+    'etc/config/easywrt-wifi',
+    'etc/init.d/easywrt-wifi-schedule',
+    'usr/sbin/easywrt-wifi-schedule',
     'usr/share/luci/menu.d/easywrt-wifi.json',
     'usr/share/rpcd/acl.d/easywrt-wifi.json',
+    'usr/share/rpcd/ucode/easywrt-wifi.uc',
+    'usr/share/ucode/cortex/wifischedule.uc',
     'www/luci-static/resources/cortex/radio.js',
     'www/luci-static/resources/cortex/repeater.js',
     'www/luci-static/resources/cortex/repeaterui.js',
@@ -94,6 +99,7 @@ LATENCY = frozenset({
 CLIENTID_FIXED = frozenset({
     'etc/init.d/cortex-clientid',
     'usr/sbin/cortex-clientid',
+    'usr/share/cortex-clientid/oui.gz',
     'usr/share/rpcd/acl.d/cortex-clientid.json',
     'usr/share/rpcd/ucode/cortex-clientid.uc',
 })
@@ -181,6 +187,31 @@ PARENTAL = frozenset({
     'usr/share/luci/menu.d/easywrt-parental.json',
     'www/luci-static/resources/view/cortex/set/parental.js',
 })
+VPN = frozenset({
+    'usr/share/luci/menu.d/easywrt-vpn.json',
+    'usr/share/rpcd/acl.d/easywrt-vpn.json',
+    'www/luci-static/resources/cortex/wg.js',
+    'www/luci-static/resources/view/cortex/set/vpn.js',
+})
+MULTIWAN = frozenset({
+    'etc/config/cortex-multiwan',
+    'etc/init.d/cortex-multiwan',
+    'usr/sbin/cortex-multiwan',
+    'usr/share/rpcd/acl.d/cortex-multiwan.json',
+    'usr/share/rpcd/ucode/cortex-multiwan.uc',
+    'usr/share/ucode/cortex/multiwan.uc',
+    'www/luci-static/resources/cortex/multiwan.js',
+})
+NOTIFY = frozenset({
+    'etc/config/easywrt-notify',
+    'etc/init.d/easywrt-notify',
+    'usr/sbin/easywrt-notify',
+    'usr/share/luci/menu.d/easywrt-notify.json',
+    'usr/share/rpcd/acl.d/easywrt-notify.json',
+    'usr/share/rpcd/ucode/easywrt-notify.uc',
+    'usr/share/ucode/cortex/notify.uc',
+    'www/luci-static/resources/view/cortex/set/notify.js',
+})
 CORE_NAME = 'luci-theme-easywrt'
 ADDON_NAME = 'easywrt-addon-speedtest'
 MULTIAP_NAME = 'easywrt-multiap'
@@ -198,6 +229,9 @@ CLOUD_NAME = 'easywrt-addon-cloud'
 STORAGE_NAME = 'easywrt-addon-storage'
 SQM_NAME = 'easywrt-addon-sqm'
 PARENTAL_NAME = 'easywrt-addon-parental'
+VPN_NAME = 'easywrt-addon-vpn'
+MULTIWAN_NAME = 'easywrt-addon-multiwan'
+NOTIFY_NAME = 'easywrt-addon-notify'
 CATALOG_NAME = 'easywrt-pilot-catalog'
 DESCRIPTION = ('EasyWRT for LuCI; recognition based on lookout by Rohit Meshram '
                '(https://github.com/TheRohit/lookout)')
@@ -217,6 +251,9 @@ CLOUD_DESCRIPTION = 'EasyWRT Cloudflare History add-on'
 STORAGE_DESCRIPTION = 'EasyWRT Log Storage add-on'
 SQM_DESCRIPTION = 'EasyWRT Smart Queue add-on'
 PARENTAL_DESCRIPTION = 'EasyWRT Parental Controls add-on'
+VPN_DESCRIPTION = 'EasyWRT VPN Server add-on'
+MULTIWAN_DESCRIPTION = 'EasyWRT WAN Failover add-on'
+NOTIFY_DESCRIPTION = 'EasyWRT Notifications add-on'
 CATALOG_DESCRIPTION = 'EasyWRT pilot signed add-on catalog'
 APK_DEPENDS = ('luci-base luci-mod-status luci-theme-bootstrap '
                'luci-app-package-manager rpcd-mod-ucode uhttpd-mod-ubus usign')
@@ -238,6 +275,9 @@ CLOUD_HOOK = ROOT / 'packaging/pilot/cloud-hook.sh'
 STORAGE_HOOK = ROOT / 'packaging/pilot/storage-hook.sh'
 SQM_HOOK = ROOT / 'packaging/pilot/sqm-hook.sh'
 PARENTAL_HOOK = ROOT / 'packaging/pilot/parental-hook.sh'
+VPN_HOOK = ROOT / 'packaging/pilot/vpn-hook.sh'
+MULTIWAN_HOOK = ROOT / 'packaging/pilot/multiwan-hook.sh'
+NOTIFY_HOOK = ROOT / 'packaging/pilot/notify-hook.sh'
 HOOK_LIB = ROOT / 'packaging/pilot/hook-lib.sh'
 PILOT_ACTIVATE = ROOT / 'packaging/pilot/activate.sh'
 PILOT_PREINSTALL = ROOT / 'packaging/pilot/preinstall.sh'
@@ -306,6 +346,10 @@ def hook_body(hook=HOOK):
     text = hook.read_text()
     if text.startswith('#!'):
         text = text.split('\n', 1)[1]
+    if hook == HISTORY_HOOK:
+        installer = (ROOT / 'install.sh').read_text()
+        writer = installer[installer.index('write_history_hook() ('):installer.index('\nsetup_history() (')]
+        text = text.replace('# EASYWRT_EMBED_HISTORY', writer)
     if '# EASYWRT_PILOT_EMBED_LIB' in text:
         lib = HOOK_LIB.read_text()
         if lib.startswith('#!'):
@@ -527,10 +571,10 @@ def pilot_services(raw):
         if old in text:
             text = text.replace(old, new)
     for token in ('speedtest', 'easywrt-aps', 'easywrt-cloud', 'easywrt-activity',
-                  'easywrt-nlbwmon-watchdog', 'clientid', 'latency', 'chanai'):
+                  'easywrt-nlbwmon-watchdog', 'clientid', 'latency', 'chanai', 'multiwan'):
         if token in text:
             raise SystemExit(f'pilot core service helper still references {token}')
-    for token in ('easywrt-update', 'start_one live'):
+    for token in ('easywrt-update', 'start_one live', 'start_one block'):
         if token not in text:
             raise SystemExit(f'pilot core service helper lost core service {token}')
     return text.encode()
@@ -556,7 +600,7 @@ def main():
                            if name.startswith(CLIENTID_DIR + '/') and name.endswith('.uc'))
     fixed_optional = (PILOT | MULTIAP | WIFI | ADGUARD | USTEER | TRAFFIC | LATENCY |
                       CLIENTID_FIXED | CHANAI | DNS_ACTIVITY | HISTORY | ANALYTICS |
-                      CLOUD | STORAGE | SQM | PARENTAL)
+                      CLOUD | STORAGE | SQM | PARENTAL | VPN | MULTIWAN | NOTIFY)
     missing = sorted(fixed_optional - files.keys())
     if not clientid_glob:
         missing.append(CLIENTID_DIR + '/*.uc')
@@ -593,6 +637,12 @@ def main():
          (CORE_NAME,), SQM_DESCRIPTION, SQM_HOOK),
         ('parental', PARENTAL_NAME, {name: files[name] for name in PARENTAL},
          (CORE_NAME,), PARENTAL_DESCRIPTION, PARENTAL_HOOK),
+        ('vpn', VPN_NAME, {name: files[name] for name in VPN},
+         (CORE_NAME,), VPN_DESCRIPTION, VPN_HOOK),
+        ('multiwan', MULTIWAN_NAME, {name: files[name] for name in MULTIWAN},
+         (CORE_NAME,), MULTIWAN_DESCRIPTION, MULTIWAN_HOOK),
+        ('notify', NOTIFY_NAME, {name: files[name] for name in NOTIFY},
+         (CORE_NAME,), NOTIFY_DESCRIPTION, NOTIFY_HOOK),
     ]
     core['usr/libexec/easywrt-services'] = pilot_services(core['usr/libexec/easywrt-services'])
 

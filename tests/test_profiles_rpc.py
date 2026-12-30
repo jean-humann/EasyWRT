@@ -30,8 +30,8 @@ class ProfilesAclTest(unittest.TestCase):
         for generic in ('service_state', 'service_review', 'service_apply', 'job_status'):
             self.assertNotIn(generic, methods)
         write_methods = {
-            'prepare', 'confirm', 'upgrade', 'revoke', 'remove', 'log', 'reboot', 'backup', 'rollback',
-            'wifi_save', 'wifi_remove', 'group_save', 'group_remove', 'deploy_apply',
+            'prepare', 'confirm', 'upgrade', 'revoke', 'remove', 'log', 'reboot', 'backup', 'rollback', 'kick_client',
+            'wifi_save', 'wifi_remove', 'group_save', 'group_remove', 'deploy_apply', 'deploy_confirm',
         }
         self.assertFalse(write_methods & set(sum(acl['read']['ubus'].values(), [])))
 
@@ -66,7 +66,7 @@ class ProfilesRpcTest(unittest.TestCase):
                 root_script = tmp / 'root.uc'
                 root_script.write_text(root_source + "\nprint(join(',', sort(keys(root['easywrt']))));")
                 self.assertEqual(subprocess.check_output(
-                    [exe, '-L', str(exe.parent / '*.so'), root_script]).decode(), 'dependencies,health,roams')
+                    [exe, '-L', str(exe.parent / '*.so'), root_script]).decode(), 'dependencies,health,roams,wake,wol_status')
 
 
 if __name__ == '__main__':

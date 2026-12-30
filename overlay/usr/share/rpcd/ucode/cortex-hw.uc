@@ -5,6 +5,9 @@
 
 import { readfile, open, access, lsdir, popen } from 'fs';
 import { valid_netdev } from 'cortex.netdev';
+import { query_lldp } from 'cortex.lldp';
+
+const LLDPCLI_PATHS = [ '/usr/sbin/lldpcli', '/usr/bin/lldpcli' ];
 
 const CT_MAX_LINES = 65536;
 const MODEL_PATHS = [ '/tmp/sysinfo/model', '/proc/device-tree/model' ];
@@ -18,6 +21,7 @@ const NET_PATH = '/sys/class/net';
 const OVERLAY_PATH = '/overlay';
 const PROC_PATH = '/proc';
 const LOADAVG_PATH = '/proc/loadavg';
+const SWAPS_PATH = '/proc/swaps';
 const PROC_MAX = 400;
 const PROC_TOP = 6;
 
@@ -136,6 +140,12 @@ function memory_info() {
 	if (avail != null && avail >= 0)
 		out.memoryUsed = (total > avail ? total - avail : 0) * 1024;
 	return out;
+}
+
+// True only when every active swap device is zram.
+function swap_zram() {
+	const rows = slice(split(trim(readfile(SWAPS_PATH, 4096) ?? ''), '\n'), 1);
+	return length(rows) > 0 && !length(filter(rows, (l) => !match(l, /^\/dev\/(block\/)?zram[0-9]+\s/)));
 }
 
 function overlay_free() {
@@ -369,6 +379,7 @@ function hardware_metrics() {
 	const temp = temperature_c();
 	if (temp != null) out.temperature = temp;
 	for (let k, v in memory_info()) out[k] = v;
+	if (swap_zram()) out.swapZram = true;
 	const free = overlay_free();
 	if (free != null) out.overlayFree = free;
 	const release = release_name();
@@ -480,6 +491,11 @@ const methods = {
 	},
 	processes: {
 		call: processes
+	},
+	lldp: {
+		call: function() {
+			return query_lldp(LLDPCLI_PATHS);
+		}
 	}
 };
 

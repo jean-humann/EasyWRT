@@ -302,6 +302,9 @@ ADDON_PACKAGES = {
     'storage': 'easywrt-addon-storage',
     'sqm': 'easywrt-addon-sqm',
     'parental': 'easywrt-addon-parental',
+    'vpn': 'easywrt-addon-vpn',
+    'multiwan': 'easywrt-addon-multiwan',
+    'notify': 'easywrt-addon-notify',
 }
 ADDON_DEPENDS = {
     'speedtest': ['luci-theme-easywrt'],
@@ -320,6 +323,9 @@ ADDON_DEPENDS = {
     'storage': ['luci-theme-easywrt'],
     'sqm': ['luci-theme-easywrt'],
     'parental': ['luci-theme-easywrt'],
+    'vpn': ['luci-theme-easywrt'],
+    'multiwan': ['luci-theme-easywrt'],
+    'notify': ['luci-theme-easywrt'],
 }
 
 
@@ -362,6 +368,9 @@ class Fixture:
         self.lock_dir = self.lock_parent / 'easywrt-addons.lock'
         self.opkg_lock = tmp / 'opkg.lock'
         self.apk_lock = tmp / 'apk.lock'
+        self.apk_db = tmp / 'apk-installed'
+        self.opkg_db = tmp / 'opkg-status'
+        self.pmc = self.bin / 'package-manager-call'
         self.update_job = tmp / 'update-job.json'
         self.jobs_dir = tmp / 'addons-jobs'
         self.job_helper = tmp / 'job-helper'
@@ -410,8 +419,13 @@ class Fixture:
             self.www / 'view/cortex/set/profiles.js',
         ]
         self.wifi_files = [
+            self.config / 'easywrt-wifi',
+            self.etc / 'init.d/easywrt-wifi-schedule',
+            self.sbin / 'easywrt-wifi-schedule',
             self.usr_share / 'luci/menu.d/easywrt-wifi.json',
             self.rpcd / 'acl.d/easywrt-wifi.json',
+            self.rpcd / 'ucode/easywrt-wifi.uc',
+            self.usr_share / 'ucode/cortex/wifischedule.uc',
             self.www / 'cortex/radio.js',
             self.www / 'cortex/repeater.js',
             self.www / 'cortex/repeaterui.js',
@@ -537,6 +551,31 @@ class Fixture:
             self.usr_share / 'luci/menu.d/easywrt-parental.json',
             self.www / 'view/cortex/set/parental.js',
         ]
+        self.vpn_files = [
+            self.usr_share / 'luci/menu.d/easywrt-vpn.json',
+            self.rpcd / 'acl.d/easywrt-vpn.json',
+            self.www / 'cortex/wg.js',
+            self.www / 'view/cortex/set/vpn.js',
+        ]
+        self.multiwan_files = [
+            self.config / 'cortex-multiwan',
+            self.etc / 'init.d/cortex-multiwan',
+            self.sbin / 'cortex-multiwan',
+            self.rpcd / 'acl.d/cortex-multiwan.json',
+            self.rpcd / 'ucode/cortex-multiwan.uc',
+            self.usr_share / 'ucode/cortex/multiwan.uc',
+            self.www / 'cortex/multiwan.js',
+        ]
+        self.notify_files = [
+            self.config / 'easywrt-notify',
+            self.etc / 'init.d/easywrt-notify',
+            self.sbin / 'easywrt-notify',
+            self.rpcd / 'acl.d/easywrt-notify.json',
+            self.rpcd / 'ucode/easywrt-notify.uc',
+            self.usr_share / 'ucode/cortex/notify.uc',
+            self.www / 'view/cortex/set/notify.js',
+            self.usr_share / 'luci/menu.d/easywrt-notify.json',
+        ]
         self.addon_files = {
             'speedtest': self.integration_files,
             'adguard': self.adguard_files,
@@ -554,6 +593,9 @@ class Fixture:
             'storage': self.storage_files,
             'sqm': self.sqm_files,
             'parental': self.parental_files,
+            'vpn': self.vpn_files,
+            'multiwan': self.multiwan_files,
+            'notify': self.notify_files,
         }
         self._write_manager(self.apk, 'apk')
         self._write_manager(self.opkg, 'opkg')
@@ -870,7 +912,7 @@ sys.exit(0)
     def install_usteer(self, version='1.1.0-r19'):
         self.install_addon('usteer', version)
 
-    def source(self):
+    def source(self, driver=None):
         src = (SHARE / 'rpcd/ucode/easywrt-addons.uc').read_text()
         q = lambda p: "'" + str(p) + "'"
         replacements = [
@@ -880,6 +922,9 @@ sys.exit(0)
             ("'/etc/easywrt/addons'", q(self.addons_dir)),
             ("'/var/lock/opkg.lock'", q(self.opkg_lock)),
             ("'/lib/apk/db/lock'", q(self.apk_lock)),
+            ("'/lib/apk/db/installed'", q(self.apk_db)),
+            ("'/usr/lib/opkg/status'", q(self.opkg_db)),
+            ("'/usr/libexec/package-manager-call'", q(self.pmc)),
             ("'/var/lock'", q(self.lock_parent)),
             ("'/tmp/easywrt-update/job.json'", q(self.update_job)),
             ("'/tmp/easywrt-addons-jobs'", q(self.jobs_dir)),
@@ -944,6 +989,7 @@ sys.exit(0)
             src = src.replace(old, new)
         src = src.replace("import { cursor } from 'uci';", FAKE_UCI)
         src = src.replace("return { 'easywrt.addons': methods };",
+                          driver if driver is not None else
                           "print(sprintf('%J', methods[ARGV[0]].call({args: json(ARGV[1])})));")
         return src
 
@@ -1068,6 +1114,32 @@ class AddonsOpsTest(unittest.TestCase):
         self.assertFalse(pkg['installed'])
         self.assertNotEqual(pkg['state'], 'broken')
         self.assertFalse(pkg['can_remove'])
+
+    def test_inventory_blocks_removing_an_addon_another_installed_addon_needs(self):
+        self.fx.set_packages({'luci-theme-easywrt': '1.1.0-r19'})
+        self.fx.df_tool()
+        self.fx.write_catalog(self.fx.build_catalog(packages=('storage', 'cloud')))
+        self.fx.install_addon('storage')
+        inv = {p['id']: p for p in self.fx.run(self.exe, 'inventory')['packages']}
+        self.assertTrue(inv['storage']['can_remove'])
+        self.fx.install_addon('cloud')
+        inv = {p['id']: p for p in self.fx.run(self.exe, 'inventory')['packages']}
+        self.assertFalse(inv['storage']['can_remove'])
+        self.assertEqual(inv['storage']['remove_blocker'], 'Cloud History depends on Log Storage.')
+        self.assertTrue(inv['cloud']['can_remove'])
+        review = self.fx.run(self.exe, 'review', ids=['storage'], operation='remove')
+        self.assertIn('Cloud History depends on Log Storage.', review['blockers'])
+        self.assert_no_mutation()
+        # Log Storage removed outside EasyWRT: Cloud History says it cannot work.
+        packages = self.fx.packages()
+        del packages['easywrt-addon-storage']
+        self.fx.set_packages(packages)
+        for path in self.fx.addon_files['storage']:
+            path.unlink()
+        inv = {p['id']: p for p in self.fx.run(self.exe, 'inventory')['packages']}
+        self.assertEqual(inv['cloud']['action'], 'unavailable')
+        self.assertEqual(inv['cloud']['reason'], 'Needs Log Storage. Install it again in Settings > Add-ons.')
+        self.assertTrue(inv['cloud']['can_remove'])
 
     def test_signed_catalog_install_remove_happy_path_apk(self):
         self.ready()
@@ -1303,6 +1375,13 @@ class AddonsOpsTest(unittest.TestCase):
         with self.subTest('apk package lock'):
             blocked_case(setup=lambda fx: fx.hold_apk_lock(),
                          expected='package manager is busy')
+            with tempfile.TemporaryDirectory() as folder:
+                fx = Fixture(Path(folder))
+                fx.hold_apk_lock()
+                fx.write_catalog(fx.build_catalog())
+                blockers = ' '.join(fx.run(self.exe, 'review', ids=['speedtest'], operation='install')['blockers'])
+                self.assertNotIn('core', blockers)
+                self.assertNotIn('Missing dependency', blockers)
 
         with self.subTest('update job conflict'):
             def setup(fx):
@@ -1461,7 +1540,7 @@ class AddonsOpsTest(unittest.TestCase):
         self.assertEqual(self.fx.state.read_bytes(), before_state)
         calls = self.fx.calls.read_text().splitlines()
         self.assertTrue(calls)
-        self.assertTrue(all(c.startswith(('info ', 'status ', '-Pk ')) for c in calls), calls)
+        self.assertTrue(all(c.startswith(('info ', 'list -I ', 'status ', '-Pk ')) for c in calls), calls)
         self.assert_no_mutation()
 
 
@@ -1875,7 +1954,7 @@ class AddonsOpsTest(unittest.TestCase):
                 self.assertFalse(fx.mutated.exists())
                 calls = fx.calls.read_text().splitlines()
                 for call in calls:
-                    self.assertTrue(call.startswith(('info ', 'status ', '-Pk ')), call)
+                    self.assertTrue(call.startswith(('info ', 'list -I ', 'status ', '-Pk ')), call)
                 self.assertEqual(calls[:len(calls_before.splitlines())] if calls_before else [], calls_before.splitlines() if calls_before else [])
 
     def test_adguard_and_usteer_partial_and_mismatched_states_refuse_mutation(self):
@@ -2386,7 +2465,7 @@ class AddonsOpsTest(unittest.TestCase):
         inv = fx.run(self.exe, 'inventory')
         by_id = {p['id']: p for p in inv['packages']}
         self.assertEqual(set(by_id), set(all_ids))
-        for addon in ('traffic', 'latency', 'clientid', 'dns-activity', 'history', 'analytics', 'sqm', 'parental'):
+        for addon in ('traffic', 'latency', 'clientid', 'dns-activity', 'history', 'analytics', 'sqm', 'parental', 'vpn', 'multiwan', 'notify'):
             item = by_id[addon]
             self.assertTrue(item['available'], (addon, item))
             self.assertEqual(item['action'], 'install')
@@ -2589,7 +2668,7 @@ class AddonsOpsTest(unittest.TestCase):
         self.assertNotIn('easywrt-addon-sqm', fx.packages())
 
     def test_new_module_install_remove_and_retained_config(self):
-        simple = ('traffic', 'latency', 'clientid', 'dns-activity', 'history', 'analytics', 'sqm')
+        simple = ('traffic', 'latency', 'clientid', 'dns-activity', 'history', 'analytics', 'sqm', 'vpn', 'multiwan', 'notify')
         fx = self.new_fixture(self.base_packages(), catalog_ids=tuple(ADDON_PACKAGES))
         for addon in simple:
             with self.subTest(addon=addon):
@@ -2843,8 +2922,8 @@ sys.exit(2)
         path.write_text(body)
         path.chmod(0o700)
 
-    def source(self):
-        src = super().source()
+    def source(self, driver=None):
+        src = super().source(driver)
         q = lambda p: "'" + str(p) + "'"
         for old, new in [
             ("'/etc/apk/repositories'", q(self.feed_apk)),

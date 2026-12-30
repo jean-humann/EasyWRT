@@ -161,7 +161,40 @@ test('Google is four inline paths for both apps and clients; marks stay local', 
   }
   assert.deepEqual(r.app('Unknown Service').children, ['UN']);
   for (const mark of [...Object.values(marks.apps), ...Object.values(marks.brands)])
-    if (mark.img) assert.match(mark.img, /^data:image\//);
+    if (mark.img) {
+      assert.match(mark.img, /^\/luci-static\/easywrt\/marks\/[0-9a-f]{12}\.png$/);
+      assert.ok(fs.existsSync(`${__dirname}/../overlay/www${mark.img}`), mark.img);
+    }
+});
+
+test('image marks lazy-load and fall back cleanly when a request fails', () => {
+  const node = (tag, attrs, children = []) => ({ tag, attrs, children, parentNode: null,
+    appendChild(child) { this.children.push(child); } });
+  const parent = () => ({ kids: [], replaceChild(next, old) { this.kids = this.kids.map(k => k === old ? next : k); },
+    removeChild(old) { this.kids = this.kids.filter(k => k !== old); } });
+  const svgEl = (tag, attrs) => node(tag, attrs);
+  const E = (tag, attrs, children) => node(tag, attrs, children);
+  const r = load('recognition', { marks, brands, data: { ...data, svgEl }, E });
+  const img = r.app('Disney+', 20);
+  assert.equal(img.tag, 'img');
+  assert.equal(img.attrs.loading, 'lazy');
+  assert.equal(img.attrs.decoding, 'async');
+  assert.equal(typeof img.onerror, 'function');
+  const p = parent();
+  p.kids = [img];
+  img.parentNode = p;
+  img.onerror();
+  assert.deepEqual(p.kids, []);
+  const withPath = { ...marks, apps: { ...marks.apps, Test: { img: '/luci-static/easywrt/marks/000000000000.png', p: 'M0 0h24v24H0z' } } };
+  const r2 = load('recognition', { marks: withPath, brands, data: { ...data, svgEl }, E });
+  const fallbackImg = r2.app('Test', 20);
+  const p2 = parent();
+  p2.kids = [fallbackImg];
+  fallbackImg.parentNode = p2;
+  fallbackImg.onerror();
+  assert.equal(p2.kids.length, 1);
+  assert.equal(p2.kids[0].tag, 'span');
+  assert.equal(p2.kids[0].children[0].children[0].attrs.d, 'M0 0h24v24H0z');
 });
 
 test('client glyphs use inline symbols only for actual SVG symbols', () => {
@@ -231,4 +264,73 @@ test('multiple remote radios merge by host; only current, unambiguous clients ap
   links[client][c] = { connected: true };
   assert.equal(result().flatMap(ap => ap.clients).length, 0);
   assert.equal(accesspoints.merge(saved).aps[0].online, false);
+});
+
+test('collector does not assign Amazon brand to _amzn-alexa._tcp and recognizes Archer routers', t => {
+  const bin = `${__dirname}/../.work/ctest/ucode`;
+  if (!fs.existsSync(bin)) return t.skip('local ucode build unavailable');
+  require('node:child_process').execFileSync(bin, ['-L', `${__dirname}/../overlay/usr/share/ucode/*.uc`, '-e', `
+    import { identify } from 'cortex.clientid.classify';
+    const sb = identify({
+      mac: '02:00:00:00:00:10',
+      dhcp: { hostname: 'Soundbar' },
+      mdns: { services: {
+        '_airplay._tcp': { txt: { model: 'SB-900' } },
+        '_googlecast._tcp': {},
+        '_amzn-alexa._tcp': {}
+      } }
+    });
+    assert(sb.class == 'speaker' && sb.icon == 'speaker' && sb.brand == null && !sb.class_conflict, 'alexa soundbar');
+    const echo = identify({
+      mac: '02:00:00:00:00:11',
+      dhcp: { hostname: 'Echo-Dot' },
+      mdns: { services: { '_amzn-alexa._tcp': {} } }
+    });
+    assert(echo.class == 'speaker' && echo.icon == 'echo' && echo.brand == 'amazon', 'amazon echo hostname');
+    const echoDefault = identify({
+      mac: '02:00:00:00:00:13',
+      dhcp: { hostname: 'amazon-a1b2c3d4' },
+      mdns: { services: { '_amzn-alexa._tcp': {} } }
+    });
+    assert(echoDefault.class == 'speaker' && echoDefault.icon == 'echo' && echoDefault.brand == 'amazon', 'amazon default hostname');
+    const echoOui = identify({
+      mac: '00:11:22:33:44:55',
+      oui: { vendor: 'Amazon', source: 'oui' },
+      dhcp: { hostname: 'Kitchen' },
+      mdns: { services: { '_amzn-alexa._tcp': {} } }
+    });
+    assert(echoOui.class == 'speaker' && echoOui.icon == 'echo' && echoOui.brand == 'amazon', 'amazon echo oui');
+    const archer = identify({
+      mac: '02:00:00:00:00:12',
+      dhcp: { hostname: 'Archer-AX55', prl: [1,3,6,15,31,33,43,44,46,47,119,121,249,252] }
+    });
+    assert(archer.class == 'network' && archer.icon == 'router', 'archer router');
+  `]);
+});
+
+test('build ignores shared wildcard ISP PTR hints and prefers DHCP lease hostnames', () => {
+  const snap = data.build({
+    board: {}, info: {}, ifaces: [], devices: {}, radios: [], wifaces: [], ports: [], fdb: {}, netcfg: {},
+    hints: {
+      '02:00:00:00:00:01': { name: 'customer.pop1.isp.example.net', ipaddrs: ['192.168.1.10'], ip6addrs: ['2001:db8::1'] },
+      '02:00:00:00:00:02': { name: 'customer.pop1.isp.example.net', ipaddrs: ['192.168.1.11'], ip6addrs: ['2001:db8::2'] },
+      '02:00:00:00:00:03': { name: 'nas.home.example', ipaddrs: ['192.168.1.12'], ip6addrs: [] },
+      '02:00:00:00:00:04': { name: 'ptr-only.isp.example.net', ipaddrs: ['192.168.1.13'], ip6addrs: [] },
+      '02:00:00:00:00:05': { name: 'living-room-phone.home', ipaddrs: ['192.168.1.14'], ip6addrs: [] }
+    },
+    leases: {
+      dhcp_leases: [
+        { macaddr: '02:00:00:00:00:04', ipaddr: '192.168.1.13', hostname: 'workstation' },
+        { macaddr: '02:00:00:00:00:05', ipaddr: '192.168.1.14', hostname: 'android-0123456789abcdef' }
+      ],
+      dhcp6_leases: []
+    },
+    ident: { clients: {} }
+  });
+  const byMac = Object.fromEntries(snap.clients.map(c => [c.mac, c]));
+  assert.equal(byMac['02:00:00:00:00:01'].hostname, undefined);
+  assert.equal(byMac['02:00:00:00:00:02'].hostname, undefined);
+  assert.equal(byMac['02:00:00:00:00:03'].hostname, 'nas.home.example');
+  assert.equal(byMac['02:00:00:00:00:04'].hostname, 'workstation');
+  assert.equal(byMac['02:00:00:00:00:05'].hostname, 'living-room-phone.home');
 });

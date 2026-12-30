@@ -7,6 +7,10 @@ const configPath = '/etc/adguardhome/adguardhome.yaml';
 const accessDir = '/etc/easywrt-protection';
 const accessFile = accessDir + '/access.json';
 const SOCKET_DEPENDENCY = 'ucode-mod-socket';
+const banipInit = '/etc/init.d/banip';
+const banipService = '/usr/bin/banip-service.sh';
+const banipRuntime = '/var/run/banIP/banIP.runtime.json';
+const banipLuci = '/usr/share/luci/menu.d/luci-app-banip.json';
 
 let socketCache = null;
 function socket_module() {
@@ -167,7 +171,8 @@ function client(args) {
 		if (sep < 0 || !code || substr(code, 0, 1) != '2') die('rejected');
 		if (data != null) return true;
 		let value = json(substr(raw, sep + 4));
-		return type(value) == 'object' ? value : null;
+		// Older AdGuard Home versions list services as a bare array.
+		return type(value) == 'object' || (type(value) == 'array' && path == 'blocked_services/all') ? value : null;
 	};
 }
 
@@ -315,21 +320,30 @@ function devices(info) {
 	let records = pauses(), out = [];
 	for (let device in info.clients)
 		if (type(device.name) == 'string' && type(device.ids) == 'array')
-			push(out, { name: device.name, ids: device.ids, paused: !!original(records, device), global: flag(device.use_global_settings) });
+			push(out, { name: device.name, ids: device.ids, paused: !!original(records, device), global: flag(device.use_global_settings),
+				globalServices: flag(device.use_global_blocked_services),
+				services: type(device.blocked_services) == 'array' ? device.blocked_services : [] });
 	return out;
 }
-function toggleDevice(api, name, pause) {
+function findDevice(api, name) {
 	if (!name || length(name) > 256 || match(name, /[[:cntrl:]]/)) die('invalid');
 	let clients = api('clients')?.clients;
 	if (type(clients) != 'array') die('unsupported');
 	let device = filter(clients, item => item.name === name)[0];
 	if (!device) die('missing');
-	if (type(device.ids) != 'array' || !length(device.ids) || flag(device.safe_search?.enabled) == null ||
-		type(device.blocked_services) != 'array') die('unsupported');
+	if (type(device.ids) != 'array' || !length(device.ids)) die('unsupported');
+	return device;
+}
+// A CIDR client can represent an entire network, not one device.
+function rejectNetwork(device) {
+	for (let id in device.ids) if (type(id) != 'string' || index(id, '/') >= 0) die('unsupported');
+}
+function toggleDevice(api, name, pause) {
+	let device = findDevice(api, name);
+	if (flag(device.safe_search?.enabled) == null || type(device.blocked_services) != 'array') die('unsupported');
 	let records = pauses(), record = original(records, device);
 	if (pause) {
-		// A CIDR client can represent an entire network, not one device.
-		for (let id in device.ids) if (type(id) != 'string' || index(id, '/') >= 0) die('unsupported');
+		rejectNetwork(device);
 		if (record) die('duplicate');
 		let settings = { blocked_services: device.blocked_services, search: device.safe_search.enabled };
 		for (let key in ['use_global_settings','filtering_enabled','parental_enabled','safebrowsing_enabled','use_global_blocked_services']) {
@@ -363,6 +377,36 @@ function toggleDevice(api, name, pause) {
 	}
 	if (ok && !pause) save(filter(records, item => item !== record));
 	return ok;
+}
+
+function serviceCatalog(api) {
+	let data = api('blocked_services/all'), list = type(data) == 'array' ? data : data?.blocked_services;
+	if (type(list) != 'array') die('unsupported');
+	let out = [];
+	for (let item in list)
+		if (type(item) == 'object' && type(item.id) == 'string' && item.id)
+			push(out, { id: item.id, name: type(item.name) == 'string' && item.name ? item.name : item.id,
+				group: type(item.group_id) == 'string' ? item.group_id : '' });
+	return out;
+}
+function setClientServices(api, value) {
+	if (length(value) > 16384) die('invalid');
+	let input;
+	try { input = json(value); } catch (e) { die('invalid'); }
+	if (type(input) != 'object' || type(input.name) != 'string' || flag(input.global) == null ||
+		(!input.global && type(input.services) != 'array')) die('invalid');
+	let device = findDevice(api, input.name);
+	rejectNetwork(device);
+	if (flag(device.use_global_blocked_services) == null) die('unsupported');
+	// Resuming restores the saved services, so an edit made while paused would be lost.
+	if (original(pauses(), device)) die('paused');
+	device.use_global_blocked_services = input.global;
+	if (!input.global) {
+		let known = map(serviceCatalog(api), item => item.id);
+		for (let id in input.services) if (type(id) != 'string' || index(known, id) < 0) die('service');
+		device.blocked_services = uniq(input.services);
+	}
+	return api('clients/update', { name: device.name, data: device });
 }
 
 function topClients(rows) {
@@ -420,6 +464,8 @@ function change(api, action, value) {
 	let enabled = value == 'on', ok;
 	if (action == 'pause' || action == 'resume') {
 		ok = toggleDevice(api, value, action == 'pause');
+	} else if (action == 'client_services') {
+		ok = setClientServices(api, value);
 	} else if (index(['list_add','list_set','list_remove','list_refresh'], action) >= 0) {
 		ok = subscription(api, action, value);
 	} else if (index(['add','remove','allow','unallow'], action) >= 0) {
@@ -484,15 +530,15 @@ function setupPending() {
 	return type(info?.web_port) == 'int' && type(info?.dns_port) == 'int';
 }
 
-function run(args, write) {
+function run(args, write, read) {
 	if (!socket_module()) return dependencyError();
 	try {
 		if (!write && !config() && setupPending()) return { error: 'setup' };
 		let api = client(args);
-		return write ? change(api, args.action, args.value || '') : inspect(api);
+		return write ? change(api, args.action, args.value || '') : (read || inspect)(api);
 	} catch (e) {
 		if (e.message == 'dependency') return dependencyError();
-		let errors = ['listener','credentials','offline','response','auth','limited','rejected','unsupported','domain','upstream','duplicate','missing','invalid'];
+		let errors = ['listener','credentials','offline','response','auth','limited','rejected','unsupported','domain','upstream','duplicate','missing','invalid','paused','service'];
 		return { error: index(errors, e.message) >= 0 ? e.message : 'response' };
 	}
 }
@@ -576,14 +622,102 @@ function lifecycle(method, action, choice, options) {
 function choiceArg(value) { return value == null || value === '' ? null : value; }
 function lifecycle_review(req) { return lifecycle('review', req.args.action, choiceArg(req.args.choice), req.args.options); }
 function lifecycle_apply(req) { return lifecycle('apply', req.args.action, choiceArg(req.args.choice), req.args.options); }
+function banip_entries(raw) {
+	if (type(raw) == 'int' && raw >= 0) return raw;
+	if (type(raw) != 'string') return null;
+	let s = replace(trim(raw), '\u00a0', ' ');
+	let m = match(s, /^([0-9]+([ ,][0-9]{3})*)([ \t]*\(|$)/);
+	if (!m) return null;
+	let digits = replace(m[1], /[^0-9]/g, '');
+	if (!length(digits)) return null;
+	let n = int(digits, 10);
+	return type(n) == 'int' && n >= 0 ? n : null;
+}
+function banip_feeds(raw) {
+	if (type(raw) != 'array') return null;
+	let feeds = [], local_lists = [], seen = {}, seen_local = {};
+	for (let item in raw) {
+		if (type(item) != 'string') continue;
+		let s = trim(item);
+		if (!length(s) || s == '-' || length(s) > 64 || match(s, /[[:cntrl:]]/)) continue;
+		let base = replace(s, /\.v[46](MAC)?$/, '');
+		if (!length(base)) continue;
+		if (base == 'allowlist.local') base = 'allowlist';
+		if (base == 'allowlist' || base == 'blocklist') {
+			if (!seen_local[base]) {
+				seen_local[base] = true;
+				push(local_lists, base);
+			}
+			continue;
+		}
+		if (!seen[base]) {
+			seen[base] = true;
+			push(feeds, base);
+		}
+	}
+	return { feeds: sort(feeds), local_lists: sort(local_lists) };
+}
+function banip_last_run(raw) {
+	if (type(raw) != 'string') return null;
+	let s = trim(raw);
+	if (!length(s) || s == '-' || match(s, /[[:cntrl:]]/)) return null;
+	let at = trim(match(s, /(^|,[ \t]*)date[ \t]*\/[ \t]*time:[ \t]*([^,]+)/)?.[2] || '');
+	let mode = trim(match(s, /(^|,[ \t]*)mode:[ \t]*([^,]+)/)?.[2] || '');
+	let duration = trim(match(s, /(^|,[ \t]*)duration:[ \t]*([^,]+)/)?.[2] || '');
+	if (at == '-') at = '';
+	if (mode == '-') mode = '';
+	if (duration == '-') duration = '';
+	if (!length(at) && !length(mode) && !length(duration)) {
+		if (match(s, /^[0-9]{4}-[0-9]{2}-[0-9]{2}/)) return { at: substr(s, 0, 64) };
+		return null;
+	}
+	let out = {};
+	if (length(at)) out.at = substr(at, 0, 64);
+	if (length(mode)) out.mode = substr(mode, 0, 32);
+	if (length(duration)) out.duration = substr(duration, 0, 32);
+	return out;
+}
+function banip_summary() {
+	if (!fs.access(banipInit, 'x') && !fs.access(banipService, 'x')) return null;
+	let luci = fs.stat(banipLuci)?.type == 'file';
+	let unavailable = { installed: true, available: false, status: 'unavailable',
+		entries: null, feeds: null, local_lists: null, last_run: null, luci };
+	let path = fs.lstat(banipRuntime) ? banipRuntime : '/var/run/banip_runtime.json';
+	let st = fs.lstat(path);
+	if (st?.type != 'file' || st.size <= 0 || st.size > 65536) return unavailable;
+	let data = null;
+	try { data = json(fs.readfile(path, 65536)); } catch (e) { data = null; }
+	if (type(data) != 'object') return unavailable;
+	let rawStatus = type(data.status) == 'string' ? trim(data.status) : '';
+	let status = lc(match(rawStatus, /^([a-zA-Z][a-zA-Z0-9_-]{0,31})/)?.[1] || '');
+	if (!length(status)) return unavailable;
+	let parsedFeeds = banip_feeds(data.active_feeds);
+	return {
+		installed: true,
+		available: true,
+		status,
+		entries: banip_entries(data.element_count),
+		feeds: parsedFeeds ? parsedFeeds.feeds : null,
+		local_lists: parsedFeeds ? parsedFeeds.local_lists : null,
+		last_run: banip_last_run(data.last_run),
+		luci
+	};
+}
 /* AdGuard Home's API takes 0.3-0.6 s; pages asking within 30 s share
    the answer. Any change made here clears it. */
 let engineCache = {};
 function engine(summary) {
 	let key = summary ? 'summary' : 'plain', hit = engineCache[key];
-	if (hit && time() - hit.at < 30 && time() >= hit.at) return hit.value;
-	let value = protection('engine', null, summary);
-	engineCache[key] = { at: time(), value };
+	let value;
+	if (hit && time() - hit.at < 30 && time() >= hit.at) value = hit.value;
+	else {
+		value = protection('engine', null, summary);
+		engineCache[key] = { at: time(), value };
+	}
+	if (!summary) {
+		let b = banip_summary();
+		if (b) return { ...value, banip: b };
+	}
 	return value;
 }
 function changed(value) {
@@ -600,6 +734,7 @@ return { 'easywrt.protection': {
 	pair: { args: { user: '', password: '' }, call: req => changed(pair(req.args)) },
 	unpair: { call: () => changed(unpair()) },
 	snapshot: { args: { user: '', password: '' }, call: req => run(req.args, false) },
+	services: { args: { user: '', password: '' }, call: req => run(req.args, false, api => ({ services: serviceCatalog(api) })) },
 	configure: { args: { user: '', password: '', action: '', value: '' }, call: req => changed(run(req.args, true)) },
 	detect: { call: () => lifecycle('detect') },
 	review: { args: { action: '', choice: '', options: {} }, call: lifecycle_review },

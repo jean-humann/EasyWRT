@@ -1,0 +1,17 @@
+{
+	"cortex-multiwan": {
+		"description": "Grant access to active WAN failover settings and status. Modified by EasyWRT on 2026-12-28 from luci-cortex.",
+		"read": {
+			"ubus": {
+				"cortex.multiwan": [ "status" ]
+			},
+			"uci": [ "cortex-multiwan" ]
+		},
+		"write": {
+			"ubus": {
+				"cortex.multiwan": [ "set" ]
+			},
+			"uci": [ "cortex-multiwan" ]
+		}
+	}
+}

@@ -2,7 +2,7 @@
 # Offline isolated OpenWrt guest migration rehearsal:
 # published bundled r19 -> staged split r20 -> rollback to bundled r19,
 # plus published bundled r1/r6/r15-r18 paths and the unsupported r3 refusal.
-# Usage: runtime/migration-smoke.sh apk|opkg
+# Usage: runtime/migration-smoke.sh apk|opkg|both
 # Uses only cached VM images under .work/runtime; never downloads anything.
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -11,7 +11,22 @@ pm=${1:-}
 case "$pm" in
     apk) release=25.12.6 ;;
     opkg) release=24.10.5 ;;
-    *) echo "usage: $0 apk|opkg" >&2; exit 2 ;;
+    both)
+        # Build the shared boot helper once. Each guest has its own RAM and staging tree.
+        bash "$root/runtime/build-boot.sh"
+        logs=$(mktemp -d)
+        trap 'rm -rf "$logs"' EXIT
+        bash runtime/migration-smoke.sh apk >"$logs/apk" 2>&1 &
+        apk_pid=$!
+        bash runtime/migration-smoke.sh opkg >"$logs/opkg" 2>&1 &
+        opkg_pid=$!
+        status=0
+        wait "$apk_pid" || status=1
+        wait "$opkg_pid" || status=1
+        cat "$logs/apk" "$logs/opkg"
+        exit "$status"
+        ;;
+    *) echo "usage: $0 apk|opkg|both" >&2; exit 2 ;;
 esac
 base=openwrt-$release-armsr-armv8
 kernel=$root/.work/runtime/$base-generic-kernel.bin
@@ -238,6 +253,9 @@ for item in \
     "storage:easywrt-addon-storage" \
     "sqm:easywrt-addon-sqm" \
     "parental:easywrt-addon-parental" \
+    "vpn:easywrt-addon-vpn" \
+    "multiwan:easywrt-addon-multiwan" \
+    "notify:easywrt-addon-notify" \
     "catalog:easywrt-pilot-catalog"; do
     short=${item%%:*}
     pkg=${item#*:}

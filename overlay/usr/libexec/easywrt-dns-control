@@ -16,7 +16,21 @@ esac
 mkdir -p "$conf"
 previous=$(cat "$conf/enabled" 2>/dev/null || :)
 case "$previous" in adguard|dnsmasq) ;; *) previous= ;; esac
-[ "$mode" != "$previous" ] || exit 0
+start_collector() {
+    added=0
+    if ! "$service" enabled; then
+        "$service" enable || return 1
+        added=1
+    fi
+    if [ "$1" = "$previous" ] && "$service" running; then return 0; fi
+    "$service" start && return 0
+    [ "$added" = 0 ] || "$service" disable
+    return 1
+}
+if [ "$mode" = "$previous" ]; then
+    start_collector "$mode" >/dev/null 2>&1
+    exit 0
+fi
 if [ "$mode" = clear ]; then
     case "$previous" in adguard|dnsmasq) mode=$previous ;; *) exit 1 ;; esac
 fi
@@ -30,7 +44,10 @@ if [ -f "$conf/storage.json" ] && [ -x "$storage" ] && ! "$storage" clear; then
     exit 1
 fi
 rm -rf "$cache"
-[ "$mode" != off ] || exit 0
+if [ "$mode" = off ]; then
+    "$service" disable
+    exit 0
+fi
 if ! mkdir -m 700 "$cache"; then
     if [ -n "$previous" ]; then
         printf '%s\n' "$previous" > "$conf/enabled"
@@ -40,7 +57,7 @@ if ! mkdir -m 700 "$cache"; then
 fi
 if [ "$mode" = adguard ] && [ "$1" = clear ]; then : > "$cache/skip"; fi
 printf '%s\n' "$mode" > "$conf/enabled"
-if ! "$service" start >/dev/null 2>&1; then
+if ! start_collector "$1" >/dev/null 2>&1; then
     rm -f "$conf/enabled"
     rm -rf "$cache"
     if [ -n "$previous" ]; then

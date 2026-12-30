@@ -43,6 +43,9 @@ const LOCK_DIR = LOCK_PARENT + '/easywrt-addons.lock';
 const LOCK_OWNER = LOCK_DIR + '/owner';
 const OPKG_LOCK = '/var/lock/opkg.lock';
 const APK_LOCK = '/lib/apk/db/lock';
+const APK_DB = '/lib/apk/db/installed';
+const OPKG_DB = '/usr/lib/opkg/status';
+const PMC = '/usr/libexec/package-manager-call';
 const UPDATE_JOB = '/tmp/easywrt-update/job.json';
 const JOB_DIR = '/tmp/easywrt-addons-jobs';
 const JOB_HELPER = '/usr/libexec/easywrt-addons-job';
@@ -63,8 +66,11 @@ const PARENTAL_REMOVAL_LOCK = PARENTAL_RUNTIME_DIR + '/removal.lock';
 const WRITABLE_PATH = '/etc/config';
 
 const FEED_APK = '/etc/apk/repositories';
+// OpenWrt 25.x keeps APK feeds here instead.
+const FEED_APK_DIR = '/etc/apk/repositories.d';
 const FEED_OPKG = '/etc/opkg/distfeeds.conf';
 const RPCD_INIT = '/etc/init.d/rpcd';
+const HISTORY_HOOK = '/etc/hotplug.d/iface/95-easywrt-history';
 const FEATURES = {
 	live: { name: 'Live traffic', packages: [ 'ucode-mod-uloop' ] },
 	clients: { name: 'Client identification', packages: [ 'ucode-mod-socket', 'ucode-mod-uloop', 'ucode-mod-rtnl', 'ucode-mod-digest' ] },
@@ -73,7 +79,8 @@ const FEATURES = {
 	measurements: { name: 'Internet measurements', packages: [ 'ucode-mod-socket', 'curl' ] },
 	channels: { name: 'Channel AI', packages: [ 'ucode-mod-uloop', 'ucode-mod-nl80211' ] },
 	protection: { name: 'DNS protection', packages: [ 'ucode-mod-socket' ] },
-	protection_pairing: { name: 'Protection account pairing', packages: [ 'python3-light', 'python3-bcrypt', 'coreutils-stat', 'curl' ] }
+	protection_pairing: { name: 'Protection account pairing', packages: [ 'python3-light', 'python3-bcrypt', 'coreutils-stat', 'curl' ] },
+	vpn: { name: 'VPN server', packages: [ 'luci-proto-wireguard', 'wireguard-tools' ] }
 };
 const ADGUARD_CONFIG = '/etc/adguardhome/adguardhome.yaml';
 const ADGUARD_INIT = '/etc/init.d/adguardhome';
@@ -103,7 +110,7 @@ const MAX_SIG = 8192;
 const MAX_KEY = 8192;
 const MAX_PKG = 20 * 1024 * 1024;
 const RECOVERY_PKG = 'luci-theme-easywrt';
-const CATALOG_IDS = [ 'speedtest', 'adguard', 'usteer', 'wifi', 'multiap', 'traffic', 'latency', 'clientid', 'chanai', 'dns-activity', 'history', 'analytics', 'cloud', 'storage', 'sqm', 'parental' ];
+const CATALOG_IDS = [ 'speedtest', 'adguard', 'usteer', 'wifi', 'multiap', 'traffic', 'latency', 'clientid', 'chanai', 'dns-activity', 'history', 'analytics', 'cloud', 'storage', 'sqm', 'vpn', 'multiwan', 'notify', 'parental' ];
 const OPERATIONS = [ 'install', 'remove', 'repair', 'update' ];
 const VERSION_RE = /^([0-9]{1,5})\.([0-9]{1,5})\.([0-9]{1,5})-r([0-9]{1,5})$/;
 const SHA_RE = /^[0-9a-f]{64}$/;
@@ -163,8 +170,8 @@ const USTEER_SETTING_RANGES = {
 };
 const SNAPSHOT_RE = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/;
 const LEGACY_IDS = [ 'multiap', 'wifi', 'speedtest', 'adguard', 'usteer' ];
-const KNOWN_IDS = [ 'multiap', 'wifi', 'speedtest', 'adguard', 'usteer', 'traffic', 'latency', 'clientid', 'chanai', 'dns-activity', 'history', 'analytics', 'cloud', 'storage', 'sqm', 'parental' ];
-const OPTIONAL_IDS = [ 'speedtest', 'adguard', 'usteer', 'traffic', 'latency', 'clientid', 'chanai', 'dns-activity', 'history', 'analytics', 'cloud', 'storage', 'sqm', 'parental' ];
+const KNOWN_IDS = [ 'multiap', 'wifi', 'speedtest', 'adguard', 'usteer', 'traffic', 'latency', 'clientid', 'chanai', 'dns-activity', 'history', 'analytics', 'cloud', 'storage', 'sqm', 'vpn', 'multiwan', 'notify', 'parental' ];
+const OPTIONAL_IDS = [ 'speedtest', 'adguard', 'usteer', 'traffic', 'latency', 'clientid', 'chanai', 'dns-activity', 'history', 'analytics', 'cloud', 'storage', 'sqm', 'vpn', 'multiwan', 'notify', 'parental' ];
 const REMOVE_LIMIT_REASON = 'Only Speed Test, AdGuard Home and uSteer can be removed here.';
 
 function adguard_base_present() {
@@ -220,8 +227,13 @@ const ADDONS = [
 		summary: 'Local Wi-Fi settings and guest networks.',
 		pkg: 'easywrt-wifi',
 		files: [
+			'/etc/config/easywrt-wifi',
+			'/etc/init.d/easywrt-wifi-schedule',
+			'/usr/sbin/easywrt-wifi-schedule',
 			'/usr/share/luci/menu.d/easywrt-wifi.json',
 			RPCD + '/acl.d/easywrt-wifi.json',
+			RPCD + '/ucode/easywrt-wifi.uc',
+			'/usr/share/ucode/cortex/wifischedule.uc',
 			WWW + '/cortex/radio.js',
 			WWW + '/cortex/repeater.js',
 			WWW + '/cortex/repeaterui.js',
@@ -304,7 +316,7 @@ const ADDONS = [
 			'/usr/libexec/easywrt-traffic-persist',
 			RPCD + '/acl.d/easywrt-traffic.json'
 		],
-		route: 'admin/settings/internet',
+		route: 'admin/insights',
 		dependencies: []
 	},
 	{
@@ -321,7 +333,7 @@ const ADDONS = [
 			'/usr/share/ucode/cortex/latency.uc',
 			WWW + '/cortex/latency.js'
 		],
-		route: 'admin/settings/internet',
+		route: 'admin/settings/internet#latency',
 		dependencies: []
 	},
 	{
@@ -400,7 +412,8 @@ const ADDONS = [
 			WWW + '/cortex/history.js',
 			RPCD + '/acl.d/easywrt-history.json'
 		],
-		route: null,
+		/* its charts are on the dashboard */
+		route: 'admin/dashboard',
 		dependencies: []
 	},
 	{
@@ -491,6 +504,55 @@ const ADDONS = [
 			WWW + '/view/cortex/set/parental.js'
 		],
 		route: 'admin/settings/parental',
+		dependencies: []
+	},
+	{
+		id: 'vpn',
+		name: 'VPN Server',
+		summary: 'Connect to your network from anywhere with WireGuard.',
+		pkg: 'easywrt-addon-vpn',
+		files: [
+			'/usr/share/luci/menu.d/easywrt-vpn.json',
+			RPCD + '/acl.d/easywrt-vpn.json',
+			WWW + '/cortex/wg.js',
+			WWW + '/view/cortex/set/vpn.js'
+		],
+		route: 'admin/settings/vpn',
+		dependencies: []
+	},
+	{
+		id: 'multiwan',
+		name: 'WAN Failover',
+		summary: 'Monitor multiple IPv4 WAN links with health probes and automatic failover.',
+		pkg: 'easywrt-addon-multiwan',
+		files: [
+			'/etc/config/cortex-multiwan',
+			'/etc/init.d/cortex-multiwan',
+			'/usr/sbin/cortex-multiwan',
+			RPCD + '/acl.d/cortex-multiwan.json',
+			RPCD + '/ucode/cortex-multiwan.uc',
+			'/usr/share/ucode/cortex/multiwan.uc',
+			WWW + '/cortex/multiwan.js'
+		],
+		route: 'admin/settings/internet#multiwan',
+		dependencies: []
+	},
+	{
+		id: 'notify',
+		name: 'Notifications',
+		summary: 'Send router events to a webhook.',
+		pkg: 'easywrt-addon-notify',
+		files: [
+			'/etc/config/easywrt-notify',
+			'/etc/init.d/easywrt-notify',
+			'/usr/sbin/easywrt-notify',
+			RPCD + '/acl.d/easywrt-notify.json',
+			RPCD + '/ucode/easywrt-notify.uc',
+			'/usr/share/ucode/cortex/notify.uc',
+			WWW + '/view/cortex/set/notify.js',
+			'/usr/share/luci/menu.d/easywrt-notify.json'
+		],
+		route: 'admin/settings/notify',
 		dependencies: []
 	}
 ];
@@ -707,6 +769,11 @@ function sha256_file(path) {
 	return token && match(token, SHA_RE) ? token : null;
 }
 
+function stat_key(st) {
+	return st ? st.inode + ':' + st.size + ':' + st.mtime + ':' + st.ctime : '-';
+}
+
+let __catalog_cache = null;
 function load_catalog() {
 	let meta = lstat(CATALOG);
 	if (!meta || meta.type != 'file' || meta.size <= 0 || meta.size > MAX_META)
@@ -717,6 +784,10 @@ function load_catalog() {
 	let key = lstat(CATALOG_KEY);
 	if (!key || key.type != 'file' || key.size <= 0 || key.size > MAX_KEY)
 		return { ok: false, reason: KEY_REASON, code: 'key' };
+	let ckey = stat_key(meta) + '|' + stat_key(sig) + '|' + stat_key(key);
+	let now = time();
+	if (__catalog_cache && __catalog_cache.key == ckey && meta.mtime < now && sig.mtime < now && key.mtime < now)
+		return __catalog_cache.val;
 	let usign = find_tool(USIGN_PATHS);
 	if (!usign) return { ok: false, reason: VERIFY_REASON, code: 'usign' };
 	let v = sh(usign + ' -V -m ' + shq(CATALOG) + ' -p ' + shq(CATALOG_KEY) + ' -x ' + shq(CATALOG_SIG) + ' >/dev/null 2>&1');
@@ -725,7 +796,9 @@ function load_catalog() {
 	try { raw = json(readfile(CATALOG) ?? ''); } catch (e) { raw = null; }
 	let doc = validate_catalog(raw);
 	if (!doc) return { ok: false, reason: CATALOG_INVALID_REASON, code: 'metadata' };
-	return { ok: true, reason: null, code: null, doc: doc };
+	let val = { ok: true, reason: null, code: null, doc: doc };
+	__catalog_cache = { key: ckey, val: val };
+	return val;
 }
 
 function verify_artifact(entry) {
@@ -1032,32 +1105,22 @@ function manager() {
 function apk_package(path, pkg) {
 	let r = sh(path + ' info -e ' + pkg + ' 2>/dev/null');
 	if (r.rc != 0) return { installed: false, version: null };
-	let version = null;
 	let prefix = pkg + '-';
-	let v = sh(path + ' info -v ' + pkg + ' 2>/dev/null');
-	if (v.rc == 0) {
-		for (let raw in split(v.out, '\n')) {
+	let read = (cmd) => {
+		let o = sh(path + cmd + pkg + ' 2>/dev/null');
+		if (o.rc != 0) return null;
+		for (let raw in split(o.out, '\n')) {
 			let line = trim(replace(raw, /\r$/, ''));
 			if (!line || substr(line, 0, length(prefix)) != prefix) continue;
-			let token = split(trim(substr(line, length(prefix))), /\s+/)[0];
-			version = parse_version(token);
-			if (version) break;
+			let v = parse_version(split(trim(substr(line, length(prefix))), /\s+/)[0]);
+			if (v) return v;
 		}
-	}
-	if (!version) {
-		// apk-tools 3 `info -v` is verbose; `list -I` prints pkg-version.
-		let l = sh(path + ' list -I ' + pkg + ' 2>/dev/null');
-		if (l.rc == 0) {
-			for (let raw in split(l.out, '\n')) {
-				let line = trim(replace(raw, /\r$/, ''));
-				if (!line || substr(line, 0, length(prefix)) != prefix) continue;
-				let token = split(trim(substr(line, length(prefix))), /\s+/)[0];
-				version = parse_version(token);
-				if (version) break;
-			}
-		}
-	}
-	return { installed: true, version: version };
+		return null;
+	};
+	/* `list -I` reads the local database only; `info -v` (apk-tools 2 style) also
+	   refreshes the feed indexes, which takes a second per call with an
+	   unreachable or untrusted feed and made the inventory take ~20 s */
+	return { installed: true, version: read(' list -I ') ?? read(' info -v ') };
 }
 
 function opkg_package(path, pkg) {
@@ -1077,11 +1140,75 @@ function opkg_package(path, pkg) {
 	return { installed: installed, version: installed ? version : null };
 }
 
+function parse_installed_text(out) {
+	let map = {};
+	let pkg = null, ver = null;
+	for (let line in split(out ?? '', '\n')) {
+		let m = match(line, /^Package:\s*(\S+)\s*$/);
+		if (m) { pkg = m[1]; ver = null; continue; }
+		if (pkg && match(line, /^\s*$/)) {
+			if (ver != null) map[pkg] = parse_version(ver) ?? '';
+			pkg = null; ver = null; continue;
+		}
+		if (pkg) {
+			let v = match(line, /^Version:\s*(\S+)/);
+			if (v) ver = trim(v[1]);
+		}
+	}
+	if (pkg && ver != null) map[pkg] = parse_version(ver) ?? '';
+	if (length(keys(map))) return map;
+	for (let line in split(out ?? '', '\n')) {
+		let m = match(trim(line), /^(\S+)\s+-\s+(\S+)$/);
+		if (m) map[m[1]] = parse_version(m[2]) ?? '';
+	}
+	return length(keys(map)) ? map : null;
+}
+
+let __installed_cache = null;
+function installed_pkg_map(mgr) {
+	if (!mgr) return null;
+	let db = mgr.kind == 'apk' ? APK_DB : OPKG_DB;
+	let st = stat(db);
+	if (!st) return null;
+	let key = mgr.kind + ':' + stat_key(st);
+	if (__installed_cache && __installed_cache.key == key) return __installed_cache.map;
+	let r = sh(PMC + ' list-installed 2>/dev/null');
+	let map = null;
+	if (r.rc == 0) {
+		let txt = trim(r.out ?? '');
+		if (substr(txt, 0, 1) == '[') {
+			try {
+				let list = json(txt);
+				if (type(list) == 'array') {
+					map = {};
+					for (let x in list)
+						if (type(x) == 'object' && type(x.name) == 'string' && x.name != '')
+							map[x.name] = parse_version(x.version ?? '') ?? '';
+				}
+			} catch (e) { map = null; }
+		} else if (txt != '') {
+			map = parse_installed_text(r.out);
+		}
+	}
+	if (!map && mgr.kind == 'opkg') {
+		let o = sh(mgr.path + ' list-installed 2>/dev/null');
+		if (o.rc == 0) map = parse_installed_text(o.out);
+	}
+	if (!map || (length(keys(map)) == 0 && st.size > 0)) return null;
+	__installed_cache = { key: key, map: map };
+	return map;
+}
+
 function package_state(mgr, pkg) {
 	if (!mgr || !pkg) return { installed: false, version: null };
 	// Reading opkg status can unlink a lock file held by another process.
 	if (manager_busy()) return { installed: false, version: null, unknown: true };
 	try {
+		let map = installed_pkg_map(mgr);
+		if (map) {
+			let v = map[pkg];
+			return v != null ? { installed: true, version: parse_version(v) } : { installed: false, version: null };
+		}
 		return mgr.kind == 'apk' ? apk_package(mgr.path, pkg) : opkg_package(mgr.path, pkg);
 	} catch (e) {
 		return { installed: false, version: null };
@@ -1223,7 +1350,10 @@ function adguard_removal_blocker() {
 
 function service_ownership_blocker(service, label) {
 	let tx = TRANSACTION_DIR + '/' + service + '.json';
-	if (lstat(tx))
+	let tx_doc = null;
+	try { tx_doc = json(readfile(tx, 65536)); } catch (e) { tx_doc = null; }
+	// A finished removal keeps a 'removed' record so a reinstall can reuse the kept config.
+	if (lstat(tx) && !(type(tx_doc) == 'object' && tx_doc.action == 'removed'))
 		return 'Cannot remove the ' + label + ' integration: an EasyWRT ' + label + ' operation did not finish. Finish or retry the operation, then remove this add-on again.';
 	let state = lstat(OWNERSHIP_STATE);
 	if (!state) return null;
@@ -1268,8 +1398,14 @@ function special_removal_blocker(def) {
 }
 
 function build_inventory(cat) {
-	if (cat == null) cat = load_catalog();
 	let mgr = manager();
+	if (__installed_cache) {
+		let db = mgr ? (mgr.kind == 'apk' ? APK_DB : OPKG_DB) : null;
+		let st = db ? stat(db) : null;
+		// A transaction can rewrite the DB within the same stat second.
+		if (!st || st.mtime >= time()) __installed_cache = null;
+	}
+	if (cat == null) cat = load_catalog();
 	// Offline is only reported from an explicit local marker. Reads never probe
 	// the network, so an ordinary unreachable internet connection is not guessed.
 	let offline = !!stat(OFFLINE_FLAG);
@@ -1376,6 +1512,18 @@ function build_inventory(cat) {
 			action = 'unavailable';
 			reason = reason ?? install_reason_text;
 		}
+		/* an add-on whose required add-on was removed (e.g. outside EasyWRT) cannot work */
+		/* (Multi AP without Wi-Fi is handled as a mode inconsistency) */
+		if (installed && state == 'installed' && mgr && def.id != 'multiap')
+			for (let dep_id in def.dependencies) {
+				let dep_def = addon_def(dep_id);
+				if (dep_def && !consistency(dep_def, mgr).installed) {
+					action = 'unavailable';
+					route = null;
+					reason = 'Needs ' + dep_def.name + '. Install it again in Settings > Add-ons.';
+					break;
+				}
+			}
 
 		let remove_blocker = null;
 		if (installed) {
@@ -1412,6 +1560,17 @@ function build_inventory(cat) {
 			dependencies: slice(def.dependencies),
 			can_remove: can_remove
 		});
+	}
+
+	/* like the removal review: an add-on another installed add-on needs stays */
+	for (let p in packages) {
+		if (!p.can_remove) continue;
+		for (let q in packages)
+			if (q.id != p.id && q.installed && index(q.dependencies, p.id) >= 0) {
+				p.can_remove = false;
+				p.remove_blocker = q.name + ' depends on ' + p.name + '.';
+				break;
+			}
 	}
 
 	let mode = installed_by_id.multiap ? 'multiap' : installed_by_id.wifi ? 'wifi' : 'core';
@@ -1533,9 +1692,11 @@ function preflight_common(cat, def, entry, operation, opts) {
 	if (!access(WRITABLE_PATH, 'w')) block('Router storage is not writable.');
 	if (!!stat(OFFLINE_FLAG)) block('Router is offline.');
 	if (!access(LOCK_PARENT, 'w')) block('Add-on operations are not permitted on this router.');
-	if (manager_busy()) block('The package manager is busy.');
+	let busy = manager_busy();
+	if (busy) block('The package manager is busy.');
 
-	if (mgr) {
+	/* package state cannot be read while the package manager is busy */
+	if (mgr && !busy) {
 		let core = package_state(mgr, RECOVERY_PKG);
 		if (!core.installed || !core.version)
 			block('EasyWRT core ' + cat.doc.core + ' is required.');
@@ -2006,7 +2167,16 @@ function launch_job(id) {
 	return rc == 0;
 }
 
+/* Package hooks ask for an rpcd reload by leaving this marker; the watcher they
+ * start is killed with the job's procd instance, so the job does the reload. */
+const RPCD_RELOAD_MARKER = '/var/run/easywrt/.easywrt-rpcd-reload';
+
 function finish_job(job, result, token) {
+	if (lstat(RPCD_RELOAD_MARKER)) {
+		unlink(RPCD_RELOAD_MARKER);
+		sh('rm -rf ' + shq(RPCD_RELOAD_MARKER + '.worker') + ' ' + shq(TMP_PATH) + '/luci-indexcache* ' +
+			shq(TMP_PATH) + '/luci-modulecache/* 2>/dev/null; ' + shq(RPCD_INIT) + ' reload >/dev/null 2>&1');
+	}
 	job.done = true;
 	job.ok = result?.ok === true;
 	job.error = result?.error ?? null;
@@ -2307,6 +2477,9 @@ function run_apply_job(job) {
 		return;
 	}
 	if (step) { step.status = 'ok'; step.detail = null; }
+	/* History: add the Internet device to collectd now (best effort, no sample wait) */
+	if (id == 'history' && operation != 'remove' && access(HISTORY_HOOK, 'r'))
+		sh('ACTION=setup /bin/sh ' + shq(HISTORY_HOOK) + ' >/dev/null 2>&1');
 	finish_job(job, {
 		ok: true, error: null, reason: null, blockers: [], warnings: [],
 		operation: operation, ids: [ id ], applied: true,
@@ -2321,14 +2494,28 @@ function feature_def(feature) {
 	return null;
 }
 
-function feature_feed_ready(mgr) {
-	if (!mgr) return false;
-	let path = mgr.kind == 'apk' ? FEED_APK : FEED_OPKG;
+function feed_file_ready(path) {
 	let st = lstat(path);
 	if (!st || st.type != 'file' || st.size <= 0 || !access(path, 'r')) return false;
 	let text = null;
 	try { text = readfile(path, 65536); } catch (e) { text = null; }
-	return text != null && length(trim(text)) > 0;
+	if (text == null) return false;
+	for (let line in split(text, '\n')) {
+		line = trim(line);
+		if (length(line) && substr(line, 0, 1) != '#') return true;
+	}
+	return false;
+}
+
+function feature_feed_ready(mgr) {
+	if (!mgr) return false;
+	if (mgr.kind != 'apk') return feed_file_ready(FEED_OPKG);
+	if (feed_file_ready(FEED_APK)) return true;
+	let names = null;
+	try { names = lsdir(FEED_APK_DIR); } catch (e) { names = null; }
+	for (let name in (names ?? []))
+		if (match(name, /\.list$/) && feed_file_ready(FEED_APK_DIR + '/' + name)) return true;
+	return false;
 }
 
 function feature_steps(missing) {
@@ -2518,23 +2705,16 @@ function run_feature_job(job) {
 		feed_step.status = 'running';
 		write_job_record(job.id, job);
 		let refresh = sh(shq(mgr.path) + ' update 2>&1');
-		if (refresh.rc != 0) {
-			let why = 'The package feeds could not be refreshed for ' + def.name + '.';
-			feed_step.status = 'failed';
-			feed_step.detail = why;
-			install_step.status = 'pending';
-			reload_step.status = 'pending';
-			feature_fail(job, 'feed_refresh_failed', why, [], []);
-			return;
-		}
+		/* One bad or untrusted feed fails the whole refresh; the others may still have the packages. */
 		feed_step.status = 'ok';
-		feed_step.detail = null;
+		feed_step.detail = refresh.rc != 0 ? 'Some package feeds could not be refreshed.' : null;
 		install_step.status = 'running';
 		write_job_record(job.id, job);
 		let cmd = shq(mgr.path) + (mgr.kind == 'apk' ? ' add ' : ' install ') + join(' ', missing) + ' 2>&1';
 		let r = sh(cmd);
 		if (r.rc != 0) {
-			let why = 'The package manager could not install the missing packages for ' + def.name + '.';
+			let why = 'The package manager could not install the missing packages for ' + def.name + '.' +
+				(feed_step.detail ? ' ' + feed_step.detail : '');
 			for (let pkg in missing)
 				push(results, { id: pkg, package: pkg, action: 'install', ok: false, error: why });
 			install_step.status = 'failed';
@@ -2588,8 +2768,16 @@ function run_feature_job(job) {
 	reload_step.status = 'ok';
 	reload_step.detail = null;
 	feature_set_reload_pending(feature, false);
+	let warnings = feed_step.detail ? [ feed_step.detail ] : [];
+	if (feature == 'history' && access(HISTORY_HOOK, 'r')) {
+		let hr = sh('ACTION=setup /bin/sh ' + shq(HISTORY_HOOK) + ' 2>&1');
+		if (hr.rc != 0) {
+			let out = trim(hr.out ?? '');
+			push(warnings, 'Traffic history setup hook failed (exit ' + hr.rc + ')' + (out ? ': ' + out : '.'));
+		}
+	}
 	finish_job(job, {
-		ok: true, error: null, reason: null, blockers: [], warnings: [],
+		ok: true, error: null, reason: null, blockers: [], warnings: warnings,
 		feature: feature, packages: installed, applied: true, reloaded: rr.reloaded,
 		results: results
 	}, job.owner);
@@ -2968,7 +3156,7 @@ function start_mode_apply(args) {
 	let job = {
 		schema: 1, id: job_id, kind: 'mode', operation: 'mode',
 		service: null, action: target, mode: target, current: current,
-		ids: slice(plan.install_ids) + slice(plan.remove_ids),
+		ids: [ ...plan.install_ids, ...plan.remove_ids ],
 		t0: time(), t1: null, done: false, ok: null, error: null, reason: null,
 		blockers: [], warnings: pre.warnings, steps: steps, result: null,
 		pid: null, owner: token
@@ -3049,7 +3237,7 @@ function run_mode_job(job) {
 		push(steps, { id: id, action: 'remove', text: 'Remove ' + def.name, status: 'pending', detail: null });
 	}
 	job.steps = steps;
-	job.ids = slice(plan.install_ids) + slice(plan.remove_ids);
+	job.ids = [ ...plan.install_ids, ...plan.remove_ids ];
 	job.current = current;
 	write_job_record(job.id, job);
 

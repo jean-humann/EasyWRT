@@ -11,6 +11,7 @@ import unittest
 ROOT = Path(__file__).resolve().parents[1]
 PLUGIN = ROOT / 'overlay/usr/share/rpcd/ucode/cortex-hw.uc'
 NETDEV = ROOT / 'overlay/usr/share/ucode/cortex/netdev.uc'
+LLDP = ROOT / 'overlay/usr/share/ucode/cortex/lldp.uc'
 ACL = ROOT / 'overlay/usr/share/rpcd/acl.d/luci-app-cortex.json'
 BINS = [p for p in sorted((ROOT / '.work').glob('ctest*/ucode'), reverse=True) + [ROOT / '.work/geoip/ucode/ucode']
         if p.is_file() and (p.parent / 'fs.so').is_file()]
@@ -69,6 +70,7 @@ def make_fixture(tmp):
     mod = tmp / 'mod'
     (mod / 'cortex').mkdir(parents=True)
     (mod / 'cortex/netdev.uc').write_text(NETDEV.read_text())
+    (mod / 'cortex/lldp.uc').write_text(LLDP.read_text())
 
     (tmp / 'model').write_text('EasyWRT Test Router\n')
     (tmp / 'stat').write_text('cpu  100 0 50 850 0 0 0 0 0 0\n')
@@ -130,6 +132,7 @@ def plugin_source(tmp):
         "'/proc/stat'": repr(str(tmp / 'stat')),
         "'/proc/meminfo'": repr(str(tmp / 'meminfo')),
         "'/proc/loadavg'": repr(str(tmp / 'loadavg')),
+        "'/proc/swaps'": repr(str(tmp / 'swaps')),
         "'/proc'": repr(str(tmp / 'proc')),
         "'/etc/openwrt_release'": repr(str(tmp / 'openwrt_release')),
         "'/etc/os-release'": repr(str(tmp / 'osrelease')),
@@ -200,6 +203,18 @@ class CortexHwHardwareTest(unittest.TestCase):
                 (base / 'net/wan/statistics/rx_crc_errors').unlink()
                 data = self.run_plugin(exe, base, mod, empty_bin, empty_path=True)
                 self.assertEqual(data, {})
+
+    def test_swap_is_zram_only_when_every_device_is(self):
+        head = 'Filename\t\t\t\tType\t\tSize\t\tUsed\t\tPriority\n'
+        zram = '/dev/zram0                              partition\t241660\t\t9216\t\t100\n'
+        disk = '/dev/sda2                               partition\t524284\t\t0\t\t-2\n'
+        for exe in BINS:
+            with self.subTest(binary=exe), tempfile.TemporaryDirectory() as tmp:
+                base, mod, bin_dir = make_fixture(tmp)
+                for swaps, expected in [(head + zram, True), (head + zram + disk, None), (head + disk, None),
+                                        (head + '/mnt/dev/zram0 file 1 0 -2\n', None), (head, None), ('', None)]:
+                    (base / 'swaps').write_text(swaps)
+                    self.assertEqual(self.run_plugin(exe, base, mod, bin_dir).get('swapZram'), expected, swaps)
 
     def test_capped_command_output_omits_partial_metrics(self):
         table = dict(IW)
@@ -421,7 +436,7 @@ class CortexHwHardwareTest(unittest.TestCase):
 
     def test_acl_grants_only_the_read_method(self):
         acl = json.loads(ACL.read_text())['luci-app-cortex']
-        self.assertEqual(acl['read']['ubus']['cortex.hw'], ['offload', 'hardware', 'processes'])
+        self.assertEqual(acl['read']['ubus']['cortex.hw'], ['offload', 'hardware', 'processes', 'lldp'])
         self.assertNotIn('cortex.hw', acl.get('write', {}).get('ubus', {}))
 
 

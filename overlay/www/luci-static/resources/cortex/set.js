@@ -592,9 +592,15 @@ return baseclass.extend({
 
 			const values = o.form.values();
 			return stage(async () => {
-				await o.save(values);
-				await uci.save();
+				const staged = await o.save(values);
 				const leave = o.saved || (creating ? o.back : null);
+				if (staged === false) {
+					creating = false;
+					o.form.markClean(values);
+					leave?.();
+					return;
+				}
+				await uci.save();
 				creating = false;
 				o.form.markClean(values);
 				const ready = await refreshChanges(!!leave);
@@ -706,6 +712,93 @@ return baseclass.extend({
 		const b = +m[2];
 
 		return `${n2ip(b ? (ip2n(m[1]) & ((0xffffffff << (32 - b)) >>> 0)) >>> 0 : 0)}/${b}`;
+	},
+
+	/* do two IPv4 subnets ("a.b.c.d/n") share any address? */
+	overlaps(a, b) {
+		const parse = (c) => {
+			const m = /^([0-9.]+)\/([0-9]{1,2})$/.exec(String(c || ''));
+			const n = m ? ip2n(m[1]) : null;
+
+			return n != null && +m[2] <= 32 ? [ data.netOf(n, +m[2]), +m[2] ] : null;
+		};
+		const x = parse(a), y = parse(b);
+
+		if (!x || !y) return false;
+
+		const bits = Math.min(x[1], y[1]);
+
+		return data.netOf(x[0], bits) == data.netOf(y[0], bits);
+	},
+
+	/* IPv4 subnets in use across configured interfaces (LAN, WAN, VPN),
+	   static routes and live interface dumps ("a.b.c.d/n", deduplicated) */
+	usedSubnets(ifaces) {
+		const out = [];
+		const add = (addr, mask) => {
+			const m = /^([0-9.]+)(?:\/([0-9]{1,2}))?$/.exec(String(addr || '').trim());
+
+			if (!m || !IP4.test(m[1])) return;
+
+			const bits = m[2] != null ? +m[2] : (mask != null ? this.mask2bits(String(mask)) : 32);
+
+			if (bits == null || bits < 8 || bits > 32) return;
+
+			const cidr = `${n2ip(data.netOf(m[1], bits))}/${bits}`;
+
+			if (out.indexOf(cidr) < 0)
+				out.push(cidr);
+		};
+
+		uci.sections('network', 'interface').forEach((s) => {
+			if (s['.name'] == 'loopback') return;
+			L.toArray(s.ipaddr).forEach((ip) => add(ip, s.netmask || '255.255.255.0'));
+			L.toArray(s.addresses).forEach((ip) => add(ip, 32));
+		});
+
+		uci.sections('network', 'route').forEach((r) => {
+			if (r.target && r.target != '0.0.0.0')
+				add(r.target, r.netmask || '255.255.255.255');
+		});
+
+		(ifaces || []).forEach((i) => {
+			if (i?.interface == 'loopback') return;
+			(i?.['ipv4-address'] || []).forEach((a) => add(a?.address, a?.mask));
+			(i?.route || []).forEach((r) => add(r?.target, r?.mask));
+		});
+
+		return out;
+	},
+
+	/* a free RFC 1918 /24 gateway address ("a.b.c.1/24") that overlaps none
+	   of the router's configured/live subnets, or null if full */
+	freeSubnet(ifaces) {
+		const taken = this.usedSubnets(ifaces);
+		const free = (a, b, c) => !taken.some((t) => this.overlaps(t, `${a}.${b}.${c}.0/24`));
+		const order = (lo, hi, start) => {
+			const out = [];
+
+			for (let i = start; i <= hi; i++) out.push(i);
+			for (let i = lo; i < start; i++) out.push(i);
+
+			return out;
+		};
+
+		for (const x of order(2, 254, 10).concat([ 0, 1 ]))
+			if (free(192, 168, x))
+				return `192.168.${x}.1/24`;
+
+		for (let a = 16; a <= 31; a++)
+			for (const b of order(0, 254, 10))
+				if (free(172, a, b))
+					return `172.${a}.${b}.1/24`;
+
+		for (const a of order(0, 254, 10))
+			for (let b = 0; b <= 254; b++)
+				if (free(10, a, b))
+					return `10.${a}.${b}.1/24`;
+
+		return null;
 	},
 
 	/* uci.set/unset that only records a change when the value differs */

@@ -43,8 +43,11 @@ PATHS = [
     '/sbin/fw4',
     '/usr/sbin/nft',
     '/sbin/nft',
+    '/www/luci-static/resources/cortex/wg.js',
+    '/www/luci-static/resources/protocol/wireguard.js',
+    '/usr/bin/wg',
 ]
-KEYS = {'live', 'clients', 'activity', 'history', 'measurements', 'channels', 'protection', 'protection_pairing'}
+KEYS = {'live', 'clients', 'activity', 'history', 'measurements', 'channels', 'protection', 'protection_pairing', 'vpn'}
 PAIRING = {'python3-light', 'python3-bcrypt', 'coreutils-stat', 'curl'}
 STAT_SCRIPT = """#!/bin/sh
 [ "$1" = "-c" ] && [ "$2" = "%u:%a" ] || exit 1
@@ -109,8 +112,11 @@ class DependenciesTest(unittest.TestCase):
                      '/www/luci-static/resources/cortex/history.js',
                      '/usr/share/rpcd/ucode/easywrt-cloud.uc',
                      '/usr/share/rpcd/ucode/easywrt-storage.uc',
-                     '/www/luci-static/resources/cortex/sqm.js'):
+                     '/www/luci-static/resources/cortex/sqm.js',
+                     '/www/luci-static/resources/cortex/wg.js',
+                     '/www/luci-static/resources/protocol/wireguard.js'):
             self.add(path)
+        self.add('/usr/bin/wg', True)
         if protection:
             self.add('/usr/share/rpcd/ucode/easywrt-protection.uc')
         if adguard:
@@ -130,7 +136,7 @@ class DependenciesTest(unittest.TestCase):
             (lib / f'{name}.uc').write_text('export const ok = true;\n')
         return lib
 
-    def run_deps(self, exe, lib, patch=None):
+    def run_deps(self, exe, lib, patch=None, req=None, calls=1, count=False):
         source = SOURCE.read_text()
         replacements = {}
         for i, path in enumerate(sorted(PATHS, key=len, reverse=True)):
@@ -140,10 +146,23 @@ class DependenciesTest(unittest.TestCase):
         for marker, value in replacements.items():
             source = source.replace(marker, value)
         source = source.replace("return { 'easywrt':", "const obj = { 'easywrt':")
+        if count:
+            source = source.replace(
+                "import { stat, readfile, access, popen } from 'fs';",
+                "import { stat, readfile, access, popen as real_popen } from 'fs';\n"
+                "let spawns = 0;\n"
+                "function popen(c, m) { spawns++; return real_popen(c, m); }")
         if patch:
             source = patch(source)
         script = self.base / 'dependencies.uc'
-        script.write_text(source + "\nprint(obj['easywrt']['dependencies'].call());")
+        req_expr = json.dumps(req) if req is not None else 'null'
+        if count:
+            script.write_text(source +
+                f"\nlet req = {req_expr}, r;\n"
+                f"for (let i = 0; i < {calls}; i++) r = obj['easywrt']['dependencies'].call(req);\n"
+                "print({ result: r, spawns });")
+        else:
+            script.write_text(source + f"\nprint(obj['easywrt']['dependencies'].call({req_expr}));")
         out = subprocess.check_output(
             [str(exe), '-L', str(lib / '*.so'), '-L', str(lib / '*.uc'), str(script)],
             timeout=15)
@@ -310,6 +329,26 @@ class DependenciesTest(unittest.TestCase):
                 self.assertEqual(missing['history'],
                                  ['collectd-mod-interface', 'collectd-mod-rrdtool'])
 
+    def test_vpn_packages_are_reported_only_with_the_vpn_add_on(self):
+        for exe in BINS:
+            with self.subTest(exe=exe):
+                self.reset_root()
+                self.full_runtime()
+                self.remove('/usr/bin/wg')
+                self.remove('/www/luci-static/resources/protocol/wireguard.js')
+                lib = self.make_lib(exe)
+                result = self.run_deps(exe, lib)
+                packages = ['luci-proto-wireguard', 'wireguard-tools']
+                self.assertEqual(result['missing']['vpn'], packages)
+                self.assertEqual(result['modules']['vpn'],
+                                 {'installed': True, 'healthy': False, 'missing': packages})
+
+                self.remove('/www/luci-static/resources/cortex/wg.js')
+                result = self.run_deps(exe, lib)
+                self.assertNotIn('vpn', result['missing'])
+                self.assertEqual(result['modules']['vpn'],
+                                 {'installed': False, 'healthy': False, 'missing': []})
+
     def test_optional_modules_report_presence_and_no_phantom_missing(self):
         for exe in BINS:
             with self.subTest(exe=exe):
@@ -321,7 +360,7 @@ class DependenciesTest(unittest.TestCase):
                 modules = result['modules']
                 self.assertEqual(set(modules), {
                     'traffic', 'latency', 'clientid', 'chanai', 'dns-activity',
-                    'history', 'cloud', 'storage', 'sqm', 'parental'})
+                    'history', 'cloud', 'storage', 'sqm', 'parental', 'vpn'})
                 for name, status in modules.items():
                     self.assertTrue(status['installed'], name)
                     self.assertTrue(status['healthy'], name)
@@ -345,6 +384,30 @@ class DependenciesTest(unittest.TestCase):
                 self.assertFalse(modules['traffic']['installed'])
                 self.assertEqual(modules['traffic']['missing'], [])
                 self.assertFalse(modules['traffic']['healthy'])
+
+    def test_pairing_opt_out_spawns_nothing_and_install_is_seen_next_call(self):
+        for exe in BINS:
+            with self.subTest(exe=exe):
+                self.reset_root()
+                self.full_runtime(protection=True, adguard=True)
+                lib = self.make_lib(exe)
+                opt_out = self.run_deps(exe, lib, req={'args': {'pairing': False}}, calls=2, count=True)
+                self.assertEqual(opt_out['spawns'], 0)
+                self.assertEqual(opt_out['result']['missing']['protection_pairing'], [])
+
+                self.add('/usr/bin/python3', True, PYTHON_NO_BCRYPT)
+                missing = self.run_deps(exe, lib, req={'args': {'pairing': True}}, count=True)
+                self.assertEqual(missing['spawns'], 2)
+                self.assertEqual(missing['result']['missing']['protection_pairing'], ['python3-bcrypt'])
+
+                self.add('/usr/bin/python3', True, PYTHON_SCRIPT)
+                missing = self.run_deps(exe, lib, req={'args': {'pairing': True}})
+                self.assertEqual(missing['missing']['protection_pairing'], [])
+
+                self.remove('/usr/bin/python3')
+                missing = self.run_deps(exe, lib, req={'args': {'pairing': True}})
+                self.assertEqual(set(missing['missing']['protection_pairing']),
+                                 {'python3-light', 'python3-bcrypt'})
 
     def test_malformed_or_throwing_check_is_not_ready(self):
         for exe in BINS:

@@ -394,3 +394,31 @@ test('devices table shows AP channels, model, readable uplinks and named parents
   assert.equal(view.table.cols.find(c => c.key === 'ch6').hidden, true, 'no 6 GHz radio: column hidden');
   assert.doesNotMatch(root.textContent, /Install Date|PoE Recovery|Switch/);
 });
+
+test('devices table resolves mesh_macs parent, tri-band channels, and AP uptime', async () => {
+  const ap = {
+    snapshot: async () => ({ inventory: true, ready: true, aps: [
+      { id: 'r', mac: '02:00:00:00:00:0A', mesh_macs: ['02:00:00:00:00:1A'], name: 'Root AP', source: 'native', online: true,
+        clients: [], stats: { uptime: 172800 },
+        radios: [{ band: '2g', channel: 1 }, { band: '5g', channel: 36, disabled: false }, { band: '5g', channel: 149, disabled: false }],
+        uplink: { kind: 'ethernet', peer: '02:00:00:00:00:01', confirmed: true } },
+      { id: 'm', mac: '02:00:00:00:00:0B', mesh_macs: ['02:00:00:00:00:1B'], name: 'Mesh AP', source: 'native', online: true,
+        clients: [], stats: { uptime: 3600 },
+        radios: [{ band: '5g', channel: 44, disabled: true }, { band: '5g', channel: 149, disabled: false }],
+        uplink: { kind: 'mesh', peer: '02:00:00:00:00:1a', confirmed: true } },
+      { id: 'o', mac: '02:00:00:00:00:0C', name: 'Offline AP', source: 'native', online: false, clients: [] }
+    ] })
+  };
+  const { view } = await loadDevices({ modules: { 'cortex.accesspoints': ap, 'cortex.chanai': { status: async () => null } } });
+  view.snap.devices = { 'br-lan': { mac: '02:00:00:00:00:01' } };
+  const [, rootAp, meshAp, offAp] = view.inventory();
+  assert.equal(rootAp.ch5, '36, 149');
+  assert.equal(rootAp.uptime, 172800);
+  assert.equal(meshAp.ch5, '149');
+  assert.equal(meshAp.parent, 'Root AP');
+  assert.equal(meshAp.uptime, 3600);
+  assert.equal(offAp.uptime, null);
+  const uptimeCol = view.table.cols.find(c => c.key === 'uptime');
+  assert.ok(uptimeCol.render(rootAp));
+  assert.equal(uptimeCol.render(offAp), null);
+});

@@ -27,6 +27,9 @@ APK_PACKAGES = (
     'easywrt-addon-storage',
     'easywrt-addon-sqm',
     'easywrt-addon-parental',
+    'easywrt-addon-vpn',
+    'easywrt-addon-multiwan',
+    'easywrt-addon-notify',
     'easywrt-pilot-catalog',
 )
 
@@ -126,6 +129,7 @@ class PilotSmokeTest(unittest.TestCase):
             '    r19/luci-theme-easywrt-1.1.0-r19.apk \\\n'
             '    r19/easywrt-addon-sqm-1.1.0-r19.apk \\\n'
             '    r19/easywrt-addon-parental-1.1.0-r19.apk \\\n'
+            '    r19/easywrt-addon-vpn-1.1.0-r19.apk \\\n'
             '    r20/easywrt-addon-analytics-1.1.0-r20.apk \\\n'
             '    r20/easywrt-addon-cloud-1.1.0-r20.apk \\\n'
             '    r20/easywrt-pilot-catalog-1.1.0-r20.apk; do\n'

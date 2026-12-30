@@ -189,7 +189,10 @@ class Fixture:
             self.install(rel)
 
     def install_wifi(self):
-        for rel in ('usr/share/luci/menu.d/easywrt-wifi.json', 'rpcd/acl.d/easywrt-wifi.json',
+        for rel in ('etc/config/easywrt-wifi', 'etc/init.d/easywrt-wifi-schedule',
+                    'usr/sbin/easywrt-wifi-schedule', 'usr/share/luci/menu.d/easywrt-wifi.json',
+                    'rpcd/acl.d/easywrt-wifi.json', 'rpcd/ucode/easywrt-wifi.uc',
+                    'usr/share/ucode/cortex/wifischedule.uc',
                     'www/cortex/radio.js', 'www/cortex/repeater.js', 'www/cortex/repeaterui.js',
                     'www/cortex/wifiwan.js', 'www/cortex/wifiwanui.js',
                     'www/view/cortex/set/wifi.js'):
@@ -230,6 +233,8 @@ exit 0
             f'    {shlex.quote(k)}) printf \'%s\\n\' {shlex.quote(k + "-" + v)}; exit 0 ;;'
             for k, v in version.items())
         body = f'''printf '%s\\n' "$*" >> {calls}
+# `list -I pkg` (read-only) is answered like `info -v pkg`
+if [ "$#" -eq 3 ] && [ "$1" = "list" ] && [ "$2" = "-I" ]; then set -- info -v "$3"; fi
 if [ "$#" -lt 3 ] || [ "$1" != "info" ] || {{ [ "$2" != "-e" ] && [ "$2" != "-v" ]; }}; then
   printf '%s' "$*" > {mutated}
   exit 2
@@ -328,6 +333,9 @@ exit 0
         src = src.replace("'/usr/share/easywrt/ap-enroll.sh'", q(self.tmp / 'usr/share/easywrt/ap-enroll.sh'))
         src = src.replace("'/usr/share/easywrt/ap-revoke.sh'", q(self.tmp / 'usr/share/easywrt/ap-revoke.sh'))
         src = src.replace("'/usr/share/luci/menu.d/easywrt-multiap.json'", q(self.tmp / 'usr/share/luci/menu.d/easywrt-multiap.json'))
+        src = src.replace("'/etc/config/easywrt-wifi'", q(self.tmp / 'etc/config/easywrt-wifi'))
+        src = src.replace("'/etc/init.d/easywrt-wifi-schedule'", q(self.tmp / 'etc/init.d/easywrt-wifi-schedule'))
+        src = src.replace("'/usr/sbin/easywrt-wifi-schedule'", q(self.tmp / 'usr/sbin/easywrt-wifi-schedule'))
         src = src.replace("'/usr/share/luci/menu.d/easywrt-wifi.json'", q(self.tmp / 'usr/share/luci/menu.d/easywrt-wifi.json'))
         src = src.replace("'/usr/share/luci/menu.d/easywrt-adguard.json'", q(self.tmp / 'usr/share/luci/menu.d/easywrt-adguard.json'))
         src = src.replace("'/usr/share/luci/menu.d/easywrt-usteer.json'", q(self.tmp / 'usr/share/luci/menu.d/easywrt-usteer.json'))
@@ -523,7 +531,7 @@ class AddonsRpcTest(unittest.TestCase):
             self.assertEqual(p['state'], 'installed')
         calls = self.fx.calls.read_text().splitlines()
         self.assertTrue(calls)
-        self.assertTrue(all(c.startswith('info -e ') or c.startswith('info -v ') for c in calls if not c.startswith('-Pk ')), calls)
+        self.assertTrue(all(c.startswith(('info -e ', 'info -v ', 'list -I ')) for c in calls if not c.startswith('-Pk ')), calls)
         self.assertFalse(self.fx.mutated.exists())
 
         # Service/config present switches setup to open.
@@ -910,6 +918,16 @@ class AddonsRpcTest(unittest.TestCase):
         joined = ' '.join(review['blockers'])
         self.assertNotIn('still manages the connection', joined)
         self.assertNotIn('ownership state could not be checked', joined)
+
+    def test_removal_guard_allows_finished_removed_transaction(self):
+        for addon in ('adguard', 'usteer'):
+            with self.subTest(addon=addon):
+                self.fx.ownership_state.unlink(missing_ok=True)
+                self.fx.transactions = self.tmp / ('transactions-removed-' + addon)
+                self.fx.transactions.mkdir(parents=True, exist_ok=True)
+                (self.fx.transactions / (addon + '.json')).write_text('{"action":"removed","retained_hash":"x"}')
+                result = self._removal_blockers(addon)
+                self.assertNotIn('operation did not finish', ' '.join(result['blockers']))
 
     def _removal_blockers(self, addon, state=None, transaction=False):
         self.fx.write_config()

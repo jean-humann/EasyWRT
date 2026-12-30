@@ -110,6 +110,14 @@ function pastSnap(s, st) {
 }
 
 const upper = (mac) => String(mac || '').toUpperCase();
+function apMacs(ap) {
+	const out = [];
+	const add = (m) => { const u = upper(m); if (u && !out.includes(u)) out.push(u); };
+	add(ap.mac);
+	for (const m of ap.mesh_macs || []) add(m);
+	for (const p of ap.ports || []) add(p.mac);
+	return out;
+}
 let counters = null;
 
 /* Link rates in bit/s since the last snapshot: router ports, the uplink and
@@ -137,25 +145,37 @@ function linkRates(s) {
 	return out;
 }
 
+function apPort(ports, ap) {
+	const macs = apMacs(ap);
+	const paths = ports.filter((p) => p.up && p.clients.some((c) => !c.wireless && macs.includes(upper(c.mac))));
+	return paths.length == 1 ? paths[0] : null;
+}
+
 /* The AP another AP connects through: the uplink peer it reports, else the
    one AP that hears it as a Wi-Fi station or mesh peer, else the one other
    AP on the router port its MAC was learned on, when it reports no uplink
    of its own. Loops are dropped. Returns Map ap -> { ap, link }. */
 function apChain(aps, ports) {
-	const byMac = new Map(aps.filter((ap) => ap.mac).map((ap) => [ upper(ap.mac), ap ]));
-	const onPort = (p, ap) => p.clients.some((c) => upper(c.mac) == upper(ap.mac) && !c.wireless);
+	const byMac = new Map();
+	for (const ap of aps) for (const m of apMacs(ap)) if (!byMac.has(m)) byMac.set(m, ap);
+	const placement = new Map(aps.map((ap) => [ ap, apPort(ports, ap) ]));
 	const links = new Map();
 	for (const ap of aps) {
-		const mac = upper(ap.mac);
-		if (!mac) continue;
-		const peer = byMac.get(upper(ap.uplink?.peer));
-		const heard = aps.filter((o) => o !== ap && o.online && (o.apPeers?.includes(mac) ||
-			(o.hardware?.mesh || []).some((c) => upper(c.mac || c.peer) === mac)));
-		const port = !ap.uplink && ports.find((p) => onPort(p, ap));
-		const shared = port ? aps.filter((o) => o !== ap && o.mac && onPort(port, o)) : [];
-		if (peer && peer !== ap) links.set(ap, { ap: peer, link: ap.uplink.kind == 'ethernet' ? _('Bridge path') : _('Mesh') });
-		else if (!ap.uplink?.confirmed && heard.length == 1) links.set(ap, { ap: heard[0], link: _('Mesh') });
-		else if (shared.length == 1) links.set(ap, { ap: shared[0], link: _('Bridge path') });
+		const macs = apMacs(ap);
+		if (!macs.length) continue;
+		const peerMac = upper(ap.uplink?.peer);
+		const peer = byMac.get(peerMac);
+		const heard = aps.filter((o) => o !== ap && o.online && (
+			macs.some((m) => o.apPeers?.includes(m)) ||
+			(o.hardware?.mesh || []).some((c) => macs.includes(upper(c.mac || c.peer)))));
+		const port = !ap.uplink && placement.get(ap);
+		const shared = port ? aps.filter((o) => o !== ap && placement.get(o) === port) : [];
+		const meshSig = ap.uplink?.kind == 'mesh'
+			? (ap.hardware?.mesh || []).find((x) => upper(x.peer) == peerMac)?.signal ?? null
+			: null;
+		if (peer && peer !== ap) links.set(ap, { ap: peer, link: ap.uplink.kind == 'ethernet' ? _('Bridge path') : _('Mesh'), mesh: ap.uplink.kind == 'mesh', signal: meshSig });
+		else if (!ap.uplink?.confirmed && heard.length == 1) links.set(ap, { ap: heard[0], link: _('Mesh'), mesh: true, signal: null });
+		else if (shared.length == 1) links.set(ap, { ap: shared[0], link: _('Bridge path'), mesh: false, signal: null });
 	}
 	const loop = (ap) => {
 		const seen = new Set();
@@ -172,15 +192,16 @@ function apChain(aps, ports) {
 async function snapshot(refresh) {
 	const [ s, remote ] = await Promise.all([
 		data.load(refresh, { bandwidth: 'collector' }),
-		apModule?.snapshot ? Promise.resolve().then(() => apModule.snapshot()).catch(() => null) : null
+		apModule?.snapshot ? Promise.resolve().then(() => apModule.snapshot(refresh)).catch(() => null) : null
 	]);
 	const aps = Array.isArray(remote?.aps) ? remote.aps : [];
 	const local = new Map(s.clients.map((c) => [ c.mac, c ]));
-	const managed = new Set(aps.map((ap) => ap.mac).filter(Boolean));
+	const managed = new Set(aps.flatMap(apMacs));
 	const owners = new Map();
 	const chain = apChain(aps, s.ports);
 	const groups = new Map(aps.map((ap) => [ ap, { ...ap, clients: [],
-		parent: chain.has(ap) ? String(chain.get(ap).ap.id) : null, via: chain.get(ap)?.link } ]));
+		parent: chain.has(ap) ? String(chain.get(ap).ap.id) : null, via: chain.get(ap)?.link,
+		mesh: !!chain.get(ap)?.mesh, meshSignal: chain.get(ap)?.signal ?? null } ]));
 
 	/* A bridge entry tells us where traffic arrived, not which AP a
 	   station joined. Prefer local associations and omit conflicting reports. */
@@ -189,14 +210,14 @@ async function snapshot(refresh) {
 		for (const station of ap.clients || []) {
 			const mac = station.mac;
 			const c = local.get(mac);
-			if (managed.has(mac) || c?.gateway || c?.wireless) continue;
+			if (managed.has(upper(mac)) || c?.gateway || c?.wireless) continue;
 			owners.set(mac, owners.has(mac) && owners.get(mac)?.ap !== ap ? null : { ap, station });
 		}
 	}
 	for (const owner of owners.values()) {
 		if (!owner) continue;
 		const { ap, station } = owner;
-		managed.add(station.mac);
+		managed.add(upper(station.mac));
 		groups.get(ap).clients.push(station);
 	}
 	return { ...s, aps: Array.from(groups.values()), managed, local, rates: linkRates(s) };
@@ -247,6 +268,11 @@ return view.extend({
 		const phonebar = cui.side([
 			cui.cap([ { id: 'topology', label: _('Topology'), icon: 'waypoints' }, { id: 'infra', label: _('Infrastructure'), icon: 'server-cog' } ],
 				this.mode, (v) => { this.mode = v; cui.store('cortex.topo.view', v); this.drawSide(); this.draw(); this.fit(); }),
+			E('div', { 'class': 'u-topo-help' }, [
+				E('h2', {}, [ _('Network topology') ]),
+				E('p', {}, [ _('Click a device to open it. Click a blue dot to fold or expand a branch. Drag to pan; use the buttons to zoom.') ]),
+				E('p', { 'class': 'u-muted' }, [ _('Blue dot: fold or expand branch. Dashed line: logical link. Badge: unavailable. Reset view fits the whole tree on screen without changing any data.') ])
+			]),
 			this.sideBox,
 			apModule ? E('a', { 'class': 'u-link', 'href': L.url('admin/settings/accesspoints') }, [ _('Access Points') ]) : ''
 		]);
@@ -259,10 +285,10 @@ return view.extend({
 			this.svg,
 			E('div', { 'class': 'u-zoom' }, [
 				/* TO04: the four 10.6 controls; Reset view fits the whole tree */
-				E('button', { 'type': 'button', 'aria-label': _('Reset view'), 'data-tip': _('Reset view'), 'click': () => this.fit() }, [ cui.icon('rotate-ccw') ]),
-				E('button', { 'type': 'button', 'aria-label': _('Recenter'), 'data-tip': _('Recenter'), 'click': () => this.center(this.view.k) }, [ cui.icon('locate-fixed') ]),
-				E('button', { 'type': 'button', 'aria-label': _('Zoom in'), 'data-tip': _('Zoom in'), 'click': () => this.zoom(1.25) }, [ cui.icon('plus') ]),
-				E('button', { 'type': 'button', 'aria-label': _('Zoom out'), 'data-tip': _('Zoom out'), 'click': () => this.zoom(0.8) }, [ minus ])
+				E('button', { 'type': 'button', 'aria-label': _('Reset view: fit the whole tree'), 'title': _('Reset view: fit the whole tree'), 'data-tip': _('Reset view'), 'style': 'width:44px;height:44px;min-width:44px;min-height:44px', 'click': () => this.fit() }, [ cui.icon('rotate-ccw') ]),
+				E('button', { 'type': 'button', 'aria-label': _('Recenter'), 'title': _('Recenter'), 'data-tip': _('Recenter'), 'style': 'width:44px;height:44px;min-width:44px;min-height:44px', 'click': () => this.center(this.view.k) }, [ cui.icon('locate-fixed') ]),
+				E('button', { 'type': 'button', 'aria-label': _('Zoom in'), 'title': _('Zoom in'), 'data-tip': _('Zoom in'), 'style': 'width:44px;height:44px;min-width:44px;min-height:44px', 'click': () => this.zoom(1.25) }, [ cui.icon('plus') ]),
+				E('button', { 'type': 'button', 'aria-label': _('Zoom out'), 'title': _('Zoom out'), 'data-tip': _('Zoom out'), 'style': 'width:44px;height:44px;min-width:44px;min-height:44px', 'click': () => this.zoom(0.8) }, [ minus ])
 			])
 		]);
 
@@ -274,7 +300,7 @@ return view.extend({
 			'change': (ev) => this.setTime(+ev.target.value) });
 		this.timeTicks = E('div', { 'class': 'u-topo-ticks', 'aria-hidden': 'true' });
 		this.timeText = E('span', { 'class': 'u-topo-time-t', 'aria-live': 'polite' });
-		this.timeNow = E('button', { 'type': 'button', 'class': 'u-topo-now', 'click': () => this.setTime(null) }, [ _('Now') ]);
+		this.timeNow = E('button', { 'type': 'button', 'class': 'u-topo-now', 'style': 'min-height:44px', 'click': () => this.setTime(null) }, [ _('Now') ]);
 		this.timeBox = E('div', { 'class': 'u-topo-time' }, [
 			E('div', { 'class': 'u-topo-track' }, [ this.timeRange, this.timeTicks ]), this.timeText, this.timeNow ]);
 		this.canvas.appendChild(this.timeBox);
@@ -397,7 +423,8 @@ return view.extend({
 		const nav = E('div', { 'class': 'u-navmode', 'role': 'group', 'aria-label': _('Navigation Mode') }, [
 			[ 'pointer', 'mouse-pointer-2', _('Select') ], [ 'hand', 'hand', _('Pan') ]
 		].map(([ id, icon, label ]) => E('button', { 'type': 'button', 'class': o.mode == id ? 'active' : '', 'aria-pressed': String(o.mode == id),
-			'aria-label': label, 'data-tip': label, 'click': () => { this.setOpt('mode', id); this.drawSide(); } }, [ data.icon(icon) ])));
+			'aria-label': label, 'title': label, 'data-tip': label, 'style': 'width:44px;height:44px;min-width:44px;min-height:44px',
+			'click': () => { this.setOpt('mode', id); this.drawSide(); } }, [ data.icon(icon) ])));
 		const navRow = E('div', { 'class': 'u-tgl-row u-navrow' }, [ E('span', {}, [ _('Navigation Mode') ]), nav ]);
 
 		this.canvas.classList.toggle('u-pointer', o.mode == 'pointer');
@@ -495,7 +522,7 @@ return view.extend({
 		/* Device Status › Offline keeps only what is offline */
 		const offline = !infra && o.offline;
 		const pending = !infra && o.pending && !!apModule;
-		const keep = (c) => !pending && !s.managed.has(c.mac) && (!offline || !c.online);
+		const keep = (c) => !pending && !s.managed.has(upper(c.mac)) && (!offline || !c.online);
 
 		/* the WAN port is the uplink, drawn as the line above the router: it
 		   is a node under it only when it is repurposed as a LAN port (a
@@ -527,12 +554,13 @@ return view.extend({
 		const apNodes = new Map();
 		for (const ap of s.aps) {
 			if ((offline && ap.online) || (pending && !ap.pending)) continue;
-			const paths = ap.online && ap.mac ? s.ports.filter((p) => p.up && !isUplink(p) &&
-				p.clients.some((c) => c.mac == ap.mac && !c.wireless)) : [];
-			const port = paths.length == 1 && ports.find((p) => p.id == `port:${paths[0].device}`);
+			const observed = ap.online && apPort(s.ports, ap);
+			const port = observed && ports.find((p) => p.id == `port:${observed.device}`);
 			const local = s.local.get(ap.mac);
+			const uplinkPeer = ap.uplink?.confirmed ? upper(ap.uplink.peer) : '';
 			const mesh = ap.online && !port && s.wifaces?.find(w => w.mode === 'mesh' && w.up &&
-				(w.ifname === local?.port || (w.ifname && w.ifname === local?.wireless?.iface?.ifname)));
+				(w.ifname === local?.port || (w.ifname && w.ifname === local?.wireless?.iface?.ifname) ||
+				 (ap.uplink?.kind === 'mesh' && uplinkPeer && upper(s.devices?.[w.ifname]?.mac) === uplinkPeer)));
 			const radio = mesh && radios.find(r => r.id === `radio:${mesh.radio.name}`);
 			const path = port || radio;
 			const peer = ap.uplink?.confirmed ? ap.uplink.device : null;
@@ -541,7 +569,7 @@ return view.extend({
 			const node = {
 				id: `ap:${ap.id}`, glyph: 'd-ap', label: ap.name || ap.mac || ap.id,
 				sub: ap.pending ? _('Pending adoption') : ap.online ? (peer ? `${_('Uplink')}: ${peer}` : _('Access Point')) : quiet ? _('Not reporting') : _('Offline'), off: !ap.online,
-				logical: !path, link: port ? _('Bridge path') : radio ? `${_('Mesh')} · ${mesh.ifname}` : _('Controller (logical)'),
+				logical: !path, mesh: !!radio, link: port ? _('Bridge path') : radio ? `${_('Mesh')} · ${mesh.ifname}` : _('Controller (logical)'),
 				href: L.url('admin/settings/accesspoints'),
 				children: showClients ? ap.clients.map((station) => {
 					const c = s.local.get(station.mac);
@@ -555,13 +583,14 @@ return view.extend({
 					return node;
 				}) : []
 			};
-			apNodes.set(String(ap.id), { node, home: path ? path.children : aps, parent: ap.parent, via: ap.via });
+			apNodes.set(String(ap.id), { node, home: path ? path.children : aps, parent: ap.parent, via: ap.via, mesh: ap.mesh, meshSignal: ap.meshSignal });
 		}
 		/* an AP that connects through another AP hangs under it */
 		for (const r of apNodes.values()) {
 			const parent = r.parent != null && apNodes.get(r.parent);
 			if (parent) {
-				Object.assign(r.node, { logical: false, link: r.via });
+				const link = r.mesh && o.signal && r.meshSignal != null ? `${r.via} · ${r.meshSignal} dBm` : r.via;
+				Object.assign(r.node, { logical: false, mesh: !!r.mesh, link });
 				parent.node.children.push(r.node);
 			}
 			else r.home.push(r.node);
@@ -728,7 +757,10 @@ return view.extend({
 			n.shown.forEach((k) => {
 				const path = el('path', { 'd': `M${n.x},${jy}H${k.x}V${by}` });
 				if (k.logical) path.setAttribute('stroke-dasharray', '2 5');
-				else flow(path, k.rate);
+				else {
+					if (k.mesh) path.setAttribute('stroke-dasharray', '6 4');
+					flow(path, k.rate);
+				}
 				links.appendChild(path);
 
 				if (k.link) {
@@ -746,6 +778,7 @@ return view.extend({
 				'aria-expanded': String(!folded), 'aria-label': (folded ? _('Expand %s') : _('Collapse %s')).format(n.label) });
 			const txt = el('text', { 'x': n.x, 'y': jy + 4 });
 
+			j.appendChild(el('circle', { 'cx': n.x, 'cy': jy, 'r': 22, 'fill': 'transparent', 'stroke': 'none' }));
 			j.appendChild(el('circle', { 'cx': n.x, 'cy': jy, 'r': 10 }));
 			txt.textContent = folded ? `+${all.length}` : '−';
 			j.appendChild(txt);
@@ -795,7 +828,7 @@ return view.extend({
 		if (!r.width)
 			return;
 
-		this.center(Math.max(0.4, Math.min(1.2, (r.width - 48) / w, (r.height - 48) / h)));
+		this.center(Math.max(0.3, Math.min(1.2, (r.width - 48) / w, (r.height - 48) / h)));
 	},
 
 	center(k) {

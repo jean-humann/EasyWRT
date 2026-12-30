@@ -531,8 +531,9 @@ body.u-k-set { --u-side-w: 220px; }
 body.u-k-side { --u-side-w: 277px; }
 body.u-fold { --u-side-w: 0px; }
 /* the setup wizard is a focused page: no icon rail (it has Skip setup) */
-body.u-wizard { --u-rail-w: 0px; --u-strip-h: 0px; }
-body.u-wizard #u-rail { display: none; }
+/* guided setup has its own step list and fills the window */
+body.u-k-wiz { --u-rail-w: 0px; --u-side-w: 0px; --u-strip-h: 0px; }
+body.u-k-wiz #maincontent { padding: 0; }
 
 #u-side {
 	position: fixed;

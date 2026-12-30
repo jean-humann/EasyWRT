@@ -1,4 +1,5 @@
 """Check that the isolated pilot build partitions the overlay exactly."""
+import gzip
 import json
 from pathlib import Path
 import subprocess
@@ -32,8 +33,13 @@ MULTIAP = {
     'www/luci-static/resources/view/cortex/set/accesspoints.js',
 }
 WIFI = {
+    'etc/config/easywrt-wifi',
+    'etc/init.d/easywrt-wifi-schedule',
+    'usr/sbin/easywrt-wifi-schedule',
     'usr/share/luci/menu.d/easywrt-wifi.json',
     'usr/share/rpcd/acl.d/easywrt-wifi.json',
+    'usr/share/rpcd/ucode/easywrt-wifi.uc',
+    'usr/share/ucode/cortex/wifischedule.uc',
     'www/luci-static/resources/cortex/radio.js',
     'www/luci-static/resources/cortex/repeater.js',
     'www/luci-static/resources/cortex/repeaterui.js',
@@ -80,6 +86,7 @@ LATENCY = {
 CLIENTID_FIXED = {
     'etc/init.d/cortex-clientid',
     'usr/sbin/cortex-clientid',
+    'usr/share/cortex-clientid/oui.gz',
     'usr/share/rpcd/acl.d/cortex-clientid.json',
     'usr/share/rpcd/ucode/cortex-clientid.uc',
 }
@@ -166,6 +173,31 @@ PARENTAL = {
     'usr/share/luci/menu.d/easywrt-parental.json',
     'www/luci-static/resources/view/cortex/set/parental.js',
 }
+VPN = {
+    'usr/share/luci/menu.d/easywrt-vpn.json',
+    'usr/share/rpcd/acl.d/easywrt-vpn.json',
+    'www/luci-static/resources/cortex/wg.js',
+    'www/luci-static/resources/view/cortex/set/vpn.js',
+}
+MULTIWAN = {
+    'etc/config/cortex-multiwan',
+    'etc/init.d/cortex-multiwan',
+    'usr/sbin/cortex-multiwan',
+    'usr/share/rpcd/acl.d/cortex-multiwan.json',
+    'usr/share/rpcd/ucode/cortex-multiwan.uc',
+    'usr/share/ucode/cortex/multiwan.uc',
+    'www/luci-static/resources/cortex/multiwan.js',
+}
+NOTIFY = {
+    'etc/config/easywrt-notify',
+    'etc/init.d/easywrt-notify',
+    'usr/sbin/easywrt-notify',
+    'usr/share/luci/menu.d/easywrt-notify.json',
+    'usr/share/rpcd/acl.d/easywrt-notify.json',
+    'usr/share/rpcd/ucode/easywrt-notify.uc',
+    'usr/share/ucode/cortex/notify.uc',
+    'www/luci-static/resources/view/cortex/set/notify.js',
+}
 
 
 class PilotSplitTest(unittest.TestCase):
@@ -198,6 +230,9 @@ class PilotSplitTest(unittest.TestCase):
             storage = self.read(out / 'easywrt-addon-storage-files.tar.gz')
             sqm = self.read(out / 'easywrt-addon-sqm-files.tar.gz')
             parental = self.read(out / 'easywrt-addon-parental-files.tar.gz')
+            vpn = self.read(out / 'easywrt-addon-vpn-files.tar.gz')
+            multiwan = self.read(out / 'easywrt-addon-multiwan-files.tar.gz')
+            notify = self.read(out / 'easywrt-addon-notify-files.tar.gz')
             clientid_expected = CLIENTID_FIXED | {
                 p.relative_to(OVERLAY).as_posix()
                 for p in (OVERLAY / 'usr/share/ucode/cortex/clientid').glob('*.uc')}
@@ -210,6 +245,9 @@ class PilotSplitTest(unittest.TestCase):
             self.assertEqual(set(traffic), TRAFFIC)
             self.assertEqual(set(latency), LATENCY)
             self.assertEqual(set(clientid), clientid_expected)
+            pack = gzip.decompress(clientid['usr/share/cortex-clientid/oui.gz'][1])
+            self.assertEqual([line for line in pack.splitlines() if line.startswith(b'#')],
+                             [b'#6', b'#7', b'#9'])
             self.assertEqual(set(chanai), CHANAI)
             self.assertEqual(set(dns_activity), DNS_ACTIVITY)
             self.assertEqual(set(history), HISTORY)
@@ -218,8 +256,12 @@ class PilotSplitTest(unittest.TestCase):
             self.assertEqual(set(storage), STORAGE)
             self.assertEqual(set(sqm), SQM)
             self.assertEqual(set(parental), PARENTAL)
+            self.assertEqual(set(notify), NOTIFY)
+            self.assertEqual(set(multiwan), MULTIWAN)
+            self.assertEqual(set(vpn), VPN)
             all_modules = (addon, multiap, wifi, adguard, usteer, traffic, latency,
-                           clientid, chanai, dns_activity, history, analytics, cloud, storage, sqm, parental)
+                           clientid, chanai, dns_activity, history, analytics, cloud, storage, sqm,
+                           parental, vpn, multiwan, notify)
             owned = set().union(*map(set, all_modules))
             self.assertEqual(set(core), expected - owned)
             groups = (core,) + all_modules
@@ -238,7 +280,7 @@ class PilotSplitTest(unittest.TestCase):
                 if name == 'usr/libexec/easywrt-services':
                     for token in (b'speedtest', b'easywrt-aps', b'easywrt-cloud',
                                   b'easywrt-activity', b'easywrt-nlbwmon-watchdog',
-                                  b'clientid', b'latency', b'chanai'):
+                                  b'clientid', b'latency', b'chanai', b'multiwan'):
                         self.assertNotIn(token, data)
                     self.assertIn(b'easywrt-update', data)
                     self.assertIn(b'start_one live', data)
@@ -256,6 +298,7 @@ class PilotSplitTest(unittest.TestCase):
             self.assertNotIn('admin/settings/wifi', core_menu)
             self.assertNotIn('admin/settings/protection', core_menu)
             self.assertNotIn('admin/settings/profiles', core_menu)
+            self.assertNotIn('admin/settings/notify', core_menu)
             self.assertEqual(adguard_menu['admin/settings/protection']['action']['path'], 'cortex/set/protection')
             self.assertEqual(adguard_menu['admin/settings/protection']['depends']['acl'],
                              ['luci-app-cortex', 'easywrt-protection'])
@@ -277,7 +320,9 @@ class PilotSplitTest(unittest.TestCase):
                 'easywrt-addon-dns-activity-files.tar.gz', 'easywrt-addon-history-files.tar.gz',
                 'easywrt-addon-analytics-files.tar.gz',
                 'easywrt-addon-cloud-files.tar.gz', 'easywrt-addon-storage-files.tar.gz',
-                'easywrt-addon-sqm-files.tar.gz', 'easywrt-addon-parental-files.tar.gz')}
+                'easywrt-addon-sqm-files.tar.gz', 'easywrt-addon-parental-files.tar.gz',
+                'easywrt-addon-vpn-files.tar.gz', 'easywrt-addon-multiwan-files.tar.gz',
+                'easywrt-addon-notify-files.tar.gz')}
             self.build(out)
             for name, data in first.items():
                 self.assertEqual((out / name).read_bytes(), data, name)

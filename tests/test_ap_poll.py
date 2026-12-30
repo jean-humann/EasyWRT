@@ -112,7 +112,89 @@ cat "$BASE/data"
                 (base / 'aps' / 'poll-disabled').unlink()
                 self.assertTrue(run()['online'])
 
-@unittest.skipUnless(BUILDS, 'requires local ucode builds with fs.so')
+    def test_cadence_follows_ui_marker(self):
+        for binary in BUILDS:
+            with self.subTest(binary=binary), tempfile.TemporaryDirectory() as tmp:
+                base = Path(tmp)
+                ap = base / 'aps' / AP
+                ap.mkdir(parents=True, mode=0o700)
+                for name, value in dict(address='192.168.1.5', port='2222', key='test',
+                                        known_hosts=f'easywrt-{AP} ssh-ed25519 AAAA').items():
+                    (ap / name).write_text(value)
+                (ap / 'address').write_text('192.168.1.5')
+                (ap / 'enabled').touch()
+                (base / 'data').write_text(PAIR)
+                ssh = base / 'mock'
+                ssh.write_text('#!/bin/sh\n'
+                               'if [ "$1" = -V ]; then echo OpenSSH_9 >&2; exit; fi\n'
+                               'cat "$BASE/data"\n')
+                ssh.chmod(0o700)
+                (base / 'plan').write_text('100\n100\n101\n101\n101\n101\n')
+                sleep = base / 'sleep'
+                sleep.write_text('#!/bin/sh\n'
+                                 'echo "$1" >> "$BASE/delays"\n'
+                                 'n=$(wc -l < "$BASE/delays")\n'
+                                 'v=$(sed -n "${n}p" "$BASE/plan")\n'
+                                 '[ -n "$v" ] && mkdir -p "$BASE/cache" && printf "%s\\n" "$v" > "$BASE/cache/active"\n'
+                                 '[ "$n" -ge 7 ] && kill -TERM "$PPID"\n')
+                sleep.chmod(0o700)
+                cmd = shlex.join([str(binary), '-L', str(binary.parent / '*.so'), str(LIB / 'easywrt-ap-report.uc')])
+                script = (LIB / 'easywrt-ap-poll').read_text()
+                script = (script.replace('/etc/easywrt-aps', str(base / 'aps'))
+                          .replace('/tmp/easywrt-aps', str(base / 'cache'))
+                          .replace('/tmp/easywrt-ap-alerts', str(base / 'alerts'))
+                          .replace('/etc/easywrt-analytics/events.enabled', str(base / 'events.enabled'))
+                          .replace('/usr/bin/ssh-openssh /usr/bin/ssh', str(ssh))
+                          .replace('"$report"', cmd).replace('sleep 8', 'sleep 0.2')
+                          .replace('    sleep "$delay"', '    "$BASE/sleep" "$delay"'))
+                subprocess.run(['sh', '-c', script], timeout=20,
+                               env=dict(os.environ, BASE=tmp))
+                self.assertEqual((base / 'delays').read_text().split(),
+                                 ['150', '15', '15', '15', '15', '150', '150'])
+                self.assertTrue((base / 'cache' / (AP + '.json')).exists())
+
+    def test_cadence_keeps_fast_for_notify_and_history(self):
+        cases = [
+            ('notify', 'alerts', ['15', '15', '15']),
+            ('notify-off', None, ['150', '150', '150']),
+            ('history', 'events.enabled', ['15', '15', '15']),
+        ]
+        for binary in BUILDS:
+            for name, cfg, expected in cases:
+                with self.subTest(binary=binary, case=name), tempfile.TemporaryDirectory() as tmp:
+                    base = Path(tmp)
+                    ap = base / 'aps' / AP
+                    ap.mkdir(parents=True, mode=0o700)
+                    for key, value in dict(address='192.168.1.5', port='2222', key='test',
+                                           known_hosts=f'easywrt-{AP} ssh-ed25519 AAAA').items():
+                        (ap / key).write_text(value)
+                    (ap / 'enabled').touch()
+                    (base / 'data').write_text(PAIR)
+                    if cfg is not None:
+                        (base / cfg).write_text('1\n')
+                    ssh = base / 'mock'
+                    ssh.write_text('#!/bin/sh\n'
+                                   'if [ "$1" = -V ]; then echo OpenSSH_9 >&2; exit; fi\n'
+                                   '/bin/cat "$BASE/data"\n')
+                    ssh.chmod(0o700)
+                    sleep = base / 'sleep'
+                    sleep.write_text('#!/bin/sh\n'
+                                     'echo "$1" >> "$BASE/delays"\n'
+                                     'n=$(wc -l < "$BASE/delays")\n'
+                                     '[ "$n" -ge 3 ] && kill -TERM "$PPID"\n')
+                    sleep.chmod(0o700)
+                    cmd = shlex.join([str(binary), '-L', str(binary.parent / '*.so'), str(LIB / 'easywrt-ap-report.uc')])
+                    script = (LIB / 'easywrt-ap-poll').read_text()
+                    script = (script.replace('/etc/easywrt-aps', str(base / 'aps'))
+                              .replace('/tmp/easywrt-aps', str(base / 'cache'))
+                              .replace('/tmp/easywrt-ap-alerts', str(base / 'alerts'))
+                              .replace('/etc/easywrt-analytics/events.enabled', str(base / 'events.enabled'))
+                              .replace('/usr/bin/ssh-openssh /usr/bin/ssh', str(ssh))
+                              .replace('"$report"', cmd).replace('sleep 8', 'sleep 0.2')
+                              .replace('    sleep "$delay"', '    "$BASE/sleep" "$delay"'))
+                    subprocess.run(['sh', '-c', script], timeout=20, env=dict(os.environ, BASE=tmp))
+                    self.assertEqual((base / 'delays').read_text().split(), expected)
+
 class ManagePollTest(unittest.TestCase):
     def test_manage_actions_and_path_checks(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -151,6 +233,11 @@ esac
             def run(*args):
                 return subprocess.run(['sh', str(poll), *args], capture_output=True, text=True, timeout=5, env=env)
 
+            def assert_pinned(action):
+                args = (base / 'log').read_text().splitlines()[-1]
+                self.assertTrue(args.endswith(f'root@192.168.1.5 easywrt-ctl:{action}'), args)
+                self.assertIn('-o StrictHostKeyChecking=yes -o UserKnownHostsFile=./known_hosts ', args)
+
             out = run('manage', AP, 'backup')
             self.assertEqual(out.returncode, 0)
             self.assertIn("config wifi-device 'radio0'", out.stdout)
@@ -162,6 +249,7 @@ esac
             self.assertEqual(out.returncode, 0, out.stderr)
             self.assertIn('OK 1 0', out.stdout)
             self.assertEqual((base / 'stdin').read_text(), payload.read_text())
+            assert_pinned('apply')
             # Apply only accepts request files under the cache directory.
             bad = base / 'outside'
             bad.write_text(payload.read_text())
@@ -174,6 +262,8 @@ esac
             out = run('manage', AP, 'rollback', str(backup))
             self.assertEqual(out.returncode, 0, out.stderr)
             self.assertEqual(out.stdout, 'OK\n')
+            self.assertEqual((base / 'stdin').read_text(), backup.read_text())
+            assert_pinned('rollback')
             self.assertNotEqual(run('manage', AP, 'rollback', str(bad)).returncode, 0)
             self.assertNotEqual(run('manage', AP, 'apply', str(backup)).returncode, 0)
             self.assertNotEqual(run('manage', AP, 'bogus').returncode, 0)

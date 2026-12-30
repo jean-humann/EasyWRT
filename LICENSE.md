@@ -11,7 +11,7 @@ This grant does not relicense third-party code, adaptations covered by upstream 
 | Component | License and notices |
 | --- | --- |
 | LuCI theme and application adapted from Cortex | [Apache License 2.0](overlay/www/luci-static/easywrt-license.txt), with [separate terms for some assets](overlay/usr/share/easywrt/theme-notices.txt) |
-| Cortex common services, client identification, speed tests, latency and Channel AI | [GPL-2.0-only](overlay/usr/share/easywrt/GPL-2.0.txt). The modified source is in `overlay/`. |
+| Cortex common services, client identification, speed tests, latency, Channel AI and multi-WAN failover | [GPL-2.0-only](overlay/usr/share/easywrt/GPL-2.0.txt). The modified source is in `overlay/`. |
 | Device recognition rules and marks adapted from Lookout | [MIT License with Attribution](overlay/usr/share/easywrt/lookout-license.txt). See the credit requirements below. |
 | Public Suffix List | [MPL 2.0](https://www.mozilla.org/MPL/2.0/). See the [activity notices](overlay/usr/share/easywrt/activity-notices.txt). |
 | Fonts, icons and brand marks | [Google Sans license](overlay/www/luci-static/easywrt/fonts/OFL.txt), [brand notices](overlay/usr/share/easywrt/brand-notices.txt) and [icon notices](THIRD-PARTY.txt) |

@@ -82,19 +82,6 @@ function missingActivity(deps) {
 	return deps.missing.activity.filter((p) => p === 'nlbwmon' || p === 'luci-app-nlbwmon');
 }
 
-function reviewPackages(review, fallback) {
-	const out = [];
-
-	[ review?.packages, review?.missing ].forEach((list) => {
-		if (!Array.isArray(list)) return;
-		list.forEach((p) => {
-			const name = typeof p === 'string' ? p : (p?.name || p?.id || '');
-			if (name && out.indexOf(name) < 0) out.push(name);
-		});
-	});
-
-	return out.length ? out : fallback;
-}
 
 function loadSpeedtest() {
 	const L = getLoader();
@@ -145,6 +132,8 @@ const upName = (u) => u.kind == 'repeater' ? _('WiFi Repeater') : data.netLabel(
 
 const liveHistory = rpc.declare({ object: 'cortex.live', method: 'history', params: [ 'uplink', 'source' ], nobatch: true, reject: true });
 const sampleLive = rpc.declare({ object: 'cortex.live', method: 'sample', reject: true });
+/* cloud add-on: this period's usage from earlier boots */
+const cloudUsage = rpc.declare({ object: 'easywrt.cloud', method: 'usage', reject: true });
 const counter = (v) => (typeof v == 'number' || (typeof v == 'string' && /^\d+$/.test(v))) &&
 	Number.isSafeInteger(+v) && +v >= 0;
 const validPair = (c) => Array.isArray(c) && counter(c[0]) && counter(c[1]);
@@ -165,9 +154,11 @@ function internetWans(s) {
 		return [primary ? 0 : 1,
 			route ? (route.target == '::' ? 1 : 0) : 2, +(route?.metric ?? i.metric ?? 0), i.interface == 'wan' ? 0 : 1];
 	};
-	return [active, ...s.wans].filter((i) => i?.up && i.interface != 'lan' &&
+	const eligible = [active, ...s.wans].filter((i) => i?.up && i.interface != 'lan' &&
 		![i.proto, s.netcfg?.[i.interface]?.proto].some((p) => ['wireguard', 'openvpn', 'tun'].includes(p)) &&
-		!/^(?:tun|wg|tap)\d+$/.test(i.l3_device || i.device) && wanDev(i))
+		!/^(?:tun|wg|tap)\d+$/.test(i.l3_device || i.device) && wanDev(i));
+	return eligible.filter((i) => i.proto != '464xlat' || i === active ||
+		!eligible.some((w) => w.interface == s.netcfg?.[i.interface]?.tunlink))
 		.sort((a, b) => {
 			const x = rank(a), y = rank(b);
 			return x[0] - y[0] || x[1] - y[1] || x[2] - y[2] || x[3] - y[3];
@@ -185,7 +176,19 @@ function uplinkDev(s) {
 	return name ? { name, label: _('Local LAN bridge'), facing: true } : null;
 }
 
+/* a database kept in stock RAM paths starts again at every restart */
+function usageLabel(s, periodStart, nlbwDir, snapAt, monthly, cloudExtra) {
+	const since = periodStart ? new Date(periodStart).toLocaleDateString(undefined, { month: 'short', day: 'numeric' }) : null;
+	const up = s.info?.uptime;
+	const bootAt = Number.isFinite(up) && up >= 0 ? snapAt - up * 1000 : null;
+	const ram = !nlbwDir || /^\/(var|tmp)\/lib\/nlbwmon\/?$/.test(nlbwDir);
+	const lostAt = ram && cloudExtra == null && periodStart && bootAt != null && bootAt > new Date(periodStart).getTime() ? bootAt : null;
+	return lostAt ? _('Data Usage since restart %s').format(new Date(lostAt).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }))
+		: monthly ? _('Monthly Data Usage') : since ? _('Data Usage since %s').format(since) : _('Data Usage');
+}
+
 return view.extend({
+	usageLabel,
 	async load() {
 		this.wifiRoute = await routeAllowed([ 'admin', 'settings', 'wifi' ]);
 		this.apRoute = await routeAllowed([ 'admin', 'settings', 'accesspoints' ]);
@@ -221,7 +224,11 @@ return view.extend({
 		return Promise.all([ data.useStyles(), data.load(),
 			nlbwModule ? nlbwModule.periods().catch(() => null) : null,
 			/* one load of the optional configs (one uci changes request, not three) */
-			cfgs.then((h) => nlbwModule && h.indexOf('nlbwmon') >= 0 ? uci.get_first('nlbwmon', 'nlbwmon', 'database_interval') : null),
+			cfgs.then((h) => {
+				if (!nlbwModule || h.indexOf('nlbwmon') < 0) return null;
+				this.nlbwDir = uci.get_first('nlbwmon', 'nlbwmon', 'database_directory') || '/var/lib/nlbwmon';
+				return uci.get_first('nlbwmon', 'nlbwmon', 'database_interval');
+			}),
 			this.chanaiRoute && chanaiModule?.status ? chanaiModule.status() : null,
 			nlbwModule?.names ? nlbwModule.names() : null,
 			sqmP,
@@ -229,14 +236,15 @@ return view.extend({
 			data.loadCss('dash'),
 			nlbwModule && typeof nlbwModule.dependencies == 'function' ? nlbwModule.dependencies() : Promise.resolve({ ok: true, missing: {} }),
 			/* optional add-on: absent or malformed helper must not break the dashboard */
-			loadSpeedtest() ]);
+			loadSpeedtest(),
+			nlbwModule ? Promise.resolve().then(cloudUsage).catch(() => null) : null ]);
 	},
 
 	addr(text, fam, long) {
 		return text && long ? E('span', { 'class': 'u-ip6', 'data-tip': text }, [ text ]) : text || '-';
 	},
 
-	render([ , snap, periods, interval, channelStatus, protos, sqmHave, isp, , deps, speedtest ]) {
+	render([ , snap, periods, interval, channelStatus, protos, sqmHave, isp, , deps, speedtest, cloudUse ]) {
 		const mods = this._mods || {};
 		this.nlbwMod = mods.nlbw || null;
 		this.latencyMod = mods.latency || null;
@@ -262,6 +270,7 @@ return view.extend({
 		this.installBlocked = false;
 		this.monthly = /^\d+$/.test(String(interval || '')) && +interval > 0;
 		this.periodStart = dashw.period(periods, interval);
+		this.cloudUse = cloudUse;
 		this.dev = uplinkDev(snap);
 		this.names = protos;
 		this.protocolNamesState = protos?.state || 'ok';
@@ -292,6 +301,7 @@ return view.extend({
 		}
 		this.speed?.load();
 		this.chartBody = E('div', { 'class': 'u-chart-box' });
+		this.historyNote = E('div', { 'class': 'u-muted', role: 'status', hidden: '' });
 		this.healthEl = E('div', { 'class': 'u-dhealth-box', 'hidden': '' });
 		this.sourceMenu = E('select', { 'class': 'cbi-input-select', 'aria-label': _('Traffic source'), 'change': () => {
 			cui.store(`cortex.dash.source.${this.chartView}`, this.sourceMenu.value);
@@ -355,6 +365,7 @@ return view.extend({
 					]),
 					/* the legend toggles series and shows current rates in the live range */
 					this.chart.legend,
+					this.historyNote,
 					this.chartBody,
 					this.healthEl
 				], null, 'u-chart-card'),
@@ -395,11 +406,12 @@ return view.extend({
 		/* data.poll: these were all fetched just now (load(), above) */
 		data.poll(() => this.history(), 60);
 		if (this.trafficAvailable)
-			data.poll(() => this.loadProtocols().then(() => dashw.draw(this)), 120);
+			data.poll(() => Promise.all([ this.loadProtocols(), Promise.resolve().then(cloudUsage).catch(() => null).then((u) => { this.cloudUse = u; }) ])
+				.then(() => dashw.draw(this)), 120);
 		if (this.dnsActivityMod || (this.apRoute && apModule?.snapshot))
 			data.poll(() => Promise.all([
-				this.activityAvailable && this.dnsActivityMod?.snapshot ? this.dnsActivityMod.snapshot().catch(() => null) : null,
-				this.apRoute && apModule?.snapshot ? apModule.snapshot().catch(() => null) : null
+				this.activityAvailable && this.dnsActivityMod?.snapshot ? this.activitySnapshot().catch(() => null) : null,
+				this.apRoute && apModule?.snapshot ? apModule.snapshot(true).catch(() => null) : null
 			]).then(([ activity, ap ]) => {
 				if (this.activityAvailable) this.activity = activity;
 				this.aps = ap?.aps || []; dashw.draw(this);
@@ -448,8 +460,8 @@ return view.extend({
 
 		document.addEventListener('visibilitychange', () => {
 			window.clearTimeout(this.liveTimer);
-			/* the gap is not one sample: start the rates again */
-			this.missing(this.chartDev());
+			/* A hidden tab creates a gap, not a failed counter read. */
+			this.missing();
 			if (document.hidden)
 				this.stopStream();
 			else {
@@ -532,7 +544,9 @@ return view.extend({
 					}
 				}
 
-				return pump();
+				/* Not returned: a returned pump() chains one pending promise per
+				   sample for as long as the stream stays open. */
+				pump().catch(fallback);
 			});
 
 			return pump();
@@ -586,7 +600,7 @@ return view.extend({
 			}
 		}
 		if (uplink) this.paintRate();
-		if (cd && this.range === 'live') this.drawRecent();
+		if (cd && (this.range === 'live' || this.liveFallback)) this.drawRecent();
 	},
 
 	/* one pushed sample: { t: router ms, period: ms, d: { netdev: [ rx_bytes, tx_bytes ] } } */
@@ -658,7 +672,7 @@ return view.extend({
 	markUnavailable() {
 		if (this.unavailable) return;
 		this.unavailable = true;
-		if (this.range === 'live') this.drawRecent();
+		if (this.range === 'live' || this.liveFallback) this.drawRecent();
 	},
 
 	clearRate() {
@@ -708,7 +722,7 @@ return view.extend({
 
 			this.unavailable = false;
 			this.recordLive(cd, row, dt);
-			if (!replay && this.range === 'live') this.drawRecent();
+			if (!replay && (this.range === 'live' || this.liveFallback)) this.drawRecent();
 		}
 		return true;
 	},
@@ -737,7 +751,7 @@ return view.extend({
 			_('%s free of %s').format(data.fmtBytes((d.avail ?? d.free) * 1024), data.fmtBytes(d.total * 1024))) : '';
 		dom.content(this.healthCard, [ _('Router health'), E('div', { 'class': 'u-rh-stats' }, [
 			trend(_('Processor'), cpu, 0), trend(_('Memory'), ram, 1)
-		]), bar(_('Connections'), stat.connections, stat.limit, `${stat.connections} / ${stat.limit}`),
+		]), bar(_('Tracked connection entries'), stat.connections, stat.limit, `${stat.connections} / ${stat.limit}`),
 		disk(_('Flash storage'), info?.root), disk(_('RAM disk'), info?.tmp) ]);
 	},
 
@@ -966,11 +980,23 @@ return view.extend({
 		});
 	},
 
+	/* the dashboard can stay open across a period rollover: use the later start */
+	currentPeriod() {
+		const stored = this.periodStart ? new Date(this.periodStart).getTime() : 0;
+		const derived = this.interval ? dashw.period(null, this.interval) || 0 : 0;
+		return Math.max(stored, derived) || this.periodStart;
+	},
+
+	activitySnapshot() {
+		const m = this.dnsActivityMod;
+		return typeof m.withUploaded == 'function' ? m.withUploaded() : m.snapshot();
+	},
+
 	/* Top Apps and the Application card: the bandwidth monitor's totals per
 	   protocol and port, download (rx of the local hosts) and upload */
 	loadApps() {
 		const activity = this.activityAvailable && this.dnsActivityMod?.snapshot
-			? L.resolveDefault(this.dnsActivityMod.snapshot(), null).then(s => { this.activity = s; })
+			? L.resolveDefault(this.activitySnapshot(), null).then(s => { this.activity = s; })
 			: Promise.resolve();
 		return Promise.all([ this.loadProtocols(), activity,
 			(this.apRoute && apModule?.snapshot ? L.resolveDefault(apModule.snapshot(), null) : Promise.resolve(null)).then(s => { this.aps = s?.aps || []; }) ]);
@@ -1014,20 +1040,34 @@ return view.extend({
 		});
 	},
 
+	/* bytes uploaded to cloud storage from earlier boots this period, or null */
+	cloudExtra() {
+		const u = this.cloudUse;
+		if (!u || !Number.isSafeInteger(u.extra) || u.extra < 0 || !(u.segments > 0)) return null;
+		const start = this.currentPeriod();
+		if (start) {
+			const d = new Date(start), pad = (n) => String(n).padStart(2, '0');
+			if (u.period !== `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`) return null;
+		}
+		return u.extra;
+	},
+
 	usageNode() {
 		if (!this.trafficAvailable || !this.nlbwMod) return '';
 		const s = this.snap;
-		const usage = s.clients.reduce((n, c) => n + (c.rx_bytes || 0) + (c.tx_bytes || 0), 0);
+		const extra = this.cloudExtra();
+		const usage = s.clients.reduce((n, c) => n + (c.rx_bytes || 0) + (c.tx_bytes || 0), 0) + (extra || 0);
 		const haveNlbw = s.clients.some((c) => c.rx_bytes != null);
 		const missing = this.nlbwMissing || [];
 
 		if (haveNlbw)
-			return E('span', { 'data-tip': _('Traffic to and from outside the local networks in the current bandwidth monitor period (nlbwmon).') }, [ data.fmtBytes(usage) ]);
+			return E('span', { 'data-tip': extra != null
+				? _('Traffic to and from outside the local networks in the current bandwidth monitor period, including earlier restarts saved to the cloud.')
+				: _('Traffic to and from outside the local networks in the current bandwidth monitor period.') }, [ data.fmtBytes(usage) ]);
 
 		if (missing.length) {
-			const list = missing.join(', ');
-			const tip = _('The bandwidth monitor packages (%s) are not installed. Open Settings > Management > Feature dependencies to install them.').format(list);
-			const attrs = { 'class': 'u-link', 'href': L.url('admin/settings/management'), 'data-tip': tip, 'aria-label': tip };
+			const tip = _('Traffic usage reporting is not installed. Open Add-ons to install the bandwidth monitor.');
+			const attrs = { 'class': 'u-link', 'href': L.url('admin/settings/addons'), 'data-tip': tip, 'aria-label': tip };
 
 			if (this.managementWritable !== false && !this.installBlocked && !this.install?.busy)
 				attrs.click = (ev) => { ev.preventDefault(); this.reviewFeatureInstall(); };
@@ -1036,8 +1076,8 @@ return view.extend({
 		}
 
 		if (this.nlbwRun && this.nlbwRun.absent) {
-			const tip = _('The bandwidth monitor helper is missing from this router. Reinstall the bandwidth monitor packages or open Settings > Management > Feature dependencies.');
-			const attrs = { 'class': 'u-link', 'href': L.url('admin/settings/management'), 'data-tip': tip, 'aria-label': tip };
+			const tip = _('The bandwidth monitor service is not installed on this router. Open Add-ons to install it.');
+			const attrs = { 'class': 'u-link', 'href': L.url('admin/settings/addons'), 'data-tip': tip, 'aria-label': tip };
 
 			if (this.managementWritable !== false && !this.installBlocked && !this.install?.busy)
 				attrs.click = (ev) => { ev.preventDefault(); this.reviewFeatureInstall(); };
@@ -1047,18 +1087,18 @@ return view.extend({
 
 		if (this.nlbwRun && this.nlbwRun.ok === false) {
 			if (this.nlbwRun.denied)
-				return E('span', { 'data-tip': _('Traffic accounting data is not available for this account. Check LuCI permissions.') }, [ '-' ]);
+				return E('span', { 'data-tip': _('Traffic accounting data is not available for this account. Check LuCI permissions.') }, [ _('Unavailable') ]);
 			if (this.nlbwRun.error && this.nlbwRun.error !== 'empty')
-				return E('span', { 'data-tip': _('Traffic accounting is unavailable. Check that nlbwmon is running and the router connection.') }, [ '-' ]);
+				return E('span', { 'data-tip': _('Traffic accounting is unavailable. Check that the bandwidth monitor service is running and the router connection.') }, [ _('Unavailable') ]);
 		}
 
 		if (this.deps && this.deps.ok === false)
-			return E('span', { 'data-tip': _('Could not check whether nlbwmon is installed. Open Settings > Management > Feature dependencies.') }, [ '-' ]);
+			return E('span', { 'data-tip': _('Could not check whether the bandwidth monitor is installed. Open Add-ons to check it.') }, [ _('Unavailable') ]);
 
 		if (!this.nlbwRun)
-			return E('span', { 'data-tip': _('Traffic accounting data is not available yet.') }, [ '-' ]);
+			return E('span', { 'data-tip': _('Traffic accounting data is not available yet.') }, [ _('Loading…') ]);
 
-		return E('span', { 'data-tip': _('nlbwmon is installed but has not recorded traffic data yet. Check that the service is running under Startup.') }, [ '-' ]);
+		return E('span', { 'data-tip': _('The bandwidth monitor is installed but has not recorded traffic data yet. Check that the service is running under Startup.') }, [ _('No data yet') ]);
 	},
 
 	updateUsage() {
@@ -1103,9 +1143,9 @@ return view.extend({
 				E('div', {}, [ E('strong', {}, [ _('Install is not available') ]), E('ul', {}, lines.map((line) => E('li', {}, [ line ]))) ])
 			]),
 			E('p', { 'class': 'u-muted' }, [
-				_('Install %s with the package manager, or open Settings > Management > Feature dependencies.').format((this.nlbwMissing || []).join(', '))
+				_('Install the bandwidth monitor from Add-ons, or ask an administrator to install it.')
 			]),
-			E('p', {}, [ E('a', { 'class': 'u-link', 'href': L.url('admin/settings/management') }, [ _('Settings > Management feature dependencies') ]) ]),
+			E('p', {}, [ E('a', { 'class': 'u-link', 'href': L.url('admin/settings/addons') }, [ _('Open Add-ons') ]) ]),
 			E('div', { 'class': 'button-row' }, [ close ])
 		]);
 	},
@@ -1113,7 +1153,6 @@ return view.extend({
 	confirmFeatureInstall(review) {
 		const mod = this.nlbwMod;
 		if (!mod) return;
-		const packages = reviewPackages(review, this.nlbwMissing);
 		const warnings = Array.isArray(review.warnings) ? review.warnings.filter(Boolean) : [];
 		const status = E('p', { 'class': 'u-muted', 'role': 'status' }, [ _('Ready to install.') ]);
 		const cancel = E('button', { 'type': 'button', 'class': 'btn', 'click': () => {
@@ -1141,7 +1180,7 @@ return view.extend({
 			}) : { ok: false, reason: _('Installing packages is not available on this router.') };
 
 			if (res.ok) {
-				status.textContent = _('Packages installed. Refreshing data…');
+				status.textContent = _('Bandwidth monitor installed. Refreshing data…');
 				this.install = { busy: true, status: status.textContent };
 				ui.hideModal();
 				await this.refreshNlbwAfterInstall();
@@ -1161,12 +1200,12 @@ return view.extend({
 			this.updateUsage();
 		} }, [ _('Install') ]);
 
-		ui.showModal(_('Install bandwidth monitor packages?'), [
-			E('p', {}, [ _('Install %s to show data usage and application totals?').format(packages.join(', ')) ]),
+		ui.showModal(_('Install bandwidth monitor?'), [
+			E('p', {}, [ _('Install the bandwidth monitor to show data usage and application totals?') ]),
 			...warnings.map((w) => E('p', { 'class': 'u-warn' }, [ w ])),
 			status,
 			E('p', { 'class': 'u-muted' }, [
-				E('a', { 'class': 'u-link', 'href': L.url('admin/settings/management') }, [ _('Settings > Management feature dependencies') ])
+				E('a', { 'class': 'u-link', 'href': L.url('admin/settings/addons') }, [ _('Open Add-ons') ])
 			]),
 			E('div', { 'class': 'button-row' }, [ cancel, confirm ])
 		]);
@@ -1214,6 +1253,10 @@ return view.extend({
 
 		const lr = this.chartView == 'internet' && { '1h': '1h', '1d': '24h' }[range];
 
+		if (range === 'live' || !source || !host) {
+			this.liveFallback = false;
+			this.historyNote.hidden = true;
+		}
 		if (range === 'live' && source) {
 			this.hist = null;
 			this.healthEl.hidden = true;
@@ -1247,22 +1290,22 @@ return view.extend({
 			const values = metric == 'peak' ? peak : avg;
 			const latv = this.alignLat(times, lat);
 
+			const samples = values[0].filter((v) => v != null).length;
+			this.liveFallback = samples < 3;
+			this.historyNote.hidden = !this.liveFallback;
+			if (this.liveFallback) {
+				this.hist = this.histKey = null;
+				this.healthEl.hidden = true;
+				this.historyNote.textContent = metric == 'peak' && !maximum ? _('No peak history. Showing the last 5 minutes live.') :
+					!current ? _('No history for this interface. Showing the last 5 minutes live.') :
+					_('Showing the last 5 minutes live while history fills in.');
+				this.drawRecent();
+				return;
+			}
 			L.resolveDefault(callHealth(), null).then((h) => {
 				if (request === this.historyRequest)
 					this.drawHealth(times, h);
 			});
-
-			const samples = values[0].filter((v) => v != null).length;
-			if (samples < 3) {
-				this.hist = null;
-				this.chart.legend.hidden = true;
-				this.chart.hide();
-				dom.content(this.chartBody, chartEmpty(_('Needs More Data'),
-					metric == 'peak' && !maximum ? _('This interface does not have a peak-rate archive.') :
-						!current ? _('No archive for this interface. Check interface collection in Advanced (LuCI) › Statistics.') :
-						_('Waiting for traffic samples (%d of 3). Try the 1h range for recent activity.').format(samples)));
-				return;
-			}
 
 			this.hist = { times, values: this.latencyMod ? values.concat([ latv.map((l) => l?.[0] ?? null) ]) : values, detail: { avg, peak, lat: latv },
 				labels: chart.labels(times, R.every, new Intl.DateTimeFormat(undefined, R.axis)) };
@@ -1350,7 +1393,6 @@ return view.extend({
 		const ui = s.uplink?.iface;
 		const ip4 = (ui?.['ipv4-address'] || [])[0]?.address;
 		const ip6 = this.uplinkIp6(s, ui);
-		const since = this.periodStart ? new Date(this.periodStart).toLocaleDateString(undefined, { month: 'short', day: 'numeric' }) : null;
 		const rel = b.release || {};
 		const owRev = (/^r\d+(?:\+\d+)?/.exec(rel.revision || '') || [])[0];
 		const isp = this.isp?.enabled && this.isp.name ? this.isp : null;
@@ -1397,7 +1439,7 @@ return view.extend({
 						ui ? this.ispEl : E('span', { 'class': 'u-bad' }, [ _('Offline') ]) ],
 					[ _('IPv4 Address'), this.addr(ip4, 4) ],
 					[ _('IPv6 Address'), this.addr(ip6, 6, true) ],
-					...(this.trafficAvailable ? [ [ this.monthly ? _('Monthly Data Usage') : since ? _('Data Usage since %s').format(since) : _('Data Usage'), this.usageEl = this.usageNode() ] ] : []),
+					...(this.trafficAvailable ? [ [ usageLabel(s, this.currentPeriod(), this.nlbwDir, this.snapAt, this.monthly, this.cloudExtra()), this.usageEl = this.usageNode() ] ] : []),
 					this.testing && this.speed ? [ _('Speed Test'), this.speed.values ] :
 						[ _('Throughput'), E('span', { 'data-tip': this.dev ? _('Current traffic on %s (%s), not your connection speed.').format(this.dev.name, this.dev.label) : null }, [ this.liveEl ]) ]
 				])),
@@ -1414,7 +1456,7 @@ return view.extend({
 				...s.radios.map(widths)
 			]) : '',
 			this.qosCard(),
-			E('button', { 'type': 'button', 'class': 'u-link u-dlink', 'click': () => dashw.customize(this) }, [ _('Dashboard Widgets') ])
+			E('button', { 'type': 'button', 'class': 'u-link u-dlink', 'id': 'u-dash-widgets', 'aria-controls': 'u-dashw-panel', 'aria-expanded': 'false', 'click': () => dashw.customize(this) }, [ _('Dashboard Widgets') ])
 		]);
 
 		dashw.draw(this);
@@ -1461,7 +1503,7 @@ return view.extend({
 		const ok = (t) => E('span', { 'class': 'u-dok' }, [ t ]);
 		const warn = (t) => E('span', { 'class': 'u-dwarn' }, [ t ]);
 		const ip6 = this.uplinkIp6(s, ui);
-		const ms = (v) => v == null ? '-' : `${Math.round(v)} ms`;
+		const ms = (v) => v == null ? _('Not available') : `${Math.round(v)} ms`;
 
 		this.wpanel?.close();
 		this.lpanel?.close();
@@ -1490,7 +1532,7 @@ return view.extend({
 			dom.content(body, [
 				cui.section(sta ? _('WiFi Connectivity Details') : _('Wired Connectivity Details'), cui.kv([
 					[ _('Connection Status'), ui.up ? ok(_('Online')) : E('span', { 'class': 'u-bad' }, [ _('Offline') ]) ],
-					[ _('Service Provider'), isp ? this.ispTag(isp) : '-' ],
+					[ _('Service Provider'), isp ? this.ispTag(isp) : _('Not configured') ],
 					[ _('Interface'), data.netLabel(ui.interface) ],
 					[ sta ? _('WiFi Network') : _('Port'), E('a', { 'href': L.url('admin/settings/internet') }, [ sta ? `${sta.ssid || '-'} · ${sta.radio?.band || ''}` : (lower.name || ui.device || '-') ]) ],
 					[ _('Protocol'), (ui.proto || '-').toUpperCase() ],
@@ -1499,22 +1541,22 @@ return view.extend({
 				])),
 				cui.section(_('Connection'), cui.kv([
 					[ _('Throughput'), this.panelRate = E('span', {}, this.live ? this.rate2(this.live) : [ '—' ]) ],
-					...(this.latencyMod ? [ [ _('Latency'), ms(lat) ], [ _('Packet Loss'), lossNow == null ? '-' : `${+lossNow.toFixed(1)}%` ] ] : []),
-					[ win.full ? _('Internet Uptime (24h)') : _('Internet Uptime (%s)').format(win.range || '-'), uptime24 == null ? '-' : `${+uptime24.toFixed(2)}%` ],
-					[ _('Connected For'), ui.uptime ? data.fmtDuration(ui.uptime) : '-' ]
+					...(this.latencyMod ? [ [ _('Latency'), ms(lat) ], [ _('Packet Loss'), lossNow == null ? _('Not available') : `${+lossNow.toFixed(1)}%` ] ] : []),
+					[ win.full ? _('Internet Uptime (24h)') : _('Internet Uptime (%s)').format(win.range || '-'), uptime24 == null ? _('Not available') : `${+uptime24.toFixed(2)}%` ],
+					[ _('Connected For'), ui.uptime ? data.fmtDuration(ui.uptime) : _('Not available') ]
 				]), { extra: level ? E('span', { 'class': level == 'good' ? 'u-dok' : 'u-dwarn' }, [ this.latencyMod.fmt.label(level) ]) : null }),
 				sta ? cui.section(_('Physical & Link Details'), cui.kv([
-					[ _('Signal'), sta.signal != null ? `${sta.signal} dBm${data.signalLevel(sta.signal) ? ` · ${data.signalLevel(sta.signal).word}` : ''}` : '-' ],
-					[ _('Channel'), sta.channel ?? '-' ],
-					[ _('Link Rate'), sta.link?.rx?.rate ? `${data.fmtKbit(sta.link.rx.rate)} / ${data.fmtKbit(sta.link.tx?.rate)}` : '-' ]
+					[ _('Signal'), sta.signal != null ? `${sta.signal} dBm${data.signalLevel(sta.signal) ? ` · ${data.signalLevel(sta.signal).word}` : ''}` : _('Not available') ],
+					[ _('Channel'), sta.channel ?? _('Not available') ],
+					[ _('Link Rate'), sta.link?.rx?.rate ? `${data.fmtKbit(sta.link.rx.rate)} / ${data.fmtKbit(sta.link.tx?.rate)}` : _('Not available') ]
 				])) : cui.section(_('Physical & Link Details'), cui.kv([
-					[ _('Speed'), lower.speed ? ok(lower.speed) : '-' ],
-					[ _('Duplex'), lower.duplex || '-' ]
+					[ _('Speed'), lower.speed ? ok(lower.speed) : _('Not available') ],
+					[ _('Duplex'), lower.duplex || _('Not available') ]
 				])),
 				this.latencyMod && targets.length ? cui.section(_('SLA Monitor'), targets.map((t, i) => E('div', { 'class': 'u-sla' }, cui.kv([
 					[ _('Verification Server %d').format(i + 1), E('span', {}, [ E('i', { 'class': `u-sla-dot${t.current == null ? ' off' : ''}` }), ' ', `${t.method == 'tcp' || t.probe == 'tcp' ? 'TCP' : 'Ping'} (${t.host})` ]) ],
 					[ _('Latency'), ms(t.current) ],
-					[ win.full ? _('Availability') : _('Availability (%s)').format(win.range || '-'), avail[i] == null ? '-' : `${+avail[i].toFixed(2)}%` ]
+					[ win.full ? _('Availability') : _('Availability (%s)').format(win.range || '-'), avail[i] == null ? _('Not available') : `${+avail[i].toFixed(2)}%` ]
 				]))), { extra: up24.length ? (passing ? ok(_('Passing')) : warn(_('Degraded'))) : null }) : '',
 				this.sqmMod && q ? cui.section(_('Capacity'), cui.kv([
 					[ _('ISP Download Capacity'), data.fmtKbit(q.download) ],
