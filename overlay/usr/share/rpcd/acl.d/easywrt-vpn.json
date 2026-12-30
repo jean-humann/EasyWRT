@@ -5,13 +5,13 @@
 			"ubus": {
 				"luci.wireguard": [ "getWgInstances" ]
 			},
-			"uci": [ "network", "firewall" ]
+			"uci": [ "network", "firewall", "dhcp" ]
 		},
 		"write": {
 			"ubus": {
 				"luci.wireguard": [ "generateKeyPair", "getPublicAndPrivateKeyFromPrivate", "generatePsk" ]
 			},
-			"uci": [ "network", "firewall" ]
+			"uci": [ "network", "firewall", "dhcp" ]
 		}
 	}
 }

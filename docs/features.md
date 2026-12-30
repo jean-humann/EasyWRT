@@ -50,6 +50,18 @@ Settings → VPN runs WireGuard servers for remote devices. It is the `easywrt-a
 - If the WAN address is private or behind CGNAT, the page says so and asks for a public address or host name.
 - Removing the add-on hides the page. Existing servers keep running and can be managed in LuCI under Network → Interfaces.
 
+### VPN client and kill switch
+
+**Import VPN** in Settings → VPN accepts a provider's WireGuard `.conf` (paste or file) and sends chosen local networks and known devices through that tunnel. The router and unselected clients keep using the WAN.
+
+- Only one peer is accepted. Provider commands (`PostUp`, `PreDown`, and similar) are rejected and never run. Private and preshared keys are stored only in the tunnel and peer and are never shown again.
+- The tunnel does not become the router's default route. EasyWRT uses its own routing table and rules, marked `cortex_vpn`, and leaves existing policy routes and WAN failover rules alone.
+- The kill switch is on by default. When the tunnel is down, disabled or missing, an unreachable rule and a firewall reject to the WAN keep selected clients off the WAN. IPv6 Internet traffic from selected clients is blocked while the client or its kill switch is on, because the tunnel is IPv4 only.
+- Selected devices need a stable IPv4 address. EasyWRT creates a DHCP reservation when one is missing and reuses an existing one without changing it. A device with no known IPv4 address cannot be selected.
+- Selected devices get the VPN's DNS server through DHCP when EasyWRT creates their reservation. Whole-network selection and existing reservations do not change the router's DNS, so dnsmasq still forwards DNS over the WAN. Browser DNS-over-HTTPS and AdGuard are separate.
+- Port forwards from the WAN to devices using the VPN may stop working, because their replies leave through the tunnel.
+- Removing a VPN client deletes only the sections it created and returns its networks and devices to the WAN.
+
 
 ## Access points
 

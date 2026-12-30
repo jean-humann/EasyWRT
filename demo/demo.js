@@ -2,7 +2,7 @@
 
 const _ = text => text === 'ISP Speed Test' ? 'Simulate Speed Test' : text;
 String.prototype.format = function (...args) {
-  return this.replace(/%[sd]/g, () => args.shift());
+  return this.replace(/%([sdt])/g, (_m, type) => type === 't' ? `${Math.round(args.shift())}s` : args.shift());
 };
 const L = {
   env: { resource: './resources', resource_version: 'demo' },
@@ -134,6 +134,7 @@ const modules = {
       return { t, rows };
     }
     if (method === 'dependencies') return { live: [], clients: [], activity: [], history: [], measurements: [], channels: [] };
+    if (method === 'getWgInstances') return { ewvpn_1: { peers: [ { public_key: 'A'.repeat(43) + '=', latest_handshake: Math.floor(Date.now() / 1000) - 40 } ] } };
     if (method === 'countrylist') return [{ iso3166: 'US', country: 'United States' }];
     if (method === 'freqlist') return mac === 'radio0'
       ? [36, 40, 44, 48, 52, 56, 60, 64, 149, 153, 157, 161].map(channel => ({ channel, mhz: 5000 + channel * 5 }))
