@@ -403,6 +403,8 @@ test('manual pause and resume require confirmation and explain a remaining sched
   const modal = c.modal();
   assert.ok(modal);
   assert.match(modal.textContent, /Pause routed traffic on Kids Wi-Fi for 1 hour/);
+  assert.equal(modal.querySelector('.ew-parental-modal-title').textContent, 'Pause access?');
+  assert.ok(modal.querySelector('.ew-parental-modal-icon .cx-icon'));
   assert.ok(modal.querySelector('select option[value="480"]'));
   await c.click('Pause', modal);
   const pause = c.calls.find((x) => x[0] === 'pause');
@@ -439,6 +441,8 @@ test('a scheduled profile allows temporary access only after confirmation', asyn
   await c.mount();
   await c.click('Allow temporarily', c.find('.u-stbl'));
   assert.ok(!c.calls.some(([op]) => op === 'resume'));
+  assert.equal(c.modal().querySelector('.ew-parental-modal-title').textContent, 'Allow temporary access?');
+  assert.match(c.modal().querySelector('.ew-parental-modal-icon').className, /ew-parental-modal-icon-allow/);
   await c.click('Allow', c.modal());
   assert.deepEqual(c.calls.find(([op]) => op === 'resume'), ['resume', 'kids', true, 60]);
   await tick(20);
@@ -470,6 +474,9 @@ test('editing one profile in the drawer uses Form fields, device names, native t
   assert.equal(c.input('Network').tagName, 'SELECT');
   const scheduleBlocks = c.drawer.querySelectorAll('.ew-parental-schedule');
   assert.equal(scheduleBlocks.length, 2);
+  assert.equal(c.row('Days').querySelector('.ew-parental-days').children.length, 7);
+  assert.ok(c.drawer.querySelector('.ew-parental-schedules-head .btn .cx-icon'));
+  assert.ok(scheduleBlocks[0].querySelector('.ew-parental-schedule-head .btn .cx-icon'));
   assert.equal(scheduleBlocks[0].querySelector('input[type=time]').value, '22:00');
   assert.equal(scheduleBlocks[0].querySelectorAll('input[type=time]')[1].value, '07:00');
   assert.equal(scheduleBlocks[1].querySelector('input[type=time]').value, '23:00');

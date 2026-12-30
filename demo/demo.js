@@ -107,9 +107,9 @@ const modules = {
     get_first(name, type, key) { return this.get(name, `@${type}[0]`, key); }
   },
   ui: { addNotification: unavailable, menu: { load: async () => menu, getChildren: node => Object.values(node.children) },
-    showModal(title, body) {
+    showModal(title, body, ...classes) {
       const opener = document.activeElement;
-      const dialog = E('dialog', { class: 'modal' }, [E('h4', {}, title), body]);
+      const dialog = E('dialog', { class: ['modal', ...classes].filter(Boolean).join(' ') }, [E('h4', {}, title), body]);
       const onKey = ev => { if (ev.key === 'Escape') { ev.preventDefault(); dialog.close(); } };
       document.addEventListener('keydown', onKey, true);
       dialog.addEventListener('close', () => {

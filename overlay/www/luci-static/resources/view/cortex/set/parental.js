@@ -239,7 +239,13 @@ function pauseDialog(p, mode) {
 			ui.hideModal();
 			resolve(val);
 		};
-		ui.showModal(title, [
+		ui.showModal('', [
+			E('div', { class: 'ew-parental-modal-head' }, [
+				E('span', { class: `ew-parental-modal-icon${mode === 'allow' ? ' ew-parental-modal-icon-allow' : ''}` }, [
+					data.icon(mode === 'pause' ? 'pause' : 'clock')
+				]),
+				E('h4', { class: 'ew-parental-modal-title' }, [ title ])
+			]),
 			detail,
 			E('div', { class: 'ew-parental-pause' }, [
 				E('label', { for: id }, [ _('Pause length') ]),
@@ -512,10 +518,10 @@ return view.extend({
 						}, [ label ])));
 					};
 					sf.add({
-						key: 'days', label: _('Days'), ctl: dayBox,
+						key: 'days', ctl: dayBox,
 						get: () => (w.days || []).slice(),
 						validate: (v) => v && v.length ? null : _('Choose at least one day.')
-					});
+					}, _('Days'));
 					paintDays();
 					const startForm = new set.Form(() => {
 						w.start = startForm.values().start;
@@ -532,7 +538,7 @@ return view.extend({
 						ctl: E('div', { class: 'ew-parental-times' }, [ startForm.node, endForm.node ]),
 						get: () => [ w.start, w.end ]
 					});
-					sf.check('enabled', _('Schedule'), w.enabled !== false, _('Enabled'));
+					sf.check('enabled', '', w.enabled !== false, _('Enabled'));
 					return E('div', { class: 'ew-parental-schedule' }, [
 						E('div', { class: 'ew-parental-schedule-head' }, [
 							E('strong', {}, [ _('Schedule %d').format(idx + 1) ]),
