@@ -167,11 +167,11 @@ function internetWans(s) {
 		return [primary ? 0 : 1,
 			route ? (route.target == '::' ? 1 : 0) : 2, +(route?.metric ?? i.metric ?? 0), i.interface == 'wan' ? 0 : 1];
 	};
-	return [active, ...s.wans].filter((i) => i?.up && i.interface != 'lan' &&
-		!(i.proto == '464xlat' && i !== active && s.wans.some((w) =>
-			w.up && w.interface == s.netcfg?.[i.interface]?.tunlink && wanDev(w))) &&
+	const eligible = [active, ...s.wans].filter((i) => i?.up && i.interface != 'lan' &&
 		![i.proto, s.netcfg?.[i.interface]?.proto].some((p) => ['wireguard', 'openvpn', 'tun'].includes(p)) &&
-		!/^(?:tun|wg|tap)\d+$/.test(i.l3_device || i.device) && wanDev(i))
+		!/^(?:tun|wg|tap)\d+$/.test(i.l3_device || i.device) && wanDev(i));
+	return eligible.filter((i) => i.proto != '464xlat' || i === active ||
+		!eligible.some((w) => w.interface == s.netcfg?.[i.interface]?.tunlink))
 		.sort((a, b) => {
 			const x = rank(a), y = rank(b);
 			return x[0] - y[0] || x[1] - y[1] || x[2] - y[2] || x[3] - y[3];

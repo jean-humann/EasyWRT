@@ -117,6 +117,14 @@ test('464XLAT uses its own WAN for addresses and counters, not an unrelated back
   d.feed({ t: 510, d: { wan: [200, 50] } });
   assert.deepEqual(d.live, [1600, 320]);
   assert.equal(refresh(clat, backup, six), six);
+  assert.equal(d.sources.has('464-clat'), false);
+  refresh(clat, { ...six, proto: 'wireguard', l3_device: 'vpn' });
+  assert.deepEqual([...d.sources.keys()], ['464-clat']);
+  assert.equal(d.sourceMenu.value, '464-clat');
+  assert.equal(d.dev.name, '464-clat');
+  d.feed({ t: 1010, d: { '464-clat': [100, 30] } });
+  d.feed({ t: 1510, d: { '464-clat': [150, 40] } });
+  assert.deepEqual(d.live, [800, 160]);
   assert.equal(refresh(clat, backup, { ...six, up: false }), clat);
   assert.equal(refresh(clat, wan, { ...six, route: [{ target: '::', mask: 0, table: 200 }] }), clat);
   assert.equal(refresh(clat), clat);
