@@ -36,8 +36,13 @@ MULTIAP = {
     'www/luci-static/resources/view/cortex/set/accesspoints.js',
 }
 WIFI = {
+    'etc/config/easywrt-wifi',
+    'etc/init.d/easywrt-wifi-schedule',
+    'usr/sbin/easywrt-wifi-schedule',
     'usr/share/luci/menu.d/easywrt-wifi.json',
     'usr/share/rpcd/acl.d/easywrt-wifi.json',
+    'usr/share/rpcd/ucode/easywrt-wifi.uc',
+    'usr/share/ucode/cortex/wifischedule.uc',
     'www/luci-static/resources/cortex/radio.js',
     'www/luci-static/resources/cortex/repeater.js',
     'www/luci-static/resources/cortex/repeaterui.js',
@@ -84,6 +89,7 @@ LATENCY = {
 CLIENTID_FIXED = {
     'etc/init.d/cortex-clientid',
     'usr/sbin/cortex-clientid',
+    'usr/share/cortex-clientid/oui.gz',
     'usr/share/rpcd/acl.d/cortex-clientid.json',
     'usr/share/rpcd/ucode/cortex-clientid.uc',
 }
@@ -107,6 +113,7 @@ DNS_ACTIVITY = {
     'usr/libexec/easywrt-adguard.uc',
     'usr/libexec/easywrt-dns-control',
     'usr/share/easywrt/activity.json',
+    'usr/share/easywrt/device-apps.uc',
     'usr/share/easywrt/activity-notices.txt',
     'usr/share/easywrt/device-apps.uc',
     'usr/share/rpcd/acl.d/easywrt-activity.json',
@@ -161,6 +168,31 @@ SQM = {
     'usr/share/rpcd/ucode/easywrt-sqm.uc',
     'usr/share/ucode/cortex/sqm.uc',
 }
+VPN = {
+    'usr/share/luci/menu.d/easywrt-vpn.json',
+    'usr/share/rpcd/acl.d/easywrt-vpn.json',
+    'www/luci-static/resources/cortex/wg.js',
+    'www/luci-static/resources/view/cortex/set/vpn.js',
+}
+MULTIWAN = {
+    'etc/config/cortex-multiwan',
+    'etc/init.d/cortex-multiwan',
+    'usr/sbin/cortex-multiwan',
+    'usr/share/rpcd/acl.d/cortex-multiwan.json',
+    'usr/share/rpcd/ucode/cortex-multiwan.uc',
+    'usr/share/ucode/cortex/multiwan.uc',
+    'www/luci-static/resources/cortex/multiwan.js',
+}
+NOTIFY = {
+    'etc/config/easywrt-notify',
+    'etc/init.d/easywrt-notify',
+    'usr/sbin/easywrt-notify',
+    'usr/share/luci/menu.d/easywrt-notify.json',
+    'usr/share/rpcd/acl.d/easywrt-notify.json',
+    'usr/share/rpcd/ucode/easywrt-notify.uc',
+    'usr/share/ucode/cortex/notify.uc',
+    'www/luci-static/resources/view/cortex/set/notify.js',
+}
 NEW_PACKAGES = {
     'traffic': ('easywrt-addon-traffic', ['luci-theme-easywrt'], [], TRAFFIC),
     'latency': ('easywrt-addon-latency', ['luci-theme-easywrt'],
@@ -174,6 +206,11 @@ NEW_PACKAGES = {
     'cloud': ('easywrt-addon-cloud', ['luci-theme-easywrt', 'easywrt-addon-storage'], [], CLOUD),
     'storage': ('easywrt-addon-storage', ['luci-theme-easywrt'], [], STORAGE),
     'sqm': ('easywrt-addon-sqm', ['luci-theme-easywrt'], [], SQM),
+    'vpn': ('easywrt-addon-vpn', ['luci-theme-easywrt'], [], VPN),
+    'multiwan': ('easywrt-addon-multiwan', ['luci-theme-easywrt'],
+                 ['/etc/config/cortex-multiwan'], MULTIWAN),
+    'notify': ('easywrt-addon-notify', ['luci-theme-easywrt'],
+               ['/etc/config/easywrt-notify'], NOTIFY),
 }
 
 
@@ -312,7 +349,8 @@ class PilotNativeTest(unittest.TestCase):
         self.assertNotIn('/etc/config/cortex-speedtest', core_conf)
         self.assertEqual(addon_conf, ['/etc/config/cortex-speedtest'])
         self.assertEqual(multiap_conf, [])
-        self.assertEqual(wifi_conf, [])
+        self.assertNotIn('/etc/config/easywrt-wifi', core_conf)
+        self.assertEqual(wifi_conf, ['/etc/config/easywrt-wifi'])
         self.assertEqual(adguard_conf, [])
         self.assertEqual(usteer_conf, [])
         self.assertEqual(catalog_conf, [])
@@ -530,7 +568,7 @@ esac
         result, exists, apks = self.run_with_fake_apk('root')
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertTrue(exists)
-        self.assertEqual(len(apks), 17 if self.catalog_signed else 16)
+        self.assertEqual(len(apks), 20 if self.catalog_signed else 19)
 
     def test_simulated_apk_rejects_unsafe_or_failed_inspection(self):
         for mode in ('nonroot', 'nonroot-group', 'xattrs', 'fail', 'empty'):
@@ -629,6 +667,8 @@ esac
             self.assertTrue(apk_path.is_file(), key)
             dump = subprocess.check_output([apk, 'adbdump', str(apk_path)], text=True)
             self.assertIn(f'name: {pkg}', dump)
+            if key == 'clientid':
+                self.assertIn('name: oui.gz', dump)
             for dep in depends:
                 self.assertIn(f'- {dep}', dump)
             self.assertIn('pre-deinstall:', dump)

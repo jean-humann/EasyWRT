@@ -67,7 +67,7 @@ function liveMock(overrides = {}) {
   const mod = Function(...Object.keys(env), code.replace('return view.extend({',
     'return view.extend({ uplinkDev,'))(...Object.values(env));
   return Object.assign(mod, { snap: {}, last: {}, samples: [], testing: true,
-    sourceMenu: {}, chartView: 'internet', dev: { name: 'wan', facing: false },
+    sourceMenu: {}, historyNote: {}, chartView: 'internet', dev: { name: 'wan', facing: false },
     chartDev() { return this.dev; }, rate2: r => r });
 }
 
@@ -91,6 +91,62 @@ test('Internet sources follow the active WAN, not a VPN, LAN or stale selection'
   refresh(null);
   assert.equal(d.dev, null);
   assert.equal(d.sourceMenu.disabled, true);
+});
+
+test('464XLAT uses its own WAN for addresses and counters, not an unrelated backup', () => {
+  const data = Function('baseclass', 'rpc', '_', fs.readFileSync(root + '/cortex/data.js', 'utf8'))(
+    { extend: o => o }, { declare: () => () => {} }, s => s);
+  const d = liveMock({ data, cui: { store: () => '464-clat' } });
+  const route = metric => [{ target: '0.0.0.0', mask: 0, metric }];
+  const clat = { interface: 'clat', up: true, proto: '464xlat', l3_device: '464-clat', route: route(10) };
+  const backup = { interface: 'backup', up: true, device: 'eth2', route: route(20) };
+  const wan = { interface: 'wan', up: true, device: 'wan', route: route(3000), 'ipv4-address': [{ address: '192.0.2.5' }] };
+  const six = { interface: 'wan_6', up: true, l3_device: 'wan', 'ipv6-address': [{ address: '2001:db8::1' }],
+    route: [{ target: '::', mask: 0, metric: 384 }] };
+  function refresh(...ifaces) {
+    d.snap = data.build({ ifaces, netcfg: { clat: { tunlink: 'wan_6' } }, devices: {}, hints: {}, leases: {}, wifaces: [], fdb: {} });
+    d.dev = d.uplinkDev(d.snap);
+    d.updateSources();
+    return d.snap.uplink.iface;
+  }
+  assert.equal(refresh(clat, backup, wan, six), wan);
+  assert.equal(d.uplinkIp6(d.snap, wan), '2001:db8::1');
+  assert.equal(d.dev.name, 'wan');
+  assert.equal(d.sourceMenu.value, 'wan');
+  d.feed({ t: 10, d: { wan: [100, 30] } });
+  d.feed({ t: 510, d: { wan: [200, 50] } });
+  assert.deepEqual(d.live, [1600, 320]);
+  assert.equal(refresh(clat, backup, six), six);
+  assert.equal(d.sources.has('464-clat'), false);
+  refresh(clat, { ...six, proto: 'wireguard', l3_device: 'vpn' });
+  assert.deepEqual([...d.sources.keys()], ['464-clat']);
+  assert.equal(d.sourceMenu.value, '464-clat');
+  assert.equal(d.dev.name, '464-clat');
+  d.feed({ t: 1010, d: { '464-clat': [100, 30] } });
+  d.feed({ t: 1510, d: { '464-clat': [150, 40] } });
+  assert.deepEqual(d.live, [800, 160]);
+  assert.equal(refresh(clat, backup, { ...six, up: false }), clat);
+  assert.equal(refresh(clat, wan, { ...six, route: [{ target: '::', mask: 0, table: 200 }] }), clat);
+  assert.equal(refresh(clat), clat);
+  assert.equal(d.sourceMenu.value, '464-clat');
+  assert.equal(refresh(backup, wan, six), backup);
+});
+
+test('switching tabs resets the live baseline without reporting a counter failure', () => {
+  let changed;
+  const document = { hidden: false, addEventListener(name, fn) { if (name === 'visibilitychange') changed = fn; } };
+  const d = liveMock({ document, window: { clearTimeout() {} } });
+  d.openStream = d.stopStream = d.glide = () => {};
+  d.startLive();
+  d.feed({ t: 10, d: { wan: [100, 30] } });
+  d.feed({ t: 510, d: { wan: [200, 50] } });
+  document.hidden = true;
+  changed();
+  document.hidden = false;
+  changed();
+  assert.deepEqual(d.last, {});
+  assert.equal(d.live, null);
+  assert.equal(d.unavailable, false);
 });
 
 test('stalled subscription aborts and falls back to polling; malformed counters do not keep it alive', () => {
@@ -149,6 +205,29 @@ test('live five-minute chart renders without collectd and leaves gaps empty', as
   assert.equal(frame.times.length, 150);
   assert.deepEqual(frame.values[0].slice(-3), [1, null, 5]);
   assert.deepEqual(frame.detail.avg[1].slice(-3), [2, null, 5]);
+});
+
+test('missing or sparse archives show live traffic until three samples are available', async () => {
+  let archive = null, frame;
+  const d = liveMock({ chart: { RANGES: { '1h': {} }, labels: () => [], rrd: async () => archive },
+    data: { rrdPath: () => 'wan' }, L: { resolveDefault: p => p } });
+  Object.assign(d, { range: '1h', historyMod: {}, snap: { board: { hostname: 'router' } },
+    metricMenu: { value: 'average' }, chartBody: {}, healthEl: {}, historyRequest: 0,
+    chart: { legend: { children: [] }, update(f) { frame = f; } }, selectedKey: 'wan:false',
+    drawHealth() {}, latHist: async () => [], alignLat: () => [] });
+  d.recordLive(d.dev, [1000, 1, 2]);
+  await d.history();
+  assert.match(d.historyNote.textContent, /5 minutes live/);
+  assert.equal(frame.values[0].at(-1), 1);
+  archive = { times: [1, 2, 3], cols: [[1, 2, null], [4, 5, null]] };
+  await d.history();
+  assert.equal(d.liveFallback, true);
+  archive.cols[0][2] = 3;
+  archive.cols[1][2] = 6;
+  await d.history();
+  assert.equal(d.historyNote.hidden, true);
+  assert.equal(d.liveFallback, false);
+  assert.deepEqual(frame.values[0], [8, 16, 24]);
 });
 
 test('router history fills both graphs on resume and rolls forward with the next stream sample', async () => {
@@ -320,4 +399,32 @@ test('dashboard derives protection read/write permission from its route', async 
   await admin.load();
   assert.equal(admin.protectionRoute, true);
   assert.equal(admin.protectionWritable, true);
+});
+
+test('usage label only says since restart for a RAM database and a valid uptime', () => {
+  String.prototype.format ||= function (...args) { return this.replace(/%[sd]/g, () => args.shift()); };
+  const d = dashboard(false);
+  const periodStart = Date.UTC(2026, 11, 1);
+  const snapAt = Date.UTC(2026, 11, 20, 12);
+  const ram = { info: { uptime: 5 * 86400 } };
+  assert.match(d.usageLabel(ram, periodStart, '/var/lib/nlbwmon', snapAt, false), /since restart/);
+  assert.match(d.usageLabel(ram, periodStart, '/tmp/lib/nlbwmon/', snapAt, false), /since restart/);
+  assert.match(d.usageLabel(ram, periodStart, undefined, snapAt, false), /since restart/);
+  assert.equal(d.usageLabel(ram, periodStart, '/tmp/easywrt-log-drive/volume', snapAt, false), 'Data Usage since Dec 1');
+  assert.equal(d.usageLabel({ info: {} }, periodStart, '/var/lib/nlbwmon', snapAt, false), 'Data Usage since Dec 1');
+  assert.equal(d.usageLabel({ info: { uptime: -1 } }, periodStart, '/var/lib/nlbwmon', snapAt, false), 'Data Usage since Dec 1');
+  assert.equal(d.usageLabel({ info: { uptime: '60' } }, periodStart, '/var/lib/nlbwmon', snapAt, false), 'Data Usage since Dec 1');
+  assert.equal(d.usageLabel(ram, periodStart, '/tmp/easywrt-log-drive/volume', snapAt, true), 'Monthly Data Usage');
+});
+
+test('usage label drops the restart note when cloud data exists for the period', () => {
+  String.prototype.format ||= function (...args) { return this.replace(/%[sd]/g, () => args.shift()); };
+  const d = dashboard(false);
+  const periodStart = new Date(2026, 11, 1).getTime();
+  const snapAt = new Date(2026, 11, 20, 12).getTime();
+  const ram = { info: { uptime: 5 * 86400 } };
+  assert.equal(d.usageLabel(ram, periodStart, '/var/lib/nlbwmon', snapAt, false, 0), 'Data Usage since Dec 1');
+  assert.equal(d.usageLabel(ram, periodStart, '/var/lib/nlbwmon', snapAt, false, 1234), 'Data Usage since Dec 1');
+  assert.match(d.usageLabel(ram, periodStart, '/var/lib/nlbwmon', snapAt, false, null), /since restart/);
+  assert.match(d.usageLabel(ram, periodStart, '/var/lib/nlbwmon', snapAt, false), /since restart/);
 });

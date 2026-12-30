@@ -18,6 +18,8 @@ are unchanged. Every overlay file has one package owner.
 | `cloud` | `easywrt-addon-cloud` | core, `easywrt-addon-storage` | Optional Cloudflare history upload and credentials |
 | `storage` | `easywrt-addon-storage` | core | Log storage destination, USB preparation and mount guards |
 | `sqm` | `easywrt-addon-sqm` | core | Smart Queue settings and dashboard/Internet integration |
+| `vpn` | `easywrt-addon-vpn` | core | WireGuard servers, their clients and client configurations; needs `luci-proto-wireguard` at runtime |
+| `notify` | `easywrt-addon-notify` | core | Opt-in webhook notifications for router events |
 
 Existing packages remain: core `luci-theme-easywrt`, `easywrt-wifi`,
 `easywrt-multiap`, `easywrt-addon-speedtest`, `easywrt-addon-adguard`,
@@ -116,7 +118,28 @@ independent; neither requires the other.
 
 ### sqm
 - `www/luci-static/resources/cortex/sqm.js` supplies WAN fields and the dashboard widget.
-- `usr/share/ucode/cortex/sqm.uc`, the `easywrt-sqm.uc` rpcd plugin and its ACL provide reviewed changes and recovery. The browser has read-only SQM UCI access. OpenWrt’s sqm-scripts owns the queues and service.
+- `usr/share/ucode/cortex/sqm.uc`, the `easywrt-sqm.uc` rpcd plugin and its ACL provide reviewed WAN changes and recovery. LAN and guest bandwidth limits use LuCI’s staged SQM UCI apply. OpenWrt’s sqm-scripts owns the queues and service.
+
+### vpn
+- `usr/share/luci/menu.d/easywrt-vpn.json`
+- `usr/share/rpcd/acl.d/easywrt-vpn.json`
+- `www/luci-static/resources/cortex/wg.js`
+- `www/luci-static/resources/view/cortex/set/vpn.js`
+
+Servers are ordinary `network` and `firewall` settings, so removing the package
+leaves them running. `luci-proto-wireguard` and `wireguard-tools` are reported
+as missing packages, not package dependencies, so the offline full-set install
+still works without them.
+
+### notify
+- `etc/config/easywrt-notify`
+- `etc/init.d/easywrt-notify`
+- `usr/sbin/easywrt-notify`
+- `usr/share/luci/menu.d/easywrt-notify.json`
+- `usr/share/rpcd/acl.d/easywrt-notify.json`
+- `usr/share/rpcd/ucode/easywrt-notify.uc`
+- `usr/share/ucode/cortex/notify.uc`
+- `www/luci-static/resources/view/cortex/set/notify.js`
 
 ## Explicit deferrals
 

@@ -1,0 +1,12 @@
+# Active IPv4 WAN failover (Settings > Internet > WAN Failover).
+# Starts disabled by default (mode 'off'); no probes run and no routing
+# rules are changed until explicitly enabled with mode 'failover'.
+# IPv4 failover only; IPv6 continues to follow interface route metrics.
+#
+# Defaults and bounds live in /usr/share/ucode/cortex/multiwan.uc
+# (DEFAULT_TARGETS, MAX_TARGETS, INTERVALS, DEFAULT_INTERVAL,
+# DEFAULT_DOWN, DEFAULT_UP, ROUNDS_MIN/MAX).
+# Modified by EasyWRT on 2026-12-28; based on luci-cortex by dtechterminal.
+
+config settings 'main'
+	option mode 'off'

@@ -21,8 +21,8 @@ class AdoptionTest(unittest.TestCase):
                          {'list', 'roams', 'ping', 'backups', 'wifi_list', 'groups_list', 'deploy_preview'})
         self.assertEqual(set(acl['read']['ubus']['usteer']), {'local_info', 'remote_info', 'get_clients', 'get_config'})
         self.assertEqual(set(acl['write']['ubus']['easywrt.aps']),
-                         {'prepare', 'confirm', 'upgrade', 'revoke', 'remove', 'log', 'reboot', 'backup', 'rollback',
-                          'wifi_save', 'wifi_remove', 'group_save', 'group_remove', 'deploy_apply'})
+                         {'prepare', 'confirm', 'upgrade', 'revoke', 'remove', 'log', 'reboot', 'backup', 'rollback', 'kick_client',
+                          'wifi_save', 'wifi_remove', 'group_save', 'group_remove', 'deploy_apply', 'deploy_confirm'})
 
     def test_ap_upgrade_command(self):
         # Exercise the actual Dropbear command with a fake release and owut, without ucode or SSH.
@@ -82,9 +82,10 @@ class AdoptionTest(unittest.TestCase):
             lock.rmdir()
             self.assertFalse((tmp / 'called').exists())
             self.assertEqual(run(valid).stdout, 'STARTED\n')
-            for _ in range(100):
-                if not lock.exists():
-                    break
+            deadline = time.monotonic() + 5
+            while lock.exists():
+                if time.monotonic() >= deadline:
+                    self.fail('The upgrade worker did not release its lock')
                 time.sleep(0.01)
             self.assertEqual((tmp / 'called').read_text(), 'upgrade --version-to 25.12.7\n')
             self.assertIn('V 25.12.6 failed', run().stdout)
@@ -199,7 +200,9 @@ SSH_ORIGINAL_COMMAND=$arg exec sh {tmp}/forced
                 forced = lines[1].split('"')[1]
                 helper = tmp / 'easywrt-report-02aabbccddee'
                 helper.write_text(helper.read_text().replace('/bin/ubus', 'true').replace('/sys/class/net', str(net))
-                                  .replace('/proc/net/arp', str(tmp / 'arp')))
+                                  .replace('/proc/net/arp', str(tmp / 'arp'))
+                                  .replace('/proc/', str(tmp / 'proc') + '/')
+                                  .replace('/sys/class/', str(tmp / 'sys') + '/'))
                 ip = tmp / 'ip'
                 ip.write_text('#!/bin/sh\necho default via 192.168.1.1 dev br-lan\n')
                 ip.chmod(0o700)
@@ -213,7 +216,7 @@ SSH_ORIGINAL_COMMAND=$arg exec sh {tmp}/forced
                 self.assertEqual(lines_out, ['EMPTY', 'NET', 'P lan1 1 1000 full 123 456 ' + mac,
                                              'G br-lan 02:11:22:33:44:55', 'F lan1'])
                 report = cache / '02aabbccddee.json'
-                for age in (0, 120):
+                for age in (0, 200):
                     report.write_text(json.dumps(dict(ts=int(time.time())-age, online=True, ports=[dict(device='lan1')], uplink=dict(confirmed=True), clients=[dict(mac='02:00:00:00:00:01')])))
                     ap = run('list')['aps'][0]
                     self.assertEqual(ap['online'], age == 0)

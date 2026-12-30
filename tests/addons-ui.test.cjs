@@ -885,9 +885,27 @@ test('partial detached job and missing or timed-out job status are reported hone
 	modal = broken.document.getElementById('test-modal');
 	confirm = button(modal, 'Install New Tool');
 	confirm.click();
-	await tick(); await tick();
+	/* a few failed status calls are retried (rpcd reloads at the end of a job) before giving up */
+	for (let i = 0; i < 80 && !modal.querySelector('[role="alert"]'); i++) await new Promise((r) => setTimeout(r, 100));
 	assert.match(modal.querySelector('[role="alert"]').textContent, /Could not check whether the change finished\./);
 	assert.equal(confirm.disabled, true);
+
+	let flaky = 0;
+	const transient = await mount({ review, apply,
+		job_status: async () => {
+			if (++flaky <= 2) throw new Error('Not found');
+			return { id: 'job-3', done: true, ok: true, steps: [{ id: 'newtool', text: 'Install New Tool', status: 'ok' }] };
+		}
+	}, fixture(packages()));
+	filter(transient.root, 'available').click();
+	button(transient.root.querySelector('[data-addon="newtool"]'), 'Install').click();
+	await tick(); await tick();
+	modal = transient.document.getElementById('test-modal');
+	button(modal, 'Install New Tool').click();
+	for (let i = 0; i < 40 && flaky < 3; i++) await new Promise((r) => setTimeout(r, 100));
+	await tick(); await tick();
+	assert.equal(flaky, 3);
+	assert.doesNotMatch(transient.document.body.textContent, /Could not check whether the change finished/);
 
 	const pending = await mount({ review, apply,
 		job_status: async () => ({ id: 'job-3', done: false, ok: null, steps: [{ id: 'newtool', text: 'Install New Tool', status: 'running' }] })
@@ -979,4 +997,132 @@ test('AdGuard integration install and remove use real package payloads and hones
 	assert.equal(JSON.stringify(remove.calls.find((c) => c[0] === 'apply')), JSON.stringify(['apply', ['adguard'], 'remove', true]));
 	assert.match(remove.root.textContent, /AdGuard Home integration removed/);
 	assert.match(remove.root.textContent, /Any existing service and its settings were left unchanged\./);
+});
+
+test('installing an add-on also installs the OpenWrt packages it needs, and a package failure leaves the add-on installed', async () => {
+	const inv = () => fixture([ { id: 'traffic', name: 'Traffic Analytics', summary: 'Usage by device.', installed: false, available: true,
+		state: 'available', version: '1.1.0-r27', action: 'install' } ]);
+	const review = async () => ({ ok: true, ids: ['traffic'], items: [{ id: 'traffic', name: 'Traffic Analytics', action: 'install' }],
+		blockers: [], warnings: [], can_apply: true, reason: '' });
+	const apply = async () => ({ ok: true, operation: 'install', ids: ['traffic'], applied: true });
+	let seen = 0, document_ = null;
+	const run = async (handlers) => {
+		const m = await mount(Object.assign({ review, apply }, handlers), inv());
+		document_ = m.document;
+		filter(m.root, 'available').click();
+		button(m.root.querySelector('[data-addon="traffic"]'), 'Install').click();
+		await tick();
+		button(m.document.getElementById('test-modal'), 'Install Traffic Analytics').click();
+		for (let i = 0; i < 20; i++) await tick();
+		return m;
+	};
+	const ok = await run({
+		feature_review: async (f) => ({ ok: true, feature: f, can_apply: true, missing: ['nlbwmon'] }),
+		feature_apply: async () => ({ ok: true, accepted: true, job: { id: 'f1' } }),
+		job_status: (() => { let n = 0; return async (id) => {
+			/* progress text is rebuilt each poll, not appended to */
+			const status = document_?.getElementById('test-modal')?.querySelector('[role="status"]');
+			if (status) seen = Math.max(seen, (status.textContent.match(/Refresh package feeds/g) || []).length);
+			return { id, done: ++n > 3, ok: n > 3, steps: [ { id: 'feeds', text: 'Refresh package feeds', status: n > 3 ? 'ok' : 'running' } ] };
+		}; })()
+	});
+	assert.equal(seen, 1);
+	assert.deepEqual(ok.calls.filter((c) => c[0].startsWith('feature_')), [ [ 'feature_review', 'activity' ], [ 'feature_apply', 'activity', true ] ]);
+	assert.doesNotMatch(ok.document.body.textContent, /OpenWrt packages were not installed/);
+
+	const offline = await run({ feature_review: async () => ({ ok: false, reason: 'Router is offline.', blockers: ['Router is offline.'] }) });
+	assert.equal(offline.calls.some((c) => c[0] === 'feature_apply'), false);
+	assert.match(offline.document.body.textContent, /Its OpenWrt packages were not installed: Router is offline\. Install them later in Settings → Management\./);
+});
+
+
+test('add-on install reports when its OpenWrt packages could not be checked', async () => {
+	const inv = () => fixture([ { id: 'traffic', name: 'Traffic Analytics', summary: 'Usage by device.', installed: false, available: true,
+		state: 'available', version: '1.1.0-r27', action: 'install' } ]);
+	const review = async () => ({ ok: true, ids: ['traffic'], items: [{ id: 'traffic', name: 'Traffic Analytics', action: 'install' }],
+		blockers: [], warnings: [], can_apply: true, reason: '' });
+	const apply = async () => ({ ok: true, operation: 'install', ids: ['traffic'], applied: true });
+	for (const featureReview of [ async () => { throw new Error('rpc failed'); }, async () => null ]) {
+		const m = await mount({ review, apply, feature_review: featureReview }, inv());
+		filter(m.root, 'available').click();
+		button(m.root.querySelector('[data-addon="traffic"]'), 'Install').click();
+		await tick();
+		button(m.document.getElementById('test-modal'), 'Install Traffic Analytics').click();
+		for (let i = 0; i < 20; i++) await tick();
+		assert.match(m.root.textContent, /Traffic Analytics installed/);
+		assert.match(m.root.textContent, /Its OpenWrt packages were not installed: They could not be checked\./);
+	}
+});
+
+test('add-on install retries the feature review and apply after the rpcd reload', async () => {
+	const inv = () => fixture([ { id: 'traffic', name: 'Traffic Analytics', summary: 'Usage by device.', installed: false, available: true,
+		state: 'available', version: '1.1.0-r27', action: 'install' } ]);
+	let reviewCalls = 0, applyCalls = 0;
+	const m = await mount({
+		review: async () => ({ ok: true, ids: ['traffic'], items: [{ id: 'traffic', name: 'Traffic Analytics', action: 'install' }],
+			blockers: [], warnings: [], can_apply: true, reason: '' }),
+		apply: async () => ({ ok: true, operation: 'install', ids: ['traffic'], applied: true }),
+		feature_review: async (f) => {
+			reviewCalls++;
+			if (reviewCalls <= 2) throw new Error('rpc failed');
+			return { ok: true, feature: f, can_apply: true, missing: ['nlbwmon'] };
+		},
+		feature_apply: async () => {
+			applyCalls++;
+			if (applyCalls <= 2) throw new Error('rpc failed');
+			return { ok: true, accepted: true, job: { id: 'f1' } };
+		},
+		job_status: async (id) => ({ id, done: true, ok: true })
+	}, inv());
+	filter(m.root, 'available').click();
+	button(m.root.querySelector('[data-addon="traffic"]'), 'Install').click();
+	await tick();
+	button(m.document.getElementById('test-modal'), 'Install Traffic Analytics').click();
+	for (let i = 0; i < 40; i++) await tick();
+	assert.match(m.root.textContent, /Traffic Analytics installed/);
+	assert.doesNotMatch(m.root.textContent, /could not be checked/i);
+	assert.doesNotMatch(m.root.textContent, /OpenWrt packages were not installed/);
+	assert.equal(reviewCalls, 3);
+	assert.equal(applyCalls, 3);
+});
+
+test('add-on install does not call packages "not installed" when only the reload after them failed', async () => {
+	const inv = () => fixture([ { id: 'history', name: 'History', summary: 'Long-term history.', installed: false, available: true,
+		state: 'available', version: '1.1.0-r27', action: 'install' } ]);
+	const m = await mount({
+		review: async () => ({ ok: true, ids: ['history'], items: [{ id: 'history', name: 'History', action: 'install' }],
+			blockers: [], warnings: [], can_apply: true, reason: '' }),
+		apply: async () => ({ ok: true, operation: 'install', ids: ['history'], applied: true }),
+		feature_review: async (f) => ({ ok: true, feature: f, can_apply: true, missing: [ 'collectd' ] }),
+		feature_apply: async () => ({ ok: true, accepted: true, job: { id: 'f1' } }),
+		job_status: async (id) => ({ id, done: true, ok: false, error: 'reload_failed', reason: 'rpcd did not reload.' })
+	}, inv());
+	filter(m.root, 'available').click();
+	button(m.root.querySelector('[data-addon="history"]'), 'Install').click();
+	await tick();
+	button(m.document.getElementById('test-modal'), 'Install History').click();
+	for (let i = 0; i < 20; i++) await tick();
+	assert.match(m.root.textContent, /were installed, but the router did not reload them: rpcd did not reload\./);
+	assert.doesNotMatch(m.root.textContent, /were not installed/);
+});
+
+test('add-on install keeps warnings from a successful OpenWrt package job', async () => {
+	const inv = () => fixture([ { id: 'history', name: 'History', summary: 'Long-term history.', installed: false, available: true,
+		state: 'available', version: '1.1.0-r27', action: 'install' } ]);
+	const m = await mount({
+		review: async () => ({ ok: true, ids: ['history'], items: [{ id: 'history', name: 'History', action: 'install' }],
+			blockers: [], warnings: [], can_apply: true, reason: '' }),
+		apply: async () => ({ ok: true, operation: 'install', ids: ['history'], applied: true }),
+		feature_review: async (f) => ({ ok: true, feature: f, can_apply: true, missing: [] }),
+		feature_apply: async () => ({ ok: true, accepted: true, job: { id: 'f1' } }),
+		job_status: async (id) => ({ id, done: true, ok: true, warnings: ['History setup could not be verified.'] })
+	}, inv());
+	filter(m.root, 'available').click();
+	button(m.root.querySelector('[data-addon="history"]'), 'Install').click();
+	await tick();
+	button(m.document.getElementById('test-modal'), 'Install History').click();
+	for (let i = 0; i < 20; i++) await tick();
+	assert.match(m.root.textContent, /History installed/);
+	assert.match(m.root.textContent, /History setup could not be verified\./);
+	assert.doesNotMatch(m.root.textContent, /OpenWrt packages were not installed/);
 });

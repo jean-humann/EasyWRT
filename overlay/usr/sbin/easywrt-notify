@@ -1,0 +1,27 @@
+#!/usr/bin/ucode
+// SPDX-License-Identifier: GPL-2.0-only
+// Optional webhook notifier. Checks for new events every 30 seconds and
+// exits as soon as notifications are turned off.
+'use strict';
+
+import { tick } from 'cortex.notify';
+
+const INTERVAL = 30;
+let stopping = false, failed = false;
+
+signal('TERM', () => { stopping = true; });
+signal('INT', () => { stopping = true; });
+
+while (!stopping) {
+	let on = true;
+	try {
+		on = tick();
+		failed = false;
+	} catch (e) {
+		if (!failed) warn('easywrt-notify: event check failed\n');
+		failed = true;
+	}
+	if (!on) break;
+	for (let n = 0; n < INTERVAL && !stopping; n++)
+		sleep(1000);
+}

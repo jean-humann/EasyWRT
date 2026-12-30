@@ -4,7 +4,7 @@ Run commands from the repository root on a development computer, not on the rout
 
 ## r25 pilot checks
 
-The full pilot now includes 17 packages. Rebuild the overlay before `tests.test_overlay` and move aside cached `.work/update-fixture/split-r{19,20,21}` directories before `runtime/update-fixtures.sh split` when source files change. Fixture revision numbers are not public release versions.
+The full pilot now includes 20 packages. Rebuild the overlay before `tests.test_overlay` and move aside cached `.work/update-fixture/split-r{19,20,21}` directories before `runtime/update-fixtures.sh split` when source files change. Fixture revision numbers are not public release versions.
 
 `tests.test_analytics_runtime` exercises the actual ucode imports, event checkpoint/restore and sampled regional counters against isolated files. `tests.test_analyticsstore_r25` checks USB identity, replacement and missing storage support. The pilot guests also verify that installation leaves collection off, then enable events through rpcd, check the checkpoint and Timeline response, and turn collection off again. These tests do not confirm live radio measurements, client attribution or a physical USB reboot.
 
@@ -18,6 +18,8 @@ python3 build.py
 python3 -m unittest discover -s tests -p 'test_*.py' -v
 NODE_PATH=.work/tests/node_modules node --test tests/*.test.cjs cloudflare/worker.test.mjs
 ```
+
+On pull requests, [Host checks](../.github/workflows/host.yml) runs Node, catalog and identity checks alongside eight Python jobs on separate runners. After building the overlay, use `python3 tools/test-shard.py 3 8` to reproduce Python job 3 of 8 at the same commit. Keep using discovery above for a full local run. These jobs do not boot VMs or publish packages.
 
 Rebuild `dist/easywrt-files.tar.gz` after editing `overlay/`. The overlay test compares every file, including modes, with this archive. No donor firmware is needed.
 
@@ -44,7 +46,7 @@ Files are under `tests/` unless noted. Run a single file by replacing the Node g
 | LuCI | `navigation.test.cjs`, `releases.test.cjs` | Navigation, native tabs, update eligibility and review |
 | Dashboard | `dashboard.test.cjs`, `dashboard-tiles.test.cjs` | Module imports, WAN counters, sampling and fallback, chart labels, widgets and protection switches |
 | APs | `test_adoption.py`, `test_ap_poll.py`, `test_ap_controller.py`, `ap-inventory.test.cjs`, `apview.test.cjs` | Pairing, permissions, polling, inventory, AP details/actions, Wi-Fi provisioning, groups, backups and rollback |
-| Clients | `clients.test.cjs`, `topology.test.cjs` | Association filters, placement, missing data and pagination |
+| Clients | `clients.test.cjs`, `topology.test.cjs`, `test_block.py` | Association filters, placement, missing data, pagination, block rule order and ending a blocked device's open connections |
 | Recognition | `identity.uc`, `brands.test.cjs`, `recognition.test.cjs` | Identity conflicts, device models, local marks and domain grouping |
 | DNS activity | `test_activity.py`, `test_activity_collector.py` | Catalog, ACLs, source parsing, counts, reset and collector fixtures |
 | nlbwmon watchdog | `test_nlbwmon_watchdog.py` | Bounded probes, stall detection/recovery, idle/disabled/changed-PID safety, cooldown, no orphan clients, lifecycle and pilot packaging |
@@ -53,7 +55,8 @@ Files are under `tests/` unless noted. Run a single file by replacing the Node g
 | Service ownership and uSteer | `test_service_ownership.py`, `test_usteer_lifecycle.py` | Durable root-only ownership/transaction/snapshot state, no-secret records, explicit import/connect, DAWN conflict, eligible network and coordination consent, 802.11r preservation, retain/purge |
 | Add-on jobs and staging | `test_addons_jobs.py`, `test_pilot_stage_set.py`, `test_timeout_safety.py` | Detached job progress/terminal results/replay/stale recovery, single-command staged set apply/rollback and guards, fixture timeout cleanup |
 | Split updater | `test_update_split.py` | Signed matching sets, journal recovery, whole-set rollback, core-only update blocking, release metadata preservation |
-| Routing | `routing.test.cjs` | WAN metric staging, rule order and actions, VPN versus main-table routes |
+| Firewall policies | `fw-selectors.test.cjs` | Device and Network choices, stored MAC and subnet values, reopening, IP version checks |
+| Routing | `routing.test.cjs`, `pbr-editor.test.cjs` | WAN metric staging, rule order and actions, VPN versus main-table routes, routing rule create/edit/remove and validation |
 | Storage | `storage.test.cjs`, `test_storage.py`, `test_prepare.py` | Destination selection, USB identity and consent, checkpoint and recovery fixtures |
 | Cloudflare | `test_cloud.py`, `cloudflare/worker.test.mjs` | Mock transport, privacy scope, retries, history and archiving with in-memory SQLite and simulated object storage |
 
@@ -65,7 +68,7 @@ After `python3 build.py`, run `python3 packaging/build-ipk.py` for OPKG or `./pa
 
 ## OpenWrt smoke tests
 
-On Apple Silicon with Swift and macOS virtualization available, run one VM at a time. The host downloads checksum-pinned ARM64 images and shares `.work/runtime/` between runs. The guest has no external network or persistent disk. **Never run the guest scripts on a real router.** They change passwords, packages and settings.
+On Apple Silicon with Swift and macOS virtualization available, run one VM at a time except for the isolated migration pair below. The host downloads checksum-pinned ARM64 images and shares `.work/runtime/` between runs. The guest has no external network or persistent disk. **Never run the guest scripts on a real router.** They change passwords, packages and settings.
 
 - `OPENWRT_RELEASE=25.12.7 runtime/smoke.sh` checks the unpacked overlay, login, session, native status page and assets via `runtime/guest.sh`.
 - For installer tests, use the **published** package pair from `packages/` matching the version and hashes in `install.sh`. Copy them into `dist/` in a clean checkout. A new local build or `VERSION` alone will not satisfy the pinned checks.
@@ -102,8 +105,7 @@ Additional offline pilot rehearsals (cached images, no network/downloads, unique
 ```sh
 ./runtime/lifecycle-smoke.sh opkg
 APK=/tmp/easywrt-d-apk/build/src/apk ./runtime/lifecycle-smoke.sh apk
-./runtime/migration-smoke.sh apk
-./runtime/migration-smoke.sh opkg
+./runtime/migration-smoke.sh both  # Or run apk and opkg individually.
 ./runtime/image-smoke.sh 25.12.6
 ./runtime/image-smoke.sh 24.10.5
 ```

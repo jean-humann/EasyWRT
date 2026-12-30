@@ -93,8 +93,18 @@ const events = snap.clients.map((c, i) => {
     c.wireless ? `daemon.notice hostapd: ${c.wireless.iface.ifname}: AP-STA-CONNECTED ${c.mac}` : 'daemon.notice netifd: Network device lan1 link is up';
   return `${day} ${month} ${date} ${time} ${year} ${message}`;
 }).join('\n');
+const extraEvents = [
+  `daemon.warn dnsmasq[812]: nameserver 198.51.100.53 did not respond`,
+  `daemon.err hostapd: phy0-ap0: STA 02:00:00:00:00:06 deauthenticated: IEEE 802.11 reason 15`,
+  `daemon.err odhcpd[1204]: Failed to send to ff02::1%br-lan (Network unreachable)`
+].map((line, i) => {
+  const d = new Date((now - 60 - i * 120) * 1000);
+  const [day, month, date, year, time] = d.toString().split(' ');
+  return `${day} ${month} ${date} ${time} ${year} ${line}`;
+}).join('\n');
+const allEvents = events + '\n' + extraEvents;
 const ap = { name: 'Upstairs', mac: '02:00:00:00:01:01', id: 'upstairs', address: '192.168.1.2',
-  source: 'native', online: true, model: 'OpenWrt One',
+  source: 'native', online: true, model: 'OpenWrt One', version: '25.12.6',
   ports: [ { device: 'lan1', label: 'LAN 1', up: true, speed: 1000, duplex: 'full',
     mac: '02:00:00:00:01:03', rx_bytes: 123456789, tx_bytes: 98765432 } ],
   uplink: { device: 'lan1', kind: 'ethernet', peer: '02:00:00:00:00:01', confirmed: true },
@@ -134,19 +144,34 @@ const analytics = {
   status: { events: true, regions: true, usb: false, geoip: true, running: true },
   summary: { days: 1, available: true, since: now - 86400, truncated: false,
     regions: [
-      { code: 'IN', direct: 36000000000, vpn: 4000000000, unknown: 0, connections: 326, devices: [
-        { device: 'Living Room TV', direct: 18000000000, vpn: 0, unknown: 0, connections: 120 },
-        { device: 'Kitchen speaker', direct: 6000000000, vpn: 0, unknown: 0, connections: 80 } ] },
-      { code: 'US', direct: 6000000000, vpn: 20000000000, unknown: 0, connections: 214, devices: [
-        { device: 'Studio Mac', direct: 2000000000, vpn: 12000000000, unknown: 0, connections: 89 },
-        { device: 'Media server', direct: 0, vpn: 6000000000, unknown: 0, connections: 53 },
-        { device: 'Pixel 9', direct: 2000000000, vpn: 2000000000, unknown: 0, connections: 44 },
-        { device: 'Office printer', direct: 2000000000, vpn: 0, unknown: 0, connections: 28 } ] },
-      { code: 'SG', direct: 4000000000, vpn: 10000000000, unknown: 0, connections: 97, devices: [] },
-      { code: 'DE', direct: 2000000000, vpn: 6000000000, unknown: 0, connections: 65, devices: [] },
-      { code: 'JP', direct: 1000000000, vpn: 4000000000, unknown: 0, connections: 48, devices: [] },
-      { code: 'GB', direct: 0, vpn: 3000000000, unknown: 0, connections: 29, devices: [] },
-      { code: 'AU', direct: 2000000000, vpn: 0, unknown: 0, connections: 18, devices: [] },
-      { code: 'ZZ', direct: 0, vpn: 0, unknown: 2000000000, connections: 11, devices: [] }
+      { code: 'IN', direct: 20376000000, vpn: 2264000000, unknown: 0, connections: 326, devices: [
+        { device: 'Living Room TV', direct: 10188000000, vpn: 0, unknown: 0, connections: 120 },
+        { device: 'Kitchen speaker', direct: 3396000000, vpn: 0, unknown: 0, connections: 80 } ] },
+      { code: 'US', direct: 3396000000, vpn: 11320000000, unknown: 0, connections: 214, devices: [
+        { device: 'Studio Mac', direct: 1132000000, vpn: 6792000000, unknown: 0, connections: 89 },
+        { device: 'Media server', direct: 0, vpn: 3396000000, unknown: 0, connections: 53 },
+        { device: 'Pixel 9', direct: 1132000000, vpn: 1132000000, unknown: 0, connections: 44 },
+        { device: 'Office printer', direct: 1132000000, vpn: 0, unknown: 0, connections: 28 } ] },
+      { code: 'SG', direct: 2264000000, vpn: 5660000000, unknown: 0, connections: 97, devices: [] },
+      { code: 'DE', direct: 1132000000, vpn: 3396000000, unknown: 0, connections: 65, devices: [] },
+      { code: 'JP', direct: 566000000, vpn: 2264000000, unknown: 0, connections: 48, devices: [] },
+      { code: 'GB', direct: 0, vpn: 1698000000, unknown: 0, connections: 29, devices: [] },
+      { code: 'AU', direct: 1132000000, vpn: 0, unknown: 0, connections: 18, devices: [] },
+      { code: 'ZZ', direct: 0, vpn: 0, unknown: 1132000000, connections: 11, devices: [] }
     ] }
+};
+const inventory = {
+  mode: 'core',
+  capabilities: { package_manager: true, manager: 'apk', install: false, reason: 'Read-only demo',
+    writable: false, free_kb: 168000, tmp_kb: 56000, offline: false },
+  packages: [
+    [ 'wifi', 'Wi-Fi controls', 'Local Wi-Fi settings and guest networks.', 'admin/settings/wifi' ],
+    [ 'multiap', 'Access Points', 'Manage access points from one controller.', 'admin/settings/accesspoints' ],
+    [ 'speedtest', 'Speed Test', 'Run internet speed tests and schedule them.', 'admin/settings/internet#speedtest' ],
+    [ 'adguard', 'AdGuard Home', 'Filter DNS with AdGuard Home.', 'admin/settings/protection' ],
+    [ 'usteer', 'uSteer', 'Coordinate Wi-Fi roaming with uSteer.', 'admin/settings/profiles' ]
+  ].map(([ id, name, summary, route ]) => ({
+    id, name, summary, installed: true, available: true, state: 'installed', version: '1.0',
+    update_available: false, action: 'open', route, reason: null, dependencies: []
+  }))
 };

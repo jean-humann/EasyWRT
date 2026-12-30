@@ -24,9 +24,9 @@ v19=1.1.0-r19
 v20=1.1.0-r20
 helper=/stage-install.sh
 migrate_stage=
-split_addons="easywrt-wifi easywrt-multiap easywrt-addon-speedtest easywrt-addon-adguard easywrt-addon-usteer easywrt-addon-traffic easywrt-addon-latency easywrt-addon-clientid easywrt-addon-chanai easywrt-addon-dns-activity easywrt-addon-history easywrt-addon-analytics easywrt-addon-cloud easywrt-addon-storage easywrt-addon-sqm easywrt-pilot-catalog"
+split_addons="easywrt-wifi easywrt-multiap easywrt-addon-speedtest easywrt-addon-adguard easywrt-addon-usteer easywrt-addon-traffic easywrt-addon-latency easywrt-addon-clientid easywrt-addon-chanai easywrt-addon-dns-activity easywrt-addon-history easywrt-addon-analytics easywrt-addon-cloud easywrt-addon-storage easywrt-addon-sqm easywrt-addon-vpn easywrt-addon-multiwan easywrt-addon-notify easywrt-pilot-catalog"
 split_pkgs="luci-theme-easywrt $split_addons"
-split_remove_order="easywrt-addon-cloud easywrt-addon-sqm easywrt-addon-history easywrt-addon-analytics easywrt-addon-dns-activity easywrt-addon-clientid easywrt-addon-latency easywrt-addon-traffic easywrt-addon-chanai easywrt-addon-usteer easywrt-addon-adguard easywrt-addon-speedtest easywrt-multiap easywrt-addon-storage easywrt-wifi easywrt-pilot-catalog"
+split_remove_order="easywrt-addon-cloud easywrt-addon-vpn easywrt-addon-multiwan easywrt-addon-notify easywrt-addon-sqm easywrt-addon-history easywrt-addon-analytics easywrt-addon-dns-activity easywrt-addon-clientid easywrt-addon-latency easywrt-addon-traffic easywrt-addon-chanai easywrt-addon-usteer easywrt-addon-adguard easywrt-addon-speedtest easywrt-multiap easywrt-addon-storage easywrt-wifi easywrt-pilot-catalog"
 bundled_ver=$v19
 bundled_pkg=/r19-core.$ext
 bundled_optional_expected=31
@@ -123,6 +123,7 @@ easywrt-addon-latency usr/share/ucode/cortex/latency.uc
 easywrt-addon-latency www/luci-static/resources/cortex/latency.js
 easywrt-addon-clientid etc/init.d/cortex-clientid
 easywrt-addon-clientid usr/sbin/cortex-clientid
+easywrt-addon-clientid usr/share/cortex-clientid/oui.gz
 easywrt-addon-clientid usr/share/rpcd/acl.d/cortex-clientid.json
 easywrt-addon-clientid usr/share/rpcd/ucode/cortex-clientid.uc
 easywrt-addon-clientid usr/share/ucode/cortex/clientid/classify.uc
@@ -193,6 +194,25 @@ easywrt-addon-sqm usr/share/rpcd/acl.d/easywrt-sqm.json
 easywrt-addon-sqm usr/share/rpcd/ucode/easywrt-sqm.uc
 easywrt-addon-sqm usr/share/ucode/cortex/sqm.uc
 easywrt-addon-sqm www/luci-static/resources/cortex/sqm.js
+easywrt-addon-vpn usr/share/luci/menu.d/easywrt-vpn.json
+easywrt-addon-vpn usr/share/rpcd/acl.d/easywrt-vpn.json
+easywrt-addon-vpn www/luci-static/resources/cortex/wg.js
+easywrt-addon-vpn www/luci-static/resources/view/cortex/set/vpn.js
+easywrt-addon-multiwan etc/config/cortex-multiwan
+easywrt-addon-multiwan etc/init.d/cortex-multiwan
+easywrt-addon-multiwan usr/sbin/cortex-multiwan
+easywrt-addon-multiwan usr/share/rpcd/acl.d/cortex-multiwan.json
+easywrt-addon-multiwan usr/share/rpcd/ucode/cortex-multiwan.uc
+easywrt-addon-multiwan usr/share/ucode/cortex/multiwan.uc
+easywrt-addon-multiwan www/luci-static/resources/cortex/multiwan.js
+easywrt-addon-notify etc/config/easywrt-notify
+easywrt-addon-notify etc/init.d/easywrt-notify
+easywrt-addon-notify usr/sbin/easywrt-notify
+easywrt-addon-notify usr/share/luci/menu.d/easywrt-notify.json
+easywrt-addon-notify usr/share/rpcd/acl.d/easywrt-notify.json
+easywrt-addon-notify usr/share/rpcd/ucode/easywrt-notify.uc
+easywrt-addon-notify usr/share/ucode/cortex/notify.uc
+easywrt-addon-notify www/luci-static/resources/view/cortex/set/notify.js
 EOF
 
 cat > /tmp/new-split-files <<'EOF'
@@ -264,7 +284,7 @@ verify_ownership() {
         owner=$(awk -F '\t' -v r="$rel" '$1 == r { print $2 }' /tmp/owner-all.tsv)
         if [ "$phase" = bundled ]; then
             case "$want" in
-                easywrt-addon-traffic|easywrt-addon-latency|easywrt-addon-clientid|easywrt-addon-chanai|easywrt-addon-dns-activity|easywrt-addon-history|easywrt-addon-analytics|easywrt-addon-cloud|easywrt-addon-storage|easywrt-addon-sqm)
+                easywrt-addon-traffic|easywrt-addon-latency|easywrt-addon-clientid|easywrt-addon-chanai|easywrt-addon-dns-activity|easywrt-addon-history|easywrt-addon-analytics|easywrt-addon-cloud|easywrt-addon-storage|easywrt-addon-sqm|easywrt-addon-vpn|easywrt-addon-multiwan|easywrt-addon-notify)
                     if [ -n "$owner" ] && [ "$owner" != luci-theme-easywrt ]; then
                         fail "new split file $rel unexpectedly owned by $owner in bundled $bundled_ver"
                     fi
@@ -406,14 +426,14 @@ check_state() {
 
 check_no_optional_daemons() {
     found=0
-    for svc in easywrt-aps cortex-speedtest adguardhome usteer easywrt-analytics; do
+    for svc in easywrt-aps cortex-speedtest adguardhome usteer easywrt-analytics easywrt-notify; do
         for f in /etc/rc.d/S*"$svc"; do
             [ -e "$f" ] || continue
             echo "note: $svc enabled after $1 ($f)"
             found=1
         done
     done
-    if ps w 2>/dev/null | grep -E 'easywrt-ap-poll|cortex-speedtest|adguardhome|AdGuardHome|usteer|easywrt-analytics\.uc' | grep -v grep >/tmp/daemons.log; then
+    if ps w 2>/dev/null | grep -E 'easywrt-ap-poll|cortex-speedtest|adguardhome|AdGuardHome|usteer|easywrt-analytics\.uc|sbin/easywrt-notify' | grep -v grep >/tmp/daemons.log; then
         cat /tmp/daemons.log
         found=1
     fi
@@ -421,7 +441,7 @@ check_no_optional_daemons() {
 }
 
 disable_optional_services() {
-    for svc in easywrt-aps cortex-speedtest adguardhome usteer easywrt-analytics; do
+    for svc in easywrt-aps cortex-speedtest adguardhome usteer easywrt-analytics easywrt-notify; do
         [ -x "/etc/init.d/$svc" ] || continue
         "/etc/init.d/$svc" stop >/dev/null 2>&1 || :
         "/etc/init.d/$svc" disable >/dev/null 2>&1 || :
@@ -551,7 +571,7 @@ guard_cat() {
         echo "guard: catalog core $core_ver incompatible with staged $v20"
         return 1
     }
-    staged_specs="luci-theme-easywrt:$CORE_PKG easywrt-wifi:$WIFI_PKG easywrt-multiap:$MULTIAP_PKG easywrt-addon-speedtest:$SPEEDTEST_PKG easywrt-addon-adguard:$ADGUARD_PKG easywrt-addon-usteer:$USTEER_PKG easywrt-addon-traffic:$TRAFFIC_PKG easywrt-addon-latency:$LATENCY_PKG easywrt-addon-clientid:$CLIENTID_PKG easywrt-addon-chanai:$CHANAI_PKG easywrt-addon-dns-activity:$DNS_ACTIVITY_PKG easywrt-addon-history:$HISTORY_PKG easywrt-addon-analytics:$ANALYTICS_PKG easywrt-addon-cloud:$CLOUD_PKG easywrt-addon-storage:$STORAGE_PKG easywrt-addon-sqm:$SQM_PKG easywrt-pilot-catalog:$CATALOG_PKG"
+    staged_specs="luci-theme-easywrt:$CORE_PKG easywrt-wifi:$WIFI_PKG easywrt-multiap:$MULTIAP_PKG easywrt-addon-speedtest:$SPEEDTEST_PKG easywrt-addon-adguard:$ADGUARD_PKG easywrt-addon-usteer:$USTEER_PKG easywrt-addon-traffic:$TRAFFIC_PKG easywrt-addon-latency:$LATENCY_PKG easywrt-addon-clientid:$CLIENTID_PKG easywrt-addon-chanai:$CHANAI_PKG easywrt-addon-dns-activity:$DNS_ACTIVITY_PKG easywrt-addon-history:$HISTORY_PKG easywrt-addon-analytics:$ANALYTICS_PKG easywrt-addon-cloud:$CLOUD_PKG easywrt-addon-storage:$STORAGE_PKG easywrt-addon-sqm:$SQM_PKG easywrt-addon-vpn:$VPN_PKG easywrt-addon-multiwan:$MULTIWAN_PKG easywrt-addon-notify:$NOTIFY_PKG easywrt-pilot-catalog:$CATALOG_PKG"
     for spec in $staged_specs; do
         name=${spec%%:*}
         path=${spec#*:}
@@ -596,7 +616,8 @@ guard_cat() {
         "analytics:$ANALYTICS_PKG" \
         "cloud:$CLOUD_PKG" \
         "storage:$STORAGE_PKG" \
-        "sqm:$SQM_PKG"; do
+        "sqm:$SQM_PKG" \
+        "vpn:$VPN_PKG" "multiwan:$MULTIWAN_PKG" "notify:$NOTIFY_PKG"; do
         key=${spec%%:*}
         path=${spec#*:}
         check_catalog_entry "$cat" "$key" "$path" || return 1
@@ -617,7 +638,7 @@ verify_installed_catalog() {
     run usign -V -p /etc/easywrt/addons.pub -m /etc/easywrt/addons-catalog.json \
         -x /etc/easywrt/addons-catalog.json.sig
     for key in speedtest adguard usteer wifi multiap traffic latency clientid \
-        chanai dns-activity history analytics cloud storage sqm; do
+        chanai dns-activity history analytics cloud storage sqm vpn multiwan notify; do
         base="@.packages['$key'].$ext"
         file=$(catval /etc/easywrt/addons-catalog.json "$base.file") ||
             fail "installed catalog missing $key $ext file"
@@ -770,7 +791,7 @@ EOF
     printf 'trusted-ap-fingerprint\n' > /etc/easywrt-aps/trust-test
     disable_optional_services
     : > /tmp/seed-disabled-services
-    for svc in easywrt-aps cortex-speedtest adguardhome usteer easywrt-analytics; do
+    for svc in easywrt-aps cortex-speedtest adguardhome usteer easywrt-analytics easywrt-notify; do
         [ -x "/etc/init.d/$svc" ] || continue
         ls /etc/rc.d/S*"$svc" >/dev/null 2>&1 || echo "$svc" >> /tmp/seed-disabled-services
     done
@@ -874,6 +895,9 @@ ANALYTICS_PKG=/r20-analytics.$ext
 CLOUD_PKG=/r20-cloud.$ext
 STORAGE_PKG=/r20-storage.$ext
 SQM_PKG=/r20-sqm.$ext
+VPN_PKG=/r20-vpn.$ext
+MULTIWAN_PKG=/r20-multiwan.$ext
+NOTIFY_PKG=/r20-notify.$ext
 CATALOG_PKG=/r20-catalog.$ext
 
 preflight >/tmp/preflight-ok.log 2>&1 || { cat /tmp/preflight-ok.log; fail "valid staged set failed preflight"; }

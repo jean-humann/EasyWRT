@@ -2,6 +2,7 @@
 import json
 import os
 import shlex
+import shutil
 import subprocess
 import tempfile
 import unittest
@@ -130,6 +131,14 @@ MAC = 'aa:bb:cc:dd:ee:ff'
 MAC2 = '00:11:22:33:44:55'
 
 
+class DeviceStateSyntaxTest(unittest.TestCase):
+    def test_older_ucode_requires_export_terminators(self):
+        lines = iter((CORTEX / 'devicestate.uc').read_text().splitlines())
+        for line in lines:
+            if line.startswith('export function '):
+                self.assertEqual(next((s for s in lines if s.startswith('}')), None), '};', line)
+
+
 @unittest.skipUnless(BINS, 'requires local ucode with fs.so')
 class DeviceStateTest(unittest.TestCase):
     def setUp(self):
@@ -246,6 +255,87 @@ print([methods.state.call({{ args: {{ time: {t0} }} }}).time,
         self.assertEqual(s2['aps'][0]['online'], False)
         off = [i for i in self.fx.changes(t1, t2)['items'] if i['kind'] == 'offline'][0]
         self.assertEqual(off['session'], 600)
+
+    def test_ap_availability_changes(self):
+        self.fx.marker()
+        t0 = 1767261600
+        ap, ap2 = 'aabbccddeeff', '112233445566'
+        self.fx.write_clients({MAC2: {'name': 'Phone', 'ipaddr': '192.168.1.10', 'last_seen': t0}})
+        # An AP that was already offline when recording started has not gone offline.
+        self.fx.write_ap(ap2, 'Office', t0, False)
+        self.assertTrue(self.fx.capture(t0))
+
+        # Paired but not polled yet, then the first report, then a new name.
+        (self.fx.aps_base / ap).mkdir()
+        self.assertTrue(self.fx.capture(t0 + 10))
+        self.fx.write_ap(ap, 'Hall', t0 + 20, True)
+        self.assertTrue(self.fx.capture(t0 + 20))
+        self.fx.write_ap(ap, 'Garage', t0 + 30, True)
+        self.assertTrue(self.fx.capture(t0 + 30))
+        self.assertEqual(self.fx.state(t0 + 30)['aps'][1], {'id': ap, 'name': 'Garage', 'online': True})
+        self.assertEqual(self.fx.changes(t0, t0 + 30)['items'], [])
+
+        # A restart clears the reports in RAM; the last known state stays.
+        (self.fx.aps_cache / (ap + '.json')).unlink()
+        self.assertTrue(self.fx.capture(t0 + 40))
+        self.assertEqual(self.fx.changes(t0, t0 + 40)['items'], [])
+
+        # A failed poll and a report that is too old both count as not reporting.
+        self.fx.write_ap(ap, 'Garage', t0 + 50, False)
+        self.assertTrue(self.fx.capture(t0 + 50))
+        self.fx.write_ap(ap, 'Garage', t0 + 60, True)
+        self.assertTrue(self.fx.capture(t0 + 60))
+        self.assertTrue(self.fx.capture(t0 + 160))
+        items = self.fx.changes(t0, t0 + 160)['items']
+        self.assertEqual([(i['time'] - t0, i['kind'], i['mac'], i['name'], i['from'], i['to']) for i in items], [
+            (160, 'ap_offline', MAC, 'Garage', True, False),
+            (60, 'ap_online', MAC, 'Garage', False, True),
+            (50, 'ap_offline', MAC, 'Garage', True, False)])
+
+        self.assertEqual(self.fx.changes(t0, t0 + 160, mac=MAC.upper())['items'], items)
+        self.assertEqual(self.fx.changes(t0, t0 + 160, mac=MAC2)['items'], [])
+        self.assertEqual([i['kind'] for i in self.fx.changes(t0 + 55, t0 + 70)['items']], ['ap_online'])
+        ticks = self.fx.run_expr(
+            "import * as d from 'cortex.devicestate'; "
+            f"print(sprintf('%J', d.changes({{ to: {t0 + 160}, ticks: 1 }}).items));")
+        self.assertEqual([tick['time'] - t0 for tick in ticks], [50, 60, 160])
+
+        # Removing an offline AP drops it from state; re-pairing the same MAC is not a recovery.
+        shutil.rmtree(self.fx.aps_base / ap)
+        (self.fx.aps_cache / (ap + '.json')).unlink()
+        self.assertTrue(self.fx.capture(t0 + 200))
+        self.assertEqual([a['id'] for a in self.fx.state(t0 + 200)['aps']], [ap2])
+        self.fx.write_ap(ap, 'Hall', t0 + 240, True)
+        self.assertTrue(self.fx.capture(t0 + 240))
+        self.assertEqual(self.fx.changes(t0 + 161, t0 + 240)['items'], [])
+        self.assertEqual(self.fx.state(t0 + 240)['aps'][1], {'id': ap, 'name': 'Hall', 'online': True})
+
+        # A failed inventory scan must not drop tracked APs or lose a subsequent outage.
+        saved_base = self.fx.aps_base.with_name('easywrt-aps.saved')
+        self.fx.aps_base.rename(saved_base)
+        self.fx.aps_base.write_text('not-a-directory')
+        try:
+            self.assertTrue(self.fx.capture(t0 + 250))
+            self.assertEqual(self.fx.state(t0 + 250)['aps'][1], {'id': ap, 'name': 'Hall', 'online': True})
+            self.assertEqual(self.fx.changes(t0 + 161, t0 + 250)['items'], [])
+        finally:
+            self.fx.aps_base.unlink()
+            saved_base.rename(self.fx.aps_base)
+        self.fx.write_ap(ap, 'Hall', t0 + 260, False)
+        self.assertTrue(self.fx.capture(t0 + 260))
+        self.assertEqual(
+            [(i['time'] - t0, i['kind'], i['mac'], i['name'], i['from'], i['to'])
+             for i in self.fx.changes(t0 + 161, t0 + 260)['items']],
+            [(260, 'ap_offline', MAC, 'Hall', True, False)])
+
+        # Pruning a removal delta into the keyframe preserves the deletion.
+        pruned = self.fx.run_expr(
+            "import * as d from 'cortex.devicestate'; "
+            "let doc = { v: 1, first: 100, last: 200, "
+            f"key: {{ clients: {{}}, aps: {{ '{ap}': {{ name: 'Garage', online: false }} }} }}, "
+            f"d: [ {{ t: 150, c: {{}}, a: {{ '{ap}': null }} }}, {{ t: 200, c: {{}}, a: {{ '{ap}': {{ name: 'Hall', online: true }} }} }} ] }}; "
+            "print(sprintf('%J', d.prune(doc, 180)));")
+        self.assertEqual(pruned['key']['aps'], {})
 
     def test_sparse_ticks_after_clock_rollback(self):
         self.fx.marker()
@@ -426,6 +516,72 @@ print(sprintf('%J', {{
         auth = events['Authenticated']
         self.assertEqual(auth['signal'], -55)
         self.assertEqual(auth['band'], '5')
+
+    def test_changes_version_token(self):
+        self.fx.marker()
+        t0 = 1767261600
+        self.fx.write_clients({MAC: {'name': 'Phone', 'ipaddr': '192.168.1.10', 'last_seen': t0}})
+        self.assertTrue(self.fx.capture(t0))
+        self.fx.write_clients({MAC: {'name': 'Phone', 'ipaddr': '192.168.1.11', 'last_seen': t0 + 60}})
+        self.assertTrue(self.fx.capture(t0 + 60))
+
+        def changes(**kw):
+            args = {'from': t0, 'to': t0 + 1000}
+            args.update(kw)
+            return self.fx.run_expr(
+                "import * as d from 'cortex.devicestate'; "
+                f"print(sprintf('%J', d.changes({json.dumps(args)})));")
+
+        # No version argument: exactly today's reply.
+        base = changes()
+        self.assertEqual(set(base), {'first', 'last', 'items'})
+        self.assertEqual(len(base['items']), 1)
+        # First versioned call returns the full reply with a token.
+        first = changes(version='')
+        self.assertEqual(set(first), {'first', 'last', 'items', 'version'})
+        self.assertEqual(first['items'], base['items'])
+        ver = first['version']
+        # Same version and unchanged store: short same reply.
+        self.assertEqual(changes(version=ver), {'same': True, 'version': ver})
+        # A new capture rewrites the store: new version and full list.
+        self.fx.write_clients({MAC: {'name': 'Phone', 'ipaddr': '192.168.1.12', 'last_seen': t0 + 120}})
+        self.assertTrue(self.fx.capture(t0 + 120))
+        changed = changes(version=ver)
+        self.assertNotIn('same', changed)
+        self.assertNotEqual(changed['version'], ver)
+        self.assertEqual(len(changed['items']), 2)
+        self.assertEqual(changed['items'][0]['ip'], '192.168.1.12')
+        # Different range or device filter gets its own full reply and token.
+        other_range = changes(version=changed['version'], to=t0 + 61)
+        self.assertNotIn('same', other_range)
+        self.assertEqual(len(other_range['items']), 1)
+        self.assertNotEqual(other_range['version'], changed['version'])
+        other_mac = changes(version=changed['version'], mac=MAC2)
+        self.assertNotIn('same', other_mac)
+        self.assertEqual(other_mac['items'], [])
+        self.assertNotEqual(other_mac['version'], changed['version'])
+        # Corrupt store: empty full reply, then same until the file changes.
+        (self.fx.ram_dir / 'states.json').write_text('{bad')
+        corrupt = changes(version=changed['version'])
+        self.assertNotIn('same', corrupt)
+        self.assertEqual(corrupt['items'], [])
+        self.assertIsNone(corrupt['first'])
+        self.assertEqual(changes(version=corrupt['version']),
+                         {'same': True, 'version': corrupt['version']})
+        # Removed store and marker toggle change the token.
+        (self.fx.ram_dir / 'states.json').unlink()
+        missing = changes(version=corrupt['version'])
+        self.assertNotIn('same', missing)
+        self.assertEqual(missing['items'], [])
+        self.assertIsNone(missing['first'])
+        self.fx.marker(False)
+        off = changes(version=missing['version'])
+        self.assertNotIn('same', off)
+        self.assertEqual(off['items'], [])
+        self.fx.marker()
+        on = changes(version=off['version'])
+        self.assertNotIn('same', on)
+        self.assertEqual(on['items'], [])
 
     def test_typical_home_size_estimate(self):
         self.fx.marker()

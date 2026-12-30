@@ -18,7 +18,7 @@ test('only normalized hostnames reach rule configuration', () => {
 test('read ACL cannot write and direct helper exec grants are removed', () => {
 	const acl = JSON.parse(read('overlay/usr/share/rpcd/acl.d/easywrt-protection.json'))['easywrt-protection'];
 	assert.deepEqual(acl.read.ubus['easywrt.protection'], ['engine']);
-	assert.deepEqual(acl.write.ubus['easywrt.protection'], ['snapshot','configure','toggle','pair','unpair']);
+	assert.deepEqual(acl.write.ubus['easywrt.protection'], ['snapshot','services','configure','toggle','pair','unpair']);
 	assert.equal(acl.read.file, undefined);
 	assert.equal(acl.write.file, undefined);
 });

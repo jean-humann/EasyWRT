@@ -70,6 +70,8 @@ function apError(code) {
 		save: _('Could not save the change.'), key: _('Enter a valid Wi-Fi password.'), limit: _('Too many entries.'),
 		too_large: _('The Wi-Fi configuration is too large.'), backup: _('Could not back up the AP first. Nothing was changed.'),
 		apply: _('The AP did not confirm the change. Use Rollback if needed.'), no_bands: _('No matching radio band on this AP.'),
+		keep: _('The AP did not confirm the new Wi-Fi settings and will roll back automatically.'),
+		helper_upgrade: _('Update device management on this AP in Settings › Access Points first.'),
 		ssh: _('The AP did not answer over SSH.'), pending: _('This access point is still pending adoption.'),
 		offline: _('The access point is offline.'), permission: _('Allow device management for this AP first.'),
 		not_adopted: _('This is not a paired OpenWrt access point.')
@@ -84,10 +86,18 @@ function apEncName(enc) {
 	return ({ psk2: 'WPA2', 'psk-mixed': 'WPA/WPA2', sae: 'WPA3', 'sae-mixed': 'WPA2/WPA3', owe: _('Enhanced Open'), none: _('Open') })[enc] || enc;
 }
 
-/* An AP's channel on one band: null without a radio there, as for the router. */
+/* An AP's channel(s) on one band: null without a radio there, as for the router. */
 function apChannel(ap, band) {
-	const r = (ap.radios || []).find((x) => x.band == band);
-	return r ? (r.disabled ? _('Off') : String(r.channel || _('Auto'))) : null;
+	const list = (ap.radios || []).filter((x) => x.band == band);
+	if (!list.length) return null;
+	const active = list.filter((x) => !x.disabled);
+	if (!active.length) return _('Off');
+	const channels = [];
+	for (const r of active) {
+		const ch = String(r.channel || _('Auto'));
+		if (!channels.includes(ch)) channels.push(ch);
+	}
+	return channels.join(', ');
 }
 
 function apLink(kind) {
@@ -114,7 +124,7 @@ function apActionRow(buttons) {
 async function snapshot(refresh) {
 	const [snap, inventory] = await Promise.all([
 		data.load(refresh, { bandwidth: false }),
-		apModule?.snapshot ? Promise.resolve().then(() => apModule.snapshot()).catch(() => ({ aps: [], inventory: false })) : { aps: [], inventory: false }
+		apModule?.snapshot ? Promise.resolve().then(() => apModule.snapshot(refresh)).catch(() => ({ aps: [], inventory: false })) : { aps: [], inventory: false }
 	]);
 	return { ...snap, aps: inventory?.aps || [], sshReady: !!inventory?.ready, inventory: !!inventory && inventory.inventory !== false };
 }
@@ -197,10 +207,10 @@ return view.extend({
 			{ key: 'clients', title: _('Connected') },
 			{ key: 'model', title: _('Model'), hidden: true },
 			{ key: 'version', title: _('Firmware'), hidden: true },
-			{ key: 'uptime', title: _('Uptime'), hidden: true, render: (d) => d.ap ? null : data.fmtDuration(d.uptime) }
+			{ key: 'uptime', title: _('Uptime'), hidden: true, render: (d) => d.uptime != null ? data.fmtDuration(d.uptime) : null }
 		], { id: 'devices', rowKey: 'id', noun: _('Devices'), onclick: (d) => this.open(d.id) });
 
-		this.panel = new cui.Panel({ onclose: () => { this.table.select(null); history.replaceState(null, '', location.pathname); } });
+		this.panel = new cui.Panel({ onclose: () => { this.table.select(null); history.replaceState(null, '', location.pathname + (location.search || '')); } });
 		this.groupsBox = E('div');
 		this.filters = {};
 		/* The range groups are built once (and on Clear Filters), so a
@@ -275,8 +285,13 @@ return view.extend({
 		const b = s.board || {};
 		const lan = s.lan;
 		const gw = s.clients.filter((c) => c.gateway)[0];
-		const band = (bd) => s.radios.filter((r) => r.band == bd)[0];
-		const ch = (r) => r ? (r.disabled ? _('Off') : String(r.channel ?? '-')) : null;
+		const ch = (bd) => {
+			const list = (s.radios || []).filter((r) => r.band == bd);
+			if (!list.length) return null;
+			const active = list.filter((r) => !r.disabled);
+			if (!active.length) return _('Off');
+			return [ ...new Set(active.map((r) => String(r.channel ?? '-'))) ].join(', ');
+		};
 
 		return {
 			id: 'self',
@@ -286,7 +301,7 @@ return view.extend({
 			type: _('Gateway'),
 			name: b.hostname || '?',
 			model: b.model,
-			app: b.release ? `${b.release.distribution} ${b.release.version}` : 'OpenWrt',
+			app: b.release ? [ b.release.distribution || 'OpenWrt', b.release.version ].filter(Boolean).join(' ') : 'OpenWrt',
 			version: b.release ? b.release.description : null,
 			current: b.release?.distribution === 'OpenWrt' ? b.release.version : null, target: b.release?.target, board: b.board_name,
 			ip: lan ? (lan['ipv4-address'] || [])[0]?.address : null,
@@ -295,9 +310,9 @@ return view.extend({
 				s.uplink?.kind == 'repeater' ? [ _('WiFi Repeater'), s.uplink.wifi?.ssid ].filter(Boolean).join(' · ') :
 				s.uplink?.kind == 'wan' ? _('WAN') : null,
 			parent: gw ? gw.display : null,
-			ch2: ch(band(data.BAND['2g'])),
-			ch5: ch(band(data.BAND['5g'])),
-			ch6: ch(band(data.BAND['6g'])),
+			ch2: ch(data.BAND['2g']),
+			ch5: ch(data.BAND['5g']),
+			ch6: ch(data.BAND['6g']),
 			clients: String(s.clients.filter((c) => c.online).length),
 			uptime: (s.info || {}).uptime
 		};
@@ -311,6 +326,7 @@ return view.extend({
 			app: ap.source === 'native' ? [ 'OpenWrt', ap.version ].filter(Boolean).join(' ') : ap.source,
 			current: ap.source === 'native' ? ap.version : null, version: ap.version, target: ap.target, board: ap.board,
 			clients: ap.online && !ap.pending ? String(ap.clients.length) : null,
+			uptime: ap.online && !ap.pending && ap.stats?.uptime != null ? ap.stats.uptime : null,
 			uplink: ap.uplink?.confirmed ? apLink(ap.uplink.kind) : null,
 			parent: ap.uplink?.confirmed ? this.peerName(ap.uplink.peer) : null
 		})) ];
@@ -340,7 +356,9 @@ return view.extend({
 		const s = this.snap;
 		if (!m) return null;
 		if (Object.values(s.devices || {}).some((x) => String(x?.mac || '').toUpperCase() == m)) return s.board?.hostname || m;
-		return s.aps.find((a) => String(a.mac || '').toUpperCase() == m)?.name ||
+		const matchAp = (a) => [ a.mac, ...(a.mesh_macs || []), ...(a.ports || []).map((p) => p.mac) ]
+			.some((x) => String(x || '').toUpperCase() == m);
+		return s.aps.find(matchAp)?.name ||
 			s.clients.find((c) => String(c.mac || '').toUpperCase() == m)?.display || m;
 	},
 
@@ -436,9 +454,10 @@ return view.extend({
 		];
 		const searched = this.inventory().filter((d) => !q || [ d.name, d.model, d.ip, d.app, d.ap?.mac, d.type ].some((v) => v && String(v).toLowerCase().indexOf(q) >= 0));
 		const [ lo, hi ] = this.uptime;
+		const fullUptime = !lo && hi == UPTIME.length - 1;
 		const depth = (x) => [ _('Gateway'), _('Switch'), _('Access Point') ].indexOf(x.type);
 		const rows = searched.filter((x) => groups.every(([ id, , fn ]) => !this.filters[id]?.length || this.filters[id].indexOf(fn(x)) >= 0) &&
-			(!x.ap || (!lo && hi == UPTIME.length - 1)) && (x.uptime ?? 0) >= UPTIME[lo] && (hi == UPTIME.length - 1 || (x.uptime ?? 0) <= UPTIME[hi]));
+			(fullUptime || (x.uptime != null && x.uptime >= UPTIME[lo] && (hi == UPTIME.length - 1 || x.uptime <= UPTIME[hi]))));
 
 		this.candidates = rows.filter(d => d.selectable);
 		for (const id of this.selection)
@@ -521,25 +540,23 @@ return view.extend({
 		};
 		const weak = clients.filter((c) => c.signal != null && (data.signalLevel
 			? data.signalLevel(c.signal)?.tone !== 'ok' : c.signal < -70)).length;
-		const clientRadio = new Map();
-		for (const c of clients) {
-			const r = radios.find((x) => x.channel != null && x.channel === c.channel && (x.ssids || []).some((w) => w.ssid === c.ssid)) ||
-				radios.find((x) => (x.ssids || []).some((w) => w.ssid === c.ssid)) ||
-				radios.find((x) => x.channel != null && x.channel === c.channel);
-			if (r) clientRadio.set(c, r.name);
-		}
-		const radioClients = (r) => clients.filter((c) => clientRadio.get(c) === r.name).length;
+		const inBand = (band, ch) => ch == null || (band === '2g' ? ch >= 1 && ch <= 14 : band === '5g' ? ch >= 32 && ch <= 177 : band === '6g' ? ch >= 1 && ch <= 233 && ((ch - 1) % 4 === 0 || ch === 2) : false);
+		const radioOf = (c) => {
+			if (c.band === null) return null;
+			const active = radios.filter((x) => !x.disabled && (!c.band || !x.band || x.band === c.band));
+			const hasSsid = (x) => (x.ssids || []).some((w) => !w.disabled && w.ssid === c.ssid);
+			const one = (list) => list.length === 1 ? list[0] : null;
+			const onChannel = (x) => c.channel != null && (x.channel != null ? +x.channel === +c.channel : inBand(x.band, +c.channel));
+			return one(active.filter((x) => onChannel(x) && hasSsid(x))) ||
+				one(active.filter((x) => hasSsid(x))) ||
+				one(active.filter((x) => onChannel(x) && (!c.ssid || !x.ssids?.length)));
+		};
+		const radioClients = (r) => clients.filter((c) => radioOf(c) === r).length;
 		const rate = (c) => {
 			const r = Math.max(c.rx_rate || 0, c.tx_rate || 0);
 			if (!r) return '-';
 			const mbps = r / 1000;
 			return (mbps >= 10 ? mbps.toFixed(0) : mbps.toFixed(1)) + ' Mbps';
-		};
-		const bandOf = (c) => {
-			const r = radios.find((x) => x.channel != null && x.channel === c.channel && (x.ssids || []).some((w) => w.ssid === c.ssid)) ||
-				radios.find((x) => (x.ssids || []).some((w) => w.ssid === c.ssid)) ||
-				radios.find((x) => x.channel != null && x.channel === c.channel);
-			return r ? apBand(r.band) : '-';
 		};
 		const actions = apActionRow([
 			E('button', { type: 'button', class: 'btn', click: () => this.pingAP(d) }, [ _('Ping') ]),
@@ -568,12 +585,17 @@ return view.extend({
 			(r.ssids || []).length ? r.ssids.map((w) => w.ssid + (w.disabled ? ' (' + _('off') + ')' : '')).join(', ') : '-',
 			r.disabled ? '0' : String(radioClients(r))
 		]);
+		const showKick = canManage && !!this.manageAPs && !!apModule?.kickClient;
+		const ctl = ap.ctl || 1;
 		const clientRows = clients.map((c) => [
 			c.name || c.mac,
-			bandOf(c),
+			apBand(c.band || radioOf(c)?.band),
 			c.ssid || '-',
 			E('span', {}, [ (c.signal != null ? c.signal + ' dBm' : '-'), signalWord(c.signal) ? ' · ' + signalWord(c.signal) : '' ]),
-			rate(c)
+			rate(c),
+			...(showKick ? [ ctl >= 2
+				? E('button', { type: 'button', class: 'u-link', click: () => this.kickAPClient(d, c) }, [ _('Disconnect') ])
+				: E('button', { type: 'button', class: 'u-link', disabled: '' }, [ _('Disconnect') ]) ] : [])
 		]);
 		const portRows = ports.map((p) => [
 			p.label || p.device,
@@ -626,8 +648,15 @@ return view.extend({
 				[ cui.note(_('This access point has not reported radios yet.')) ], { id: 'device.ap.radios' }),
 			cui.section(_('Clients'), [
 				clientHeading ? E('div', { class: 'u-ap-meta' }, [ clientHeading ]) : '',
-				clientRows.length ? apTable([ _('Client'), _('Band'), _('SSID'), _('Signal'), _('Link speed') ], clientRows) :
-					cui.note(d.online ? _('No clients connected.') : _('The access point is offline.'))
+				clientRows.length ? apTable(showKick
+					? [ _('Client'), _('Band'), _('SSID'), _('Signal'), _('Link speed'), '' ]
+					: [ _('Client'), _('Band'), _('SSID'), _('Signal'), _('Link speed') ], clientRows) :
+					cui.note(d.online ? _('No clients connected.') : _('The access point is offline.')),
+				showKick && ctl < 2 && clientRows.length ? E('p', { class: 'u-muted' }, [
+					_('Update device management on this AP in '),
+					E('a', { href: L.url('admin/settings/accesspoints') }, [ _('Settings › Access Points') ]),
+					_(' to disconnect clients.')
+				]) : ''
 			], { id: 'device.ap.clients' }),
 			cui.section(_('Wired ports'), portRows.length ? apTable([ _('Port'), _('State'), _('Speed'), _('Received'), _('Sent') ], portRows) :
 				[ cui.note(d.online ? _('No Ethernet ports reported.') : _('The access point is offline.')) ],
@@ -691,6 +720,40 @@ return view.extend({
 		}).catch((e) => { out.textContent = e.message || String(e); });
 	},
 
+	kickAPClient(d, client) {
+		const ap = d.ap;
+		const error = E('p', { role: 'alert', class: 'u-bad', style: 'display:none' });
+		const close = E('button', { type: 'button', class: 'btn', click: () => ui.hideModal() }, [ _('Cancel') ]);
+		const submit = E('button', { type: 'button', class: 'btn cbi-button-negative', click: async () => {
+			close.disabled = submit.disabled = true;
+			error.style.display = 'none';
+			try {
+				const r = await apModule.kickClient(ap.mac, client.mac);
+				if (r?.error) throw new Error(apError(r.error));
+				ui.hideModal();
+				if (Array.isArray(ap.clients)) {
+					const target = String(client.mac || '').toUpperCase();
+					ap.clients = ap.clients.filter((c) => String(c.mac || '').toUpperCase() !== target);
+				}
+				if (this.table) this.draw();
+				if (this.panel?.isOpen && this.table?.selected === d.id) this.open(d.id, true);
+				try {
+					this.snap = await snapshot(true);
+					if (this.table) this.draw();
+					if (this.panel?.isOpen && this.table?.selected === d.id) this.open(d.id, true);
+				} catch {}
+			} catch (e) {
+				error.textContent = e.message || String(e);
+				error.style.display = 'block';
+				close.disabled = submit.disabled = false;
+			}
+		} }, [ _('Disconnect') ]);
+		ui.showModal(_('Disconnect %s?').format(client.name || client.mac), [
+			E('p', {}, [ _('The device is disconnected from %s on %s now. It may reconnect straight away.').format(client.ssid || '-', d.name) ]),
+			error, E('div', { class: 'button-row' }, [ close, submit ])
+		]);
+	},
+
 	apWifi(d) {
 		const box = E('div', {}, [ cui.section(null, [ E('span', { class: 'u-muted' }, [ _('Loading…') ]) ]) ]);
 		const load = () => Promise.all([
@@ -710,8 +773,16 @@ return view.extend({
 		const defs = this.wifiDefs || [], groups = this.groups || [];
 		const aps = (this.snap.aps || []).filter((a) => a.source === 'native' && !a.pending);
 		const apName = (id) => (this.snap.aps || []).find((a) => a.id === id)?.name || id;
+		const defOpts = (x) => {
+			const items = [];
+			if (x.isolate) items.push(_('Client isolation'));
+			if (x.ieee80211k && x.bss_transition) items.push('802.11k/v');
+			else if (x.ieee80211k) items.push('802.11k');
+			else if (x.bss_transition) items.push('802.11v');
+			return items.length ? items.join(' · ') : '-';
+		};
 		const defRows = defs.map((x) => [
-			x.name, x.ssid, apEncName(x.encryption), (x.bands || []).map(apBand).join(' + '), x.network,
+			x.name, x.ssid, apEncName(x.encryption), (x.bands || []).map(apBand).join(' + '), x.network, defOpts(x),
 			E('span', {}, [
 				E('button', { type: 'button', class: 'u-link', click: () => this.definitionDialog(x, reload) }, [ _('Edit') ]), ' ',
 				E('button', { type: 'button', class: 'u-link u-bad', click: () => this.removeDefinition(x, reload) }, [ _('Remove') ])
@@ -746,7 +817,7 @@ return view.extend({
 			!ap.manage && this.apRoute ? E('p', {}, [ _('Allow device management for this AP in '), E('a', { href: L.url('admin/settings/accesspoints') }, [ _('Settings › Access Points') ]),
 				_(' to provision Wi-Fi and keep backups.') ]) : '',
 			cui.section(_('Wi-Fi definitions'), [
-				apTable([ _('Name'), _('SSID'), _('Security'), _('Bands'), _('Network'), '' ], defRows, _('No Wi-Fi definitions yet.')),
+				apTable([ _('Name'), _('SSID'), _('Security'), _('Bands'), _('Network'), _('Options'), '' ], defRows, _('No Wi-Fi definitions yet.')),
 				apActionRow([ E('button', { type: 'button', class: 'btn', click: () => this.definitionDialog(null, reload) }, [ _('Add definition') ]) ])
 			], { id: 'device.ap.defs' }),
 			cui.section(_('Deploy Wi-Fi'), [
@@ -789,13 +860,23 @@ return view.extend({
 		const bands = [ '2g', '5g', '6g' ].map((b) => E('label', { class: 'u-check' }, [
 			E('input', { type: 'checkbox', checked: (def?.bands || [ '2g', '5g' ]).includes(b) ? '' : null }), E('span', {}, [ apBand(b) ])
 		]));
+		const origK = !!def?.ieee80211k;
+		const origV = !!def?.bss_transition;
+		const origKv = origK || origV;
+		let kvTouched = false;
+		const isolate = E('input', { type: 'checkbox', checked: def?.isolate ? '' : null });
+		const kv = E('input', { type: 'checkbox', checked: origKv ? '' : null, change: () => { kvTouched = true; } });
 		const error = E('p', { role: 'alert', class: 'u-bad', style: 'display:none' });
 		const cancel = E('button', { type: 'button', class: 'btn', click: () => ui.hideModal() }, [ _('Cancel') ]);
 		const save = E('button', { type: 'button', class: 'btn cbi-button-action', click: async () => {
 			cancel.disabled = save.disabled = true; error.style.display = 'none';
 			try {
 				const chosen = [ '2g', '5g', '6g' ].filter((b, i) => bands[i].querySelector('input').checked);
-				const r = await apModule.wifiSave(def?.id || '', name.value.trim(), ssid.value, enc.value, key.value, network.value.trim(), chosen);
+				const kvChanged = kvTouched || kv.checked !== origKv;
+				const nextK = kvChanged ? kv.checked : origK;
+				const nextV = kvChanged ? kv.checked : origV;
+				const r = await apModule.wifiSave(def?.id || '', name.value.trim(), ssid.value, enc.value, key.value, network.value.trim(), chosen,
+					isolate.checked, nextK, nextV);
 				if (r?.error) throw new Error(apError(r.error));
 				ui.hideModal(); reload();
 			} catch (e) {
@@ -807,7 +888,9 @@ return view.extend({
 		ui.showModal(def ? _('Edit Wi-Fi definition') : _('Add Wi-Fi definition'), [
 			E('div', { class: 'u-ap-body' }, [
 				field(_('Name'), name), field(_('SSID'), ssid), field(_('Security'), enc), field(_('Password'), key),
-				field(_('Network'), network), E('div', { class: 'u-ap-checks' }, bands)
+				field(_('Network'), network), E('div', { class: 'u-ap-checks' }, bands),
+				E('label', { class: 'u-check' }, [ isolate, E('span', {}, [ _('Client Device Isolation'), ' — ', _('Blocks direct traffic between clients on the same band of this AP. Other bands may still be reachable.') ]) ]),
+				E('label', { class: 'u-check' }, [ kv, E('span', {}, [ _('Handoff Suggestions (802.11k/v)'), ' — ', _('Tell devices about better access points and bands') ]) ])
 			]), error, E('div', { class: 'button-row' }, [ cancel, save ])
 		]);
 	},
@@ -881,19 +964,62 @@ return view.extend({
 		]);
 	},
 
+	async upgradeHelperCommand(ap) {
+		if (!ap || !apModule?.prepare) return;
+		const updates = !!ap.upgrade && ap.upgrade !== 'readonly';
+		const ai = !!ap.chanai;
+		try {
+			await set?.useStyles?.();
+			const r = await apModule.prepare(ap.mac, ap.name, ap.address, ap.port || 22, updates, ai, true);
+			if (!r?.command || r.error) throw new Error(apError(r?.error) || _('No response from the controller.'));
+			const area = E('textarea', { readonly: '', rows: 6, spellcheck: 'false', 'aria-label': _('Command') });
+			area.value = r.command;
+			const details = E('details', {}, [ E('summary', {}, [ _('Show command') ]), area ]);
+			const copy = E('button', { type: 'button', class: 'btn', click: async () => {
+				try { await navigator.clipboard.writeText(area.value); }
+				catch {
+					details.open = true; area.focus(); area.select();
+					if (!document.execCommand?.('copy')) { copy.textContent = _('Copy selected text'); return; }
+				}
+				copy.textContent = _('Copied');
+			} }, [ _('Copy command') ]);
+			ui.showModal(_('Update device management'), [
+				E('div', { class: 'u-ap-body' }, [
+					E('div', { class: 'u-ap-target' }, [ E('strong', {}, [ ap.name || ap.address || ap.mac ]), ap.address || ap.mac ]),
+					E('div', {}, [ _('Connect as root over SSH to '), ap.address || ap.mac, _('. Paste only the copied command into the terminal.'),
+						E('div', { class: 'u-ap-command' }, [ copy, details ]) ])
+				]),
+				E('div', { class: 'button-row' }, [ E('button', { type: 'button', class: 'btn', click: () => ui.hideModal() }, [ _('Close') ]) ])
+			], 'u-ap-modal');
+		} catch (e) {
+			this.apNotice(e.message || String(e));
+		}
+	},
+
 	reviewDeploy(d, preview, args, reload) {
 		const plan = preview.plan || { targets: [], definitions: [] };
 		const targets = plan.targets || [];
 		const eligible = targets.filter((t) => t.eligible);
-		const reason = (t) => t.eligible ? '' : ' · ' + apError(t.reason);
+		const targetUsesV2 = (t) => (t.sections || []).some((s) => s.isolate || s.ieee80211k || s.bss_transition);
+		const findTargetAp = (t) => (this.snap?.aps || []).find((a) =>
+			(t.id && a.id === t.id) || (t.mac && String(a.mac || '').toUpperCase() === String(t.mac).toUpperCase()));
+		const upgradeAction = (t) => {
+			const targetAp = findTargetAp(t);
+			return this.manageAPs && apModule?.prepare && targetAp
+				? [ ' ', E('button', { type: 'button', class: 'u-link', click: () => this.upgradeHelperCommand(targetAp) }, [ _('Get command') ]) ]
+				: [];
+		};
+		const reason = (t) => t.eligible ? '' : t.reason === 'helper_upgrade'
+			? [ ' · ' + _('Update device management on this AP for 802.11k/v and client isolation.'), ...upgradeAction(t) ]
+			: ' · ' + apError(t.reason);
 		const lines = targets.map((t) => E('li', {}, [
 			`${t.name}${t.address ? ' (' + t.address + ')' : ''}`,
-			t.eligible
-				? ' · ' + _('%d SSIDs').format((t.sections || []).length) +
+			...(t.eligible
+				? [ ' · ' + _('%d SSIDs').format((t.sections || []).length) +
 				  ((t.changes?.added?.length || 0) + (t.changes?.changed?.length || 0)
 					? ' · ' + _('added %d, changed %d').format(t.changes.added.length, t.changes.changed.length)
-					: '') + ' · ' + _('backup first')
-				: reason(t)
+					: '') + ' · ' + _('backup first') ]
+				: (Array.isArray(reason(t)) ? reason(t) : [ reason(t) ]))
 		]));
 		const error = E('p', { role: 'alert', class: 'u-bad', style: 'display:none' });
 		const results = E('div', {});
@@ -901,13 +1027,60 @@ return view.extend({
 		const deploy = E('button', { type: 'button', class: 'btn cbi-button-action', disabled: eligible.length ? null : '', click: async () => {
 			cancel.disabled = deploy.disabled = true; error.style.display = 'none';
 			try {
-				const r = await apModule.deployApply(args[0], args[1], args[2], true);
-				if (r?.error) throw new Error(apError(r.error));
-				dom.content(results, (r.results || []).map((x) => E('p', { class: x.ok ? '' : 'u-bad' }, [
-					x.name + ': ' + (x.ok ? _('Applied') + (x.backup ? ' · ' + _('backup saved') : '') : apError(x.error))
-				])));
 				deploy.remove();
+				const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+				for (const target of eligible) {
+					const r = await apModule.deployApply(args[0], [], [target.mac || target.id], true)
+						.catch(() => ({ error: 'apply' }));
+					const x = r.results?.[0] || { name: target.name, error: r.error || 'apply' };
+					const backupNote = x.backup ? ' · ' + _('backup saved') : '';
+					const needsRefresh = !x.ok && (x.error === 'helper_upgrade' || (x.error === 'apply' && (x.helper_refresh || targetUsesV2(target))));
+					const text = x.ok
+						? x.name + ': ' + (x.pending_confirm ? _('Applied · confirming…') : x.confirmed ? _('Applied and confirmed') : _('Applied')) + backupNote
+						: x.error === 'apply' && needsRefresh
+							? x.name + ': ' + apError(x.error) + ' ' + _('Earlier device management installs must be updated on this AP before deploying 802.11k/v or client isolation.')
+							: x.name + ': ' + apError(x.error);
+					const row = E('p', { class: x.ok ? '' : 'u-bad' }, [
+						text,
+						...(needsRefresh ? upgradeAction(target) : [])
+					]);
+					results.appendChild(row);
+					if (x.ok && x.pending_confirm) {
+						cancel.textContent = _('Confirming…');
+						const settleMs = this.deployConfirmSettleMs != null
+							? this.deployConfirmSettleMs
+							: (x.settle != null ? Math.max(0, Number(x.settle) * 1000) : 6000);
+						const retryMs = this.deployConfirmRetryMs ?? 4000;
+						const windowMs = this.deployConfirmWindowMs ?? 55000;
+						const deadline = Date.now() + Math.max(settleMs, windowMs);
+						if (settleMs > 0) await wait(settleMs);
+						let confirmed = false;
+						let lastErr = 'keep';
+						while (!confirmed) {
+							if (!apModule?.deployConfirm) { lastErr = 'keep'; break; }
+							try {
+								const c = await apModule.deployConfirm(x.mac, x.deployment);
+								if (c?.ok && c.confirmed) { confirmed = true; break; }
+								if (c?.error && c.error !== 'keep') { lastErr = c.error; break; }
+								lastErr = c?.error || 'keep';
+							} catch {
+								lastErr = 'keep';
+							}
+							const remaining = deadline - Date.now();
+							if (remaining <= 0) break;
+							await wait(Math.min(retryMs, remaining));
+						}
+						if (confirmed) {
+							row.className = '';
+							row.textContent = x.name + ': ' + _('Applied and confirmed') + (x.backup ? ' · ' + _('backup saved') : '');
+						} else {
+							row.className = 'u-bad';
+							row.textContent = x.name + ': ' + apError(lastErr);
+						}
+					}
+				}
 				cancel.textContent = _('Close');
+				cancel.disabled = false;
 				reload();
 			} catch (e) {
 				error.textContent = e.message || String(e); error.style.display = 'block';

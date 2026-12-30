@@ -53,7 +53,7 @@ function dataMock(svgEl) {
     svgEl,
     loadCss: async () => {},
     useStyles: async () => {},
-    icon: () => svgEl('svg'),
+    icon: (name) => svgEl('svg', { 'data-icon': name }),
     linkSpeed: (n) => n >= 1000 ? `${n / 1000} GbE` : `${n} Mbps`,
     fmtBytes: (n) => {
       n = +n || 0; const u = ['B', 'KB', 'MB', 'GB', 'TB']; let i = 0;
@@ -649,40 +649,51 @@ test('Main router shows live processor and memory charts and what uses them, eve
     };
     const ctx = await mount({ snap: localSnap(), hardware: localHardware(), processes: first });
     const { root } = ctx;
-    const live = root.querySelector('.u-hw-specs .u-hw-live');
-    assert.ok(live, 'charts are in the router card');
+    const live = root.querySelector('.u-hw-cards > .u-hw-live');
+    assert.ok(live);
     assert.match(live.textContent, /Processor/);
     assert.match(live.textContent, /Load average 0\.42, 0\.30, 0\.25 · 2 cores/);
-    assert.match(live.textContent, /Memory40%.*200 MB of 500 MB/);
-    assert.doesNotMatch(root.textContent, /CPU usage|Memory used/);
+    assert.match(live.textContent, /Memory used200 MB of 500 MB40% · 300 MB available/);
+    assert.match(live.textContent, /CPU temperature52 °CPeak 52 °C/);
     for (const label of ['Free space', 'OpenWrt', 'Kernel'])
       assert.ok([...root.querySelectorAll('.u-hw-kv-r span')].some(s => s.textContent === label), label);
 
     const perf = root.querySelector('.u-hw-perf');
     assert.ok(perf);
-    assert.ok(root.querySelector('.u-hw-cards.has-perf'));
-    assert.match(perf.querySelector('h2').textContent, /What uses the processor and memory/);
-    const [cpuCol, memCol] = perf.querySelectorAll('.u-hw-perf-col');
-    assert.match(cpuCol.textContent, /Measuring…/, 'first call has no CPU figures yet');
-    assert.deepEqual([...memCol.querySelectorAll('.u-hw-connname')].map(n => n.textContent), ['AdGuardHome', 'dnsmasq', 'uhttpd']);
-    assert.match(memCol.textContent, /60\.0 MB/);
+    assert.match(perf.textContent, /Measuring processor use…/);
+    assert.match(perf.querySelector('tbody tr').textContent, /Ad blocking-60\.0 MB/);
+    assert.doesNotMatch(perf.textContent, /AdGuardHome/, 'internal process name is not shown');
+    assert.ok(perf.querySelector('.u-hw-service svg[data-icon="shield"]'));
 
     clock.advance(5000);
-    const many = Array.from({ length: 8 }, (_, i) => ({ name: `p${i}`, memory: (i + 1) * 1e6, cpu: i }));
+    const many = Array.from({ length: 8 }, (_, i) => ({ name: `p${i}`, memory: (i + 1) * 1e6, cpu: 7 - i }));
     ctx.setProcesses({ ...first, cpu: 37, memoryUsed: 250 * 1e6, processes: many });
     await ctx.poll();
     assert.equal(ctx.procCalls.length, 2, 'processes are read on every poll');
     assert.equal(ctx.hwCalls.length, 1);
     const live2 = root.querySelector('.u-hw-live');
     assert.match(live2.textContent, /Processor37%/);
-    assert.match(live2.textContent, /Memory50%/);
-    assert.equal(live2.querySelectorAll('.u-hw-trendline polyline').length, 1, 'memory has two points, CPU one');
+    assert.match(live2.textContent, /Memory used250 MB of 500 MB50%/);
+    assert.equal(live2.querySelectorAll('.u-hw-live-c .u-hw-trendline polygon').length, 1, 'memory has two points, CPU one');
     assert.equal(ctx.view.perf.cpu.length, 1);
     assert.equal(ctx.view.perf.mem.length, 2);
-    const [cpu2, mem2] = root.querySelectorAll('.u-hw-perf-col');
-    assert.deepEqual([...cpu2.querySelectorAll('.u-hw-connname')].map(n => n.textContent), ['p7', 'p6', 'p5', 'p4', 'p3', 'p2']);
-    assert.match(cpu2.textContent, /7\.0%/);
-    assert.equal(mem2.querySelectorAll('.u-hw-connrow').length, 6);
+    const firstRow = () => root.querySelector('.u-hw-services tbody tr').textContent;
+    assert.match(firstRow(), /^p07\.0%/);
+    assert.ok(root.querySelector('.u-hw-service svg[data-icon="box"]'));
+    assert.ok(root.querySelector('[data-sort="cpu"] [data-icon="arrow-down"]'));
+    root.querySelector('[data-sort="memory"]').click();
+    assert.match(firstRow(), /^p70\.0%/);
+    await ctx.poll();
+    assert.match(firstRow(), /^p70\.0%/, 'memory order survives refresh');
+    assert.equal(root.querySelectorAll('.u-hw-services tbody tr').length, 6, 'row count stays at six after CPU samples arrive');
+
+    const lastReading = new Date(Date.now()).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+    clock.advance(20000);
+    ctx.setProcesses(null);
+    ctx.setHardware(null);
+    await ctx.poll();
+    const ends = [...root.querySelectorAll('.u-hw-live .u-hw-trend-l span:last-child')];
+    assert.deepEqual(ends.map(el => el.textContent), [lastReading, lastReading, lastReading]);
 
     // Samples older than 10 minutes drop out.
     for (let i = 0; i < 130; i++) { clock.advance(5000); ctx.view.samplePerf(null, { cpu: 5, memoryUsed: 1, memoryTotal: 2 }); }
@@ -691,6 +702,19 @@ test('Main router shows live processor and memory charts and what uses them, eve
   } finally {
     clock.restore();
   }
+});
+
+	test('Top services uses plain names and renders for a remote scope when processes are provided', async () => {
+  const dom = makeDom();
+	const { window, document, E, svgEl } = dom;
+  const hw = loadHardwareModule({ window, document, E, svgEl, _: (s) => s, data: dataMock(svgEl) },
+    async () => null, async () => null);
+  const node = hw.render({ remote: true, snap: {}, hardware: { cpu: 10 },
+    processes: { memoryTotal: 100e6, cpu: 5, processes: [ { name: 'easywrt-nlbwmon', memory: 20e6, cpu: 2 } ] } });
+  const perf = node.querySelector('.u-hw-perf');
+  assert.ok(perf, 'remote scope renders the service list when data is provided');
+  assert.match(perf.textContent, /Traffic analytics/);
+  assert.doesNotMatch(perf.textContent, /easywrt-nlbwmon|nlbwmon/);
 });
 
 test('Paired AP scope and a denied processes call keep the plain rows', async () => {
@@ -713,4 +737,32 @@ test('Paired AP scope and a denied processes call keep the plain rows', async ()
   const denied = await mount({ snap: localSnap(), hardware: localHardware({ cpu: 20 }), processesDenied: true });
   assert.equal(denied.root.querySelector('.u-hw-perf'), null, 'no list without the processes method');
   assert.match(denied.root.querySelector('.u-hw-live').textContent, /Processor20%/, 'charts fall back to the hardware reading');
+});
+
+test('Main router shows temporary storage and swap only when the router has them', async () => {
+  const info = { ...localSnap().info, tmp: { total: 250000, used: 12500, free: 237500 }, swap: { total: 128e6, free: 96e6 } };
+  const rows = async (opts) => {
+    const { root } = await mount({ hardware: localHardware(), ...opts });
+    return Object.fromEntries([...root.querySelectorAll('.u-hw-kv-r')].map((r) => [...r.children].map((c) => c.textContent)));
+  };
+  let kv = await rows({ snap: localSnap({ info }) });
+  assert.equal(kv['Temporary storage'], '12.8 MB of 256 MB');
+  assert.equal(kv.Swap, '32.0 MB of 128 MB');
+
+  kv = await rows({ snap: localSnap({ info }), hardware: localHardware({ swapZram: true }) });
+  assert.equal(kv['Swap (zram)'], '32.0 MB of 128 MB');
+  assert.equal(kv.Swap, undefined);
+
+  // Unused swap still exists; a router without swap or /tmp figures shows neither row.
+  kv = await rows({ snap: localSnap({ info: { ...info, swap: { total: 128e6, free: 128e6 } } }) });
+  assert.equal(kv.Swap, '0 B of 128 MB');
+  for (const none of [ { swap: { total: 0, free: 0 }, tmp: { total: 0, used: 0 } }, { swap: undefined, tmp: undefined } ]) {
+    kv = await rows({ snap: localSnap({ info: { ...info, ...none } }) });
+    assert.equal(Object.keys(kv).some((k) => /Swap|Temporary/.test(k)), false);
+  }
+
+  // The router's own figures never appear on an access point.
+  const ap = { id: 'ap1', name: 'Garage', online: true, pending: false, clients: [], ports: [], hardware: { model: 'AX3000' } };
+  kv = await rows({ url: 'https://router.test/admin/ports#ap=ap1', snap: localSnap({ info, aps: [ap] }), apSnapshot: { aps: [ap] } });
+  assert.equal(Object.keys(kv).some((k) => /Swap|Temporary/.test(k)), false);
 });

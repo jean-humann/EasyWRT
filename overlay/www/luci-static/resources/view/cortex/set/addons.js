@@ -16,6 +16,14 @@ const callReview = rpc.declare({ object: 'easywrt.addons', method: 'review', par
 const callApply = rpc.declare({ object: 'easywrt.addons', method: 'apply', params: [ 'ids', 'operation', 'confirm' ], reject: true });
 const callJobStatus = rpc.declare({ object: 'easywrt.addons', method: 'job_status', params: [ 'id' ], reject: true });
 const callAdguardState = rpc.declare({ object: 'easywrt.addons', method: 'adguard_service_state', reject: true });
+const callFeatureReview = rpc.declare({ object: 'easywrt.addons', method: 'feature_review', params: [ 'feature' ], reject: true });
+const callFeatureApply = rpc.declare({ object: 'easywrt.addons', method: 'feature_apply', params: [ 'feature', 'confirm' ], reject: true });
+
+/* the OpenWrt packages an add-on needs (as in guided setup) */
+const FEATURE_BY_ADDON = {
+	traffic: 'activity', history: 'history', latency: 'measurements', clientid: 'clients',
+	chanai: 'channels', speedtest: 'measurements', adguard: 'protection'
+};
 
 const JOB_POLL_MS = 800;
 const JOB_MAX_POLLS = 150;
@@ -44,11 +52,18 @@ function jobFailureText(job, fallback) {
 }
 
 async function waitForJob(id, onProgress) {
+	let failures = 0;
 	for (let i = 0; i < JOB_MAX_POLLS; i++) {
 		let raw;
 		try {
 			raw = await callJobStatus(id);
+			failures = 0;
 		} catch (e) {
+			/* rpcd reloads at the end of a job, so a few calls can fail */
+			if (++failures <= 5) {
+				await new Promise((resolve) => window.setTimeout(resolve, JOB_POLL_MS));
+				continue;
+			}
 			return { done: true, ok: false, error: 'progress',
 				reason: _('Could not check whether the change finished. Refresh the add-ons list before trying again.') };
 		}
@@ -64,6 +79,18 @@ async function waitForJob(id, onProgress) {
 	}
 	return { done: true, ok: false, error: 'timeout',
 		reason: _('The change is still running. Refresh the add-ons list to check the result.') };
+}
+
+async function callFeatureRetry(call, ...args) {
+	let last;
+	for (let attempt = 0; attempt < 5; attempt++) {
+		try { return await call(...args); }
+		catch (e) {
+			last = e;
+			if (attempt < 4) await new Promise((resolve) => window.setTimeout(resolve, JOB_POLL_MS));
+		}
+	}
+	throw last;
 }
 
 function routeParts(route) {
@@ -735,6 +762,34 @@ return view.extend({
 					return;
 				}
 			}
+			/* then the OpenWrt packages it needs; a failure here leaves the add-on installed */
+			let packagesNote = '';
+			let packageWarnings = [];
+			const feature = operation === 'install' ? FEATURE_BY_ADDON[pkg.id] : null;
+			if (feature) {
+				const fr = await callFeatureRetry(callFeatureReview, feature).catch(() => null);
+				if (!fr || typeof fr !== 'object')
+					packagesNote = _('They could not be checked.');
+				else if (fr.ok === false)
+					packagesNote = str(fr.reason) || _('Its OpenWrt packages could not be checked.');
+				else if (fr.can_apply === true) {
+					const pkgBusy = _('Installing OpenWrt packages for %s…').format(pkg.name);
+					status.textContent = pkgBusy;
+					const fa = await callFeatureRetry(callFeatureApply, feature, true).catch(() => null);
+					const fj = fa && fa.accepted === true && str(fa.job?.id) ? await waitForJob(fa.job.id, (j) => {
+						if (status.isConnected) status.textContent = jobProgressText(j, pkgBusy);
+					}) : fa;
+					if (fj && Array.isArray(fj.warnings))
+						packageWarnings = fj.warnings.map(str).filter(Boolean);
+					/* still running, or installed but the reload after it failed: not "not installed" */
+					if (fj && (fj.error === 'timeout' || fj.error === 'progress' || fj.error === 'reload_failed'))
+						packageWarnings.push(fj.error === 'reload_failed'
+							? _('Its OpenWrt packages were installed, but the router did not reload them: %s').format(jobFailureText(fj, ''))
+							: _('Its OpenWrt packages may still be installing. Refresh the add-ons list to check them.'));
+					else if (!fj || fj.ok !== true)
+						packagesNote = jobFailureText(fj, _('Its OpenWrt packages could not be installed.'));
+				}
+			}
 			const routesChanged = () => beforeRoutes !== this.routeSignature();
 			this.busy = null;
 			await this.refresh();
@@ -750,7 +805,9 @@ return view.extend({
 						: _('The add-on was removed from the router.'))
 					: (adguard
 						? _('The add-on files were installed. Open %s to install or set up the service.').format(pkg.name)
-						: _('The add-on was installed on the router.'))
+						: _('The add-on was installed on the router.')) +
+					(packagesNote ? ' ' + _('Its OpenWrt packages were not installed: %s Install them later in Settings → Management.').format(packagesNote) : '') +
+					(packageWarnings.length ? ' ' + packageWarnings.join(' ') : '')
 			};
 			this.actionOutcome = outcome;
 			this.applying = false;

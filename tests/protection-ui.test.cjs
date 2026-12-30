@@ -115,7 +115,7 @@ async function domPanel(options = {}) {
 	const { document } = window;
 	window.String.prototype.format = function (...args) { return this.replace(/%[ds]/g, () => args.shift()); };
 	window.HTMLElement.prototype.scrollIntoView = () => {};
-	const calls = { engine: 0, snapshot: 0 };
+	const calls = { engine: 0, snapshot: 0, services: 0 }, writes = [], dialog = document.createElement('div');
 	function E(tag, attrs = {}, children = []) {
 		const el = document.createElement(tag);
 		for (const [key, val] of Object.entries(attrs || {})) {
@@ -136,6 +136,8 @@ async function domPanel(options = {}) {
 			if (options.snapshot) return options.snapshot();
 			return { protection: true, filtering: true, domains: [], allowed: [], stats: { queries: 0, blocked: 0 }, blocks: [], lists: [], clients: [] };
 		},
+		services: async () => { calls.services++; return options.services; },
+		configure: async (...args) => { writes.push(args.slice(2)); return { ok: true }; },
 		adguard_service_state: async () => ({ ok: true, ownership: { mode: 'managed', origin: 'new' }, installed: true, ready: true, setup: false, snapshots: [] }),
 		dependencies: async () => options.dependencies || { missing: {} },
 		adguard_job_status: async (id) => ({ id, done: true, ok: true, steps: [] }),
@@ -145,7 +147,9 @@ async function domPanel(options = {}) {
 	};
 	const env = {
 		window, URL, E,
-		ui: { menu: { load: async () => tree }, showModal() {}, hideModal() {} },
+		ui: { menu: { load: async () => tree },
+			showModal(title, children) { dialog.replaceChildren(E('h4', {}, [title]), ...children.filter(Boolean)); },
+			hideModal() { dialog.replaceChildren(); } },
 		recognition: { app: () => '', device: () => '' }, cui: { icon: () => '', client: () => '' },
 		network: { load: async () => ({ clients: [] }), fmtBytes: n => n + ' B' },
 		dnsActivity: { guardTotals: () => ({}), message: () => '', share: () => null, snapshot: async () => null },
@@ -159,9 +163,9 @@ async function domPanel(options = {}) {
 	};
 	const view = vm.runInNewContext(`String.prototype.format = function(...args) { return this.replace(/%[ds]/g, () => args.shift()); }; (function(){${source}})()`, env);
 	const root = view.render();
-	document.body.append(root);
+	document.body.append(root, dialog);
 	await tick(); await tick();
-	return { window, document, root, calls };
+	return { window, document, root, calls, writes, dialog };
 }
 
 test('lightweight protection uses logged totals and confirms before toggling', async () => {
@@ -656,7 +660,7 @@ test('auth gate trusts service-detected saved accounts and does not offer connec
 test('auth gate keeps sign-in and setup available for an unsaved managed service', async () => {
 	const p = await panel({ error: 'auth', protection: null },
 		{ profile: 'adguardhome', installed: true, running: true, saved: false, managed: false },
-		null, { service: { ok: true, ownership: { mode: 'managed', origin: 'import' }, installed: true, ready: true, setup: false } });
+		null, { service: { ok: true, ownership: { mode: 'managed', origin: 'import' }, installed: true, ready: false, setup: true } });
 	assert.ok(p.nodes().includes('Connect AdGuard Home'));
 	assert.ok(p.nodes().some(n => n.tag === 'button' && n.children[0] === 'Set up EasyWRT access'));
 	assert.ok(p.nodes().includes('Connect only'));
@@ -666,10 +670,20 @@ test('auth gate keeps sign-in and setup available for an unsaved managed service
 	await tick();
 	assert.equal(JSON.stringify(p.reviews()[0].slice(1)), JSON.stringify(['setup', 'managed', {}]));
 
+	const reconnect = await panel({ error: 'auth', protection: null },
+		{ profile: 'adguardhome', installed: true, running: true, saved: false, managed: false },
+		null, { service: { ok: true, ownership: { mode: 'managed', origin: 'import' }, installed: true, ready: true, setup: false } });
+	assert.ok(reconnect.nodes().includes('Reconnect to AdGuard Home'));
+	assert.equal(reconnect.nodes().includes('Connect AdGuard Home'), false);
+	assert.equal(reconnect.nodes().some(n => n.tag === 'button' && n.children[0] === 'Set up EasyWRT access'), false);
+	assert.ok(reconnect.input('Username'));
+	assert.ok(reconnect.input('Password'));
+
 	const readOnly = await panel({ error: 'auth', protection: null },
 		{ profile: 'adguardhome', installed: true, running: true, saved: false, managed: false },
 		null, { readOnly: true, service: { ok: true, ownership: { mode: 'managed', origin: 'import' }, installed: true, ready: true, setup: false } });
 	assert.equal(readOnly.nodes().includes('Connect AdGuard Home'), false);
+	assert.equal(readOnly.nodes().includes('Reconnect to AdGuard Home'), false);
 	assert.equal(readOnly.nodes().some(n => n.tag === 'button' && n.children[0] === 'Set up EasyWRT access'), false);
 	assert.equal(readOnly.input('Password'), undefined);
 });
@@ -1061,4 +1075,239 @@ test('transient feature review failures stay retryable', async () => {
 	await tick(); await tick();
 	assert.equal(attempts, 2);
 	assert.match(String(p.dialog.children[0]), /Install required packages/);
+});
+
+const catalog = { services: [
+	{ id: 'tiktok', name: 'TikTok', group: 'social_network' },
+	{ id: 'youtube', name: 'YouTube', group: 'streaming' },
+	{ id: 'netflix', name: 'Netflix', group: 'streaming' }
+] };
+async function servicesPanel(client, options = {}) {
+	const p = await domPanel({ services: catalog, snapshot: () => ({ protection: options.protection !== false, filtering: true,
+		domains: [], allowed: [], stats: {}, blocks: [], lists: [],
+		clients: [{ name: 'Phone', ids: ['192.0.2.1'], paused: false, global: true, globalServices: false, services: ['youtube'], ...client }] }), ...options });
+	const find = (text, node = p.document) => [...node.querySelectorAll('button')].find(b => b.textContent === text);
+	return { ...p, find,
+		open: async () => { find('Blocked services').click(); await tick(); await tick(); },
+		box: name => [...p.dialog.querySelectorAll('label')].find(l => l.textContent.trim() === name),
+		mode: value => {
+			const select = p.dialog.querySelector('select');
+			if (value) { select.value = value; select.dispatchEvent(new p.window.Event('change')); }
+			return select.value;
+		},
+		save: async () => { find('Save', p.dialog).click(); await tick(); await tick(); } };
+}
+
+test('blocked services can be searched, changed and saved for one device', async () => {
+	const p = await servicesPanel();
+	assert.match(p.root.textContent, /Blocked services: 1\./);
+	assert.equal(p.calls.services, 0, 'the catalog loads only when needed');
+	await p.open();
+	assert.equal(p.mode(), 'custom');
+	assert.deepEqual([...p.dialog.querySelectorAll('legend')].map(n => n.textContent), ['Social networks', 'Streaming']);
+	assert.deepEqual(['TikTok', 'YouTube', 'Netflix'].map(n => p.box(n).querySelector('input').checked), [false, true, false]);
+	const search = p.dialog.querySelector('input[type=search]');
+	const query = text => { search.value = text; search.dispatchEvent(new p.window.Event('input')); };
+	query(' TIK ');
+	assert.equal(p.box('TikTok').style.display, 'flex');
+	assert.equal(p.box('YouTube').style.display, 'none');
+	assert.equal(p.box('YouTube').closest('fieldset').style.display, 'none');
+	p.box('TikTok').querySelector('input').click();
+	query('[a-z(.*+?$');
+	const empty = [...p.dialog.querySelectorAll('p')].find(n => n.textContent === 'No matching services.');
+	assert.notEqual(empty.style.display, 'none');
+	query('');
+	assert.equal(empty.style.display, 'none');
+	assert.equal(p.box('TikTok').style.display, 'flex');
+	assert.equal(p.box('YouTube').style.display, 'flex');
+	assert.deepEqual(p.writes, []);
+	await p.save();
+	assert.equal(p.writes.length, 1);
+	assert.equal(p.writes[0][0], 'client_services');
+	const saved = JSON.parse(p.writes[0][1]);
+	assert.deepEqual({ ...saved, services: saved.services.sort() }, { name: 'Phone', global: false, services: ['tiktok', 'youtube'] });
+	assert.equal(p.calls.snapshot, 2, 'saving reloads the device state');
+});
+
+test('a device can return to the global service list', async () => {
+	const p = await servicesPanel();
+	await p.open();
+	const list = p.dialog.querySelector('input[type=search]').parentElement;
+	assert.notEqual(list.style.display, 'none');
+	p.mode('global');
+	assert.equal(list.style.display, 'none');
+	await p.save();
+	assert.deepEqual(JSON.parse(p.writes[0][1]), { name: 'Phone', global: true });
+
+	const inherited = await servicesPanel({ globalServices: true, services: [] });
+	assert.doesNotMatch(inherited.root.textContent, /Blocked services: /);
+	await inherited.open();
+	assert.equal(inherited.mode(), 'global');
+	inherited.find('Cancel', inherited.dialog).click();
+	assert.deepEqual(inherited.writes, []);
+});
+
+test('blocked services copy states the DNS limits and whether protection is off', async () => {
+	const p = await servicesPanel();
+	await p.open();
+	assert.match(p.dialog.textContent, /DNS-based service blocking \(AdGuard Home\)/);
+	assert.match(p.dialog.textContent, /VPN, encrypted DNS or fixed IP addresses can bypass it/);
+	assert.doesNotMatch(p.dialog.textContent, /DPI|deep packet|guarantee|protection is off/i);
+	const off = await servicesPanel({}, { protection: false });
+	await off.open();
+	assert.match(off.dialog.textContent, /protection is off/);
+});
+
+test('blocked services are not offered for paused, network, unsupported or missing clients', async () => {
+	const paused = await servicesPanel({ paused: true });
+	assert.equal(paused.find('Blocked services'), undefined);
+	assert.ok(paused.find('Resume'));
+	assert.match(paused.root.textContent, /can’t be changed while paused/);
+	for (const client of [{ ids: ['192.0.2.0/24'] }, { globalServices: null }])
+		assert.equal((await servicesPanel(client)).find('Blocked services'), undefined);
+	const readOnly = await servicesPanel({}, { readOnly: true });
+	assert.equal(readOnly.find('Blocked services'), undefined);
+	const absent = await servicesPanel({}, { engine: { profile: 'none', installed: false } });
+	assert.equal(absent.find('Blocked services'), undefined);
+	assert.equal(absent.calls.services, 0);
+});
+
+test('a failed service list reports the error without opening the editor', async () => {
+	const p = await servicesPanel({}, { services: { error: 'unsupported' } });
+	await p.open();
+	assert.match(p.root.querySelector('[role=status]').textContent, /not available here/);
+	assert.equal(p.dialog.childNodes.length, 0);
+	assert.ok(!p.root.querySelector('[inert]'));
+});
+
+test('an incomplete catalog cannot drop existing custom blocks', async () => {
+	const p = await servicesPanel({ services: ['youtube', 'missing'] });
+	await p.open();
+	assert.equal(p.find('Save', p.dialog).disabled, true);
+	p.mode('global');
+	assert.equal(p.find('Save', p.dialog).disabled, false);
+});
+
+test('an empty service catalog shows an explicit empty state without crashing', async () => {
+	const p = await servicesPanel({}, { services: { services: [] } });
+	await p.open();
+	const msg = [...p.dialog.querySelectorAll('p')].find(n => n.textContent === 'No services available.');
+	assert.ok(msg, 'expected empty catalog message');
+	assert.equal(p.find('Save', p.dialog).disabled, true);
+	p.mode('global');
+	assert.equal(p.find('Save', p.dialog).disabled, false);
+	p.mode('custom');
+	assert.equal(msg.style.display, 'block');
+});
+
+test('banIP summary is hidden when not installed and renders read-only runtime details when active', async () => {
+	const hidden = await panel({}, { profile: 'adguardhome', installed: true, running: true });
+	const hiddenText = hidden.nodes().filter(n => typeof n === 'string').join(' ');
+	assert.doesNotMatch(hiddenText, /\bbanIP\b/);
+
+	const activeBanip = {
+		installed: true,
+		available: true,
+		status: 'active',
+		entries: 1622,
+		feeds: ['dshield', 'feodo', 'spamhaus', 'threat'],
+		local_lists: ['allowlist', 'blocklist'],
+		last_run: { at: '2026-12-28 07:38:49', mode: 'restart', duration: '0m 2s' },
+		luci: true
+	};
+	const active = await panel({}, { profile: 'adguardhome', installed: true, running: true, banip: activeBanip });
+	const activeNodes = active.nodes();
+	const activeText = activeNodes.filter(n => typeof n === 'string').join(' ');
+	assert.match(activeText, /\bbanIP\b/);
+	assert.match(activeText, /Loaded entries/);
+	assert.match(activeText, /Loaded entries in banIP sets, not blocked connections\./);
+	assert.doesNotMatch(activeText, /blocked attacks|attacks blocked/i);
+	assert.ok(activeNodes.includes((1622).toLocaleString()));
+	assert.ok(activeNodes.includes('Active feeds'));
+	assert.ok(activeNodes.includes('4'));
+	assert.ok(activeNodes.includes('dshield, feodo, spamhaus, threat · local: allowlist, blocklist'));
+	assert.ok(activeNodes.includes('Last run'));
+	assert.ok(activeNodes.includes('2026-12-28 07:38:49 · restart · 0m 2s'));
+	const luciLink = activeNodes.find(n => n.tag === 'a' && n.children?.[0] === 'Open in LuCI');
+	assert.ok(luciLink);
+	assert.equal(luciLink.attrs.href, '/cgi-bin/luci/admin/services/banip');
+	assert.equal(active.writes.length, 0);
+
+	const noLuci = await panel({}, { profile: 'none', installed: false, banip: { ...activeBanip, luci: false } });
+	assert.ok(noLuci.nodes().includes('banIP'));
+	assert.equal(noLuci.nodes().some(n => n.tag === 'a' && n.children?.[0] === 'Open in LuCI'), false);
+});
+
+test('banIP unavailable state reports Unavailable without showing zero blocklist entries', async () => {
+	const p = await panel({}, {
+		profile: 'none',
+		installed: false,
+		banip: {
+			installed: true,
+			available: false,
+			status: 'unavailable',
+			entries: null,
+			feeds: null,
+			local_lists: null,
+			last_run: null,
+			luci: true
+		}
+	});
+	const nodes = p.nodes();
+	const text = nodes.filter(n => typeof n === 'string').join(' ');
+	assert.match(text, /\bbanIP\b/);
+	assert.ok(nodes.includes('Unavailable'));
+	assert.match(text, /runtime status is unavailable/i);
+	assert.doesNotMatch(text, /Loaded entries/);
+	assert.equal(nodes.includes('0'), false);
+	assert.ok(nodes.some(n => n.tag === 'a' && n.attrs?.href === '/cgi-bin/luci/admin/services/banip'));
+});
+
+test('banIP handles stopped status, local-only lists, adblock-fast and read-only views', async () => {
+	const stopped = await panel({}, {
+		profile: 'adblock-fast',
+		enabled: true,
+		available: true,
+		banip: {
+			installed: true,
+			available: true,
+			status: 'stopped',
+			entries: null,
+			feeds: [],
+			local_lists: ['allowlist', 'blocklist'],
+			last_run: null,
+			luci: false
+		}
+	});
+	const stoppedNodes = stopped.nodes();
+	const stoppedText = stoppedNodes.filter(n => typeof n === 'string').join(' ');
+	assert.ok(stoppedNodes.includes('Stopped'));
+	assert.ok(stoppedNodes.includes('Local lists only: allowlist, blocklist'));
+	assert.ok(stoppedNodes.includes('Unavailable'));
+	assert.doesNotMatch(stoppedText, /Open in LuCI/);
+
+	const ro = await domPanel({
+		readOnly: true,
+		engine: {
+			profile: 'adguardhome',
+			installed: true,
+			running: true,
+			banip: {
+				installed: true,
+				available: true,
+				status: 'active',
+				entries: 1622,
+				feeds: ['spamhaus'],
+				local_lists: [],
+				last_run: { at: '2026-12-28 07:38:49', mode: 'restart', duration: '0m 2s' },
+				luci: true
+			}
+		}
+	});
+	const roText = ro.document.body.textContent;
+	assert.match(roText, /banIP/);
+	assert.match(roText, /Loaded entries/);
+	assert.match(roText, /spamhaus/);
+	const link = ro.document.querySelector('a[href="/cgi-bin/luci/admin/services/banip"]');
+	assert.equal(link, null, 'no link when the banIP route is missing from the user menu');
 });

@@ -17,15 +17,17 @@
 
 const callEvents = rpc.declare({ object: 'easywrt.timeline', method: 'events', expect: { '': {} } });
 const callState = rpc.declare({ object: 'easywrt.timeline', method: 'state', params: [ 'time' ], expect: { '': {} } });
-const callChanges = rpc.declare({ object: 'easywrt.timeline', method: 'changes', params: [ 'from', 'to' ], expect: { '': {} } });
+const callChanges = rpc.declare({ object: 'easywrt.timeline', method: 'changes', params: [ 'from', 'to', 'version' ], expect: { '': {} } });
 
 /* Recorded device changes: label, tone, chip icon, category. */
 const CHANGE = {
 	online: [ _('Online'), 'ok', 'power', 'device' ],
 	offline: [ _('Offline'), 'warn', 'power', 'device' ],
-	roamed: [ _('Roamed'), 'info', 'wifi', 'wifi' ],
-	band: [ _('Band changed'), 'info', 'wifi', 'wifi' ],
-	ip: [ _('IP changed'), 'muted', 'network', 'device' ]
+	roamed: [ _('Roamed'), 'info', 'arrow-down-up', 'wifi' ],
+	band: [ _('Band changed'), 'info', 'radio-tower', 'wifi' ],
+	ip: [ _('IP changed'), 'muted', 'network', 'device' ],
+	ap_offline: [ _('Stopped reporting'), 'warn', 'router', 'device' ],
+	ap_online: [ _('Reporting again'), 'ok', 'router', 'device' ]
 };
 const TONE_RANK = { warn: 0, info: 1, ok: 2, muted: 3 };
 
@@ -58,7 +60,7 @@ const dateShort = (key) => {
 	if (!d) return key;
 	try {
 		return new Intl.DateTimeFormat(undefined, { day: 'numeric', month: 'short' }).format(d);
-	} catch (e) {
+	} catch {
 		return key;
 	}
 };
@@ -66,7 +68,7 @@ const timeOf = (sec) => {
 	const d = new Date(sec * 1000);
 	try {
 		return new Intl.DateTimeFormat(undefined, { hour: '2-digit', minute: '2-digit', hour12: false }).format(d);
-	} catch (e) {
+	} catch {
 		return `${pad(d.getHours())}:${pad(d.getMinutes())}`;
 	}
 };
@@ -126,7 +128,8 @@ function changeEvents(reply) {
 		if (!spec || !Number.isFinite(time) || time <= 0 || !mac) continue;
 		const where = [ cleanText(raw.ssid), bandOf(raw.band) ].filter(Boolean).join(' ');
 		const uplink = nameOf(raw.uplink);
-		let detail = where || uplink;
+		const ap = raw.kind.startsWith('ap_');
+		let detail = ap ? _('Access Point') : where || uplink;
 		if (raw.kind === 'roamed' && nameOf(raw.from) && nameOf(raw.to)) detail = `${nameOf(raw.from)} → ${nameOf(raw.to)}`;
 		if (raw.kind === 'ip') detail = nameOf(raw.from) && nameOf(raw.to) ? `${nameOf(raw.from)} → ${nameOf(raw.to)}` : cleanText(raw.ip);
 		const session = Number(raw.session);
@@ -137,7 +140,7 @@ function changeEvents(reply) {
 		].filter(Boolean).join(' · ');
 		events.push({
 			time, kind: raw.kind, category: spec[3], device: mac, name: cleanText(raw.name), action: spec[0], tone: spec[1], chip: spec[2],
-			detail, meta, signal: raw.signal == null ? '' : cleanText(raw.signal), source: '', change: true
+			detail, meta, signal: raw.signal == null ? '' : cleanText(raw.signal), source: '', change: true, ap
 		});
 	}
 
@@ -162,8 +165,146 @@ function toneOf(event) {
 	const action = String(event.action || '').toLowerCase();
 	if (/disconnect|\bdown\b|no response|fail|lost|error|offline|unreachable|unavailable/.test(action)) return 'warn';
 	if (/roam|switch|handover|moved/.test(action)) return 'info';
-	if (/connect|link up|joined|restored|recovered|online|started|assigned/.test(action)) return 'ok';
+	if (/connect|link up|joined|restored|recovered|online|started|assigned|obtained|delegated/.test(action)) return 'ok';
 	return 'muted';
+}
+
+// The log RPC sorts equal timestamps alphabetically, not in handshake order.
+const STEP = { Disconnected: 1, Authenticated: 2, Associated: 3, Connected: 4, Roamed: 5,
+	'Address requested': 6, 'Address offered': 7, 'Address assigned': 8 };
+const STEP_ICON = {
+	'Authentication failed': 'circle-x', 'VPN down': 'lock',
+	Disconnected: 'wifi-off', Authenticated: 'key-round', Associated: 'plug', Connected: 'wifi', Roamed: 'arrow-down-up',
+	'Address requested': 'arrow-up', 'Address offered': 'arrow-down', 'Address assigned': 'circle-check'
+};
+// Match a roam to the previous disconnect before attaching its simultaneous band change.
+const stepOf = e => e.kind === 'band' ? 10 : e.change ? 9 : Object.hasOwn(STEP, e.action) ? STEP[e.action] : 0;
+const hasCategory = (e, id) => e.category === id || e.steps?.some(step => step.category === id);
+
+function connectionRows(events) {
+	const rows = [], pending = new Map(), retries = new Map(), outages = new Map();
+	// DHCP and VPN retries back off far past the short Wi-Fi handshake window.
+	function repeat(repeats, key, steps) {
+		const last = steps[steps.length - 1];
+		const vpn = last.category === 'vpn';
+		let row = repeats.get(key);
+		if (!row || row.detail !== last.detail || last.time - row.steps[0].time > (vpn ? 1800 : 180) ||
+			steps[0].time - row.time > (vpn ? 660 : 65)) {
+			repeats.set(key, row = { ...last, steps: [], attempts: 0 });
+			rows.push(row);
+		}
+		row.steps.push(...steps);
+		row.time = last.time;
+		row.attempts += vpn ? 1 : steps.filter(e => e.action === 'Address offered').length;
+		if (row.attempts < 2) return;
+		const start = timeOf(row.steps[0].time), end = timeOf(row.time);
+		row.meta = (vpn ? _('%d occurrences') : _('%d attempts')).format(row.attempts) + (start !== end ? ` · ${start}–${end}` : '');
+		if (!vpn) Object.assign(row, { action: _('DHCP retries'), tone: 'warn' });
+	}
+	function finish(group) {
+		const { steps, change, connected, roam, down } = group;
+		const last = steps[steps.length - 1];
+		if (group.failed && steps.length > 1) {
+			rows.push({ ...last, steps, meta: _('%d attempts').format(steps.length) });
+			return;
+		}
+		if (group.lease) {
+			const mac = last.device.toUpperCase();
+			const requested = steps.some(e => e.action === 'Address requested');
+			const offered = steps.some(e => e.action === 'Address offered' && e.detail === last.detail);
+			if (requested && last.detail && last.action === 'Address offered') return repeat(retries, mac, steps);
+			retries.delete(mac);
+			if (requested && group.assigned && last.detail) {
+				if (offered) return rows.push({ ...last, steps });
+				if (steps.length === 2 && steps[0].detail === last.detail)
+					return rows.push({ ...last, steps, action: _('Address renewed'), tone: 'ok' });
+			}
+			return rows.push(...steps);
+		}
+		const anchor = change || roam || connected || down;
+		if (!anchor || steps.length === 1) return rows.push(...steps);
+		// An unsuccessful attempt is not part of the preceding disconnect.
+		if (anchor === down) {
+			const end = steps.findIndex(e => e.action !== 'Disconnected');
+			if (end >= 0) rows.push(...steps.splice(end));
+			if (steps.length === 1) return rows.push(down);
+		}
+		const row = { ...anchor, steps };
+		if (connected && !roam && (!change || change.kind === 'online'))
+			row.action = down ? _('Reconnected') : _('Connected');
+		row.signal ||= steps.find(e => e.signal && e.action !== 'Disconnected')?.signal;
+		row.detail ||= connected?.detail || steps.find(e => e.category === 'wifi' && e.detail)?.detail;
+		rows.push(row);
+	}
+
+	for (const e of events.sort((a, b) => a.time - b.time || stepOf(a) - stepOf(b))) {
+		if (e.category === 'vpn' && e.device) {
+			if (e.action === 'VPN down') {
+				if (!outages.has(e.device)) outages.set(e.device, new Map());
+				repeat(outages.get(e.device), e.source, [e]);
+			} else {
+				if (['VPN up', 'VPN link up', 'VPN restarted'].includes(e.action)) outages.delete(e.device);
+				rows.push(e);
+			}
+			continue;
+		}
+		if (e.ap || !['wifi', 'device'].includes(e.category) || !/^([0-9a-f]{2}:){5}[0-9a-f]{2}$/i.test(e.device)) {
+			rows.push(e);
+			continue;
+		}
+		const mac = e.device.toUpperCase();
+		let group = pending.get(mac);
+		const dhcp = !e.change && stepOf(e) >= STEP['Address requested'];
+		const recorded = ['online', 'offline', 'roamed', 'band'].includes(e.kind);
+		const failed = e.action === 'Authentication failed';
+		const routine = failed || (e.change ? recorded : stepOf(e) > 0);
+		if (group) {
+			const { steps, down, connected, roam, change, joining, assigned } = group;
+			// Keep the existing 60s tolerance only for delayed history samples.
+			const matches = recorded && !change && (e.kind === 'offline' ? down && !joining && !connected && !roam : connected || roam);
+			// One AP transition can produce both changes in the same snapshot.
+			if (change?.kind === 'roamed' && change.time === e.time && e.kind === 'band') {
+				steps.push(e);
+				continue;
+			}
+			const leaving = down && !change && e.kind === 'roamed';
+			const boundary = !routine || e.time - steps[0].time > (matches ? 60 : 10) ||
+				(failed !== group.failed || (failed && steps[0].detail !== e.detail)) ||
+				(group.lease && (!dhcp || (e.detail && group.address && group.address !== e.detail))) ||
+				(recorded && !matches && !leaving && !(joining && !change && e.kind !== 'offline')) ||
+				(change?.kind === 'offline' && e.action !== 'Disconnected') ||
+				(dhcp && (assigned || (!group.lease && !connected && !roam && !joining))) ||
+				(!recorded && !dhcp && group.dhcp) ||
+				(e.action === 'Disconnected' && (joining || connected || roam || (change && change.kind !== 'offline'))) ||
+				(e.action === 'Connected' && connected) || (!recorded && e.action === 'Roamed' && roam);
+			if (boundary) {
+				finish(group);
+				pending.delete(mac);
+				group = null;
+			}
+		}
+		// A radio disconnect can occur between DHCP retries; a new join or ACK ends them.
+		if ((!dhcp && e.action !== 'Disconnected') || e.action === 'Address assigned') retries.delete(mac);
+		if (!routine || (dhcp && !group && e.action === 'Address assigned')) {
+			rows.push(e);
+			continue;
+		}
+		if (!group) pending.set(mac, group = { steps: [], failed, lease: dhcp });
+		group.steps.push(e);
+		if (failed) continue;
+		if (recorded) group.change = e;
+		else if (e.action === 'Disconnected') group.down = e;
+		else if (e.action === 'Connected') group.connected = e;
+		else if (e.action === 'Roamed') group.roam = e;
+		else if (dhcp) {
+			group.dhcp = true;
+			group.address ||= e.detail;
+			group.assigned = e.action === 'Address assigned';
+		} else group.joining = true;
+	}
+	pending.forEach(finish);
+	// A single attempt keeps its original rows.
+	return rows.flatMap(r => r.attempts === 1 ? r.steps : r).sort((a, b) => b.time - a.time);
 }
 
 function countLabel(n) {
@@ -188,7 +329,7 @@ return view.extend({
 			data.loadCss('timeline'),
 			data.load(false, { bandwidth: false }).catch(() => null),
 			callEvents().catch(() => null),
-			Promise.resolve().then(() => callChanges(dayStart(today), nowSec())).catch(() => null)
+			Promise.resolve().then(() => callChanges(dayStart(today), dayEnd(today), '')).catch(() => null)
 		]);
 		return { snap, reply, changes, today };
 	},
@@ -202,6 +343,7 @@ return view.extend({
 		this.snapAt = Date.now();
 		this.events = [];
 		this.changes = new Map();
+		this.changesVersion = '';
 		this.first = null;
 		this.at = null;
 		this.atState = null;
@@ -227,6 +369,7 @@ return view.extend({
 		if (loaded?.reply && Array.isArray(loaded.reply.events)) this.applyReply(loaded.reply);
 		else this.error = true;
 		this.applyChanges(loaded?.today, loaded?.changes);
+		if (loaded?.changes?.version) this.changesVersion = loaded.changes.version;
 
 		this.build(loaded?.reply);
 		this.readHash();
@@ -252,7 +395,7 @@ return view.extend({
 	/* A missing method or a failed call keeps what is known; no first
 	   timestamp means nothing is recorded. */
 	applyChanges(day, reply) {
-		if (!reply || !Array.isArray(reply.items)) return;
+		if (!reply || reply.same === true || !Array.isArray(reply.items)) return;
 		const first = reply.first == null ? NaN : Number(reply.first);
 		this.first = Number.isFinite(first) && first > 0 ? first : null;
 		if (day) this.changes.set(day, changeEvents(reply));
@@ -414,12 +557,16 @@ return view.extend({
 			const today = dateKey(new Date());
 			const jobs = [
 				Promise.resolve().then(() => callEvents()).catch(() => null),
-				Promise.resolve().then(() => callChanges(dayStart(today), nowSec())).catch(() => null)
+				Promise.resolve().then(() => callChanges(dayStart(today), dayEnd(today), this.changesVersion || '')).catch(() => null)
 			];
 			if (Date.now() - this.snapAt > 60000) jobs.push(data.load(true, { bandwidth: false }).catch(() => null));
 			const result = await Promise.all(jobs);
 			reply = result[0];
-			this.applyChanges(today, result[1]);
+			const changesReply = result[1];
+			if (changesReply && changesReply.same !== true) {
+				this.applyChanges(today, changesReply);
+				this.changesVersion = changesReply.version || '';
+			}
 			snap = result[2] || null;
 			if (jobs.length > 2 && !Array.isArray(snap?.clients)) this.clients = [];
 		} finally {
@@ -445,13 +592,26 @@ return view.extend({
 		this.draw();
 	},
 
+	portIndex() {
+		if (this._portIx?.src === this.ports) return this._portIx;
+		const dev = new Map(), label = new Map(), exact = new Map();
+		for (const p of this.ports) {
+			const d = String(p.device || '').toLowerCase();
+			if (!dev.has(d)) dev.set(d, p);
+			const l = String(p.label || '').toLowerCase();
+			if (!label.has(l)) label.set(l, p);
+			const e = String(p.label || '');
+			if (!exact.has(e)) exact.set(e, p);
+		}
+		return this._portIx = { src: this.ports, dev, label, exact };
+	},
+
 	findPort(raw) {
 		const s = cleanText(raw);
 		if (!s) return null;
 		const low = s.toLowerCase();
-		return this.ports.find((p) => String(p.device || '').toLowerCase() === low) ||
-			this.ports.find((p) => String(p.label || '').toLowerCase() === low) ||
-			this.ports.find((p) => String(p.label || '') === data.portLabel(s)) || null;
+		const ix = this.portIndex();
+		return ix.dev.get(low) || ix.label.get(low) || ix.exact.get(data.portLabel(s)) || null;
 	},
 
 	addressKey(raw) {
@@ -459,20 +619,40 @@ return view.extend({
 		return data.isIp6?.(s) ? data.v6expand(s).replace(/(^|:)0+(?=[0-9a-f])/g, '$1') || s : s;
 	},
 
+	macIndex() {
+		if (this._macIx?.src === this.clients) return this._macIx;
+		const mac = new Map();
+		for (const c of this.clients) {
+			const k = String(c.mac || '').toUpperCase();
+			if (!mac.has(k)) mac.set(k, c);
+		}
+		return this._macIx = { src: this.clients, mac };
+	},
+
+	addrIndex() {
+		if (this._addrIx?.src === this.clients) return this._addrIx;
+		const addr = new Map();
+		for (const c of this.clients) {
+			for (const a of (c.ipaddrs || []).concat(c.ip6addrs || [], c.ip ? [ c.ip ] : [])) {
+				const k = this.addressKey(a);
+				if (!addr.has(k)) addr.set(k, c);
+			}
+		}
+		return this._addrIx = { src: this.clients, addr };
+	},
+
 	findClient(raw) {
 		const s = cleanText(raw);
 		if (!s) return null;
-		const up = s.toUpperCase();
-		const low = this.addressKey(s);
-		return this.clients.find((c) => String(c.mac || '').toUpperCase() === up) ||
-			this.clients.find((c) => (c.ipaddrs || []).concat(c.ip6addrs || [], c.ip ? [ c.ip ] : [])
-				.some((a) => this.addressKey(a) === low)) || null;
+		const mac = this.macIndex().mac.get(s.toUpperCase());
+		if (mac) return mac;
+		return this.addrIndex().addr.get(this.addressKey(s)) || null;
 	},
 
 	keyOf(raw, category) {
 		const s = cleanText(raw);
 		if (!s) return '';
-		const port = this.findPort(s);
+		const port = category === 'port' ? this.findPort(s) : null;
 		if (port) return 'port:' + port.device;
 		if (category === 'port') return 'port:' + s;
 		const client = this.findClient(s);
@@ -488,7 +668,7 @@ return view.extend({
 
 	infoForRaw(raw, category) {
 		const s = cleanText(raw);
-		const port = this.findPort(s);
+		const port = category === 'port' ? this.findPort(s) : null;
 		if (port) {
 			return {
 				key: 'port:' + port.device,
@@ -522,7 +702,7 @@ return view.extend({
 			};
 		}
 		return {
-			key: this.keyOf(s),
+			key: this.keyOf(s, category),
 			label: s,
 			href: null,
 			icon: CAT_ICON[category] || 'monitor-smartphone',
@@ -533,25 +713,26 @@ return view.extend({
 
 	infoForEvent(event) {
 		const info = this.infoForRaw(event.device, event.category);
-		if (event.name && !info.client && !info.port) info.label = event.name;
+		if (event.name && (event.ap || !info.client && !info.port)) info.label = event.name;
+		if (event.ap) {
+			info.kind = 'ap';
+			info.href = null;
+		}
 		return info;
 	},
 
-	/* One day of log events and recorded changes. A log line that repeats a
-	   recorded change for the same device within a minute is dropped. */
 	dayEvents(day = this.date) {
-		const logs = this.events.filter((e) => eventDay(e.time) === day);
-		const changes = this.changes.get(day) || [];
-		if (!changes.length) return logs;
-		const kept = logs.filter((e) => {
-			const key = this.eventKey(e);
-			const tone = toneOf(e);
-			if (!key.startsWith('mac:') || /failed|refused/i.test(e.action)) return true;
-			const handshake = /^(Authenticated|Associated|Connected|Address requested|Address offered|Address assigned)$/.test(e.action);
-			return !changes.some(c => 'mac:' + c.device === key && Math.abs(c.time - e.time) <= 60 &&
-				(c.kind === 'roamed' ? handshake || e.action === 'Roamed' : c.tone === tone));
-		});
-		return changes.concat(kept).sort((a, b) => b.time - a.time);
+		const changes = this.changes.get(day);
+		if (this.groupedSource !== this.events) {
+			this.groupedSource = this.events;
+			this.groupedDays = new Map();
+		}
+		const cached = this.groupedDays.get(day);
+		if (cached && cached.changes === changes) return cached.rows;
+		const logs = this.events.filter(e => eventDay(e.time) === day);
+		const rows = connectionRows(logs.concat(changes || []));
+		this.groupedDays.set(day, { changes, rows });
+		return rows;
 	},
 
 	/* hostapd names a radio interface (phy1-ap0); show its network instead. */
@@ -607,7 +788,7 @@ return view.extend({
 		}
 		try {
 			window.history.replaceState(null, '', window.location.pathname + window.location.search + hash);
-		} catch (e) {}
+		} catch {}
 	},
 
 	setCategory(category) {
@@ -818,12 +999,19 @@ return view.extend({
 		const today = dateKey(new Date());
 		const dateEvents = this.days.flatMap((day) => this.dayEvents(day));
 		const devFiltered = this.deviceKey ? dateEvents.filter((e) => this.eventKey(e) === this.deviceKey) : dateEvents;
-		const shown = this.category ? devFiltered.filter((e) => e.category === this.category) : devFiltered;
+		const shown = this.category ? devFiltered.filter((e) => hasCategory(e, this.category)) : devFiltered;
 		const counts = { all: devFiltered.length };
 		CATS.forEach(([ id ]) => counts[id] = 0);
-		devFiltered.forEach((e) => { counts[e.category] = (counts[e.category] || 0) + 1; });
+		for (const e of devFiltered) {
+			counts[e.category]++;
+			if (e.steps) {
+				const other = e.category === 'wifi' ? 'device' : 'wifi';
+				if (hasCategory(e, other)) counts[other]++;
+			}
+		}
 
-		const selectedInfo = this.deviceKey ? this.infoForRaw(this.deviceKey.replace(/^[^:]+:/, ''), this.category) : null;
+		const selectedCat = this.deviceKey?.startsWith('port:') ? 'port' : (this.category === 'port' ? null : this.category);
+		const selectedInfo = this.deviceKey ? this.infoForRaw(this.deviceKey.replace(/^[^:]+:/, ''), selectedCat) : null;
 		const title = selectedInfo ? selectedInfo.label :
 			this.category ? (CATS.find(([ id ]) => id === this.category) || [ null, _('Today’s events') ])[1] :
 			this.date === today ? _('Today’s events') : dateShort(this.date);
@@ -872,20 +1060,30 @@ return view.extend({
 		if (!Array.isArray(dateEvents)) dateEvents = this.days.flatMap((day) => this.dayEvents(day));
 		const map = new Map();
 		for (const event of dateEvents) {
-			if (this.category && event.category !== this.category) continue;
+			if (this.category && !hasCategory(event, this.category)) continue;
 			const info = this.infoForEvent(event);
 			if (!info.key) continue;
-			if (!map.has(info.key)) map.set(info.key, Object.assign({ raw: event.device }, info));
+			const prev = map.get(info.key);
+			if (!prev) {
+				map.set(info.key, Object.assign({ raw: event.device, labels: info.label ? [ info.label ] : [] }, info));
+			} else {
+				if (info.label && !prev.labels.includes(info.label)) prev.labels.push(info.label);
+				if (event.ap && prev.kind !== 'ap') {
+					if (info.label) prev.label = info.label;
+					prev.kind = 'ap';
+				}
+			}
 		}
 		if (this.deviceKey && !map.has(this.deviceKey)) {
 			const raw = this.deviceKey.replace(/^[^:]+:/, '');
-			const info = this.infoForRaw(raw, this.category);
-			map.set(this.deviceKey, Object.assign({ raw, key: this.deviceKey, label: info.label || raw }, info));
+			const cat = this.deviceKey.startsWith('port:') ? 'port' : (this.category === 'port' ? null : this.category);
+			const info = this.infoForRaw(raw, cat);
+			map.set(this.deviceKey, Object.assign({ raw, label: info.label || raw, labels: [] }, info, { key: this.deviceKey }));
 		}
 		const all = Array.from(map.values()).sort((a, b) => String(a.label).localeCompare(String(b.label), undefined, { numeric: true }));
 		const q = this.query;
 		const visible = all.filter((item) => !q || item.key === this.deviceKey ||
-			[ item.label, item.raw, item.key ].some((v) => String(v || '').toLowerCase().indexOf(q) >= 0));
+			[ item.label, ...(item.labels || []), item.raw, item.key ].some((v) => String(v || '').toLowerCase().indexOf(q) >= 0));
 		this.deviceItems = all;
 
 		const button = (key, label, picture, raw) => E('button', {
@@ -930,7 +1128,7 @@ return view.extend({
 		for (const day of this.days) {
 			let list = this.dayEvents(day);
 			if (this.deviceKey) list = list.filter((e) => this.eventKey(e) === this.deviceKey);
-			if (this.category) list = list.filter((e) => e.category === this.category);
+			if (this.category) list = list.filter((e) => hasCategory(e, this.category));
 			const midnight = dayStart(day);
 			nodes.push(E('div', { class: 'ew-tl-day-h', 'data-day': day }, [ dayLabel(day) ]));
 
@@ -1005,7 +1203,7 @@ return view.extend({
 		ev.preventDefault();
 		this.rail.focus?.({ preventScroll: true });
 		this.dragging = true;
-		try { this.rail.setPointerCapture?.(ev.pointerId); } catch (e) {}
+		try { this.rail.setPointerCapture?.(ev.pointerId); } catch {}
 		this.setAt(t, { fetch: false });
 	},
 
@@ -1094,13 +1292,18 @@ return view.extend({
 	/* A device's picture where the event names a device; a line icon for
 	   ports and services. */
 	eventPicture(event, info) {
+		if (info.kind === 'ap' && info.key.startsWith('mac:'))
+			return cui.client({ mac: info.key.slice(4), name: event.name || info.label, kind: 'ap' }, 28, PIC);
 		if (info.client) return cui.client(info.client, 28, PIC);
-		if (info.key.startsWith('mac:')) return cui.client({ mac: info.key.slice(4), name: event.name }, 28, PIC);
+		if (info.key.startsWith('mac:')) return cui.client({ mac: info.key.slice(4), name: event.name, kind: info.kind }, 28, PIC);
 		return data.icon(info.icon);
 	},
 
 	/* The listed days, each under its own header after the first. */
 	drawEvents(shown) {
+		const expanded = new Set(Array.from(this.eventsBox.querySelectorAll('.ew-tl-toggle[aria-expanded="true"]'),
+			button => button.getAttribute('data-focus-id')));
+		let detailIndex = 0;
 		const row = (event) => {
 			const info = this.infoForEvent(event);
 			const tone = toneOf(event);
@@ -1111,17 +1314,39 @@ return view.extend({
 			const focusId = 'event:' + [ event.time, event.category, info.key, event.action, event.detail ].join('|');
 			const label = info.href ? E('a', { href: info.href, 'data-focus-id': focusId }, [ info.label ]) : info.label;
 			const hl = focusId === this.hlKey;
+			let toggle, details;
+			if (event.steps) {
+				// A delayed history sample can change the summary without changing the session.
+				const first = event.steps.find(step => !step.change) || event.steps[0];
+				const id = 'steps:' + [ info.key, first.time, first.action, first.detail ].join('|');
+				const detailId = 'ew-tl-steps-' + detailIndex++;
+				details = E('div', { class: 'ew-tl-steps', id: detailId, role: 'list' });
+				const show = open => {
+					toggle.setAttribute('aria-expanded', String(open));
+					details.hidden = !open;
+					if (open && !details.childNodes.length) dom.content(details, event.steps.map(step =>
+						E('div', { role: 'listitem' }, [ E('span', {}, [ clockOf(step.time) ]),
+							E('span', { class: 'ew-tl-step-action' }, [ data.icon(step.chip || STEP_ICON[step.action], 'cx-icon ' + toneOf(step)), step.action ]),
+							E('span', {}, [ [ this.eventDetail(step), step.meta, fmtSignal(step.signal), step.source ].filter(Boolean).join(' · ') ]) ])));
+				};
+				toggle = E('button', { type: 'button', class: 'ew-tl-toggle', 'data-focus-id': id, 'aria-controls': detailId,
+					'aria-label': _('%s: %s at %s, %s').format(info.label, event.action, clockOf(event.time), countLabel(event.steps.length)),
+					click: () => show(details.hidden)
+				}, [ timeOf(event.time), data.icon('chevron-down') ]);
+				show(expanded.has(id));
+			}
 			return E('div', {
 				class: 'ew-tl-ev' + (hl ? ' at' : ''), role: 'listitem', 'data-category': event.category,
 				'data-time': String(event.time), 'data-key': focusId, 'aria-current': hl ? 'true' : null
 			}, [
-				E('span', { class: 'ew-tl-time' }, [ timeOf(event.time) ]),
+				E('span', { class: 'ew-tl-time' }, [ toggle || timeOf(event.time) ]),
 				E('span', { class: 'ew-tl-icon', 'aria-hidden': 'true' }, [ this.eventPicture(event, info) ]),
 				E('span', { class: 'ew-tl-dev' }, [ label ]),
 				E('span', { class: `ew-tl-act ${tone}` }, [ event.action || '-' ]),
 				E('span', { class: 'ew-tl-detail' }, event.meta ?
 					[ E('span', {}, [ detail ]), E('span', { class: 'ew-tl-meta' }, [ event.meta ]) ] : [ detail ]),
-				E('span', { class: 'ew-tl-signal' + (sig ? ' ' + signalTone(event.signal) : '') }, [ signal ])
+				E('span', { class: 'ew-tl-signal' + (sig ? ' ' + signalTone(event.signal) : '') }, [ signal ]),
+				details || ''
 			]);
 		};
 

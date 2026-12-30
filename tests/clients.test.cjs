@@ -39,8 +39,8 @@ async function clients(snapshot, opts = {}) {
 		...opts.cui
 	};
 	Object.assign(data, opts.data);
-	const view = new Function('view', 'data', 'accesspoints', 'rpc', 'cui', 'dom', 'E', '_', 'window', 'nlbw', source)(
-		{ extend: x => x }, data, { snapshot }, { declare() {} }, cui, dom, E, x => x, { addEventListener() {}, setTimeout() {} }, opts.nlbw);
+	const view = new Function('view', 'data', 'accesspoints', 'rpc', 'cui', 'dom', 'E', '_', 'window', 'nlbw', 'uci', 'ui', source)(
+		{ extend: x => x }, data, { snapshot }, { declare() {} }, cui, dom, E, x => x, { addEventListener() {}, setTimeout() {} }, opts.nlbw, opts.uci, opts.ui);
 	const root = view.render(await view.load());
 	const [buttons, box, links] = root.children[0];
 	const option = (id, name) => box.children.find(g => g.id == `clients.${id}`).children.find(c => c.name == name);
@@ -92,9 +92,9 @@ test('Data Usage column keeps valid zeroes and distinguishes missing, denied, un
 	ctx = await clients(() => ({ aps: [] }), { snap: { clients: [row()], nlbwState: { state: 'unavailable' } },
 		nlbw: { dependencies: async () => ({ ok: true, missing: { activity: ['nlbwmon', 'luci-app-nlbwmon'] } }) } });
 	let cell = ctx.view.usageCell(row());
-	assert.equal(cell.children[0], '-');
+	assert.equal(cell.children[0], 'Not installed');
 	assert.match(cell.attrs['data-tip'], /not installed/i);
-	assert.match(cell.attrs['data-tip'], /Management/);
+	assert.match(cell.attrs['data-tip'], /Add-ons/);
 
 	ctx = await clients(() => ({ aps: [] }), { snap: { clients: [row()], nlbwState: { state: 'denied' } }, nlbw: { dependencies: async () => base } });
 	cell = ctx.view.usageCell(row());
@@ -111,11 +111,30 @@ test('Data Usage column keeps valid zeroes and distinguishes missing, denied, un
 	assert.match(ctx.view.usageCell(row()).attrs['data-tip'], /No traffic recorded/i);
 });
 
+test('wired rows name APs sharing the router port without claiming direct attachment', async () => {
+	const snap = { clients: [
+		{ mac: 'A', port: 'lan3', via: 'LAN 3', online: true },
+		{ mac: 'B', port: 'lan3', online: true },
+		{ mac: 'C', port: 'lan4', online: true },
+		{ mac: 'D', port: 'lan3', online: true }
+	] };
+	const observations = [];
+	const { view } = await clients(() => ({ aps: [
+		{ mac: 'B', name: 'Office', online: true, clients: [{ mac: 'D', ssid: 'Home', band: '5g' }] },
+		{ mac: 'C', name: 'Hall', online: true }
+	] }), { snap, data: { clientUplink: (...args) => observations.push(args) } });
+	const [wired, phone] = view.snap.clients;
+	assert.equal(view.table.cols.find(c => c.key === 'uplink').value(wired), 'Router LAN 3 · Shared with Office');
+	assert.equal(wired.ap, undefined);
+	assert.equal(phone.sharedWith, undefined);
+	assert.deepEqual(observations, [['D', 'Home · 5 GHz', 'lan3']]);
+});
+
 test('quick filters count the listed clients and narrow the table', async () => {
 	const snap = { board: { hostname: 'Gate' }, clients: [
 		{ mac: 'A', display: 'Laptop', online: true, wireless: { iface: { ssid: 'Home', radio: { bandId: '5g', band: '5 GHz' } } }, signal: -58 },
 		{ mac: 'B', display: 'Phone', online: false, wireless: { iface: { ssid: 'Home', radio: { bandId: '2g', band: '2.4 GHz' } } }, signal: -75 },
-		{ mac: 'C', display: 'NAS', online: true, tech: '1 GbE', lease: { expires: false } }
+		{ mac: 'C', display: 'NAS', online: true, port: 'lan1', via: 'LAN 1', tech: '1 GbE', lease: { expires: false } }
 	] };
 	const { view, quick } = await clients(() => ({ aps: [] }), { snap });
 	const labels = () => quick.children.children.map(b => b.attrs['aria-label']);
@@ -128,12 +147,37 @@ test('quick filters count the listed clients and narrow the table', async () => 
 	const col = key => view.table.cols.find(c => c.key == key);
 	const text = n => n == null ? n : typeof n != 'object' ? String(n) : (n.children || []).map(text).join('');
 	assert.equal(text(col('uplink').render(snap.clients[0])), 'GateHome (5 GHz)');
-	assert.equal(text(col('uplink').render(snap.clients[2])), 'GateWired 1 GbE');
+	assert.equal(text(col('uplink').render(snap.clients[2])), 'GateLAN 1 · 1 GbE');
 	assert.equal(text(col('signal').render(snap.clients[2])), 'Wired');
+	assert.equal(text(col('signal').render(snap.clients[0])), '-58 dBm');
+	for (const via of ['Home · 5 GHz', 'LAN 1', undefined]) {
+		const row = { online: false, via };
+		assert.equal(text(col('uplink').render(row)), via || '—');
+		assert.equal(text(col('signal').render(row)), '—');
+	}
+	assert.equal(text(col('signal').render({ port: 'lan1', stalePort: true })), '—');
 	assert.equal(col('signal').render(snap.clients[0]).attrs.class, 'u-cl-sig u-ok');
 	assert.equal(col('signal').render(snap.clients[1]).attrs.class, 'u-cl-sig u-warn');
 	assert.equal(text(col('ip').render({ ...snap.clients[2], ipaddrs: ['10.0.0.2'] })), '10.0.0.2Static IP');
 	assert.equal(text(col('ip').render({ ...snap.clients[0], ipaddrs: ['10.0.0.3'] })), '10.0.0.3');
+});
+
+test('band counters include access point clients', async () => {
+	const { merge } = new Function('baseclass', 'rpc', read('cortex/accesspoints.js'))({ extend: x => x }, { declare() {} });
+	const snap = { clients: [
+		{ mac: 'A', display: 'Laptop', online: true, wireless: { iface: { ssid: 'Home', radio: { bandId: '5g' } } } } ] };
+	const sta = (n, channel, band) => ({ mac: `02:00:00:00:00:0${n}`, ssid: 'Home', channel, band, signal: -60 });
+	const saved = { aps: [ { mac: '02:00:00:00:00:10', name: 'Hall', online: true,
+		clients: [ sta(1, 44), sta(2, 149, '5g'), sta(3, 11), sta(4, 5, '6g') ] } ] };
+	const steering = { '192.0.2.2#ap0': { ssid: 'Home', freq: 5180, channel: 36 } };
+	const links = { '02:00:00:00:00:05': { '192.0.2.2#ap0': { connected: true, signal: -60 } } };
+	const { view, quick } = await clients(() => merge(saved, steering, links), { snap });
+	const buttons = () => quick.children.children;
+	assert.deepEqual(buttons().map(b => b.attrs['aria-label']), ['All 6', 'Online 6', '5 GHz 4', '2.4 GHz 1', '6 GHz 1', 'Wired 0']);
+	assert.equal(view.snap.clients.find(c => c.mac === '02:00:00:00:00:01').wireless.iface.radio.band, '5 GHz');
+	assert.equal(view.snap.clients.find(c => c.mac === '02:00:00:00:00:04').wireless.iface.radio.band, '6 GHz');
+	buttons()[3].attrs.click();
+	assert.deepEqual(view.table.rows.map(c => c.mac), ['02:00:00:00:00:03']);
 });
 
 test('the new default columns join a saved column list once', async () => {
@@ -183,7 +227,7 @@ test('the Live Rate cell draws mirrored bars and compact rates, and sorts by the
 	view.rates = { A: [ [ 0, 0 ], [ 3.7e6, 445e3 ] ] };
 	const cell = view.liveCell({ mac: 'A' });
 	const text = n => n == null ? '' : typeof n != 'object' ? String(n) : [].concat(n.children || []).flat(Infinity).map(text).join('');
-	assert.equal(text(cell.children[1]), '↑3.7M↓445K');
+	assert.equal(text(cell.children[1]), '↑3.7 Mbps↓445 Kbps');
 	const [ mid, up, down ] = svg[0].kids;
 	assert.equal(svg[0].attrs.viewBox, '0 0 110 26');
 	assert.equal(mid.attrs.d, 'M0 13H110');
@@ -210,7 +254,7 @@ test('the client panel shows a head with live facts, the connection path and fol
 			wireless: { sta: {}, iface: { ssid: 'Home', radio: { band: '5 GHz', channel: 149, htmode: 'HE80' } } } };
 		const wired = { mac: 'B', display: 'NAS', online: true, via: 'LAN 1', port: 'lan1', tech: '1 GbE', ipaddrs: [] };
 		const snap = { board: { hostname: 'Gate' }, identify: false, clients: [wifi, wired] };
-		const { view } = await clients(() => ({ aps: [] }), { snap, cui, data: { fmtRate: n => `${n} bps`, fmtBytes: n => `${n} B`, fmtDuration: s => `${s}s`, svgEl() {} } });
+		const { view } = await clients(() => ({ aps: [] }), { snap, cui, data: { icon: name => ({ name }), fmtRate: n => `${n} bps`, fmtBytes: n => `${n} B`, fmtDuration: s => `${s}s`, svgEl() {} } });
 		const text = n => n == null ? '' : typeof n != 'object' ? String(n) : [].concat(n.children || []).flat(Infinity).map(text).join('|');
 		const facts = n => !n || typeof n != 'object' ? [] : n.tag == 'dt' ? [n.children[0]] : [].concat(n.children || []).flat(Infinity).flatMap(facts);
 
@@ -223,6 +267,12 @@ test('the client panel shows a head with live facts, the connection path and fol
 		assert.match(text(view.head(wired)), /NAS\|Unknown device.*Wired.*1 GbE/);
 
 		const steps = n => text(n).split('|').filter(Boolean);
+		const offline = { mac: 'A', display: 'Phone', online: false, via: 'Home · 5 GHz' };
+		assert.doesNotMatch(text(view.head(offline)), /Wired|dBm/);
+		assert.equal(view.path(offline).attrs.class, 'u-cpath is-offline');
+		assert.equal(view.path(offline).children[1].children[0].name, 'x');
+		assert.equal(view.path(wired).attrs.class, 'u-cpath');
+		assert.deepEqual(steps(view.path(offline)), ['Phone', 'A', 'Home · 5 GHz', 'Gate', 'Internet']);
 		assert.deepEqual(steps(view.path(wifi)), ['Phone', '10.0.0.5 · A', '5 GHz radio · Ch. 149, 80 MHz', 'Home', 'Gate', 'Internet']);
 		assert.deepEqual(steps(view.path(wired)), ['NAS', 'B', 'LAN 1 · 1 GbE', 'Gate', 'Internet']);
 		assert.deepEqual(steps(view.path({ ...wifi, ap: 'Hall' })).slice(4), ['Hall', 'Gate', 'Internet']);
@@ -234,4 +284,80 @@ test('the client panel shows a head with live facts, the connection path and fol
 		assert.equal(sections.find(s => s.title == 'Connection Logs').o.open, false);
 	}
 	finally { delete globalThis.L; delete globalThis.fs; String.prototype.format = format; }
+});
+
+test('adopted APs and their mesh/port MACs are excluded from Clients', async () => {
+	const snap = { clients: [
+		{ mac: '02:00:00:00:00:10', display: '192.168.1.2', online: true, port: 'lan1' },
+		{ mac: '02:00:00:00:00:14', display: '192.168.1.2', online: true, port: 'lan1' },
+		{ mac: '02:00:00:00:00:20', display: '192.168.1.3', online: true, port: 'lan1' },
+		{ mac: '02:00:00:00:00:A1', display: 'Laptop', online: true, port: 'lan2' }
+	] };
+	const { view } = await clients(() => ({ aps: [
+		{ id: 'ap1', mac: '02:00:00:00:00:10', mesh_macs: ['02:00:00:00:00:14'], ports: [{ mac: '02:00:00:00:00:11' }],
+			online: true, name: 'AP-1', clients: [ { mac: '02:00:00:00:00:20' }, { mac: '02:00:00:00:00:B1', name: 'Phone' } ] },
+		{ id: 'ap2', mac: '02:00:00:00:00:20', online: false, name: 'AP-2', clients: [] }
+	] }), { snap });
+	assert.deepEqual(view.table.rows.map(c => c.mac), [ '02:00:00:00:00:A1', '02:00:00:00:00:B1' ]);
+});
+
+/* LuCI's uci.js semantics: add() appends, move() puts sid before or after another section */
+function fakeUci(sections) {
+	const calls = [];
+	let added = 0;
+	return { calls, all: sections,
+		sections: (conf, type) => sections.filter(s => !type || s['.type'] == type),
+		add(conf, type) { const sid = `new${++added}`; sections.push({ '.type': type, '.name': sid }); return sid; },
+		remove(conf, sid) { sections.splice(sections.findIndex(s => s['.name'] == sid), 1); },
+		set(conf, sid, key, value) { sections.find(s => s['.name'] == sid)[key] = value; },
+		move(conf, sid, other, after) {
+			const [ s ] = sections.splice(sections.findIndex(x => x['.name'] == sid), 1);
+			sections.splice(sections.findIndex(x => x['.name'] == other) + !!after, 0, s);
+		},
+		async save() { calls.push('save'); }
+	};
+}
+
+test('Block stages a rule for every protocol ahead of the rules that accept', async () => {
+	globalThis.L = { toArray: v => v == null ? [] : [].concat(v) };
+	const format = String.prototype.format;
+	String.prototype.format = function (...a) { let i = 0; return this.replace(/%[sd]/g, () => a[i++]); };
+	try {
+		const press = async (sections, again) => {
+			const uci = fakeUci(sections);
+			let modal, danger, unblock;
+			const ui = { showModal: (title, body) => { modal = body; }, hideModal() {}, changes: { async init() { uci.calls.push('changes'); } } };
+			const cui = { section: (title, body) => { if (title === null) unblock = body[0].children[1]; }, quick: () => null, danger: rows => { danger = rows; } };
+			const { view } = await clients(() => ({ aps: [] }), { snap: { clients: [] }, cui, uci, ui });
+			view.panel = { draw() {} };
+			const block = async () => {
+				view.actions({ mac: '02:00:00:00:00:AA', display: 'Phone' });
+				danger[0][1]();
+				await modal.at(-1).children.at(-1).attrs.click();
+				assert.deepEqual(uci.calls.splice(0), [ 'save', 'changes' ]);
+			};
+			await block();
+			if (again) {
+				view.actions({ mac: '02:00:00:00:00:AA', display: 'Phone' });
+				await unblock.attrs.click();
+				assert.deepEqual(uci.calls.splice(0), [ 'save', 'changes' ]);
+				assert.ok(!uci.all.some(s => s.src_mac));
+				await block();
+			}
+			return uci.all;
+		};
+		const rule = { '.type': 'rule', '.name': 'new1', name: 'Block Phone', src: '*', src_mac: '02:00:00:00:00:AA', dest: '*', proto: 'all', target: 'REJECT' };
+		const config = () => [
+			{ '.type': 'defaults', '.name': 'd' }, { '.type': 'zone', '.name': 'lan' },
+			{ '.type': 'rule', '.name': 'allow', src: '*', dest: '*', target: 'ACCEPT' },
+			{ '.type': 'forwarding', '.name': 'fwd' }, { '.type': 'rule', '.name': 'later', target: 'ACCEPT' } ];
+		const sections = await press(config());
+		assert.deepEqual(sections.map(s => s['.name']), [ 'd', 'lan', 'new1', 'allow', 'fwd', 'later' ]);
+		assert.deepEqual(sections[2], rule);
+		const again = await press(config(), true);
+		assert.deepEqual(again.map(s => s['.name']), [ 'd', 'lan', 'new2', 'allow', 'fwd', 'later' ]);
+		assert.deepEqual(again[2], { ...rule, '.name': 'new2' });
+		assert.deepEqual(await press([ { '.type': 'defaults', '.name': 'd' } ]), [ { '.type': 'defaults', '.name': 'd' }, rule ]);
+	}
+	finally { delete globalThis.L; String.prototype.format = format; }
 });

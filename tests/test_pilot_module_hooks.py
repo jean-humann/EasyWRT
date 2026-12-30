@@ -1,6 +1,7 @@
 """Exercise lifecycle hooks for the expanded optional pilot modules."""
 from pathlib import Path
 import os
+import runpy
 import shutil
 import subprocess
 import tempfile
@@ -19,6 +20,9 @@ HOOKS = {
     'cloud': PILOT / 'cloud-hook.sh',
     'storage': PILOT / 'storage-hook.sh',
     'sqm': PILOT / 'sqm-hook.sh',
+    'vpn': PILOT / 'vpn-hook.sh',
+    'multiwan': PILOT / 'multiwan-hook.sh',
+    'notify': PILOT / 'notify-hook.sh',
 }
 
 
@@ -328,6 +332,22 @@ class DnsActivityHookTest(ModuleHookBase):
 
 
 class ReloadOnlyHookTest(ModuleHookBase):
+    def test_history_packages_install_the_same_guarded_uplink_hook_as_the_installer(self):
+        build = runpy.run_path(str(ROOT / 'packaging/build-pilot.py'))
+        scripts = (build['ipk_hook']('install', 'upgrade', HOOKS['history']),
+                   build['fixed_hook']('upgrade', HOOKS['history']))
+        expected = (ROOT / 'install.sh').read_text().split("<<'HISTORY' || return 1\n")[1].split('\nHISTORY\n')[0] + '\n'
+        for script in scripts:
+            root, _, env, _ = self.make_root('history')
+            hook = root / 'etc/hotplug.d/iface/95-easywrt-history'
+            subprocess.run(['sh'], input=script, env=dict(env, IPKG_INSTROOT=str(root)), check=True)
+            self.assertFalse(hook.exists())
+            subprocess.run(['sh'], input=script, env=env, check=True)
+            self.assertEqual(hook.read_text(), expected)
+            hook.write_text('# local hook\n')
+            subprocess.run(['sh'], input=script, env=env, check=True)
+            self.assertEqual(hook.read_text(), '# local hook\n')
+
     def test_history_never_takes_over_collectd_or_rrdtool(self):
         root, log, env, _ = self.make_root(
             'history', extra_commands=('collectd', 'rrdtool'))
@@ -371,6 +391,20 @@ class ReloadOnlyHookTest(ModuleHookBase):
         before = self.snapshot(root, names)
         for action in ('install', 'upgrade', 'remove', 'post-remove'):
             result = self.run_hook('sqm', action, env)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(self.snapshot(root, names), before)
+            self.assertFalse((log / 'init.log').exists())
+            self.assertFalse((log / 'mutation.log').exists())
+        self.assertIn('reload', self.read_log(log, 'rpcd.log'))
+
+    def test_vpn_leaves_wireguard_settings_alone(self):
+        root, log, env, _ = self.make_root('vpn', extra_commands=('wg',))
+        config = root / 'etc/config/network'
+        config.write_text("config interface 'wg0'\n\toption proto 'wireguard'\n")
+        names = ('etc/config/network',)
+        before = self.snapshot(root, names)
+        for action in ('install', 'upgrade', 'remove', 'post-remove'):
+            result = self.run_hook('vpn', action, env)
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertEqual(self.snapshot(root, names), before)
             self.assertFalse((log / 'init.log').exists())
@@ -470,6 +504,56 @@ class AnalyticsHookTest(ModuleHookBase):
         result = self.run_hook('analytics', 'install', env)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertFalse((log / 'init.log').exists())
+
+
+class NotifyHookTest(ModuleHookBase):
+    def make_notify(self, enabled):
+        root, log, env, _ = self.make_root('notify', init_names=('easywrt-notify',))
+        config = root / 'etc/config/easywrt-notify'
+        config.write_text(f"config notify 'main'\n\toption enabled '{enabled}'\n"
+                          "\toption url 'https://hooks.example/key'\n")
+        config.chmod(0o600)
+        secret = root / 'etc/easywrt-notify.secret'
+        secret.write_text('token')
+        secret.chmod(0o600)
+        names = ('etc/config/easywrt-notify', 'etc/easywrt-notify.secret')
+        return root, log, env, config, names
+
+    def test_disabled_config_never_enables_or_starts(self):
+        root, log, env, _, names = self.make_notify(0)
+        before = self.snapshot(root, names)
+        for action in ('install', 'upgrade', 'pre-upgrade'):
+            result = self.run_hook('notify', action, env)
+            self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.read_log(log, 'init.log'), '')
+        self.assertIn('reload', self.read_log(log, 'rpcd.log'))
+        self.assertEqual(self.snapshot(root, names), before)
+
+    def test_enabled_config_resumes_and_removal_keeps_private_settings(self):
+        root, log, env, config, names = self.make_notify(1)
+        before = self.snapshot(root, names)
+        state = root / 'var/run/easywrt-notify'
+        state.mkdir(parents=True)
+        (state / 'state.json').write_text('{}')
+        for action in ('install', 'upgrade'):
+            result = self.run_hook('notify', action, env)
+            self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.read_log(log, 'init.log').count('enable'), 2)
+        self.assertEqual(self.read_log(log, 'init.log').count('restart'), 2)
+
+        result = self.run_hook('notify', 'remove', env)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('easywrt-notify stop', self.read_log(log, 'init.log'))
+        self.assertIn('easywrt-notify disable', self.read_log(log, 'init.log'))
+        self.assertFalse(state.exists())
+        backup = root / 'var/run/easywrt/.easywrt-notify-config'
+        self.assertEqual(backup.stat().st_mode & 0o777, 0o600)
+
+        config.unlink()
+        result = self.run_hook('notify', 'post-remove', env)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.snapshot(root, names), before)
+        self.assertFalse(backup.exists())
 
 
 class CommonHookContractTest(ModuleHookBase):

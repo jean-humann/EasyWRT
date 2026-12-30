@@ -104,7 +104,7 @@ class TimelineTest(unittest.TestCase):
                 self.assertTrue(any(e['device'] == 'aa:bb:cc:dd:ee:ff' and e['action'] == 'Address assigned' and '192.168.1.5' in e['detail'] for e in device))
                 internet = by_cat['internet']
                 self.assertTrue(any(e['device'] == 'wan' and e['action'] == 'WAN up' for e in internet))
-                self.assertTrue(any(e['device'] == '203.0.113.4' and e['action'] == 'WAN lease obtained' for e in internet))
+                self.assertTrue(any(e['device'] == 'wan' and e['action'] == 'WAN lease obtained' and e['detail'] == '203.0.113.4' for e in internet))
                 vpn = by_cat['vpn']
                 self.assertTrue(any(e['device'] == 'wg0' and e['action'] == 'VPN up' for e in vpn))
                 self.assertTrue(any(e['device'] == 'wg0' and e['action'] == 'VPN down' and e['source'] == 'wg-check' for e in vpn))
@@ -134,6 +134,15 @@ class TimelineTest(unittest.TestCase):
                 self.assertEqual(len(hist['events']), 400)
                 self.assertTrue(hist['truncated'])
                 self.assertEqual(hist['events'][0]['time'], ts(2026, 1, 1, 9, 0, 0) + 449)
+
+    def test_wan_loss_wording_of_dhcp_and_pppoe_is_a_down_event(self):
+        for binary in BINS:
+            with self.subTest(binary=binary):
+                result, _ = self.run_case(binary, [
+                    "Mon Jan  1 10:00:00 2026 daemon.notice netifd: Interface 'wan' has lost the connection",
+                    "Mon Jan  1 10:01:00 2026 daemon.notice netifd: Interface 'wan' is now up",
+                ])
+                self.assertEqual([e['action'] for e in result['events']], ['WAN up', 'WAN down'])
 
     def test_both_date_formats_months_and_dst(self):
         zone = ZoneInfo('America/New_York')
@@ -201,12 +210,12 @@ class TimelineTest(unittest.TestCase):
                 ]
                 doc, _ = self.run_case(binary, lines)
                 internet = [e for e in doc['events'] if e['category'] == 'internet']
-                connected = [e for e in internet if e['action'] == 'WAN connected']
-                disconnected = [e for e in internet if e['action'] == 'WAN disconnected']
-                self.assertEqual([(e['device'], e['time']) for e in connected],
-                                 [('100.64.0.5', ts(2026, 1, 5, 8, 0, 0))])
-                self.assertEqual([(e['device'], e['time']) for e in disconnected],
-                                 [('wan', ts(2026, 1, 5, 8, 5, 0))])
+                assigned = [e for e in internet if e['action'] == 'PPP IP assigned']
+                disconnected = [e for e in internet if e['action'] == 'PPP disconnected']
+                self.assertEqual([(e['device'], e['detail'], e['time']) for e in assigned],
+                                 [('ppp', '100.64.0.5', ts(2026, 1, 5, 8, 0, 0))])
+                self.assertEqual([(e['device'], e['detail'], e['time']) for e in disconnected],
+                                 [('ppp', '', ts(2026, 1, 5, 8, 5, 0))])
 
     def test_logread_over_cap_keeps_newest_events(self):
         for binary in BINS:
@@ -266,6 +275,74 @@ class TimelineTest(unittest.TestCase):
                                        extra='import { recent } from "cortex.timeline"; print(recent());')
                 self.assertIsInstance(doc, list)
                 self.assertTrue(doc)
+
+    def test_incremental_matches_full_across_log_changes(self):
+        for binary in BINS:
+            with self.subTest(binary=binary):
+                def line(i, msg="Interface 'wan' is up"):
+                    return f'Mon Jan  1 10:{i // 60:02d}:{i % 60:02d} 2026 daemon.notice netifd: {msg}'
+                base = [line(i) for i in range(20)]
+                base.append('Mon Jan  1 11:00:00 2026 daemon.info filler: ' + 'x' * 5000)
+                cases = [
+                    base,                                   # cold parse
+                    list(base),                             # no new lines
+                    base + [line(100), line(101)],          # append
+                    base[5:] + [line(200), line(201), line(202), line(203), line(204)],  # wrap, same count
+                    base[5:] + [line(200 + i) for i in range(8)],                       # wrap, growing
+                    [],                                     # log cleared
+                    [line(300), line(301), line(302)],      # rebuilt after clear
+                    [line(300), line(301), line(302)],      # no new lines
+                    [line(400 + i) for i in range(4)],      # logd restart / unrelated log
+                    [line(400 + i) for i in range(4)] + [line(500 + i) for i in range(420)],  # MAX_EVENTS cap
+                    [line(400 + i) for i in range(4)] + [line(500 + i) for i in range(420)],  # cap, no new
+                    [line(400 + i) for i in range(4)] + [line(500 + i) for i in range(425)],  # append past cap
+                ]
+                big = [
+                    line(600),
+                ] + [
+                    f'Mon Jan  1 10:00:01 2026 daemon.info filler: {"x" * 4000}'
+                    for _ in range(1060)
+                ] + [
+                    line(601),
+                ]
+                cases.extend([
+                    big,
+                    big + [line(602)],
+                    big + [line(602)],
+                ])
+
+                with tempfile.TemporaryDirectory() as tmp:
+                    root = Path(tmp)
+                    mod_dir = root / 'cortex'
+                    mod_dir.mkdir()
+                    src = (USR / 'share/ucode/cortex/timeline.uc').read_text()
+                    current = root / 'current'
+                    prefix = root / 'fixture'
+                    for n, lines in enumerate(cases, 1):
+                        Path(f'{prefix}.{n}').write_text('\n'.join(lines) + ('\n' if lines else ''))
+                    current.write_text('')
+                    logread = root / 'logread'
+                    logread.write_text(f'#!/bin/sh\ncat "{current}"\n')
+                    logread.chmod(0o700)
+                    src = (src.replace("const LOGREAD = '/sbin/logread';", f"const LOGREAD = '{logread}';")
+                              .replace("const HISTORY = '/usr/share/ucode/cortex/eventhistory.uc';",
+                                       f"const HISTORY = '{root / 'missing-history.uc'}';")
+                              .replace("const MARKER = '/etc/easywrt-analytics/events.enabled';",
+                                       f"const MARKER = '{root / 'events.enabled'}';"))
+                    (mod_dir / 'timeline.uc').write_text(src)
+                    expr = (f'import * as fs from "fs"; import * as timeline from "cortex.timeline"; '
+                            f'let out = []; '
+                            f'for (let i = 1; i <= {len(cases)}; i++) {{ '
+                            f'fs.writefile("{current}", fs.readfile("{prefix}." + i)); '
+                            f'push(out, timeline.snapshot()); }} print(out);')
+                    res = subprocess.check_output(
+                        [str(binary), '-L', str(binary.parent / '*.so'), '-L', str(root / '*.uc'), '-e', expr],
+                        env=dict(os.environ, TZ='UTC'), timeout=60)
+                    got = json.loads(res)
+                    self.assertEqual(len(got), len(cases))
+                    for i, lines in enumerate(cases):
+                        want, _ = self.run_case(binary, lines)
+                        self.assertEqual(got[i], want, f'incremental mismatch at case {i + 1}')
 
     def test_acl_only_reads_events(self):
         acl = json.loads((USR / 'share/rpcd/acl.d/easywrt-timeline.json').read_text())['easywrt-timeline']

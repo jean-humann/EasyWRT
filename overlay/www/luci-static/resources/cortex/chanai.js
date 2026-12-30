@@ -221,7 +221,7 @@ return baseclass.extend({
 	},
 
 	tabs(active, available = true, steering = true) {
-		return E('div', { class: 'ew-opt-head' }, [E('h2', {}, [_('Wi-Fi Optimization')]),
+		return E('div', { class: 'ew-opt-head' }, [E('h2', {}, [active == 'chanai' ? _('Channel AI') : _('Wi-Fi Optimization')]),
 			available && steering ? cui.cap([ { id: 'steering', label: _('Steering & Roaming') }, { id: 'chanai', label: _('Channel AI') } ], active, (id) => {
 				if (id != active) location.href = L.url(id == 'chanai' ? 'admin/settings/wifi/chanai' : 'admin/settings/profiles');
 			}, 'u-stabs') : ''
@@ -313,8 +313,8 @@ return baseclass.extend({
 
 		if (!d)
 			dfs = { known: false, available: false, text: installed === false ?
-				_('%s: not used. Without Channel AI this page cannot read the radio\'s radar detection.').format(label) :
-				_('%s: not used. Channel AI could not read this radio\'s radar detection.').format(label) };
+				_('%s are off because radar detection could not be checked without Channel AI.').format(label) :
+				_('%s are off because Channel AI could not check this radio for radar detection.').format(label) };
 		else if (d.available)
 			dfs = { known: true, available: true, text: _('%s: available. This radio detects radar at %s MHz.').format(label, (r.radar_widths || []).join(', ')) };
 		else

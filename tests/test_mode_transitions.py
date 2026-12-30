@@ -624,7 +624,7 @@ class ModeTransitionsTest(unittest.TestCase):
         self.assert_clean(fx)
         calls = fx.calls.read_text().splitlines()
         self.assertTrue(calls)
-        self.assertTrue(all(c.startswith(('info ', 'status ', '-Pk ')) for c in calls), calls)
+        self.assertTrue(all(c.startswith(('info ', 'list -I ', 'status ', '-Pk ')) for c in calls), calls)
 
     def test_config_and_services_are_preserved_across_mode_changes(self):
         fx = self.new_fixture(packages={CORE: VERSION})
@@ -640,7 +640,10 @@ class ModeTransitionsTest(unittest.TestCase):
 
         applied = fx.run(self.exe, 'mode_apply', mode='multiap', confirm=True)
         self.assertTrue(applied['ok'], applied)
-        self.assertEqual({p.name: p.read_bytes() for p in fx.config.iterdir() if p.is_file()}, snapshot)
+        after_multiap = {p.name: p.read_bytes() for p in fx.config.iterdir() if p.is_file()}
+        # easywrt-wifi ships its own conffile; all pre-existing configs stay untouched.
+        self.assertEqual({k: v for k, v in after_multiap.items() if k != 'easywrt-wifi'}, snapshot)
+        self.assertIn('easywrt-wifi', after_multiap)
 
         applied = fx.run(self.exe, 'mode_apply', mode='router', confirm=True)
         self.assertTrue(applied['ok'], applied)

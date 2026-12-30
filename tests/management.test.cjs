@@ -61,7 +61,7 @@ function setup(first = false, hash = '#password', saveIsp, routes, opts = {}) {
 	const load = name => window.Function(...Object.keys(env), fs.readFileSync(`overlay/www/luci-static/resources/${name}.js`, 'utf8'))(...Object.values(env));
 	env.set = load('cortex/set');
 	const view = load('view/cortex/set/management');
-	const loaded = [null, null, {}, [], {}, {}, saveIsp ? { enabled: true } : null, missing, null,
+	const loaded = [null, null, {}, [], {}, {}, saveIsp ? { enabled: true } : null, missing, opts.updates || null,
 		routes?.wifi !== false, routes?.onboarding !== false, opts.inventory || { mode: 'core', capabilities: {}, packages: [] }, routes?.management !== false];
 	document.body.append(view.render(loaded));
 	return { window, document, view, uci: env.uci, set: env.set, form: document.querySelector('.u-mgmt-pw'), calls, setMissing: m => { missing = m; } };
@@ -141,13 +141,9 @@ test('ISP lookup reverts a failed save and can be retried without staging genera
 	assert.ok(view.root.querySelector('.u-ebar').hidden);
 });
 
-test('backup posts to the router and cancelling restart returns focus without rebooting', () => {
-	const { document, window, set } = setup(false, '#backups');
-	let post, reboots = 0;
-	window.HTMLFormElement.prototype.submit = function () { post = [this.method, this.action, this.elements.sessionid.value]; };
-	document.querySelector('[data-sec="backups"] button').click();
-	assert.deepEqual(post, ['post', 'https://router.test/cgi-bin/cgi-backup', 'test-session']);
-	assert.equal(document.querySelector('input[name=sessionid]'), null);
+test('cancelling restart returns focus without rebooting', () => {
+	const { document, set } = setup(false, '#backups');
+	let reboots = 0;
 	set.reboot = async () => ++reboots;
 	const restart = document.querySelector('[data-sec="controls"] .u-danger');
 	restart.click();
@@ -291,6 +287,13 @@ test('read-only Management hides password, settings, update and restart mutation
 	assert.equal(view.root.querySelector('[data-sec="controls"] .u-danger'), null);
 	assert.ok(view.root.querySelector('[data-sec="controls"] a[href="/admin/settings/onboarding"]'));
 	assert.equal(document.querySelector('.u-mgmt-pw'), null);
+});
+
+test('VPN packages are listed only when the VPN add-on reports them', () => {
+	const row = (missing) => setup(false, '', undefined, undefined, { missing }).view.root.querySelector('[data-feature="vpn"]');
+	assert.equal(row({ live: [] }), null);
+	const shown = row({ live: [], vpn: [ 'luci-proto-wireguard', 'wireguard-tools' ] });
+	assert.equal(shown.textContent, 'VPN serverMissing: luci-proto-wireguard, wireguard-tools');
 });
 
 test('feature dependencies show protection names and install missing packages only after confirmation', async () => {
@@ -627,4 +630,30 @@ test('read-only preferences ignore changes without an ISP field', () => {
 	assert.ok(chip);
 	chip.click();
 	assert.equal(saves, 0);
+});
+
+test('Updates explains when the installed version is newer than the release channel', () => {
+	const base = { status: 'ok', newer: false, notes: [], checked: 100, auto: true, key_configured: true, can_install: false, why: null, job: null };
+	const { document } = setup(false, '', undefined, undefined, { updates: { ...base, current: '1.1.0-r29', latest: '1.1.0-r26' } });
+	const text = document.querySelector('[data-sec="updates"]').textContent;
+	assert.match(text, /Installed version is newer than the release channel \(1\.1\.0-r29 > 1\.1\.0-r26\)\./);
+	assert.doesNotMatch(text, /Up to date/);
+
+	const unknown = setup(false, '', undefined, undefined, { updates: { ...base, current: null, latest: '1.1.0-r26' } });
+	const unknownText = unknown.document.querySelector('[data-sec="updates"]').textContent;
+	assert.match(unknownText, /Unknown/);
+	assert.doesNotMatch(unknownText, /Installed version is newer/);
+	assert.doesNotMatch(unknownText, /Up to date/);
+});
+
+test('Guided setup is a top-level Management action gated by onboarding access', () => {
+	const writable = setup(false, '', undefined, { wifi: true, onboarding: true });
+	const header = writable.view.root.querySelector('.u-mgmt-title .u-mgmt-setup');
+	assert.ok(header);
+	assert.equal(header.getAttribute('href'), '/admin/settings/onboarding');
+	assert.equal(header.textContent, 'Guided setup');
+
+	const denied = setup(false, '', undefined, { wifi: true, onboarding: false });
+	assert.equal(denied.view.root.querySelector('.u-mgmt-title .u-mgmt-setup'), null);
+	assert.equal(denied.view.root.querySelector('[data-sec="controls"] a[href="/admin/settings/onboarding"]'), null);
 });

@@ -5,7 +5,7 @@
 'require cortex.data as data';
 'require cortex.recognition as recognition';
 'require cortex.chart as cchart';
-// Modified by EasyWRT on 2026-12-21; based on luci-cortex by dtechterminal.
+// Modified by EasyWRT on 2026-12-28; based on luci-cortex by dtechterminal.
 
 /*
  * Shared building blocks for the Cortex views: the side filter panel,
@@ -21,7 +21,7 @@ const Table = baseclass.extend({
 	/*
 	 * cols: [{ key, title, cls, tip, render(row), value(row), hidden, phone, fixed, action, w }]
 	 * w: the column's width in px (cells beyond it are cut with an ellipsis).
-	 * opts: { id, rowKey, onclick(row), canOpen(row), noData, unavailable(), empty(), noun }
+	 * opts: { id, rowKey, allCols, onclick(row), canOpen(row), noData, unavailable(), empty(), noun }
 	 * noData and unavailable() supply [title, text] for an empty or unavailable source.
 	 */
 	__init__(cols, opts) {
@@ -214,8 +214,17 @@ const Table = baseclass.extend({
 			return this.closePicker(true);
 
 		const cols = this.cols.filter((c) => !c.fixed && c.title);
+		const inPicker = new Set(cols.map((c) => c.key));
 		const id = `u-cc-${this.opts.id}`;
 		const save = (on) => {
+			if (Array.isArray(on)) {
+				const extra = Array.isArray(this.shown)
+					? this.shown.filter((k) => !inPicker.has(k))
+					: (this.opts.allCols || [])
+						.filter((c) => !c.fixed && c.title && !c.hidden && !inPicker.has(c.key))
+						.map((c) => c.key);
+				on = Array.from(new Set(on.concat(extra)));
+			}
 			this.shown = on;
 			store(`cortex.cols.${this.opts.id}`, on);
 			if (this.rows)
@@ -766,9 +775,14 @@ return baseclass.extend({
 	 * Network" with its own Create button), not as a page. drawer(title,
 	 * build) shows build(close) -> the editor node (set.editor with flat
 	 * set, so its Save / Apply Changes bar stays dirty-driven) in the
-	 * shared properties panel, one card per form section.
+	 * shared properties panel, one card per form section. drawerTurn counts
+	 * them, so an editor that loads something first can tell it is outdated.
 	 */
+	drawerTurn: 0,
+
 	drawer(title, build) {
+		this.drawerTurn++;
+
 		const panel = this.formDrawer ??= new Panel({});
 
 		const close = () => panel.close();

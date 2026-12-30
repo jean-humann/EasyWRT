@@ -19,7 +19,10 @@
 					"disable",
 					"recover"
 				]
-			}
+			},
+			"uci": [
+				"sqm"
+			]
 		}
 	}
 }

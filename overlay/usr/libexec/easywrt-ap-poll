@@ -68,7 +68,7 @@ connect() {
     [ "$rc" = 0 ]
 }
 pinned() {
-    connect -o StrictHostKeyChecking=yes -o UserKnownHostsFile=./known_hosts "root@$address" "$1"
+    connect ${2:+--input "$2"} -o StrictHostKeyChecking=yes -o UserKnownHostsFile=./known_hosts "root@$address" "$1"
 }
 poll() {
     [ ! -e "$root/poll-disabled" ] && [ ! -L "$root/poll-disabled" ] || return
@@ -136,19 +136,35 @@ if [ "$1" = manage ]; then
             [ -f "$file" ] && [ ! -L "$file" ] || exit 1
             size=$(wc -c < "$file")
             [ "$size" -gt 0 ] && [ "$size" -le 8192 ] || exit 1
-            connect --input "$file" 'easywrt-ctl:apply' || exit 1
-            grep -Eq '^OK [0-9]+ [0-9]+$' "$work/raw" || exit 1
+            pinned 'easywrt-ctl:apply' "$file" || exit 1
+            grep -Eq '^OK [0-9]+ [0-9]+( [a-f0-9]{64})?$' "$work/raw" || exit 1
             cat "$work/raw"
             exit 0;;
+        keep)
+            case $file in ''|*[!0-9a-f]*) exit 1;; esac
+            [ "${#file}" -eq 64 ] || exit 1
+            pinned "easywrt-ctl:keep:$file" && [ "$(tr -d '\r\n' < "$work/raw")" = KEPT ] && echo KEPT && exit 0
+            exit 1;;
         rollback)
             case $file in "$root"/backups/"$id"/*.conf) ;; *) exit 1;; esac
             [ -f "$file" ] && [ ! -L "$file" ] || exit 1
             size=$(wc -c < "$file")
             [ "$size" -gt 0 ] && [ "$size" -le 65536 ] || exit 1
-            connect --input "$file" 'easywrt-ctl:rollback' || exit 1
+            pinned 'easywrt-ctl:rollback' "$file" || exit 1
             [ "$(tr -d '\r\n' < "$work/raw")" = OK ] || exit 1
             echo OK
             exit 0;;
+        kick)
+            mac=$file
+            case $mac in ''|*[!0-9a-fA-F:]*) exit 1;; esac
+            [ "${#mac}" -eq 17 ] || exit 1
+            printf '%s\n' "$mac" | LC_ALL=C grep -Eq '^[0-9a-fA-F]{2}(:[0-9a-fA-F]{2}){5}$' || exit 1
+            mac=$(printf '%s' "$mac" | LC_ALL=C tr 'A-F' 'a-f')
+            [ "$mac" != '00:00:00:00:00:00' ] && [ "$mac" != 'ff:ff:ff:ff:ff:ff' ] || exit 1
+            pinned "easywrt-ctl:kick:$mac" || exit 1
+            res=$(tr -d '\r\n' < "$work/raw")
+            case $res in KICKED|NOT_FOUND) echo "$res"; exit 0;; esac
+            exit 1;;
         *) exit 1;;
     esac
 fi
@@ -185,7 +201,37 @@ if [ "$1" = pair ]; then
         mv "$work/host" known_hosts || exit 1
     exit 0
 fi
+# The notify daemon keeps this marker while AP offline alerts are enabled.
+ap_alerts_on() {
+    [ -f /tmp/easywrt-ap-alerts ] && [ ! -L /tmp/easywrt-ap-alerts ]
+}
+# Device placement history is recorded while the analytics events marker exists.
+state_history() {
+    [ -f /etc/easywrt-analytics/events.enabled ] &&
+        [ ! -L /etc/easywrt-analytics/events.enabled ]
+}
+if [ "$1" = cycle ]; then
+    cycle
+    exit 0
+fi
+# Poll fast while notifications, device history, or the UI needs 15 s data.
+# Otherwise poll slowly; 150 s + the 8 s timeout stays under the UI's 180 s
+# freshness limit (notify and history are always on the fast path when on).
+last=; same=0
 while :; do
     cycle
-    sleep 15
+    if ap_alerts_on || state_history; then
+        delay=15
+    else
+        ts=
+        read ts 2>/dev/null < "$cache/active" || ts=
+        if [ -n "$ts" ] && [ "$ts" != "$last" ]; then
+            last=$ts; same=0; delay=15
+        elif [ -n "$ts" ] && [ "$same" = 0 ]; then
+            same=1; delay=15
+        else
+            same=1; delay=150
+        fi
+    fi
+    sleep "$delay"
 done

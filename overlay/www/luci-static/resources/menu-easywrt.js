@@ -66,7 +66,7 @@ const SEP_AFTER = { overview: 1, traffic: 1 };
 
 /* Native EasyWRT sections precede the installed LuCI pages. */
 const NATIVE_SECTION = { overview: 0, ports: 3, storage: 3, policy: 2, management: 3 };
-const NATIVE_ICON = { overview: 'binoculars', ports: 'cpu', wifi: 'wifi', accesspoints: 'wifi', activity: 'globe', protection: 'shield', storage: 'hard-drive', profiles: 'radio-tower', networks: 'network', internet: 'globe',
+const NATIVE_ICON = { overview: 'binoculars', ports: 'cpu', wifi: 'wifi', accesspoints: 'wifi', activity: 'globe', protection: 'shield', storage: 'hard-drive', profiles: 'radio-tower', networks: 'network', internet: 'globe', vpn: 'lock',
 	policy: 'list', zones: 'grid-2x2', objects: 'box', table: 'list-checks', routing: 'route',
 	management: 'server-cog', addons: 'puzzle' };
 
@@ -104,7 +104,99 @@ function store(k, v) {
 return baseclass.extend({
 	__init__() {
 		this.bindChrome();
+		this.watchStalledView();
 		return ui.menu.load().then((tree) => this.render(tree));
+	},
+
+	/* A view whose script or RPC never finishes leaves a loading line in
+	   #maincontent forever. After a generous wait, offer GET navigation
+	   only: no writes are replayed and nothing reloads on its own. */
+	watchStalledView() {
+		const main = byId('maincontent');
+		if (!main)
+			return;
+
+		const scanText = _('Starting wireless scan...');
+		const viewText = _('Loading view…');
+		let timer = null;
+		let pending = null;
+		let failed = false;
+
+		const visible = (el) => {
+			for (let n = el; n && n.nodeType === 1; n = n.parentElement) {
+				if (n.hidden || n.getAttribute('aria-hidden') === 'true')
+					return false;
+				const style = typeof window.getComputedStyle == 'function' ? window.getComputedStyle(n) : null;
+				if (style && (style.display == 'none' || style.visibility == 'hidden'))
+					return false;
+			}
+			return true;
+		};
+		const placeholder = () => {
+			for (const el of main.querySelectorAll('.spinning')) {
+				if (!visible(el))
+					continue;
+				const text = (el.textContent || '').trim();
+				if (text === scanText)
+					return { el, kind: 'scan' };
+				if (text === viewText)
+					return { el, kind: 'view' };
+			}
+			return null;
+		};
+		const clear = () => {
+			if (timer != null) {
+				clearTimeout(timer);
+				timer = null;
+			}
+			pending = null;
+		};
+		const fail = (found) => {
+			if (failed)
+				return;
+			failed = true;
+			clear();
+			obs?.disconnect();
+
+			const scan = found.kind == 'scan';
+			const here = location.pathname + (location.search || '') + (location.hash || '');
+			const retry = E('a', { class: 'btn cbi-button cbi-button-action u-stall-btn', href: here }, [ _('Retry') ]);
+			const back = E('a', { class: 'btn cbi-button u-stall-btn', href: scan ? L.url('admin/settings/wifi') : L.url('admin/dashboard') }, [ scan ? _('Back to WiFi') : _('Go to Dashboard') ]);
+
+			const alert = E('div', { class: 'u-stall', role: 'alert' }, [
+				E('strong', {}, [ scan ? _('Wireless scan is taking too long') : _('This page did not finish loading') ]),
+				E('p', {}, [ scan
+					? _('The scan has not finished after 15 seconds. Reload to try again, or go back to WiFi.')
+					: _('The page has not loaded after 15 seconds. Reload to try again, or go to the dashboard.') ]),
+				E('div', { class: 'u-stall-actions' }, [ retry, back ])
+			]);
+			if (found.el.isConnected)
+				found.el.replaceWith(alert);
+			else
+				main.append(alert);
+		};
+		const check = () => {
+			if (failed)
+				return;
+			const found = placeholder();
+			if (!found) {
+				clear();
+				return;
+			}
+			if (timer != null && pending?.el === found.el && pending.kind === found.kind)
+				return;
+			clear();
+			pending = found;
+			timer = setTimeout(() => {
+				timer = null;
+				const stuck = placeholder();
+				if (stuck && stuck.el === found.el && stuck.kind === found.kind)
+					fail(stuck);
+			}, 15000);
+		};
+		const obs = typeof MutationObserver == 'function' ? new MutationObserver(check) : null;
+		obs?.observe(main, { childList: true, subtree: true, characterData: true });
+		check();
 	},
 
 	bindChrome() {
@@ -114,12 +206,15 @@ return baseclass.extend({
 		const scrim = byId('u-scrim');
 		const root = document.documentElement;
 
-		const closeMenu = () => {
+		const closeMenu = (restoreFocus) => {
 			if (!menu || menu.hidden)
-				return;
+				return false;
 
 			menu.hidden = true;
-			user.setAttribute('aria-expanded', 'false');
+			user?.setAttribute('aria-expanded', 'false');
+			if (restoreFocus === true)
+				user?.focus();
+			return true;
 		};
 
 		const syncMode = () => {
@@ -128,6 +223,8 @@ return baseclass.extend({
 			menu?.querySelectorAll('[data-mode]').forEach((b) =>
 				b.setAttribute('aria-pressed', String(b.getAttribute('data-mode') == m)));
 		};
+
+		syncMode();
 
 		user?.addEventListener('click', (ev) => {
 			ev.stopPropagation();
@@ -151,8 +248,8 @@ return baseclass.extend({
 		scrim?.addEventListener('click', () => this.setSideOpen(false));
 		document.addEventListener('keydown', (ev) => {
 			if (ev.key == 'Escape') {
-				closeMenu();
-				this.setSideOpen(false);
+				const hadMenu = closeMenu(true);
+				this.setSideOpen(false, !hadMenu);
 				return;
 			}
 			if (ev.key != 'Tab' || !body.classList.contains('u-side-open'))

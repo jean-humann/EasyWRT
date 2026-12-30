@@ -111,6 +111,7 @@ async function setupInsights(opts = {}) {
 		status: opts.analyticsStatus,
 		routes: opts.routes,
 		lookup: opts.lookup,
+		flows: opts.flows,
 		getConntrackList: opts.getConntrackList || (async () => ({ result: [] }))
 	};
 	const rpc = {
@@ -188,7 +189,7 @@ async function setupInsights(opts = {}) {
 		side: children => E('div', {}, children),
 		cap: () => E('div'),
 		Table,
-		toggle: (label, value) => E('button', {}, [label]),
+		toggle: (label, _value) => E('button', {}, [label]),
 		group: (id, title, body) => E('section', {}, [title, body]),
 		links: items => E('div', { class: 'u-side-links' }, items.filter(Boolean).map(([label, fn]) => E('button', { type: 'button', click: fn }, [label]))),
 		empty: (icon, title, text) => E('div', { class: 'u-empty' }, [E('strong', {}, [title]), text ? E('span', {}, [text]) : '']),
@@ -250,21 +251,21 @@ test('Insights missing packages explain the state, install through review/apply/
 	});
 	ctx.view.jobPollMs = 0;
 
-	assert.match(ctx.root.textContent, /Bandwidth monitor packages are not installed/);
-	assert.match(ctx.root.textContent, /nlbwmon, luci-app-nlbwmon/);
-	assert.ok(button(ctx.root, 'Install required packages'));
-	assert.ok(ctx.root.querySelector('a[href="/luci/admin/settings/management"]'));
+	assert.match(ctx.root.textContent, /Traffic usage reporting is not installed/);
+	assert.match(ctx.root.textContent, /Open Add-ons/);
+	assert.ok(button(ctx.root, 'Install bandwidth monitor'));
+	assert.ok(ctx.root.querySelector('a[href="/luci/admin/settings/addons"]'));
 	assert.equal(rpcCalls(ctx, 'feature_review').length, 0);
 	assert.equal(execCalls(ctx, 'download').length, 1);
 	assert.equal(rpcCalls(ctx, 'dependencies').length, 1);
 	assert.deepEqual(ctx.polls, [30, 10]);
 
-	button(ctx.root, 'Install required packages').click();
+	button(ctx.root, 'Install bandwidth monitor').click();
 	await tick();
 	assert.equal(rpcCalls(ctx, 'feature_review').length, 1);
 	assert.equal(rpcCalls(ctx, 'feature_review')[0].args[0], 'activity');
-	assert.match(ctx.modal.textContent, /Install bandwidth monitor packages\?/);
-	assert.match(ctx.modal.textContent, /nlbwmon, luci-app-nlbwmon/);
+	assert.match(ctx.modal.textContent, /Install bandwidth monitor\?/);
+	assert.match(ctx.modal.textContent, /Open Add-ons/);
 	assert.equal(rpcCalls(ctx, 'feature_apply').length, 0);
 
 	button(ctx.modal, 'Install').click();
@@ -283,7 +284,7 @@ test('Insights missing packages explain the state, install through review/apply/
 	assert.equal(execCalls(ctx, 'periods').length, 2);
 	assert.equal(execCalls(ctx, 'download').length, 2);
 	assert.equal(ctx.modal.isConnected, false);
-	assert.doesNotMatch(ctx.root.textContent, /Bandwidth monitor packages are not installed/);
+	assert.doesNotMatch(ctx.root.textContent, /Traffic usage reporting is not installed/);
 	assert.match(ctx.root.textContent, /100 B/);
 });
 
@@ -292,14 +293,14 @@ test('Insights install failure reports the reason and never claims success', asy
 		missing: { activity: ['nlbwmon', 'luci-app-nlbwmon'] },
 		feature_apply: async () => ({ ok: false, error: 'install_failed', reason: 'Package feed is unreachable.', blockers: [] })
 	});
-	button(ctx.root, 'Install required packages').click();
+	button(ctx.root, 'Install bandwidth monitor').click();
 	await tick();
 	button(ctx.modal, 'Install').click();
 	await tick(12);
 	assert.match(ctx.modal.textContent, /Package feed is unreachable\./);
 	assert.doesNotMatch(ctx.modal.textContent, /Packages installed|installed\./i);
 	assert.match(ctx.root.textContent, /Package feed is unreachable\./);
-	assert.match(ctx.root.textContent, /package manager/);
+	assert.match(ctx.root.textContent, /Add-ons/);
 	assert.equal(rpcCalls(ctx, 'dependencies').length, 1);
 });
 
@@ -309,12 +310,12 @@ test('Insights blocked review shows the blocker and alternatives without an inst
 		feature_review: async () => ({ ok: false, feature: 'activity', can_apply: false,
 			blockers: ['Signed package catalog is unavailable.'], warnings: [], reason: 'Signed package catalog is unavailable.', packages: ['nlbwmon', 'luci-app-nlbwmon'] })
 	});
-	button(ctx.root, 'Install required packages').click();
+	button(ctx.root, 'Install bandwidth monitor').click();
 	await tick();
 	assert.match(ctx.root.textContent, /Signed package catalog is unavailable\./);
-	assert.match(ctx.root.textContent, /package manager/);
-	assert.ok(ctx.root.querySelector('a[href="/luci/admin/settings/management"]'));
-	assert.equal(button(ctx.root, 'Install required packages'), undefined);
+	assert.match(ctx.root.textContent, /Add-ons/);
+	assert.ok(ctx.root.querySelector('a[href="/luci/admin/settings/addons"]'));
+	assert.equal(button(ctx.root, 'Install bandwidth monitor'), undefined);
 	assert.equal(rpcCalls(ctx, 'feature_apply').length, 0);
 });
 
@@ -323,12 +324,12 @@ test('Insights read-only viewers get accurate missing packages copy and no insta
 		missing: { activity: ['nlbwmon', 'luci-app-nlbwmon'] },
 		readOnly: true
 	});
-	assert.match(ctx.root.textContent, /Bandwidth monitor packages are not installed/);
-	assert.match(ctx.root.textContent, /nlbwmon, luci-app-nlbwmon/);
+	assert.match(ctx.root.textContent, /Traffic usage reporting is not installed/);
+	assert.match(ctx.root.textContent, /Open Add-ons/);
 	assert.match(ctx.root.textContent, /requires administrator write access/);
-	assert.match(ctx.root.textContent, /package manager/);
-	assert.ok(ctx.root.querySelector('a[href="/luci/admin/settings/management"]'));
-	assert.equal(button(ctx.root, 'Install required packages'), undefined);
+	assert.match(ctx.root.textContent, /Add-ons/);
+	assert.ok(ctx.root.querySelector('a[href="/luci/admin/settings/addons"]'));
+	assert.equal(button(ctx.root, 'Install bandwidth monitor'), undefined);
 	assert.equal(rpcCalls(ctx, 'feature_review').length, 0);
 });
 
@@ -337,12 +338,12 @@ test('Insights distinguishes installed but stopped from missing packages', async
 		missing: {},
 		exec: args => args[0] === 'periods' ? { periods: [] } : null
 	});
-	assert.match(ctx.root.textContent, /nlbwmon is installed but is not collecting data/);
+	assert.match(ctx.root.textContent, /bandwidth monitor is installed but is not collecting data/);
 	assert.match(ctx.root.textContent, /System > Startup/);
 	assert.doesNotMatch(ctx.root.textContent, /packages are not installed|not installed/i);
 	assert.ok(button(ctx.root, 'Refresh'));
-	assert.ok(ctx.root.querySelector('a[href="/luci/admin/settings/management"]'));
-	assert.equal(button(ctx.root, 'Install required packages'), undefined);
+	assert.ok(ctx.root.querySelector('a[href="/luci/admin/settings/addons"]'));
+	assert.equal(button(ctx.root, 'Install bandwidth monitor'), undefined);
 });
 
 test('Insights distinguishes permission denial from missing packages', async () => {
@@ -358,7 +359,7 @@ test('Insights distinguishes permission denial from missing packages', async () 
 	assert.match(ctx.root.textContent, /Traffic accounting is not available for this account/);
 	assert.match(ctx.root.textContent, /permission/);
 	assert.doesNotMatch(ctx.root.textContent, /not installed|is installed but/i);
-	assert.equal(button(ctx.root, 'Install required packages'), undefined);
+	assert.equal(button(ctx.root, 'Install bandwidth monitor'), undefined);
 	assert.ok(button(ctx.root, 'Refresh'));
 });
 
@@ -408,7 +409,7 @@ test('Insights keeps Flows working when accounting packages are missing', async 
 		getConntrackList: async () => ({ result: [{ src: '1.2.3.4', dst: '5.6.7.8', sport: null, dport: null, layer4: 'tcp', bytes: 10, packets: 1 }] })
 	});
 	assert.match(ctx.root.textContent, /Live connections/);
-	assert.match(ctx.root.textContent, /Bandwidth monitor packages are not installed/);
+	assert.match(ctx.root.textContent, /Traffic usage reporting is not installed/);
 	assert.match(ctx.root.textContent, /1\.2\.3\.4/);
 	assert.match(ctx.root.textContent, /TCP/);
 	assert.equal(ctx.view.live.length, 1);
@@ -613,22 +614,23 @@ test('Dashboard Data Usage distinguishes missing packages, stopped data, valid z
 		snap: snapWith([client()])
 	});
 	assert.equal(ctx.view.usageEl.textContent, 'Not installed');
-	assert.match(ctx.view.usageEl.getAttribute('data-tip'), /nlbwmon/);
-	assert.equal(ctx.view.usageEl.getAttribute('href'), '/luci/admin/settings/management');
+	assert.match(ctx.view.usageEl.getAttribute('data-tip'), /Traffic usage reporting is not installed/);
+	assert.doesNotMatch(ctx.view.usageEl.getAttribute('data-tip'), /nlbwmon/);
+	assert.equal(ctx.view.usageEl.getAttribute('href'), '/luci/admin/settings/addons');
 	assert.equal(rpcCalls(ctx, 'dependencies').length, 1);
 	assert.equal(rpcCalls(ctx, 'feature_review').length, 0);
 	assert.deepEqual(ctx.polls, [3, 30, 60, 120, 20, 300]);
 	assert.equal(ctx.view.liveEl.textContent, '-', 'live throughput row remains');
 
 	ctx = await setupDashboard({ missing: {}, snap: snapWith([client()]), exec: args => args[0] === 'periods' ? { periods: [] } : null });
-	assert.equal(ctx.view.usageEl.textContent, '-');
-	assert.match(ctx.view.usageEl.getAttribute('data-tip'), /nlbwmon is installed but has not recorded traffic data yet/);
+	assert.equal(ctx.view.usageEl.textContent, 'No data yet');
+	assert.match(ctx.view.usageEl.getAttribute('data-tip'), /bandwidth monitor is installed but has not recorded traffic data yet/);
 	assert.doesNotMatch(ctx.view.usageEl.getAttribute('data-tip'), /not installed/i);
 	assert.equal(rpcCalls(ctx, 'feature_review').length, 0);
 
 	ctx = await setupDashboard({ missing: {}, snap: snapWith([client({ rx_bytes: 0, tx_bytes: 0 })]), exec: args => args[0] === 'periods' ? { periods: [] } : { columns: ['proto', 'port', 'rx_bytes', 'tx_bytes'], data: [] } });
 	assert.equal(ctx.view.usageEl.textContent, '0 B');
-	assert.match(ctx.view.usageEl.getAttribute('data-tip'), /nlbwmon/);
+	assert.match(ctx.view.usageEl.getAttribute('data-tip'), /Traffic to and from outside the local networks/);
 
 	ctx = await setupDashboard({ missing: {}, snap: snapWith([client()]), exec: args => {
 		if (args[0] === 'periods') return { periods: [] };
@@ -636,7 +638,7 @@ test('Dashboard Data Usage distinguishes missing packages, stopped data, valid z
 	} });
 	await wait(10);
 	await tick();
-	assert.equal(ctx.view.usageEl.textContent, '-');
+	assert.equal(ctx.view.usageEl.textContent, 'Unavailable');
 	assert.match(ctx.view.usageEl.getAttribute('data-tip'), /not available for this account/);
 	assert.doesNotMatch(ctx.view.usageEl.getAttribute('data-tip'), /not installed/i);
 });
@@ -668,7 +670,7 @@ test('Dashboard Data Usage offers install via review/apply/job and refreshes dat
 	await tick();
 	assert.equal(rpcCalls(ctx, 'feature_review').length, 1);
 	assert.equal(rpcCalls(ctx, 'feature_review')[0].args[0], 'activity');
-	assert.match(ctx.modal.textContent, /Install bandwidth monitor packages\?/);
+	assert.match(ctx.modal.textContent, /Install bandwidth monitor\?/);
 	assert.equal(rpcCalls(ctx, 'feature_apply').length, 0);
 
 	button(ctx.modal, 'Install').click();
@@ -697,7 +699,7 @@ test('Dashboard read-only Data Usage links to Management without an install offe
 		snap: snapWith([client()])
 	});
 	assert.equal(ctx.view.usageEl.textContent, 'Not installed');
-	assert.equal(ctx.view.usageEl.getAttribute('href'), '/luci/admin/settings/management');
+	assert.equal(ctx.view.usageEl.getAttribute('href'), '/luci/admin/settings/addons');
 	await ctx.view.reviewFeatureInstall();
 	await tick();
 	assert.equal(rpcCalls(ctx, 'feature_review').length, 0);
@@ -770,7 +772,7 @@ test('Insights distinguishes missing helper and unavailable data from stopped se
 		}
 	});
 	assert.match(ctx.root.textContent, /Traffic accounting is not installed/);
-	assert.match(ctx.root.textContent, /helper is missing/);
+	assert.match(ctx.root.textContent, /bandwidth monitor service is not installed/);
 	assert.doesNotMatch(ctx.root.textContent, /not collecting data/);
 
 	ctx = await setupInsights({
@@ -836,14 +838,14 @@ test('Dashboard Data Usage distinguishes missing helper and unavailable data fro
 		throw new Error('No such file or directory');
 	} });
 	assert.equal(ctx.view.usageEl.textContent, 'Not installed');
-	assert.match(ctx.view.usageEl.getAttribute('data-tip'), /helper is missing/);
-	assert.equal(ctx.view.usageEl.getAttribute('href'), '/luci/admin/settings/management');
+	assert.match(ctx.view.usageEl.getAttribute('data-tip'), /bandwidth monitor service is not installed/);
+	assert.equal(ctx.view.usageEl.getAttribute('href'), '/luci/admin/settings/addons');
 
 	ctx = await setupDashboard({ missing: {}, snap: snapWith([client()]), exec: args => {
 		if (args[0] === 'periods') return { periods: [] };
 		throw new Error('I/O error');
 	} });
-	assert.equal(ctx.view.usageEl.textContent, '-');
+	assert.equal(ctx.view.usageEl.textContent, 'Unavailable');
 	assert.match(ctx.view.usageEl.getAttribute('data-tip'), /unavailable/);
 });
 
@@ -863,7 +865,7 @@ test('Application widget uses accurate bandwidth monitor wording for each state'
 		widgets.draw(Object.assign({ snap: { clients: [], radios: [] }, widgets: box, apps: null }, extra));
 		return box.textContent;
 	};
-	assert.match(render({ nlbwMissing: ['nlbwmon', 'luci-app-nlbwmon'] }), /Bandwidth monitor packages are not installed/);
+	assert.match(render({ nlbwMissing: ['nlbwmon', 'luci-app-nlbwmon'] }), /Traffic usage reporting is not installed/);
 	assert.match(render({ nlbwMissing: [], nlbwRun: { ok: false, denied: false } }), /No bandwidth monitor data yet/);
 	assert.doesNotMatch(render({ nlbwMissing: [], nlbwRun: { ok: false, denied: false } }), /not running|not installed/);
 	assert.match(render({ nlbwMissing: [], nlbwRun: { ok: false, denied: true } }), /not available for this account/);
@@ -897,6 +899,225 @@ test('Live connections render client art and country names and skip nonpublic lo
 	assert.equal(ctx.root.querySelector('.ew-conn-art').textContent, 'Laptop');
 	assert.match(ctx.root.textContent, /Australia/);
 	assert.equal(ctx.root.querySelector('.ew-conn-provider .u-service').title, 'Cloudflare');
-	assert.equal(ctx.root.querySelector('.ew-conn-c-country .u-country-flag').textContent, '🇦🇺');
+	assert.equal(ctx.root.querySelector('.ew-conn-c-country .u-country-flag'), null);
 	assert.equal(ctx.root.querySelector('.ew-conn-ip').textContent, '1.1.1.1');
+});
+
+test('Dashboard Data Usage adds bytes from cloud segments and ignores other periods', async () => {
+	let ctx = await setupDashboard({
+		missing: {},
+		snap: snapWith([client({ rx_bytes: 100, tx_bytes: 20 })]),
+		exec: args => args[0] === 'periods' ? { periods: [] } : { columns: ['proto', 'port', 'rx_bytes', 'tx_bytes'], data: [] }
+	});
+	ctx.view.periodStart = new Date(2026, 11, 1).getTime();
+	ctx.view.cloudUse = { period: '2026-12-01', segments: 2, extra: 500 };
+	ctx.view.updateUsage();
+	assert.equal(ctx.view.usageEl.textContent, '620 B');
+	assert.match(ctx.view.usageEl.getAttribute('data-tip'), /earlier restarts/);
+	ctx.view.cloudUse = { period: '2026-11-01', segments: 2, extra: 500 };
+	ctx.view.updateUsage();
+	assert.equal(ctx.view.usageEl.textContent, '120 B');
+});
+
+test('Live connections use analytics flows and skip the three old calls', async () => {
+	const ctx = await setupInsights({
+		store: key => key === 'cortex.ins.view' ? 'flows' : null,
+		flows: async () => ({
+			rows: [{
+				src: '192.168.1.5', dst: '8.8.8.8', sport: '1234', dport: '443',
+				protocol: 'TCP', bytes: 500, packets: 5,
+				route: 'VPN', exit: 'wg0', app: 'YouTube', provider: 'Google', countryCode: 'US'
+			}],
+			total: 1, matched: 1, capped: false,
+			routeCounts: { all: 1, direct: 0, vpn: 1, unknown: 0 },
+			protocolsByRoute: { all: { TCP: 1 }, direct: {}, vpn: { TCP: 1 }, unknown: {} }
+		})
+	});
+	ctx.calls.length = 0;
+	ctx.view.analytics = { geoip: true, providers: true };
+	ctx.view.regionModule = { regionName: code => code === 'US' ? 'United States' : code };
+	await ctx.view.fetchFlows();
+	assert.equal(rpcCalls(ctx, 'flows').length, 1);
+	assert.deepEqual(rpcCalls(ctx, 'flows')[0].args, [ '', true, true ]);
+	assert.equal(rpcCalls(ctx, 'getConntrackList').length, 0);
+	assert.equal(rpcCalls(ctx, 'routes').length, 0);
+	assert.equal(rpcCalls(ctx, 'lookup').length, 0);
+	assert.equal(ctx.view.live[0].source, 'Laptop');
+	assert.equal(ctx.view.live[0].route, 'VPN');
+	assert.equal(ctx.view.live[0].exit, 'wg0');
+	assert.equal(ctx.view.live[0].app, 'YouTube');
+	assert.equal(ctx.view.live[0].country, 'United States');
+	assert.equal(ctx.view.live[0].countryCode, 'US');
+	assert.match(ctx.root.querySelector('.ew-conn').textContent, /Laptop/);
+	assert.match(ctx.root.querySelector('.ew-conn').textContent, /VPN/);
+});
+
+test('Live connections below the cap render identically through old and new paths', async () => {
+	const snap = { clients: [ { mac: 'AA:BB:CC:DD:EE:FF', display: 'Laptop', ip: '192.168.1.5' } ] };
+	const oldRows = [
+		{ src: '192.168.1.5', dst: '8.8.8.8', sport: '1000', dport: '443', layer4: 'tcp', bytes: 300, packets: 3 },
+		{ src: '192.168.1.5', dst: '10.1.1.1', sport: '2000', dport: '80', layer4: 'tcp', bytes: 100, packets: 1 },
+		{ src: '192.168.1.5', dst: '1.1.1.1', sport: '3000', dport: '53', layer4: 'udp', bytes: 200, packets: 2 },
+		{ src: '192.168.1.5', dst: '8.8.4.4', sport: '4000', dport: '443', layer4: 'tcp', bytes: 400, packets: 4 }
+	];
+	const oldRoutes = { routes: [
+		{ src: '192.168.1.5', sport: '1000', dst: '8.8.8.8', dport: '443', protocol: 'tcp', route: 'Direct', exit: 'eth0', app: 'YouTube' },
+		{ src: '192.168.1.5', sport: '3000', dst: '1.1.1.1', dport: '53', protocol: 'udp', route: 'VPN', exit: 'wg0' }
+	] };
+	const oldLookup = async () => ({ countries: { '8.8.8.8': 'US', '1.1.1.1': 'AU' }, providers: { '8.8.8.8': 'Google' } });
+	const newFlows = {
+		rows: [
+			{ src: '192.168.1.5', dst: '8.8.8.8', sport: '1000', dport: '443', protocol: 'TCP', bytes: 300, packets: 3, route: 'Direct', exit: 'eth0', app: 'YouTube', provider: 'Google', countryCode: 'US' },
+			{ src: '192.168.1.5', dst: '10.1.1.1', sport: '2000', dport: '80', protocol: 'TCP', bytes: 100, packets: 1 },
+			{ src: '192.168.1.5', dst: '1.1.1.1', sport: '3000', dport: '53', protocol: 'UDP', bytes: 200, packets: 2, route: 'VPN', exit: 'wg0', countryCode: 'AU' },
+			{ src: '192.168.1.5', dst: '8.8.4.4', sport: '4000', dport: '443', protocol: 'TCP', bytes: 400, packets: 4 }
+		],
+		total: 4, matched: 4, capped: false,
+		routeCounts: { all: 4, direct: 1, vpn: 1, unknown: 2 },
+		protocolsByRoute: { all: { TCP: 3, UDP: 1 }, direct: { TCP: 1 }, vpn: { UDP: 1 }, unknown: { TCP: 2 } }
+	};
+	const opts = {
+		store: key => key === 'cortex.ins.view' ? 'flows' : null,
+		snap
+	};
+	const oldCtx = await setupInsights({ ...opts, getConntrackList: async () => ({ result: oldRows }), routes: async () => oldRoutes, lookup: oldLookup });
+	const newCtx = await setupInsights({ ...opts, flows: async () => newFlows });
+	for (const ctx of [ oldCtx, newCtx ]) {
+		ctx.view.analytics = { geoip: true, providers: true };
+		ctx.calls.length = 0;
+		await ctx.view.fetchFlows();
+	}
+	assert.equal(rpcCalls(newCtx, 'getConntrackList').length, 0);
+	assert.ok(rpcCalls(oldCtx, 'routes').length >= 1);
+	const normalize = rows => rows.map(r => {
+		const out = { ...r };
+		delete out.client;
+		return out;
+	});
+	assert.deepEqual(normalize(newCtx.view.live), normalize(oldCtx.view.live));
+	const conn = ctx => ctx.root.querySelector('.ew-conn');
+	assert.equal(conn(newCtx).textContent, conn(oldCtx).textContent);
+	const search = ctx => conn(ctx).querySelector('input[type="search"]');
+	for (const [ q, expected ] of [ [ '8.8', 2 ], [ 'google', 1 ], [ 'private', 1 ] ]) {
+		search(oldCtx).value = q;
+		search(oldCtx).dispatchEvent(new oldCtx.window.Event('input', { bubbles: true }));
+		search(newCtx).value = q;
+		search(newCtx).dispatchEvent(new newCtx.window.Event('input', { bubbles: true }));
+		assert.equal(conn(newCtx).textContent, conn(oldCtx).textContent);
+		assert.equal(conn(newCtx).querySelectorAll('.ew-conn-row').length, expected);
+		assert.deepEqual([...conn(newCtx).querySelectorAll('.ew-conn-route')].map(b => b.textContent),
+			[...conn(oldCtx).querySelectorAll('.ew-conn-route')].map(b => b.textContent));
+	}
+});
+
+test('Live connections above the cap show top rows, exact counts and the cap line', async () => {
+	const rows = [];
+	for (let i = 2100; i > 100; i--)
+		rows.push({ src: '192.168.1.5', dst: '8.8.8.8', sport: String(i), dport: '443', protocol: 'TCP', bytes: i, packets: 1, route: i > 900 ? 'Direct' : 'VPN' });
+	const flows = async (q) => q ? {
+		rows: [ { src: '192.168.1.5', dst: '1.1.1.1', sport: '2100', dport: '443', protocol: 'TCP', bytes: 2100, packets: 1, route: 'VPN' } ],
+		total: 2100, matched: 1, capped: false,
+		routeCounts: { all: 1, direct: 0, vpn: 1, unknown: 0 },
+		protocolsByRoute: { all: { TCP: 1 }, direct: {}, vpn: { TCP: 1 }, unknown: {} }
+	} : {
+		rows, total: 2100, matched: 2100, capped: true,
+		routeCounts: { all: 2100, direct: 1200, vpn: 600, unknown: 300 },
+		protocolsByRoute: { all: { TCP: 2000, UDP: 100 }, direct: { TCP: 1200 }, vpn: { TCP: 600 }, unknown: { TCP: 200, UDP: 100 } }
+	};
+	const ctx = await setupInsights({
+		store: key => key === 'cortex.ins.view' ? 'flows' : null,
+		flows
+	});
+	ctx.calls.length = 0;
+	ctx.view.analytics = { geoip: true };
+	await ctx.view.fetchFlows();
+	const conn = ctx.root.querySelector('.ew-conn');
+	assert.match(conn.textContent, /Showing the 2,000 busiest of 2,100 connections/);
+	const counts = [...conn.querySelectorAll('.ew-conn-route')].map(b => b.textContent.replace(/\s+/g, ' ').trim());
+	assert.deepEqual(counts, [ 'All routesAll2100', 'DirectDirect1200', 'VPNVPN600', 'UnknownUnknown300' ]);
+	assert.match(conn.querySelector('.ew-conn-proto-list').textContent, /TCP2000/);
+	assert.match(conn.querySelector('.ew-conn-proto-list').textContent, /UDP100/);
+	assert.match(conn.querySelector('.ew-conn-foot').textContent, /Showing 1–25 of 2000 connections/);
+	const vpn = [...conn.querySelectorAll('.ew-conn-route')].find(b => b.getAttribute('data-route') === 'vpn');
+	vpn.click();
+	assert.match(conn.querySelector('.ew-conn-proto-list').textContent, /TCP600/);
+	assert.doesNotMatch(conn.querySelector('.ew-conn-proto-list').textContent, /UDP100/);
+
+	const input = conn.querySelector('input[type="search"]');
+	input.value = '1.1.1.1';
+	input.dispatchEvent(new ctx.window.Event('input', { bubbles: true }));
+	await wait(350);
+	await tick();
+	assert.deepEqual(rpcCalls(ctx, 'flows').at(-1).args, [ '1.1.1.1', true, false, {
+		clients: { '192.168.1.5': 'laptop' }, countries: {},
+		scopes: { private: 'private network', multicast: 'multicast' }
+	} ]);
+	assert.equal(ctx.view.live.length, 1);
+	assert.equal(conn.querySelectorAll('.ew-conn-row').length, 1);
+	assert.match(conn.querySelector('.ew-conn-row').textContent, /1\.1\.1\.1/);
+	assert.match(conn.querySelector('.ew-conn-row').textContent, /VPN/);
+	await ctx.view.fetchFlows();
+	assert.deepEqual(rpcCalls(ctx, 'flows').at(-1).args, [ '1.1.1.1', true, false, {
+		clients: { '192.168.1.5': 'laptop' }, countries: {},
+		scopes: { private: 'private network', multicast: 'multicast' }
+	} ]);
+	assert.equal(ctx.view.live.length, 1);
+	assert.equal(conn.querySelectorAll('.ew-conn-row').length, 1);
+});
+
+
+test('Live connections keep search usable when flows returns an error', async () => {
+	const ctx = await setupInsights({
+		store: key => key === 'cortex.ins.view' ? 'flows' : null,
+		flows: async () => ({ error: 'invalid' }),
+		getConntrackList: async () => ({ result: [ { src: '192.168.1.5', dst: '8.8.8.8', sport: 1000, dport: 443, layer4: 'tcp', bytes: 10, packets: 1 } ] }),
+		routes: async () => ({ routes: [] })
+	});
+	ctx.calls.length = 0;
+	ctx.view.analytics = { geoip: false };
+	await ctx.view.fetchFlows();
+	const conn = ctx.root.querySelector('.ew-conn');
+	assert.equal(conn.querySelectorAll('.ew-conn-row').length, 1);
+	const input = conn.querySelector('input[type="search"]');
+	assert.equal(input.disabled, false);
+	assert.ok(rpcCalls(ctx, 'getConntrackList').length >= 1);
+});
+
+test('Live connections keep the cap line when a filter has no retained rows', async () => {
+	const ctx = await setupInsights({
+		store: key => key === 'cortex.ins.view' ? 'flows' : null,
+		flows: async () => ({
+			rows: [ { src: '192.168.1.5', dst: '8.8.8.8', sport: '1000', dport: '443', protocol: 'TCP', bytes: 100, packets: 1, route: 'Direct' } ],
+			total: 2100, matched: 2100, capped: true,
+			routeCounts: { all: 2100, direct: 2100, vpn: 0, unknown: 0 },
+			protocolsByRoute: { all: { TCP: 2100 }, direct: { TCP: 2100 }, vpn: {}, unknown: {} }
+		})
+	});
+	ctx.calls.length = 0;
+	ctx.view.analytics = { geoip: false };
+	await ctx.view.fetchFlows();
+	const conn = ctx.root.querySelector('.ew-conn');
+	const vpn = [...conn.querySelectorAll('.ew-conn-route')].find(b => b.getAttribute('data-route') === 'vpn');
+	vpn.click();
+	assert.equal(conn.querySelectorAll('.ew-conn-row').length, 0);
+	assert.match(conn.querySelector('.ew-conn-note').textContent, /Showing the 1 busiest of 2,100 connections/);
+});
+
+test('Live connections fall back to the old path when analytics flows is missing', async () => {
+	const ctx = await setupInsights({
+		store: key => key === 'cortex.ins.view' ? 'flows' : null,
+		getConntrackList: async () => ({ result: [ { src: '1.2.3.4', dst: '5.6.7.8', sport: 1, dport: 443, layer4: 'tcp', bytes: 10, packets: 1 } ] }),
+		flows: async () => { throw Object.assign(new Error('Method not found'), { code: -32601 }); },
+		routes: async () => ({ routes: [] })
+	});
+	ctx.calls.length = 0;
+	ctx.view.analytics = { geoip: false };
+	await ctx.view.fetchFlows();
+	assert.ok(rpcCalls(ctx, 'flows').length >= 1);
+	assert.ok(rpcCalls(ctx, 'getConntrackList').length >= 1);
+	assert.equal(ctx.view.live.length, 1);
+	assert.match(ctx.root.querySelector('.ew-conn').textContent, /1\.2\.3\.4/);
+	ctx.calls.length = 0;
+	await ctx.view.fetchFlows();
+	assert.equal(rpcCalls(ctx, 'flows').length, 0);
 });

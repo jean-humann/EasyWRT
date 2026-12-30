@@ -217,7 +217,7 @@ class SqmRpcTest(unittest.TestCase):
         acl = json.loads(ACL.read_text())['easywrt-sqm']
         self.assertEqual(acl['read']['ubus']['easywrt.sqm'], ['status'])
         self.assertEqual(acl['read']['uci'], ['sqm'])
-        self.assertNotIn('uci', acl['write'])
+        self.assertEqual(acl['write']['uci'], ['sqm'])
         self.assertEqual(acl['write']['ubus']['easywrt.sqm'],
                          ['review', 'apply', 'disable', 'recover'])
         src = RPCD.read_text()

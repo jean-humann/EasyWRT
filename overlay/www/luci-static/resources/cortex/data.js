@@ -4,7 +4,7 @@
 'require rpc';
 'require poll';
 'require uci';
-// Modified by EasyWRT on 2026-12-25; based on luci-cortex by dtechterminal.
+// Modified by EasyWRT on 2026-12-28; based on luci-cortex by dtechterminal.
 
 /*
  * Shared data layer for the Cortex views. Everything comes from rpc calls
@@ -25,6 +25,40 @@
  * wanform.js and data.load()), which used to be one request each. */
 const inflight = {};
 const shared = (key, fn) => inflight[key] ??= Promise.resolve().then(fn).finally(() => { delete inflight[key]; });
+
+/* The last full clientid list and the token it was fetched at. Polls ask
+   only for rates + token and reuse the list until the token changes. */
+let identCache = null, identEpoch = 0;
+
+function invalidateIdent() {
+	identEpoch++;
+	identCache = null;
+}
+
+function fetchIdent() {
+	const epoch = identEpoch;
+
+	return quiet(shared('ident:' + epoch, callIdent), null).then((r) => {
+		if (r && r.clients && epoch == identEpoch)
+			identCache = { token: r.token, data: r };
+
+		return r;
+	});
+}
+
+function loadIdent(polling) {
+	if (!polling || !identCache)
+		return fetchIdent();
+
+	const cache = identCache;
+
+	return quiet(shared('ident.lite', () => callIdentLite(1)), null).then((lite) => {
+		if (!lite || lite.token == null || lite.token !== cache.token || identCache !== cache)
+			return fetchIdent();
+
+		return { ...cache.data, rates: lite.rates, now: lite.now };
+	});
+}
 
 const boardInfo = rpc.declare({ object: 'system', method: 'board' });
 const callBoard = () => boardInfo().then((b) => ({
@@ -61,6 +95,7 @@ const callIsp = rpc.declare({ object: 'cortex.isp', method: 'status', expect: { 
 
 /* Client identification (package cortex-clientid), when installed. */
 const callIdent = rpc.declare({ object: 'cortex.clientid', method: 'list', expect: { '': {} } });
+const callIdentLite = rpc.declare({ object: 'cortex.clientid', method: 'list', params: [ 'lite' ], expect: { '': {} } });
 const callIdentSet = rpc.declare({ object: 'cortex.clientid', method: 'set_alias', params: [ 'mac', 'name', 'icon', 'class', 'note', 'vendor', 'model' ] });
 const callIdentDel = rpc.declare({ object: 'cortex.clientid', method: 'del_alias', params: [ 'mac' ] });
 const callIdentRefresh = rpc.declare({ object: 'cortex.clientid', method: 'refresh', params: [ 'mac' ] });
@@ -219,6 +254,7 @@ const nlbwDenied = (e) => /denied|permission|not authori[sz]ed|unauthori[sz]ed|f
 const nlbwAbsent = (e) => /no such file|does not exist|enoent|not found/i.test(String(e?.message ?? e ?? ''));
 
 const snapshotCache = new Map();
+let wirelessUp = null;
 
 function snapshotField(name, read, polling, fallback) {
 	const cached = snapshotCache.get(name);
@@ -738,6 +774,23 @@ function store(key, val) {
 	return null;
 }
 
+/* Remember labels only, never presence. Avoid storage I/O on unchanged polls. */
+const uplinks = new Map();
+function clientUplink(mac, label, transit = null) {
+	const key = `cortex.uplink.${upper(mac)}`;
+	if (!uplinks.has(key)) {
+		const saved = store(key);
+		uplinks.set(key, typeof saved?.label === 'string' ? saved :
+			{ label: typeof saved === 'string' && saved || '—', transit: null });
+	}
+	const last = uplinks.get(key);
+	if (label && (last.label !== label || last.transit !== transit)) {
+		uplinks.set(key, { label, transit });
+		store(key, uplinks.get(key));
+	}
+	return uplinks.get(key);
+}
+
 /* a status chip: cls off, info, ok, warn or bad (styles: app.css .u-chip);
    attrs: more attributes, e.g. { title } (not 'class') */
 const chip = (t, cls, attrs) => E('span', Object.assign({}, attrs, { 'class': `u-chip${cls ? ` ${cls}` : ''}` }), [ t ]);
@@ -756,7 +809,7 @@ return baseclass.extend({
 	DATETIME, TIMEOFDAY, fmtDateTime, linkSpeed, speedName: linkSpeed,
 	FP_CDN: FP_BASE, ispLogo, RRD_DIR, rrdPath,
 	REPO_FALLBACK, repoUrl, PHONE_PAGE,
-	svgEl, store, chip,
+	svgEl, store, chip, clientUplink,
 
 	fmtBytes(n) {
 		n = +n || 0;
@@ -797,11 +850,21 @@ return baseclass.extend({
 
 	/* poll.add, minus the run it makes at once when it starts the poller:
 	   the view has just loaded the same data, so that run only doubled the
-	   page's first requests */
+	   page's first requests. Hidden tabs do not poll; becoming visible runs
+	   one refresh at once. LuCI's poll already skips a tick while the same
+	   poller is still running. */
 	poll(fn, interval) {
 		const t0 = Date.now();
+		let busy = false;
+		const run = () => {
+			if (busy || document.hidden || Date.now() - t0 < 2000) return Promise.resolve();
+			busy = true;
+			return Promise.resolve().then(fn).finally(() => { busy = false; });
+		};
 
-		return poll.add(() => Date.now() - t0 < 2000 ? Promise.resolve() : fn(), interval);
+		document.addEventListener('visibilitychange', () => { if (!document.hidden && poll.active()) run(); });
+
+		return poll.add(run, interval);
 	},
 
 	board() { return quiet(callBoard(), {}); },
@@ -829,7 +892,8 @@ return baseclass.extend({
 	devStatus(name) { return quiet(callDevStatus(name), null); },
 	/* luci-rpc network devices and DHCP leases, file.exec (raw: the caller handles errors) */
 	netDevices: () => quiet(shared('devices', callDevices), {}),
-	leases: () => quiet(shared('leases', callLeases), {}),
+	leases: (polling = false) => snapshotField('leases', () => shared('leases', callLeases), polling, {}),
+	hints: (polling = false) => snapshotField('hints', () => shared('hints', callHints), polling, {}),
 	exec: (cmd, args) => callExec(cmd, args),
 	/* cortex.isp status, or dflt when it fails */
 	isp: (dflt) => quiet(callIsp(), dflt),
@@ -956,10 +1020,30 @@ return baseclass.extend({
 	},
 
 	/* Radio and association data, also used by Settings without client details. */
-	wireless() {
-		return quiet(shared('wireless', callWireless), {}).then((w) => Object.keys(w || {}).length ? w : quiet(callWirelessNetifd(), {})).then((wireless) => {
+	wireless(polling = false, devicesP = null) {
+		const read = () => quiet(shared('wireless', callWireless), {});
+		const upP = devicesP ? Promise.resolve(devicesP).then((devices) => Object.keys(devices || {})
+			.filter((d) => devices[d]?.wireless && devices[d]?.up).sort().join(',')) : Promise.resolve(null);
+
+		let raw;
+		if (polling) {
+			raw = upP.then((up) => {
+				if (up !== null && wirelessUp !== up) {
+					snapshotCache.delete('wireless');
+					wirelessUp = up;
+				}
+				return snapshotField('wireless', read, true, {});
+			});
+		}
+		else {
+			raw = snapshotField('wireless', read, false, {});
+			upP.then((up) => { if (up !== null) wirelessUp = up; });
+		}
+
+		return quiet(raw, {}).then((w) => Object.keys(w || {}).length ? w : quiet(callWirelessNetifd(), {})).then((wireless) => {
 			const radios = [];
 			const wifaces = [];
+			const iwinfo = [];
 
 			Object.keys(wireless || {}).sort().forEach((name) => {
 				const r = wireless[name] || {};
@@ -992,6 +1076,7 @@ return baseclass.extend({
 
 					radio.ifaces.push(w);
 					wifaces.push(w);
+					iwinfo.push(wi.iwinfo ?? null);
 				});
 
 				radios.push(radio);
@@ -999,7 +1084,8 @@ return baseclass.extend({
 
 			return Promise.all([
 				Promise.all(wifaces.map((w) => w.up ? quiet(callAssoc(w.ifname), []) : [])),
-				Promise.all(wifaces.map((w) => w.up ? quiet(callIwinfo(w.ifname), {}) : {}))
+				/* a Wi-Fi uplink's signal and bitrate change all the time: ask for them every tick */
+				Promise.all(wifaces.map((w, i) => w.up ? (iwinfo[i] != null && !w.sta ? Promise.resolve(iwinfo[i]) : quiet(callIwinfo(w.ifname), {})) : {}))
 			]).then(([ assocs, iw ]) => {
 				/* a station (WiFi uplink) lists the access point it joined:
 				   that is its link, not a client of this router */
@@ -1042,18 +1128,19 @@ return baseclass.extend({
 		const fdbGuess = quiet(this.loadFdb(guess, fdbCache), {});
 		const [ trafficOk, clientidOk ] = await Promise.all([ hasModule('cortex.nlbw'), hasClientid() ]);
 		/* the client list carries the collector's nlbwmon rates */
-		const identP = clientidOk ? quiet(shared('ident', callIdent), null) : Promise.resolve(null);
+		const identP = clientidOk ? loadIdent(polling) : Promise.resolve(null);
+		const devicesP = this.netDevices();
 
 		return Promise.all([
 			snapshotField('board', callBoard, polling, {}),
 			this.info(),
 			quiet(shared('ifaces', callIfaces), []),
-			this.netDevices(),
-			this.wireless(),
-			quiet(shared('hints', callHints), {}),
-			this.leases(),
+			devicesP,
+			this.wireless(polling, devicesP),
+			this.hints(polling),
+			this.leases(polling),
 			snapshotField('ports', () => shared('ports', callPorts), polling, []),
-			quiet(callUci('network'), {}),
+			snapshotField('netcfg', () => shared('uci-network', () => callUci('network')), polling, {}),
 			bandwidth && trafficOk ? identP.then((ident) => this.loadNlbwState(ident, bandwidth === 'collector')) : null,
 			identP,
 			clientidOk ? this.deviceIcons() : Promise.resolve(false)
@@ -1069,6 +1156,16 @@ return baseclass.extend({
 					nlbw: nlbwInfo?.map || null, nlbwState: nlbwInfo, ident,
 					clientidAvailable: clientidOk }));
 		});
+	},
+
+	/* The known clients, named and filtered as on the Clients page, without
+	 * the radio, bridge and traffic requests of load(). */
+	async knownClients() {
+		const [ ifaces, devices, hints, leases, netcfg, ident ] = await Promise.all([ this.ifaces(), this.netDevices(),
+			this.hints(), this.leases(), snapshotField('netcfg', () => shared('uci-network', () => callUci('network')), false, {}),
+			hasClientid().then((ok) => ok ? fetchIdent() : null) ]);
+
+		return this.build({ ifaces, devices, hints, leases, netcfg, ident, wifaces: [], fdb: {} }).clients;
 	},
 
 	build(d) {
@@ -1118,12 +1215,22 @@ return baseclass.extend({
 				wans.push(i);
 
 			if (i.up && (routes.length || routes6.length))
-				cands.push({ iface: i, gateway: (routes[0] || routes6[0]).nexthop, v4: routes.length > 0,
+				cands.push({ iface: i, gateway: (routes[0] || routes6[0]).nexthop, v4: routes.length > 0, v6: routes6.length > 0,
 					metric: +((routes[0] || routes6[0]).metric ?? i.metric ?? 0), wan: isWan && i.interface != 'lan', relay: !!rel });
 		});
 		/* IPv4 routes first (the dashboard's address and gateway are IPv4),
 		 * then metric, then a WAN before the LAN */
 		cands.sort((a, b) => (b.v4 - a.v4) || (a.metric - b.metric) || (b.wan - a.wan));
+		if (cands[0]?.iface.proto == '464xlat') {
+			/* CLAT only counts translated IPv4. Show the WAN carrying both families. */
+			const link = d.netcfg?.[cands[0].iface.interface]?.tunlink;
+			const parent = cands.find((c) => c.wan && c.v6 && c.iface.interface == link)?.iface;
+			const dev = parent?.l3_device || parent?.device;
+			if (dev) {
+				const index = cands.findIndex((c) => c.wan && c.iface.proto != '464xlat' && (c.iface.l3_device || c.iface.device) == dev);
+				if (index > 0) cands.unshift(cands.splice(index, 1)[0]);
+			}
+		}
 		if (cands.length) {
 			const c = cands[0], i = c.iface;
 			/* an additional PPPoE session sits on a macvlan of the port/VLAN */
@@ -1158,13 +1265,24 @@ return baseclass.extend({
 			return (clients[mac] ??= { mac: mac, ipaddrs: [], ip6addrs: [], wireless: null, lease: null });
 		};
 
+		/* A dotted FQDN returned by getHostHints for multiple distinct MACs
+		 * is a shared wildcard reverse-DNS PTR (e.g. an ISP IPv6 prefix PTR),
+		 * not a unique host name. */
+		const hintFqdns = {};
+		Object.keys(d.hints || {}).forEach((mac) => {
+			const n = String(d.hints[mac]?.name || '').trim().toLowerCase();
+			if (n.indexOf('.') > 0) (hintFqdns[n] ??= new Set()).add(upper(mac));
+		});
+
 		Object.keys(d.hints || {}).forEach((mac) => {
 			const h = d.hints[mac];
 			const c = touch(mac);
 
 			if (!c) return;
 
-			c.name = c.name || h.name;
+			const hn = String(h.name || '').trim();
+			const sharedPtr = hn.indexOf('.') > 0 && hintFqdns[hn.toLowerCase()]?.size > 1;
+			if (hn && !sharedPtr) c.name = c.name || hn;
 			addAddrs(c.ipaddrs, h.ipaddrs);
 			addAddrs(c.ip6addrs, h.ip6addrs);
 			/* A static DHCP host entry is a hint with a name and no
@@ -1179,7 +1297,8 @@ return baseclass.extend({
 			if (!c) return;
 
 			c.lease = l;
-			c.name = c.name || l.hostname;
+			// Don't overwrite a real hint with an Android identifier discarded below.
+			if (l.hostname && !/^android[-_][a-f0-9]{16,}$/i.test(l.hostname)) c.name = l.hostname;
 
 			if (l.ipaddr && c.ipaddrs.indexOf(l.ipaddr) < 0)
 				c.ipaddrs.unshift(l.ipaddr);
@@ -1210,24 +1329,37 @@ return baseclass.extend({
 		const gw = uplink?.kind == 'lan' || uplink?.kind == 'repeater' ? uplink.gateway : null;
 		const hidden = [];
 
-		/* IPv4 subnets of the configured interfaces, to name a client's network. */
+		/* Match the longest prefix, including IPv6 prefixes assigned by netifd. */
 		const subnets = [];
-
-		d.ifaces.forEach((i) => (i['ipv4-address'] || []).forEach((a) => {
-			const n = ip2n(a.address), bits = +a.mask;
-
-			if (n != null && bits > 0 && i.interface != 'loopback')
-				subnets.push({ name: i.interface, net: netOf(n, bits), bits });
-		}));
-
-		const nets = (ip) => {
-			const n = ip2n(ip);
-			const s = (n == null) ? null : subnets.filter((x) => netOf(n, x.bits) == x.net)[0];
-
-			return s ? netLabel(s.name) : null;
+		const addressBits = (ip) => {
+			const v4 = ip2n(ip);
+			if (v4 != null) return v4.toString(2).padStart(32, '0');
+			const v6 = v6expand(ip);
+			if (!v6 || !isIp6(ip)) return '';
+			return v6.split(':').map((h) => parseInt(h, 16).toString(2).padStart(16, '0')).join('');
 		};
+		for (const i of d.ifaces) {
+			if (i.interface == 'loopback') continue;
+			const dev = d.devices[(i.l3_device || i.device || '').split('.')[0]];
+			const routed = dev && !dev.bridge && dev.devtype != 'bridge';
+			for (const a of (i['ipv4-address'] || []).concat(i['ipv6-address'] || [], i['ipv6-prefix-assignment'] || [])) {
+				const bits = addressBits(a.address);
+				if (+a.mask > 0 && +a.mask <= bits.length)
+					subnets.push({ name: i.interface, width: bits.length, prefix: bits.slice(0, +a.mask), routed });
+			}
+		}
+		subnets.sort((a, b) => b.prefix.length - a.prefix.length);
+		const subnetFor = (ip) => {
+			const bits = addressBits(ip);
+			return subnets.find((s) => s.width == bits.length && bits.startsWith(s.prefix));
+		};
+		const hasIPv4 = subnets.some((s) => s.width == 32);
 		const idents = {};
 		const fdbKnown = Object.keys(d.fdb || {}).length > 0;
+		const CLIENT_GRACE = 300;
+		/* last_seen is the router's epoch seconds; ident.now keeps the
+		   comparison on that clock even when the browser clock differs. */
+		const nowSec = Number.isFinite(+d.ident?.now) ? +d.ident.now : Date.now() / 1000;
 
 		Object.keys(d.ident?.clients || {}).forEach((m) => idents[upper(m)] = d.ident.clients[m]);
 
@@ -1250,6 +1382,7 @@ return baseclass.extend({
 			/* Name: alias > identified name > lease hostname > IP. The
 			   backend's name already prefers the alias. */
 			const id = idents[mac];
+			const network = subnetFor(c.ip);
 
 			// Don't resurrect generated Android identifiers discarded by clientid.
 			if (/^android[-_][a-f0-9]{16,}$/i.test(c.name || '')) c.name = null;
@@ -1263,7 +1396,21 @@ return baseclass.extend({
 			c.dev = c.gateway ? null : this.devOf(id);
 			/* Local model evidence is available even with remote images disabled. */
 			c.display = clientDisplay(id, c.name, product, c.ipaddrs[0] || mac);
-			c.online = !!(c.wireless || c.seen || (c.lease && (c.lease.expires == null || c.lease.expires > 0)));
+			/* Live evidence only: Wi-Fi association, a fresh bridge FDB entry,
+			   or collector activity in the last 300 s. A lease or host hint
+			   alone does not mean an unplugged adapter is still here. Routed
+			   clients have no L2 presence to observe, so keep a leased or
+			   addressed one online rather than guess. */
+			const fdbActive = !!port && !(port.age > CLIENT_GRACE);
+			const seenAt = +id?.last_seen;
+			const recent = seenAt > 0 && nowSec >= seenAt && nowSec - seenAt <= CLIENT_GRACE;
+			const leaseValid = !!(c.lease && (c.lease.expires == null || c.lease.expires > 0));
+			const addresses = c.ipaddrs.concat(c.ip6addrs.filter((a) => !isLinkLocal(a)));
+			const routed = addresses.length && addresses.every((a) => {
+				const subnet = subnetFor(a);
+				return subnet ? subnet.routed : hasIPv4 && ip2n(a) != null;
+			});
+			c.online = !!(c.wireless || fdbActive || recent || (routed && (leaseValid || c.seen)));
 
 			if (c.wireless) {
 				const s = c.wireless.sta;
@@ -1273,17 +1420,21 @@ return baseclass.extend({
 				c.rxbytes = s.rx?.bytes;
 				c.txbytes = s.tx?.bytes;
 				c.uptime = s.connected_time;
-				c.via = `${c.wireless.iface.ssid || '?'} · ${c.wireless.iface.radio.band}`;
 			}
-			else {
-				c.via = c.port ? this.portLabel(c.port) : _('Wired');
-			}
+			// A remote station's FDB entry can outlive its association. Ignore
+			// that transit port until the entry expires, disappears or moves.
+			const last = clientUplink(mac);
+			const transit = c.port && c.port === last.transit && fdbActive;
+			c.stalePort = !!c.port && (!fdbActive || transit);
+			c.via = c.wireless ? `${c.wireless.iface.ssid || '?'} · ${c.wireless.iface.radio.band}`
+				: c.port && (!c.stalePort || last.label === '—') ? this.portLabel(c.port) : last.label;
+			if (!transit && c.via !== '—') clientUplink(mac, c.via);
 
 			const pdev = c.port ? d.devices[c.port]?.link : null;
 			const nl = d.nlbw ? d.nlbw[mac] : null;
 
 			c.vendor = this.vendorOf(id, mac, product);
-			c.network = nets(c.ip);
+			c.network = network ? netLabel(network.name) : null;
 			c.tech = c.wireless ? c.wireless.iface.radio.band : linkSpeed(pdev?.speed);
 			c.experience = this.experience(c, pdev);
 			c.rx_bytes = nl ? nl.rx : null;
@@ -1340,7 +1491,7 @@ return baseclass.extend({
 				mac: mac, ipaddrs: o.ip && o.ip.indexOf(':') < 0 ? [ o.ip ] : [], ip6addrs: [], ip: o.ip || '',
 				name: name, display: clientDisplay(id, name, product, o.ip || mac), kind: CLASS_GLYPH[id?.icon] || CLASS_GLYPH[id?.class] || (id?.class_conflict ? 'generic' : product?.kind || o.kind || 'generic'),
 				ident: id || null, os: id?.os || null, model: id?.alias?.model || product?.model || id?.model || null, dev: this.devOf(id),
-				online: false, stale: true, via: '', vendor: this.vendorOf(id, mac, product)
+				online: false, stale: true, via: clientUplink(mac).label, vendor: this.vendorOf(id, mac, product)
 			});
 		});
 
@@ -1422,10 +1573,11 @@ return baseclass.extend({
 			const m = model === undefined ? alias?.model : model;
 
 			if (!n && !alias?.icon && !alias?.class && !note && !v && !m)
-				return note === undefined ? callIdentDel(mac) : callIdentSet(mac, undefined, undefined, undefined, '', '', '');
+				return (note === undefined ? callIdentDel(mac) : callIdentSet(mac, undefined, undefined, undefined, '', '', '')).then((r) => { invalidateIdent(); return r; });
 
 			/* undefined keys are left out of the request */
-			return callIdentSet(mac, n || undefined, alias?.icon || undefined, alias?.class || undefined, note, vendor, model);
+			return callIdentSet(mac, n || undefined, alias?.icon || undefined, alias?.class || undefined, note, vendor, model)
+				.then((r) => { invalidateIdent(); return r; });
 		});
 	},
 
@@ -1433,6 +1585,7 @@ return baseclass.extend({
 	searchDevices: (q, category, limit) => hasClientid().then((ok) => ok ? callIdentSearch(q, category, limit) : null),
 	setIconOverride: (mac, selection) => hasClientid().then((ok) => ok
 		? callIdentOverride(mac, selection?.dev_id ?? undefined, selection?.dev_id ? undefined : selection?.glyph)
+			.then((r) => { invalidateIdent(); return r; })
 		: { ok: false }),
 
 	/* "Device icons from ui.com": opt-in; asked once per

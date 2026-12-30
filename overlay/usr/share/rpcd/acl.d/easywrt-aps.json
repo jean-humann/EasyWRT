@@ -32,11 +32,13 @@
 					"reboot",
 					"backup",
 					"rollback",
+					"kick_client",
 					"wifi_save",
 					"wifi_remove",
 					"group_save",
 					"group_remove",
-					"deploy_apply"
+					"deploy_apply",
+					"deploy_confirm"
 				]
 			}
 		}

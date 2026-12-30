@@ -49,8 +49,8 @@ catalog_file() {
     fi
 }
 
-optional_specs="wifi:easywrt-wifi multiap:easywrt-multiap speedtest:easywrt-addon-speedtest adguard:easywrt-addon-adguard usteer:easywrt-addon-usteer traffic:easywrt-addon-traffic latency:easywrt-addon-latency clientid:easywrt-addon-clientid chanai:easywrt-addon-chanai dns-activity:easywrt-addon-dns-activity history:easywrt-addon-history analytics:easywrt-addon-analytics storage:easywrt-addon-storage cloud:easywrt-addon-cloud sqm:easywrt-addon-sqm catalog:easywrt-pilot-catalog"
-optional_pkgs="easywrt-wifi easywrt-multiap easywrt-addon-speedtest easywrt-addon-adguard easywrt-addon-usteer easywrt-addon-traffic easywrt-addon-latency easywrt-addon-clientid easywrt-addon-chanai easywrt-addon-dns-activity easywrt-addon-history easywrt-addon-analytics easywrt-addon-storage easywrt-addon-cloud easywrt-addon-sqm easywrt-pilot-catalog"
+optional_specs="wifi:easywrt-wifi multiap:easywrt-multiap speedtest:easywrt-addon-speedtest adguard:easywrt-addon-adguard usteer:easywrt-addon-usteer traffic:easywrt-addon-traffic latency:easywrt-addon-latency clientid:easywrt-addon-clientid chanai:easywrt-addon-chanai dns-activity:easywrt-addon-dns-activity history:easywrt-addon-history analytics:easywrt-addon-analytics storage:easywrt-addon-storage cloud:easywrt-addon-cloud sqm:easywrt-addon-sqm vpn:easywrt-addon-vpn multiwan:easywrt-addon-multiwan notify:easywrt-addon-notify catalog:easywrt-pilot-catalog"
+optional_pkgs="easywrt-wifi easywrt-multiap easywrt-addon-speedtest easywrt-addon-adguard easywrt-addon-usteer easywrt-addon-traffic easywrt-addon-latency easywrt-addon-clientid easywrt-addon-chanai easywrt-addon-dns-activity easywrt-addon-history easywrt-addon-analytics easywrt-addon-storage easywrt-addon-cloud easywrt-addon-sqm easywrt-addon-vpn easywrt-addon-multiwan easywrt-addon-notify easywrt-pilot-catalog"
 new_optional_files="
 www/luci-static/resources/cortex/nlbw.js
 usr/share/rpcd/acl.d/easywrt-traffic.json
@@ -58,6 +58,7 @@ usr/sbin/cortex-latency
 usr/share/rpcd/acl.d/cortex-latency.json
 usr/share/rpcd/ucode/cortex-latency.uc
 usr/sbin/cortex-clientid
+usr/share/cortex-clientid/oui.gz
 usr/share/rpcd/acl.d/cortex-clientid.json
 usr/share/ucode/cortex/clientid/classify.uc
 usr/sbin/cortex-chanai
@@ -91,8 +92,26 @@ www/luci-static/resources/cortex/sqm.js
 usr/share/rpcd/acl.d/easywrt-sqm.json
 usr/share/rpcd/ucode/easywrt-sqm.uc
 usr/share/ucode/cortex/sqm.uc
+usr/share/luci/menu.d/easywrt-vpn.json
+usr/share/rpcd/acl.d/easywrt-vpn.json
+www/luci-static/resources/cortex/wg.js
+www/luci-static/resources/view/cortex/set/vpn.js
+etc/config/cortex-multiwan
+etc/init.d/cortex-multiwan
+usr/sbin/cortex-multiwan
+usr/share/rpcd/acl.d/cortex-multiwan.json
+usr/share/rpcd/ucode/cortex-multiwan.uc
+usr/share/ucode/cortex/multiwan.uc
+www/luci-static/resources/cortex/multiwan.js
+etc/init.d/easywrt-notify
+usr/sbin/easywrt-notify
+usr/share/luci/menu.d/easywrt-notify.json
+usr/share/rpcd/acl.d/easywrt-notify.json
+usr/share/rpcd/ucode/easywrt-notify.uc
+usr/share/ucode/cortex/notify.uc
+www/luci-static/resources/view/cortex/set/notify.js
 "
-new_module_objects="cortex.latency cortex.clientid cortex.chanai easywrt.activity easywrt.analytics easywrt.cloud easywrt.storage easywrt.sqm"
+new_module_objects="cortex.latency cortex.clientid cortex.chanai easywrt.activity easywrt.analytics easywrt.cloud easywrt.storage easywrt.sqm easywrt.notify"
 
 install_core() {
     v=$1
@@ -122,7 +141,7 @@ install_addons() {
 }
 
 remove_addons() {
-    remove_order="easywrt-addon-cloud easywrt-addon-sqm easywrt-addon-history easywrt-addon-analytics easywrt-addon-dns-activity easywrt-addon-clientid easywrt-addon-latency easywrt-addon-traffic easywrt-addon-chanai easywrt-addon-usteer easywrt-addon-adguard easywrt-addon-speedtest easywrt-multiap easywrt-addon-storage easywrt-wifi easywrt-pilot-catalog"
+    remove_order="easywrt-addon-cloud easywrt-addon-vpn easywrt-addon-multiwan easywrt-addon-notify easywrt-addon-sqm easywrt-addon-history easywrt-addon-analytics easywrt-addon-dns-activity easywrt-addon-clientid easywrt-addon-latency easywrt-addon-traffic easywrt-addon-chanai easywrt-addon-usteer easywrt-addon-adguard easywrt-addon-speedtest easywrt-multiap easywrt-addon-storage easywrt-wifi easywrt-pilot-catalog"
     if [ "$pm" = apk ]; then
         run apk --no-network del $remove_order
     else
@@ -252,6 +271,18 @@ check_no_analytics_daemon() {
     fi
 }
 
+check_no_notify_daemon() {
+    if ls /etc/rc.d/S*easywrt-notify >/dev/null 2>&1; then
+        echo 'notification service enabled by default'
+        exit 1
+    fi
+    notify_state=$(ubus -t 5 call service list '{"name":"easywrt-notify"}') || exit 1
+    if echo "$notify_state" | grep -Eq '"running"[[:space:]]*:[[:space:]]*true'; then
+        echo 'notification service running by default'
+        exit 1
+    fi
+}
+
 check_core_minimal() {
     pkg_file_list luci-theme-easywrt > /tmp/pilot-core-files
     [ -s /tmp/pilot-core-files ]
@@ -264,13 +295,14 @@ check_core_minimal() {
     done
     [ ! -e /etc/config/cortex-latency ]
     [ ! -e /etc/config/cortex-chanai ]
+    [ ! -e /etc/config/easywrt-notify ]
     [ ! -e /usr/libexec/easywrt-nlbwmon-watchdog ]
     [ ! -e /usr/libexec/easywrt-usb-prepare ]
     [ ! -e /usr/share/ucode/cortex/storage.uc ]
     [ ! -e /usr/share/ucode/cortex/sync.uc ]
     [ ! -e /etc/easywrt-analytics/events.enabled ]
     [ ! -e /etc/easywrt-analytics/regions.enabled ]
-    if grep -Eq 'admin/settings/(activity|storage|chanai)' /usr/share/luci/menu.d/easywrt.json; then
+    if grep -Eq 'admin/settings/(activity|storage|chanai|notify)' /usr/share/luci/menu.d/easywrt.json; then
         echo 'core menu contains an optional module route'
         exit 1
     fi
@@ -295,6 +327,7 @@ check_full_install() {
     done
     [ -s /etc/config/cortex-latency ]
     [ -s /etc/config/cortex-chanai ]
+    [ -s /etc/config/easywrt-notify ]
     [ -s /usr/libexec/easywrt-nlbwmon-watchdog ]
     [ -x /usr/libexec/easywrt-mesh-recover ]
     [ -x /usr/libexec/easywrt-traffic-persist ]
@@ -315,7 +348,8 @@ check_full_install() {
         /usr/share/luci/menu.d/easywrt-usteer.json \
         /usr/share/luci/menu.d/easywrt-chanai.json \
         /usr/share/luci/menu.d/easywrt-dns-activity.json \
-        /usr/share/luci/menu.d/easywrt-storage.json; do
+        /usr/share/luci/menu.d/easywrt-storage.json \
+        /usr/share/luci/menu.d/easywrt-vpn.json /usr/share/luci/menu.d/easywrt-notify.json; do
         [ -s "$f" ]
         json_valid "$f"
     done
@@ -330,6 +364,9 @@ check_full_install() {
         /usr/share/rpcd/acl.d/easywrt-cloud.json \
         /usr/share/rpcd/acl.d/easywrt-storage.json \
         /usr/share/rpcd/acl.d/easywrt-sqm.json \
+        /usr/share/rpcd/acl.d/easywrt-vpn.json \
+        /usr/share/rpcd/acl.d/cortex-multiwan.json \
+        /usr/share/rpcd/acl.d/easywrt-notify.json \
         /usr/share/rpcd/acl.d/easywrt-wifi.json \
         /usr/share/rpcd/acl.d/easywrt-aps.json \
         /usr/share/rpcd/acl.d/easywrt-protection.json \
@@ -345,6 +382,7 @@ check_full_install() {
     pkg_owns easywrt-addon-latency usr/sbin/cortex-latency
     pkg_owns easywrt-addon-latency usr/share/ucode/cortex/latency.uc
     pkg_owns easywrt-addon-clientid usr/sbin/cortex-clientid
+    pkg_owns easywrt-addon-clientid usr/share/cortex-clientid/oui.gz
     pkg_owns easywrt-addon-clientid usr/share/ucode/cortex/clientid/classify.uc
     pkg_owns easywrt-addon-chanai usr/sbin/cortex-chanai
     pkg_owns easywrt-addon-chanai usr/share/luci/menu.d/easywrt-chanai.json
@@ -364,6 +402,12 @@ check_full_install() {
     pkg_owns easywrt-addon-sqm usr/share/rpcd/acl.d/easywrt-sqm.json
     pkg_owns easywrt-addon-sqm usr/share/rpcd/ucode/easywrt-sqm.uc
     pkg_owns easywrt-addon-sqm usr/share/ucode/cortex/sqm.uc
+    pkg_owns easywrt-addon-vpn www/luci-static/resources/cortex/wg.js
+    pkg_owns easywrt-addon-vpn usr/share/luci/menu.d/easywrt-vpn.json
+    pkg_owns easywrt-addon-multiwan usr/sbin/cortex-multiwan
+    pkg_owns easywrt-addon-multiwan usr/share/rpcd/acl.d/cortex-multiwan.json
+    pkg_owns easywrt-addon-notify usr/sbin/easywrt-notify
+    pkg_owns easywrt-addon-notify usr/share/luci/menu.d/easywrt-notify.json
     for pkg in $optional_pkgs; do
         depends_on "$pkg" luci-theme-easywrt
     done
@@ -374,7 +418,7 @@ check_full_install() {
     rpcd_reload
     have_socket=0
     [ -s /usr/lib/ucode/socket.so ] && have_socket=1
-    required_objects="easywrt easywrt.update easywrt.addons easywrt.protection easywrt.usteer easywrt.aps cortex.clientid cortex.chanai easywrt.activity easywrt.analytics easywrt.cloud easywrt.storage easywrt.sqm"
+    required_objects="easywrt easywrt.update easywrt.addons easywrt.protection easywrt.usteer easywrt.aps cortex.clientid cortex.chanai easywrt.activity easywrt.analytics easywrt.cloud easywrt.storage easywrt.sqm easywrt.notify"
     if [ "$have_socket" = 1 ]; then
         required_objects="$required_objects cortex.speedtest cortex.latency"
     else
@@ -398,10 +442,12 @@ check_full_install() {
     ubus -t 5 call easywrt.storage status >/dev/null
     ubus -t 5 call easywrt.cloud status >/dev/null
     ubus -t 5 call easywrt.sqm status | grep -q '"ok": true'
+    ubus -t 5 call easywrt.notify status | grep -q '"enabled": false'
+    check_no_notify_daemon
     if [ ! -e /etc/easywrt-analytics/events.enabled ] && [ ! -e /etc/easywrt-analytics/regions.enabled ]; then
         check_no_analytics_daemon
     fi
-    echo "all 17 pilot packages installed at r$v; ownership, menus/ACLs, dependencies and real rpcd objects verified"
+    echo "all 20 pilot packages installed at r$v; ownership, menus/ACLs, dependencies and real rpcd objects verified"
 }
 
 check_removed() {
@@ -430,7 +476,7 @@ check_removed() {
     [ ! -e /usr/share/ucode/cortex/sync.uc ]
     [ ! -e /etc/easywrt/addons-catalog.json ]
     for svc in cortex-latency cortex-clientid cortex-chanai easywrt-activity \
-        easywrt-analytics easywrt-cloud easywrt-nlbwmon-watchdog; do
+        easywrt-analytics easywrt-cloud easywrt-nlbwmon-watchdog easywrt-notify; do
         if ls /etc/rc.d/S*"$svc" >/dev/null 2>&1; then
             echo "removed module service still enabled: $svc"
             exit 1

@@ -221,7 +221,6 @@ test('WAN form has no top-level sqm import and loads cortex.sqm dynamically', ()
   assert.match(sqmSource, /widget\(v\)/);
   assert.match(sqmSource, /dashboardWidget\(v\)/);
   assert.doesNotMatch(sqmSource, /Calls and games go first/);
-  assert.doesNotMatch(sqmSource, /set\.put\('sqm'/);
 });
 
 test('WAN form works without cortex.sqm and makes no sqm UCI calls or fields', async () => {
@@ -547,9 +546,8 @@ test('dashboard widget distinguishes configured, live, traffic, offload and exte
   const fallback = makeContext({ present: true, sqmSections: [{ '.name': 'q1', interface: 'eth0', enabled: '1', download: '100000', upload: '20000' }], status: null });
   await fallback.sqm.load();
   const noRpc = fallback.sqm.widget({ haveSqm: true });
-  assert.match(noRpc.textContent, /Configured/);
-  assert.match(noRpc.textContent, /Live queue status is unavailable/);
-  assert.doesNotMatch(noRpc.textContent, /Active/);
+  assert.match(noRpc.textContent, /Active/);
+  assert.match(noRpc.textContent, /Smart Queues on eth0: ↓ 100, ↑ 20 Mbit\/s/);
 
   const off = makeContext({ present: true, status: ownedStatus({ configured: { queues: [{ id: 'ew_wan', interface: 'eth0', enabled: false, download: '100000', upload: '20000', owned: true, drifted: false, external: false }], owned: true, external: false, mixed: false, orphans: [] }, observed: { tc: true, offload: { risk: false }, queues: [{ id: 'ew_wan', live: false, traffic: false }] } }) });
   await off.sqm.load();
