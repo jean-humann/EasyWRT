@@ -1,10 +1,16 @@
+import base64
+import io
 import json
 import os
 from pathlib import Path
+import re
 import secrets
+import shutil
 import sqlite3
 import subprocess
+import tarfile
 import tempfile
+import time
 import unittest
 import uuid
 
@@ -27,9 +33,16 @@ class CloudTest(unittest.TestCase):
                 origin = 'https://my-worker.my-account.workers.dev'
                 creds = dict(origin=origin, token=token)
                 module = (ROOT / 'overlay/usr/share/ucode/cortex/cloud.uc').read_text()
+                common = (ROOT / 'overlay/usr/share/ucode/cortex/common.uc').read_text()
+                modules = base / 'cortex'
+                modules.mkdir(exist_ok=True)
+                (modules / 'common.uc').write_text(common)
                 (base / 'cloud.uc').write_text(module.replace('/usr/bin/curl', str(curl))
                     .replace('/etc/easywrt-cloud', str(conf.parent))
                     .replace('/tmp/easywrt-cloud-', str(base / 'ram-'))
+                    .replace("const VSTATE = '/tmp/easywrt-cloud.state.json';", f"const VSTATE = '{base / 'vstate.json'}';")
+                    .replace("const CRONTAB_LOCK = '/var/lock/cortex-crontab.lock';", f"const CRONTAB_LOCK = '{base / 'cronlock'}';")
+                    .replace("const CRON_INIT = '/etc/init.d/cron';", f"const CRON_INIT = '{base / 'cron-init'}';")
                     .replace('/proc/sys/kernel/random/uuid', str(base / 'id'))
                     .replace('st.uid == 0', f'st.uid == {os.getuid()}')
                     .replace('st.uid != 0', f'st.uid != {os.getuid()}'))
@@ -114,7 +127,6 @@ print(Path('code').read_text(), end='')
                 # same fake curl. No router, resolver or Cloudflare is contacted.
                 import time
                 modules = base/'cortex'
-                modules.mkdir()
                 (modules/'cloud.uc').write_bytes((base/'cloud.uc').read_bytes())
                 local, ram = base/'local', base/'ram'
                 local.mkdir(mode=0o700)
@@ -221,9 +233,16 @@ print(Path('code').read_text(), end='')
                 host = 'my-db.turso.io'
                 origin = 'https://my-worker.my-account.workers.dev'
                 module = (ROOT / 'overlay/usr/share/ucode/cortex/cloud.uc').read_text()
+                common = (ROOT / 'overlay/usr/share/ucode/cortex/common.uc').read_text()
+                modules = base / 'cortex'
+                modules.mkdir(exist_ok=True)
+                (modules / 'common.uc').write_text(common)
                 (base / 'cloud.uc').write_text(module.replace('/usr/bin/curl', str(curl))
                     .replace('/etc/easywrt-cloud', str(conf.parent))
                     .replace('/tmp/easywrt-cloud-', str(base / 'ram-'))
+                    .replace("const VSTATE = '/tmp/easywrt-cloud.state.json';", f"const VSTATE = '{base / 'vstate.json'}';")
+                    .replace("const CRONTAB_LOCK = '/var/lock/cortex-crontab.lock';", f"const CRONTAB_LOCK = '{base / 'cronlock'}';")
+                    .replace("const CRON_INIT = '/etc/init.d/cron';", f"const CRON_INIT = '{base / 'cron-init'}';")
                     .replace('/proc/sys/kernel/random/uuid', str(base / 'id'))
                     .replace('st.uid == 0', f'st.uid == {os.getuid()}')
                     .replace('st.uid != 0', f'st.uid != {os.getuid()}'))
@@ -417,9 +436,13 @@ print(Path('code').read_text(), end='')
                 sync_src = (ROOT / 'overlay/usr/share/ucode/cortex/sync.uc').read_text()
                 modules = base / 'cortex'
                 modules.mkdir()
+                (modules / 'common.uc').write_text((ROOT / 'overlay/usr/share/ucode/cortex/common.uc').read_text())
                 (modules / 'cloud.uc').write_text(cloud_src.replace('/usr/bin/curl', str(curl))
                     .replace('/etc/easywrt-cloud', str(conf.parent))
                     .replace('/tmp/easywrt-cloud-', str(base / 'ram-cloud-'))
+                    .replace("const VSTATE = '/tmp/easywrt-cloud.state.json';", f"const VSTATE = '{base / 'vstate.json'}';")
+                    .replace("const CRONTAB_LOCK = '/var/lock/cortex-crontab.lock';", f"const CRONTAB_LOCK = '{base / 'cronlock'}';")
+                    .replace("const CRON_INIT = '/etc/init.d/cron';", f"const CRON_INIT = '{base / 'cron-init'}';")
                     .replace('/proc/sys/kernel/random/uuid', str(base / 'id'))
                     .replace('st.uid == 0', f'st.uid == {os.getuid()}')
                     .replace('st.uid != 0', f'st.uid != {os.getuid()}'))
@@ -631,6 +654,8 @@ class CloudUsageTest(unittest.TestCase):
                                    '|| cat "$EW/get.json" > "$out"\nprintf 200\n')
         for f in (bin_dir / 'uci', base / 'nlbw', base / 'curl'):
             f.chmod(0o755)
+        (base / 'cortex').mkdir()
+        (base / 'cortex' / 'common.uc').write_text((ROOT / 'overlay/usr/share/ucode/cortex/common.uc').read_text())
         module = (ROOT / 'overlay/usr/share/ucode/cortex/cloud.uc').read_text()
         (base / 'cloud.uc').write_text(module.replace('/usr/bin/curl', str(base / 'curl'))
             .replace('/usr/sbin/nlbw', str(base / 'nlbw'))
@@ -819,3 +844,732 @@ print('200', end='')
                       reqs[0]['stmt']['sql'])
         self.assertEqual([a['value'] for a in reqs[0]['stmt']['args']], ['2026-12-01', seg])
         self.assertEqual(reqs[1], {'type': 'close'})
+
+
+class StorageCloudPairingTest(unittest.TestCase):
+    def test_cloud_paired_cleans_up_previous_storage(self):
+        for binary in BUILDS:
+            with self.subTest(binary=binary), tempfile.TemporaryDirectory() as tmp:
+                base = Path(tmp)
+                conf = base / 'conf'
+                conf.mkdir(mode=0o700)
+                ram = base / 'ram'
+                ram.mkdir(mode=0o700)
+                key = str(uuid.uuid4())
+                (base / 'id').write_text(key)
+                (conf / 'enabled').write_text('adguard')
+                (conf / 'storage.json').write_text(json.dumps({'mode': 'flash', 'key': key}))
+                old = conf / ('counts-' + key)
+                old.write_text('{}')
+                approval = conf / 'reattach.json'
+                approval.write_text(json.dumps({'id': key, 'identity': 'x'}))
+                modules = base / 'cortex'
+                modules.mkdir()
+                (modules / 'cloud.uc').write_text(
+                    'export function cloud(action, args) { return action == "status" ? { configured: true } : { ok: true }; }\n')
+                (modules / 'sync.uc').write_text(
+                    "import * as fs from 'fs'; export function sync(action, args) { fs.writefile('"
+                    + str(base / 'sync.log') + "', action); return { ok: true }; }\n")
+                (modules / 'usb.uc').write_text(
+                    'export function scan() { return { media: {}, volumes: [] }; }\n'
+                    'export function change() { return { ok: true }; }\n'
+                    'export function detectUSB() { return {}; }\n')
+                module = (ROOT / 'overlay/usr/share/ucode/cortex/storage.uc').read_text()
+                module = (module.replace('/etc/easywrt-activity', str(conf))
+                    .replace('/tmp/easywrt-activity/state.json', str(ram / 'state.json'))
+                    .replace('/proc/sys/kernel/random/uuid', str(base / 'id'))
+                    .replace("fs.stat('/etc').uid", str(os.getuid())))
+                (base / 'store.uc').write_text(module)
+                script = ('import {storage} from "store"; print(storage("cloudPaired", null));')
+                out = subprocess.check_output([binary, '-L', str(binary.parent / '*.so'),
+                    '-L', str(base / '*.uc'), '-e', script], cwd=base, timeout=5)
+                result = json.loads(out)
+                self.assertTrue(result['ok'])
+                saved = json.loads((conf / 'storage.json').read_text())
+                self.assertEqual(saved, {'mode': 'cloud', 'key': key, 'scope': 'totals'})
+                self.assertFalse(approval.exists())
+                self.assertFalse(old.exists())
+                self.assertEqual((base / 'sync.log').read_text(), 'forget')
+
+@unittest.skipUnless(BUILDS and shutil.which('openssl'), 'requires local ucode with fs.so and openssl')
+class RouterCloudTest(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.base = Path(tmp.name)
+        self.binary = BUILDS[0]
+        self.openssl = shutil.which('openssl') or ''
+        self.token = secrets.token_hex(32)
+        (self.base / 'token').write_text(self.token)
+        self.conf = self.base / 'conf'
+        self.conf.mkdir(mode=0o700)
+        self.cron = self.base / 'crontab'
+        self.cron.write_text('')
+        self.curl = self.base / 'curl'
+        self.vstate = self.base / 'vstate.json'
+        self.cron_init = self.base / 'cron-init'
+        self.cron_init.write_text('#!/bin/sh\necho "$@" >> ' + str(self.base / 'cron.log')
+            + '\nif [ "$1" = running ]; then [ -f ' + str(self.base / 'cron.running') + ' ]; exit $?; fi'
+            + '\nif [ "$1" = start ]; then touch ' + str(self.base / 'cron.running') + '; fi\nexit 0\n')
+        self.cron_init.chmod(0o700)
+        self.sysupgrade = self.base / 'sysupgrade'
+        self.reboot = self.base / 'reboot'
+        self.wifi = self.base / 'wifi'
+        self.ubus = self.base / 'ubus'
+        self.nlbw = self.base / 'nlbw'
+        self.release = self.base / 'release'
+        self.no_os = self.base / 'no-os-release'
+        self.uptime = self.base / 'uptime'
+        self.stat = self.base / 'stat'
+        self.meminfo = self.base / 'meminfo'
+        self.thermal = self.base / 'thermal'
+        self.hwmon = self.base / 'hwmon'
+        self.route = self.base / 'route'
+        self.netdev = self.base / 'netdev'
+        self.clients = self.base / 'clients.json'
+        self.lat_cfg = self.base / 'latcfg'
+        self.lat_status = self.base / 'latstatus'
+        self.nlbw_counts = self.base / 'nlbw_counts'
+        self.response = self.base / 'response'
+        self.code = self.base / 'code'
+        (self.thermal / 'thermal_zone0').mkdir(parents=True)
+        self.hwmon.mkdir()
+        self.release.write_text("DISTRIB_DESCRIPTION='EasyWRT 1.1'\n")
+        self.uptime.write_text('1234.56 100.0\n')
+        self.stat.write_text('cpu  100 0 100 800 0 0 0 0 0 0\n')
+        self.meminfo.write_text('MemTotal: 1000 kB\nMemAvailable: 250 kB\n')
+        (self.thermal / 'thermal_zone0' / 'temp').write_text('42000\n')
+        self.route.write_text('Iface\tDestination\tGateway\tFlags\tRefCnt\tUse\tMetric\tMask\tMTU\tWindow\tIRTT\n'
+                             'eth0\t00000000\t00000000\t0000\t0\t0\t0\t00000000\t0\t0\t0\n')
+        self.dev_write(100000, 50000)
+        self.clients.write_text(json.dumps({'clients': {
+            'aa:bb:cc:dd:ee:01': {'name': 'Laptop'},
+            'aa:bb:cc:dd:ee:02': {'name': 'Phone'}}}))
+        self.lat_cfg.write_text("config settings\n\toption enabled '1'\n")
+        self.lat_status.write_text(json.dumps({'updated': int(time.time()), 'targets': {
+            'a': {'stats': {'avg': 20, 'loss': 0}}}}))
+        self.nlbw_counts.write_text(json.dumps({
+            'aa:bb:cc:dd:ee:01': [1000, 2000], 'aa:bb:cc:dd:ee:02': [500, 600]}))
+        self.write_scripts()
+        self.synth()
+        self.respond({'ok': True})
+
+    def write_scripts(self):
+        self.curl.write_text(r'''#!/usr/bin/env python3
+import base64, json, sys
+from pathlib import Path
+a = sys.argv[1:]
+assert a[0] == '-q' and '-k' not in a and '-L' not in a
+assert a[a.index('--proto') + 1] == '=https'
+url = a[-1]
+assert url.startswith('https://easywrt.bricksgenius.com/')
+assert Path('token').read_text() not in ' '.join(a)
+method = a[a.index('-X') + 1] if '-X' in a else 'GET'
+body = None
+mime = None
+if '--data-binary' in a:
+    body = Path(a[a.index('--data-binary') + 1][1:]).read_bytes()
+    mime = a[a.index('-H') + 1].split(':', 1)[1].strip()
+if '--config' in a:
+    cfg = Path(a[a.index('--config') + 1])
+    assert cfg.stat().st_mode & 0o777 == 0o600
+    assert ('Bearer ' + Path('token').read_text()) in cfg.read_text()
+path = url.split('easywrt.bricksgenius.com', 1)[1]
+with open('calls.jsonl', 'a') as f:
+    f.write(json.dumps({'method': method, 'path': path,
+        'max_time': a[a.index('--max-time') + 1],
+        'mime': mime, 'body': base64.b64encode(body).decode() if body is not None else None}) + '\n')
+out = Path(a[a.index('-o') + 1])
+if method == 'GET' and path.startswith('/v1/backups/') and Path('backup_bytes').exists():
+    out.write_bytes(Path('backup_bytes').read_bytes())
+elif method == 'PUT' and path.startswith('/v1/backups'):
+    Path('uploaded_backup').write_bytes(body)
+    out.write_bytes(Path('response').read_bytes())
+else:
+    out.write_bytes(Path('response').read_bytes())
+print(Path('code').read_text(), end='')
+''')
+        self.sysupgrade.write_text(r'''#!/usr/bin/env python3
+import io, sys, tarfile
+from pathlib import Path
+a = sys.argv[1:]
+if a[:1] == ['-b']:
+    out = Path(a[1])
+    members = [('etc/config/test', 'test=1\n'),
+               ('etc/easywrt-cloud/config.json', '{"provider":"easywrt"}'),
+               ('etc/easywrt-cloud/passphrase', 'secret\n')]
+    if Path('bad_sysupgrade').exists():
+        members = [('opt/foo', 'x')]
+    with tarfile.open(out, 'w:gz') as tf:
+        for name, data in members:
+            b = data.encode()
+            info = tarfile.TarInfo(name)
+            info.size = len(b)
+            tf.addfile(info, io.BytesIO(b))
+elif a[:1] == ['-r']:
+    src = Path(a[1])
+    Path('restored').write_bytes(src.read_bytes())
+    with tarfile.open(src, 'r:gz') as tf:
+        Path('restored_files').write_text('\n'.join(tf.getnames()))
+else:
+    sys.exit(2)
+''')
+        self.reboot.write_text(r'''#!/usr/bin/env python3
+from pathlib import Path
+Path('rebooted').write_text('yes')
+''')
+        self.wifi.write_text(r'''#!/usr/bin/env python3
+from pathlib import Path
+Path('wifi.log').write_text('reload')
+''')
+        self.ubus.write_text(r'''#!/usr/bin/env python3
+import json, sys
+from pathlib import Path
+a = sys.argv[1:]
+assert a[0] == 'call'
+with open('ubus.log', 'a') as f:
+    f.write(json.dumps(a[1:]) + '\n')
+if a[1] == 'cortex.speedtest':
+    print(json.dumps({'ok': True}))
+else:
+    p = json.loads(a[3]) if len(a) > 3 else {}
+    v = p.get('value')
+    if p.get('action') == 'fail' or v == 'fail':
+        print(json.dumps({'ok': False, 'error': 'nope'}))
+    elif v == 'missing':
+        print(json.dumps({'ok': False, 'error': 'missing'}))
+    elif v == 'unsupported':
+        print(json.dumps({'ok': False, 'error': 'unsupported'}))
+    else:
+        print(json.dumps({'ok': True}))
+''')
+        self.nlbw.write_text(r'''#!/usr/bin/env python3
+import json
+from pathlib import Path
+d = json.loads(Path('nlbw_counts').read_text())
+print(json.dumps({'columns': ['mac', 'rx_bytes', 'tx_bytes'],
+    'data': [[m, v[0], v[1]] for m, v in d.items()]}))
+''')
+        for path in [self.curl, self.sysupgrade, self.reboot, self.wifi, self.ubus, self.nlbw]:
+            path.chmod(0o700)
+
+    def synth(self, openssl_path=None):
+        module = (ROOT / 'overlay/usr/share/ucode/cortex/cloud.uc').read_text()
+        subs = [
+            ('/usr/bin/curl', str(self.curl)),
+            ('/etc/easywrt-cloud', str(self.conf)),
+            ('/tmp/easywrt-cloud-', str(self.base / 'ram-')),
+            ('/proc/sys/kernel/random/uuid', str(self.base / 'id')),
+            ('st.uid == 0', f'st.uid == {os.getuid()}'),
+            ('st.uid != 0', f'st.uid != {os.getuid()}'),
+            ('/usr/bin/openssl', openssl_path or self.openssl),
+            ('/sbin/sysupgrade', str(self.sysupgrade)),
+            ('/bin/tar', shutil.which('tar')),
+            ('/sbin/reboot', str(self.reboot)),
+            ('/sbin/wifi', str(self.wifi)),
+            ('/bin/ubus', str(self.ubus)),
+            ('/usr/sbin/nlbw', str(self.nlbw)),
+            ('/etc/crontabs/root', str(self.cron)),
+            ("const VSTATE = '/tmp/easywrt-cloud.state.json';", "const VSTATE = '" + str(self.vstate) + "';"),
+            ("const CRONTAB_LOCK = '/var/lock/cortex-crontab.lock';", "const CRONTAB_LOCK = '" + str(self.base / 'cronlock') + "';"),
+            ("const CRON_INIT = '/etc/init.d/cron';", "const CRON_INIT = '" + str(self.cron_init) + "';"),
+            ("const CRONTAB_INSTALL = 'crontab -';",
+             "const CRONTAB_INSTALL = 'cat > " + str(self.cron) + "';"),
+            ('sleep 2; ', 'sleep 0; '),
+            ('/etc/openwrt_release', str(self.release)),
+            ('/etc/os-release', str(self.no_os)),
+            ('/proc/uptime', str(self.uptime)),
+            ('/proc/stat', str(self.stat)),
+            ('/proc/meminfo', str(self.meminfo)),
+            ('/sys/class/thermal', str(self.thermal)),
+            ('/sys/class/hwmon', str(self.hwmon)),
+            ('/proc/net/route', str(self.route)),
+            ('/proc/net/dev', str(self.netdev)),
+            ('/tmp/sysinfo/model', str(self.base / 'model')),
+            ('/tmp/cortex-clientid/clients.json', str(self.clients)),
+            ('/etc/config/cortex-latency', str(self.lat_cfg)),
+            ('/tmp/cortex-latency/status.json', str(self.lat_status)),
+        ]
+        for old, new in subs:
+            module = module.replace(old, new)
+        (self.base / 'cortex').mkdir(exist_ok=True)
+        (self.base / 'cortex' / 'common.uc').write_text(
+            (ROOT / 'overlay/usr/share/ucode/cortex/common.uc').read_text())
+        (self.base / 'cloud.uc').write_text(module)
+
+    def dev_write(self, rx, tx):
+        self.netdev.write_text('Inter-|   Receive |  Transmit\n face |bytes packets errs drop fifo frame compressed multicast|bytes packets errs drop fifo colls carrier compressed\n'
+                               f'  eth0: {rx} 10 0 0 0 0 0 0 {tx} 5 0 0 0 0 0 0\n'
+                               '    lo: 999 1 0 0 0 0 0 0 999 1 0 0 0 0 0 0\n')
+
+    def respond(self, data, code=200):
+        (self.base / 'response').write_text(data if isinstance(data, str) else json.dumps(data))
+        (self.base / 'code').write_text(str(code))
+
+    def uc(self, action, **args):
+        (self.base / 'id').write_text(str(uuid.uuid4()))
+        (self.base / 'args').write_text(json.dumps(args))
+        expr = ('import {cloud} from "cloud"; import * as fs from "fs"; '
+                f'print(cloud("{action}", json(fs.readfile("args"))));')
+        out = subprocess.check_output([self.binary, '-L', str(self.binary.parent / '*.so'),
+            '-L', str(self.base / '*.uc'), '-e', expr], cwd=self.base, timeout=20)
+        self.assertFalse(list(self.base.glob('ram-*')))
+        self.assertNotIn(self.token, out.decode())
+        return json.loads(out)
+
+    def calls(self):
+        path = self.base / 'calls.jsonl'
+        return [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
+
+    def json_calls(self):
+        out = []
+        for c in self.calls():
+            if c['mime'] == 'application/json':
+                out.append(dict(c, payload=json.loads(base64.b64decode(c['body']))))
+        return out
+
+    def write_state(self, data):
+        path = self.conf / 'state.json'
+        path.write_text(json.dumps({k: data[k] for k in ('results', 'reboot', 'resumes') if k in data}))
+        path.chmod(0o600)
+        self.vstate.write_text(json.dumps({k: data[k] for k in ('wan', 'rates', 'cpu', 'devices') if k in data}))
+        self.vstate.chmod(0o600)
+
+    def read_state(self):
+        path = self.conf / 'state.json'
+        durable = json.loads(path.read_text()) if path.exists() else {}
+        volatile = json.loads(self.vstate.read_text()) if self.vstate.exists() else {}
+        return {**durable, **volatile}
+
+    def wait_reboot(self):
+        for _ in range(40):
+            if (self.base / 'rebooted').exists():
+                return True
+            time.sleep(0.05)
+        return False
+
+    def test_pairing_state(self):
+        poll_token = 'b' * 64
+        pair_reply = {'code': 'ABCD-EFGH', 'poll': 'a' * 64,
+                      'url': 'https://easywrt.bricksgenius.com/pair?code=ABCD-EFGH', 'expires': 600}
+        self.respond(pair_reply)
+        started = self.uc('pair_start')
+        self.assertEqual(started, {'ok': True, 'status': 'pending', 'code': 'ABCD-EFGH',
+            'url': pair_reply['url'], 'expires': 600})
+        pair_file = self.conf / 'pair.json'
+        self.assertTrue(pair_file.exists())
+        self.assertEqual(pair_file.stat().st_mode & 0o777, 0o600)
+        self.assertEqual(self.conf.stat().st_mode & 0o777, 0o700)
+        status = self.uc('status')
+        self.assertEqual(status['provider'], 'easywrt')
+        self.assertEqual(status['origin'], 'https://easywrt.bricksgenius.com')
+        self.assertFalse(status['configured'])
+        self.assertEqual(status['pairing']['code'], 'ABCD-EFGH')
+        self.assertGreater(status['pairing']['expires'], int(time.time()))
+        self.assertEqual(self.json_calls()[0]['method'], 'POST')
+        self.assertEqual(self.json_calls()[0]['path'], '/v1/pair')
+        self.assertEqual(self.json_calls()[0]['payload'], {'model': 'EasyWRT 1.1', 'version': 'EasyWRT 1.1'})
+
+        self.respond({'status': 'pending'})
+        pending = self.uc('pair_poll')
+        self.assertTrue(pending['ok'])
+        self.assertEqual(pending['status'], 'pending')
+        self.assertNotIn('token', pending)
+        self.assertFalse((self.conf / 'config.json').exists())
+
+        self.respond('', 404)
+        self.assertEqual(self.uc('pair_poll'), {'ok': True, 'status': 'expired'})
+        self.assertFalse(pair_file.exists())
+        self.assertEqual(self.uc('status'), {'configured': False, 'provider': 'cloudflare',
+            'interval': 30, 'origin': '', 'url': '', 'curl': True})
+
+        self.respond(pair_reply)
+        self.assertTrue(self.uc('pair_start')['ok'])
+        self.respond({'status': 'ok', 'token': poll_token, 'router_id': 7})
+        polled = self.uc('pair_poll')
+        self.assertEqual(polled, {'ok': True, 'status': 'ok', 'router_id': 7})
+        self.assertFalse(pair_file.exists())
+        conf = self.conf / 'config.json'
+        self.assertEqual(conf.stat().st_mode & 0o777, 0o600)
+        self.assertEqual(json.loads(conf.read_text()), {'provider': 'easywrt', 'token': poll_token, 'interval': 30})
+        options = self.conf / 'options.json'
+        self.assertEqual(options.stat().st_mode & 0o777, 0o600)
+        lines = self.cron.read_text().splitlines()
+        self.assertIn('* * * * * /usr/libexec/easywrt-cloud.uc checkin # easywrt-cloud-checkin', lines)
+        backups = [l for l in lines if 'easywrt-cloud-backup' in l]
+        self.assertEqual(len(backups), 1)
+        m = re.match(r'^(\d+) (\d+) \* \* \* /usr/libexec/easywrt-cloud\.uc backup # easywrt-cloud-backup$', backups[0])
+        if m is None:
+            self.fail('backup cron line not scheduled')
+        self.assertLess(int(m.group(1)), 60)
+        self.assertLess(int(m.group(2)), 24)
+        status = self.uc('status')
+        self.assertTrue(status['configured'])
+        self.assertEqual(status['provider'], 'easywrt')
+        self.assertTrue(status['paired'])
+        self.assertEqual(status['options'], {'checkin': True, 'dns': True, 'devices': True, 'backups': True})
+        self.assertTrue(status['dns'])
+        self.assertTrue(status['backup_available'])
+        self.assertFalse(status['passphrase'])
+        self.assertNotIn('pairing', status)
+        self.assertEqual(self.uc('pair_start'), {'error': 'already_configured'})
+        self.assertEqual(self.uc('disconnect'), {'ok': True})
+        self.assertFalse(conf.exists())
+        for name in ['pair.json', 'options.json', 'passphrase', 'state.json']:
+            self.assertFalse((self.conf / name).exists())
+        self.assertEqual(self.cron.read_text().strip(), '')
+        self.assertEqual(self.uc('status'), {'configured': False, 'provider': 'cloudflare',
+            'interval': 30, 'origin': '', 'url': '', 'curl': True})
+
+    def test_checkin_actions_and_devices(self):
+        self.assertEqual(self.uc('connect', provider='easywrt', token=self.token), {'ok': True})
+        self.respond({'ok': True})
+        first = self.uc('checkin')
+        self.assertEqual(first, {'ok': True})
+        calls = self.json_calls()
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(calls[0]['method'], 'POST')
+        self.assertEqual(calls[0]['path'], '/v1/checkin')
+        payload = calls[0]['payload']
+        self.assertEqual(set(payload), {'version', 'uptime', 'cpu', 'mem', 'temp', 'clients',
+            'latency_ms', 'loss', 'wan'})
+        self.assertEqual(payload['version'], 'EasyWRT 1.1')
+        self.assertEqual(payload['uptime'], 1234)
+        self.assertEqual(payload['cpu'], 20)
+        self.assertEqual(payload['mem'], 75)
+        self.assertEqual(payload['temp'], 42)
+        self.assertEqual(payload['clients'], 2)
+        self.assertEqual(payload['latency_ms'], 20)
+        self.assertEqual(payload['loss'], 0)
+        self.assertEqual(payload['wan'], {'up': True})
+
+        now = int(time.time())
+        st = self.read_state()
+        st['rates'] = {'dev': 'eth0', 'at': now - 60, 'rx': 100000, 'tx': 50000}
+        st['devices']['next'] = now - 1
+        self.write_state(st)
+        self.dev_write(160000, 65000)
+        self.stat.write_text('cpu  300 0 100 1000 0 0 0 0 0 0\n')
+        self.nlbw_counts.write_text(json.dumps({
+            'aa:bb:cc:dd:ee:01': [2000, 2500], 'aa:bb:cc:dd:ee:02': [2500, 600]}))
+        actions = [
+            {'id': 1, 'type': 'reboot', 'args': {}},
+            {'id': 2, 'type': 'wifi_restart', 'args': {}},
+            {'id': 3, 'type': 'speedtest', 'args': {}},
+            {'id': 4, 'type': 'adguard_pause', 'args': {'minutes': 15, 'client': 'Pixel'}},
+            {'id': 5, 'type': 'adguard_pause', 'args': {'minutes': 15}},
+            {'id': 6, 'type': 'adguard_pause', 'args': {'minutes': 4}},
+            {'id': 7, 'type': 'adguard_pause', 'args': {'minutes': 15, 'client': 'x' * 65}},
+            {'id': 8, 'type': 'block_device', 'args': {'mac': 'aa:bb:cc:dd:ee:01'}},
+            {'id': 9, 'type': 'bogus_action', 'args': {}},
+            {'id': 10, 'type': 'reboot', 'args': {'extra': 1}},
+        ]
+        self.respond({'ok': True, 'next': 60, 'actions': actions})
+        second = self.uc('checkin')
+        self.assertEqual(second, {'ok': True})
+        calls = self.json_calls()
+        self.assertEqual(len(calls), 2)
+        payload = calls[1]['payload']
+        self.assertNotIn('results', payload)
+        self.assertIn(payload['rx_bps'], {int(480000 / dt) for dt in (60, 61)})
+        self.assertIn(payload['tx_bps'], {int(120000 / dt) for dt in (60, 61)})
+        self.assertEqual(payload['cpu'], 50)
+        self.assertEqual(payload['devices'], [
+            {'mac': 'aa:bb:cc:dd:ee:02', 'name': 'Phone', 'rx': 2000, 'tx': 0},
+            {'mac': 'aa:bb:cc:dd:ee:01', 'name': 'Laptop', 'rx': 1000, 'tx': 500}])
+        st = self.read_state()
+        results = {r['id']: (r['ok'], r['detail']) for r in st['results']}
+        self.assertEqual(results, {
+            1: (True, 'rebooting'), 2: (True, 'WiFi restarted'), 3: (True, 'Speed test started'),
+            4: (True, 'Paused for 15 minutes'), 5: (True, 'Paused for 15 minutes'),
+            6: (False, 'invalid arguments'), 7: (False, 'invalid arguments'),
+            8: (False, 'not supported on this router'), 9: (False, 'unsupported action'),
+            10: (False, 'invalid arguments')})
+        self.assertEqual(st['reboot'], 1)
+        self.assertEqual(len(st['resumes']), 2)
+        self.assertEqual(st['resumes'][0]['action'], 'resume')
+        self.assertEqual(st['resumes'][0]['value'], 'Pixel')
+        self.assertEqual(st['resumes'][1], {'at': st['resumes'][1]['at'], 'action': 'protection', 'value': 'on'})
+        self.assertTrue((self.base / 'wifi.log').exists())
+        ubus = [json.loads(l) for l in (self.base / 'ubus.log').read_text().splitlines()]
+        self.assertIn(['cortex.speedtest', 'start', '{}'], ubus)
+        prot = [json.loads(a[2]) for a in ubus if a[0] == 'easywrt.protection']
+        self.assertTrue(any(p['action'] == 'pause' and p['value'] == 'Pixel' for p in prot))
+        self.assertTrue(any(p['action'] == 'protection' and p['value'] == 'off' for p in prot))
+        self.assertFalse((self.base / 'rebooted').exists())
+
+        now = int(time.time())
+        st = self.read_state()
+        st['resumes'] = [
+            {'at': now - 1, 'action': 'resume', 'value': 'Pixel'},
+            {'at': now - 1, 'action': 'protection', 'value': 'on'}]
+        self.write_state(st)
+        self.respond({'ok': True})
+        self.assertEqual(self.uc('checkin'), {'ok': True})
+        payload = self.json_calls()[2]['payload']
+        self.assertEqual(len(payload['results']), 10)
+        self.assertEqual(payload['results'][0], {'id': 1, 'ok': True, 'detail': 'rebooting'})
+        st = self.read_state()
+        self.assertEqual(st['results'], [])
+        self.assertEqual(st['resumes'], [])
+        self.assertIsNone(st['reboot'])
+        ubus = [json.loads(l) for l in (self.base / 'ubus.log').read_text().splitlines()]
+        prot = [json.loads(a[2]) for a in ubus if a[0] == 'easywrt.protection']
+        self.assertTrue(any(p['action'] == 'resume' and p['value'] == 'Pixel' for p in prot))
+        self.assertTrue(any(p['action'] == 'protection' and p['value'] == 'on' for p in prot))
+        self.assertTrue(self.wait_reboot())
+
+        before = len(self.calls())
+        off = self.uc('options', checkin=False)
+        self.assertTrue(off['ok'])
+        self.assertFalse(off['options']['checkin'])
+        self.assertEqual(self.uc('checkin'), {'ok': True, 'skipped': True})
+        self.assertEqual(len(self.calls()), before)
+        self.assertEqual(self.uc('options', bogus=True), {'error': 'invalid_args'})
+        self.assertEqual(self.uc('options', checkin='no'), {'error': 'invalid_args'})
+        self.assertTrue(self.uc('options', checkin=True, dns=True, devices=True, backups=True)['ok'])
+
+        self.clients.unlink()
+        self.lat_cfg.write_text("config settings\n\toption enabled '0'\n")
+        self.nlbw.chmod(0o600)
+        now = int(time.time())
+        st = self.read_state()
+        st['devices']['next'] = now - 1
+        st['wan'] = {'up': False, 'down_since': now - 200}
+        st['rates'] = {'dev': 'eth0', 'at': now - 60, 'rx': 160000, 'tx': 65000}
+        self.write_state(st)
+        self.respond({'ok': True})
+        self.assertEqual(self.uc('checkin'), {'ok': True})
+        payload = self.json_calls()[-1]['payload']
+        for key in ['clients', 'latency_ms', 'loss', 'devices', 'results']:
+            self.assertNotIn(key, payload)
+        for key in ['version', 'uptime', 'cpu', 'mem', 'temp', 'rx_bps', 'tx_bps', 'wan']:
+            self.assertIn(key, payload)
+        self.assertTrue(payload['wan']['up'])
+        self.assertEqual(payload['wan']['last_outage'], [now - 200, now])
+        self.assertIsNone(self.read_state()['wan'].get('report'))
+
+    def test_rpcd_options_ignores_session(self):
+        self.assertEqual(self.uc('connect', provider='easywrt', token=self.token), {'ok': True})
+        cortex = self.base / 'cortex'
+        (cortex / 'cloud.uc').write_text((self.base / 'cloud.uc').read_text())
+        (cortex / 'storage.uc').write_text('export function storage(action, args) { return { ok: true }; }\n')
+        rpc_src = (ROOT / 'overlay/usr/share/rpcd/ucode/easywrt-cloud.uc').read_text()
+        marker = "return { 'easywrt.cloud': {"
+        self.assertIn("args: { checkin: true, dns: true, devices: true, backups: true }", rpc_src)
+        self.assertIn(marker, rpc_src)
+        rpc_src = "import * as fs from 'fs';\n" + rpc_src.replace(
+            marker, "let api = { 'easywrt.cloud': {", 1)
+        rpc_src += '\nprint(api["easywrt.cloud"].options.call({ args: json(fs.readfile("args")) }));\n'
+        script = self.base / 'rpc-test.uc'
+        script.write_text(rpc_src)
+        (self.base / 'args').write_text(json.dumps({'ubus_rpc_session': 'deadbeef', 'checkin': False}))
+        out = subprocess.check_output([self.binary, '-L', str(self.binary.parent / '*.so'),
+            '-L', str(self.base / '*.uc'), str(script)], cwd=self.base, timeout=20)
+        result = json.loads(out)
+        self.assertTrue(result['ok'])
+        self.assertFalse(result['options']['checkin'])
+        (self.base / 'args').write_text(json.dumps({'ubus_rpc_session': 'deadbeef', 'bogus': True}))
+        out = subprocess.check_output([self.binary, '-L', str(self.binary.parent / '*.so'),
+            '-L', str(self.base / '*.uc'), str(script)], cwd=self.base, timeout=20)
+        self.assertEqual(json.loads(out), {'error': 'invalid_args'})
+
+    def test_cron_install_preserves_jobs_and_starts_cron(self):
+        self.cron.write_text('5 4 * * * /bin/other\n')
+        lock = self.base / 'cronlock'
+        lock.mkdir()
+        old = time.time() - 60
+        os.utime(lock, (old, old))
+        self.assertEqual(self.uc('connect', provider='easywrt', token=self.token), {'ok': True})
+        lines = self.cron.read_text().splitlines()
+        self.assertIn('5 4 * * * /bin/other', lines)
+        self.assertIn('* * * * * /usr/libexec/easywrt-cloud.uc checkin # easywrt-cloud-checkin', lines)
+        self.assertEqual(len([l for l in lines if 'easywrt-cloud-backup' in l]), 1)
+        self.assertFalse(lock.exists())
+        self.assertIn('start', (self.base / 'cron.log').read_text())
+
+    def test_pair_start_fixed_url_and_model(self):
+        (self.base / 'model').write_text('GL.iNet MT3000\n')
+        reply = {'code': 'ABCD-EFGH', 'poll': 'a' * 64,
+                 'url': 'https://evil.example/pair?code=ABCD-EFGH', 'expires': 600}
+        self.respond(reply)
+        started = self.uc('pair_start')
+        self.assertEqual(started, {'ok': True, 'status': 'pending', 'code': 'ABCD-EFGH',
+            'url': 'https://easywrt.bricksgenius.com/pair?code=ABCD-EFGH', 'expires': 600})
+        self.assertEqual(self.json_calls()[-1]['payload'],
+            {'model': 'GL.iNet MT3000', 'version': 'EasyWRT 1.1'})
+
+        self.respond('', 404)
+        self.assertEqual(self.uc('pair_poll'), {'ok': True, 'status': 'expired'})
+        (self.base / 'model').unlink()
+        self.respond(reply)
+        self.assertTrue(self.uc('pair_start')['ok'])
+        self.assertEqual(self.json_calls()[-1]['payload']['model'], 'EasyWRT 1.1')
+
+        self.respond('', 404)
+        self.uc('pair_poll')
+        self.respond(dict(reply, code='bad code'))
+        self.assertEqual(self.uc('pair_start'), {'error': 'invalid_response'})
+
+    def test_checkin_state_split_and_failed_devices(self):
+        self.assertEqual(self.uc('connect', provider='easywrt', token=self.token), {'ok': True})
+        self.respond({'ok': True})
+        self.assertEqual(self.uc('checkin'), {'ok': True})
+        self.assertTrue(self.vstate.exists())
+        self.assertFalse((self.conf / 'state.json').exists())
+
+        now = int(time.time())
+        self.write_state({'results': [], 'reboot': None, 'resumes': [], 'wan': {'up': True},
+            'rates': {'dev': 'eth0', 'at': now - 60, 'rx': 100000, 'tx': 50000},
+            'cpu': None,
+            'devices': {'next': now - 1, 'mac': {
+                'aa:bb:cc:dd:ee:01': {'rx': 1000, 'tx': 2000},
+                'aa:bb:cc:dd:ee:02': {'rx': 500, 'tx': 600}}}})
+        durable = self.conf / 'state.json'
+        mtime = durable.stat().st_mtime_ns
+        devices = self.read_state()['devices']
+        self.dev_write(160000, 65000)
+        self.nlbw_counts.write_text(json.dumps({
+            'aa:bb:cc:dd:ee:01': [2000, 2500], 'aa:bb:cc:dd:ee:02': [2500, 600]}))
+        self.respond({'ok': True}, 500)
+        self.assertEqual(self.uc('checkin'), {'error': 'http'})
+        self.assertEqual(self.read_state()['devices'], devices)
+        self.assertEqual(durable.stat().st_mtime_ns, mtime)
+
+        self.respond({'ok': True})
+        self.assertEqual(self.uc('checkin'), {'ok': True})
+        self.assertEqual(durable.stat().st_mtime_ns, mtime)
+        self.assertIn(self.read_state()['devices']['next'], {now + 300, now + 301, now + 302})
+
+    def test_legacy_state_file_drops_volatile_keys(self):
+        self.assertEqual(self.uc('connect', provider='easywrt', token=self.token), {'ok': True})
+        now = int(time.time())
+        path = self.conf / 'state.json'
+        path.write_text(json.dumps({'results': [], 'reboot': None, 'resumes': [],
+            'wan': {'up': False, 'down_since': now - 900},
+            'rates': {'dev': 'eth0', 'at': now - 60, 'rx': 1, 'tx': 2},
+            'cpu': {'total': 10, 'idle': 5}, 'devices': {'next': now - 1, 'mac': {}}}))
+        path.chmod(0o600)
+        self.assertFalse(self.vstate.exists())
+        self.respond({'ok': True})
+        self.assertEqual(self.uc('checkin'), {'ok': True})
+        self.assertEqual(set(json.loads(path.read_text())), {'results', 'reboot', 'resumes'})
+        self.assertEqual(set(json.loads(self.vstate.read_text())), {'wan', 'rates', 'cpu', 'devices'})
+
+    def test_resume_rules_and_disconnect(self):
+        self.assertEqual(self.uc('connect', provider='easywrt', token=self.token), {'ok': True})
+        self.respond({'ok': True, 'actions': [
+            {'id': 1, 'type': 'adguard_pause', 'args': {'minutes': 15, 'client': 'Pixel'}},
+            {'id': 2, 'type': 'adguard_pause', 'args': {'minutes': 30, 'client': 'Pixel'}}]})
+        self.assertEqual(self.uc('checkin'), {'ok': True})
+        resumes = [r for r in self.read_state()['resumes'] if r['action'] == 'resume']
+        self.assertEqual(len(resumes), 1)
+        self.assertEqual(resumes[0]['value'], 'Pixel')
+        self.assertGreater(resumes[0]['at'], int(time.time()) + 1500)
+
+        now = int(time.time())
+        st = self.read_state()
+        st['resumes'] = [
+            {'at': now - 1, 'action': 'resume', 'value': 'missing'},
+            {'at': now - 1, 'action': 'protection', 'value': 'unsupported'},
+            {'at': now - 1, 'action': 'resume', 'value': 'Pixel'}]
+        self.write_state(st)
+        self.respond({'ok': True})
+        self.assertEqual(self.uc('checkin'), {'ok': True})
+        self.assertEqual(self.read_state()['resumes'], [])
+
+        st = self.read_state()
+        st['resumes'] = [
+            {'at': now - 1, 'action': 'resume', 'value': 'Pixel'},
+            {'at': now - 1, 'action': 'resume', 'value': 'fail'}]
+        self.write_state(st)
+        log = self.base / 'ubus.log'
+        before = len(log.read_text().splitlines()) if log.exists() else 0
+        self.assertEqual(self.uc('disconnect'), {'ok': True, 'resume_failures': ['resume fail: nope']})
+        calls = [json.loads(l) for l in log.read_text().splitlines()[before:]]
+        prot = [json.loads(c[2]) for c in calls if c[0] == 'easywrt.protection']
+        self.assertIn({'user': '', 'password': '', 'action': 'resume', 'value': 'Pixel'}, prot)
+        self.assertIn({'user': '', 'password': '', 'action': 'resume', 'value': 'fail'}, prot)
+        for name in ['state.json', 'options.json', 'pair.json', 'passphrase']:
+            self.assertFalse((self.conf / name).exists())
+        self.assertFalse(self.vstate.exists())
+
+    def test_backups_format_tamper_restore(self):
+        self.assertEqual(self.uc('connect', provider='easywrt', token=self.token), {'ok': True})
+        self.assertEqual(self.uc('status')['passphrase'], False)
+        self.assertEqual(self.uc('backup_now'), {'error': 'no_passphrase'})
+        self.assertEqual(self.uc('set_passphrase', passphrase='short'), {'error': 'invalid_passphrase'})
+        self.assertEqual(self.uc('set_passphrase', passphrase='line1\nline2'), {'error': 'invalid_passphrase'})
+        passphrase = 'correct horse battery staple'
+        self.assertEqual(self.uc('set_passphrase', passphrase=passphrase), {'ok': True})
+        pass_file = self.conf / 'passphrase'
+        self.assertEqual(pass_file.stat().st_mode & 0o777, 0o600)
+        self.assertEqual(pass_file.read_text(), passphrase + '\n')
+
+        self.respond({'id': 7})
+        self.assertEqual(self.uc('backup_now'), {'ok': True, 'id': 7})
+        call = self.calls()[-1]
+        self.assertEqual(call['method'], 'PUT')
+        self.assertEqual(call['path'], '/v1/backups')
+        self.assertEqual(call['max_time'], '20')
+        self.assertEqual(call['mime'], 'application/octet-stream')
+        raw = (self.base / 'uploaded_backup').read_bytes()
+        self.assertEqual(base64.b64decode(call['body']), raw)
+        self.assertEqual(raw[:4], b'EWB1')
+        salt, iv, ct, mac = raw[4:20], raw[20:36], raw[36:-32], raw[-32:]
+        self.assertEqual(len(salt), 16)
+        self.assertEqual(len(iv), 16)
+        self.assertEqual(len(ct) % 16, 0)
+        self.assertEqual(len(mac), 32)
+        kdf = subprocess.check_output([self.openssl, 'kdf', '-keylen', '64',
+            '-kdfopt', 'digest:SHA256', '-kdfopt', 'pass:' + passphrase,
+            '-kdfopt', 'hexsalt:' + salt.hex(), '-kdfopt', 'iter:200000', 'PBKDF2']).decode()
+        hexkey = re.sub(r'[^0-9a-fA-F]', '', kdf)
+        self.assertEqual(len(hexkey), 128)
+        keys = bytes.fromhex(hexkey)
+        expected_mac = subprocess.check_output([self.openssl, 'dgst', '-sha256', '-mac', 'HMAC',
+            '-macopt', 'hexkey:' + keys[32:].hex(), '-binary'], input=raw[:-32])
+        self.assertEqual(mac, expected_mac)
+        dec = subprocess.run([self.openssl, 'enc', '-d', '-aes-256-cbc', '-K', keys[:32].hex(),
+            '-iv', iv.hex(), '-nosalt'], input=ct, capture_output=True)
+        self.assertEqual(dec.returncode, 0)
+        with tarfile.open(fileobj=io.BytesIO(dec.stdout), mode='r:gz') as tf:
+            names = [n[2:] if n.startswith('./') else n for n in tf.getnames()]
+        self.assertTrue(any(n.startswith('etc/config/') for n in names))
+        self.assertFalse(any('easywrt-cloud' in n for n in names))
+
+        self.respond([{'id': 7, 'at': 1700000000, 'size': len(raw)}])
+        self.assertEqual(self.uc('backups'), {'ok': True, 'available': True,
+            'backups': [{'id': 7, 'at': 1700000000, 'size': len(raw)}]})
+
+        (self.base / 'backup_bytes').write_bytes(raw)
+        self.respond({'ok': True})
+        self.assertEqual(self.uc('restore', id=7), {'ok': True, 'reboot': True})
+        self.assertEqual(self.calls()[-1]['max_time'], '40')
+        restored = (self.base / 'restored').read_bytes()
+        with tarfile.open(fileobj=io.BytesIO(restored), mode='r:gz') as tf:
+            restored_names = [n[2:] if n.startswith('./') else n for n in tf.getnames()]
+        self.assertIn('etc/config/test', restored_names)
+        self.assertFalse(any('easywrt-cloud' in n for n in restored_names))
+        self.assertTrue((self.base / 'wifi.log').exists() is False)
+        self.assertTrue(self.wait_reboot())
+
+        (self.base / 'rebooted').unlink()
+        (self.base / 'restored').unlink()
+        tampered = raw[:-1] + bytes([raw[-1] ^ 1])
+        (self.base / 'backup_bytes').write_bytes(tampered)
+        self.assertEqual(self.uc('restore', id=7), {'error': 'invalid_mac'})
+        self.assertFalse((self.base / 'restored').exists())
+        (self.base / 'backup_bytes').write_bytes(b'EWB2' + raw[4:])
+        self.assertEqual(self.uc('restore', id=7), {'error': 'invalid_backup'})
+        self.assertFalse((self.base / 'restored').exists())
+        self.assertEqual(self.uc('restore', id=0), {'error': 'invalid_id'})
+
+        old = self.base / 'old-openssl'
+        old.write_text('#!/bin/sh\nif [ "$1" = version ]; then echo "OpenSSL 1.1.1w 11 Sep 2023"; exit 0; fi\nexec '
+                       + self.openssl + ' "$@"\n')
+        old.chmod(0o700)
+        self.synth(openssl_path=str(old))
+        self.assertFalse(self.uc('status')['backup_available'])
+        self.assertEqual(self.uc('backup_now'), {'error': 'unavailable'})
+        self.assertEqual(self.uc('restore', id=7), {'error': 'unavailable'})
