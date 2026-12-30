@@ -239,6 +239,7 @@ print(sprintf('%J', {
         self.fx.called.unlink(missing_ok=True)
         snap = self.fx.run_expr(
             "import * as t from 'cortex.timeline'; print(sprintf('%J', t.snapshot()));")
+        self.assertIsInstance(snap.pop('time'), int)
         self.assertEqual(snap, {'events': [], 'persistent': False, 'truncated': False})
         self.assertFalse(self.fx.ram_dir.exists())
         self.assertFalse(self.fx.etc_dir.exists())
@@ -610,8 +611,8 @@ let saved = [ ev(100, 'aa:aa:aa:aa:aa:01'), ev(100, 'aa:aa:aa:aa:aa:01'), ev(200
 let live = [ ev(200, 'aa:aa:aa:aa:aa:02'), ev(50, 'aa:aa:aa:aa:aa:03') ];
 let mergedEvents = history.merge(saved, live);
 let manyA = [], manyB = [];
-for (let i = 0; i < 400; i++) push(manyA, ev(1000 + i, sprintf('aa:aa:aa:aa:aa:%02x', i % 200)));
-for (let i = 0; i < 400; i++) push(manyB, ev(2000 + i, sprintf('aa:aa:aa:aa:aa:%02x', i % 200)));
+for (let i = 0; i < 2000; i++) push(manyA, ev(1000 + i, sprintf('aa:aa:aa:aa:aa:%02x', i % 200)));
+for (let i = 0; i < 2000; i++) push(manyB, ev(3000 + i, sprintf('aa:aa:aa:aa:aa:%02x', i % 200)));
 let capped = history.merge(manyA, manyB);
 let now = int(time()), hour = int(now / 3600) * 3600, day = int(now / 86400) * 86400;
 function bucketState(unknown, devs, providers) {
@@ -661,7 +662,7 @@ print(sprintf('%J', {
 }));
 ''')
         self.assertEqual(result['events'], [3, 50, 200])
-        self.assertEqual(result['cappedEvents'], [500, 1300, 2399])
+        self.assertEqual(result['cappedEvents'], [3000, 2000, 4999])
         self.assertEqual(result['region'], [150, 150, 25, 70, 30, result['region'][5]])
         self.assertLessEqual(result['region'][5], int(time.time()))
         self.assertEqual(result['cappedRegion'], [64, 24, True])

@@ -1,10 +1,10 @@
 # Timeline and regional traffic (r25 pilot)
 
-**Timeline** reads recent events from this router’s log. It does not retrieve logs from paired access points. Filters cannot recover rotated messages or events that happened before recording started. The view shows at most 400 events, not raw logs. Device names come from the current client list and may change.
+**Timeline** reads recent events from this router’s log. It does not retrieve logs from paired access points. Filters cannot recover rotated messages or events that happened before recording started. The view starts with the newest 400 events and loads older events for a day as you open it, not raw logs. Device names come from the current client list and may change.
 
 **Insights → Live connections** uses LuCI connection tracking. Install `easywrt-addon-analytics` from Add-ons for the Regions tab, local country lookup and optional history. Installation alone does not start recording. An administrator can change the following options under **Insights → Regions → Collection settings**:
 
-- **Keep timeline events** stores up to 500 recent events, including times and device identifiers.
+- **Keep timeline events** stores up to 3,000 recent events, including times and device identifiers, keeping the newest within a 512 KiB limit. Routine connection handshake steps older than 24 hours are dropped; connects and disconnects remain.
 - **Sample regional traffic** records estimated bytes and observed connections by country and client IP, not a list of destination IPs. Previous connection tuples stay in RAM. Install country data before enabling this option; unknown destinations cannot be classified retroactively.
 - **Use the approved USB drive** requires the Storage add-on, a managed drive and approval for automatic reattachment. If the drive is missing, new samples stay in memory and are merged into the drive's history when it returns. A reboot or power loss before then loses that gap. There is no fallback to router flash. Collection settings show when the drive is missing, when that history is waiting to be added to it, and when history was last saved. Timeline shows a note while the drive is missing.
 

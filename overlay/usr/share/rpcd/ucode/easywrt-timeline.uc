@@ -1,7 +1,7 @@
 // rpcd ucode plugin: object "easywrt.timeline", recent local events and device state.
 'use strict';
 
-import { snapshot } from 'cortex.timeline';
+import { snapshot, range } from 'cortex.timeline';
 
 function optional(name) {
 	try {
@@ -28,11 +28,16 @@ function changes(req) {
 	catch (e) { return empty; }
 }
 
+function events(req) {
+	const args = req?.args ?? {};
+	if (!args.from && !args.to) return snapshot();
+	return range(args.from, args.to);
+}
+
 const methods = {
 	events: {
-		call: function() {
-			return snapshot();
-		}
+		args: { from: 0, to: 0 },
+		call: events
 	},
 	state: {
 		args: { time: 0 },
