@@ -580,6 +580,76 @@ class AnalyticsStoreTest(unittest.TestCase):
                 self.assertEqual(run('s.checkpoint(true)'), {'error': 'space'})
                 self.assertFalse((flash / 'regions.json').exists())
 
+    def test_usb_info_reports_pending_and_newest_saved_time(self):
+        for binary in BINS:
+            with self.subTest(binary=binary), tempfile.TemporaryDirectory() as tmp:
+                base = Path(tmp)
+                ram = base / 'ram'
+                flash = base / 'flash'
+                usb = base / 'usb'
+                usb.mkdir(mode=0o700)
+                activity = base / 'activity'
+                activity.mkdir(mode=0o700)
+                state = base / 'usbstate.json'
+                (base / 'cortex').mkdir()
+                (base / 'cortex/usb.uc').write_text(
+                    "import * as fs from 'fs';\n"
+                    f"export function scan() {{ let raw = fs.readfile('{state}', 4096); return raw ? json(raw) : null; }};\n")
+                module = rewrite(SOURCE.read_text(), base, ram, flash, activity, usb)
+                (base / 'analyticsstore.uc').write_text(module)
+                simple_sysfs(base)
+                run = runner(binary, base)
+                pending = ram / 'pending.json'
+
+                # Missing drive: pending is reported, saved is omitted.
+                self.assertEqual(run('s.usbInfo()'), {'ready': False, 'pending': False})
+                self.assertFalse(run('s.usbReady()'))
+                ram.mkdir(mode=0o700)
+                pending.write_text('{"events": ""}')
+                os.chmod(pending, 0o600)
+                self.assertEqual(run('s.usbInfo()'), {'ready': False, 'pending': True})
+                pending.write_text('not json')
+                self.assertEqual(run('s.usbInfo()'), {'ready': False, 'pending': True})
+                pending.unlink()
+
+                devstr = f'{os.major(usb.stat().st_dev)}:{os.minor(usb.stat().st_dev)}'
+                identifier = '11111111-2222-3333-4444-555555555555'
+                identity = f'sda1:{devstr}:42:200000:ext4:{identifier}'
+                state.write_text(json.dumps({'managed': '7:' + devstr, 'media': {
+                    identifier: {'path': str(usb), 'dev': devstr, 'identity': identity}}}))
+                approval = activity / 'reattach.json'
+                approval.write_text(json.dumps({'id': identifier, 'identity': 'drive-1:200000:ext4:' + identifier}))
+                os.chmod(approval, 0o600)
+
+                # Drive ready with no history files yet.
+                self.assertTrue(run('s.usbReady()'))
+                self.assertEqual(run('s.usbInfo()'), {'ready': True, 'pending': False})
+
+                # Newest valid history file wins; links and foreign files are ignored.
+                old = 1700000000
+                new = 1700003600
+                (usb / 'regions.json').write_text('{}')
+                (usb / 'events.json').write_text('[]')
+                for name, stamp in (('regions.json', old), ('events.json', new)):
+                    os.chmod(usb / name, 0o600)
+                    os.utime(usb / name, (stamp, stamp))
+                self.assertEqual(run('s.usbInfo()'), {'ready': True, 'pending': False, 'saved': new})
+                outside = base / 'outside'
+                outside.write_text('{}')
+                (usb / 'states.json').symlink_to(outside)
+                os.utime(outside, (new + 100, new + 100))
+                self.assertEqual(run('s.usbInfo()'), {'ready': True, 'pending': False, 'saved': new})
+
+                # Pending entries are reported alongside the drive's save time.
+                pending.write_text('{"events": ""}')
+                os.chmod(pending, 0o600)
+                self.assertEqual(run('s.usbInfo()'), {'ready': True, 'pending': True, 'saved': new})
+                pending.unlink()
+
+                # Drive missing again: saved is omitted, pending state remains.
+                state.write_text(json.dumps({'managed': '7:' + devstr, 'media': {}}))
+                self.assertEqual(run('s.usbInfo()'), {'ready': False, 'pending': False})
+
 
 if __name__ == '__main__':
     unittest.main()

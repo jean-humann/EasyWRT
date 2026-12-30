@@ -18,6 +18,7 @@
 const callEvents = rpc.declare({ object: 'easywrt.timeline', method: 'events', expect: { '': {} } });
 const callState = rpc.declare({ object: 'easywrt.timeline', method: 'state', params: [ 'time' ], expect: { '': {} } });
 const callChanges = rpc.declare({ object: 'easywrt.timeline', method: 'changes', params: [ 'from', 'to', 'version' ], expect: { '': {} } });
+const callAnalytics = rpc.declare({ object: 'easywrt.analytics', method: 'status', expect: { '': {} } });
 
 /* Recorded device changes: label, tone, chip icon, category. */
 const CHANGE = {
@@ -374,6 +375,7 @@ return view.extend({
 		this.build(loaded?.reply);
 		this.readHash();
 		this.draw();
+		this.refreshAnalytics();
 
 		window.addEventListener('hashchange', () => {
 			if (this.readHash()) this.draw();
@@ -547,6 +549,23 @@ return view.extend({
 			rail.scrollTop = Math.max(0, row.offsetTop - rail.clientHeight / 2);
 	},
 
+	async refreshAnalytics() {
+		if (this.analyticsBusy) return;
+		this.analyticsBusy = true;
+		let reply = null;
+		try { reply = await callAnalytics(); } catch { /* the add-on is optional */ }
+		this.analyticsBusy = false;
+		this.applyAnalytics(reply);
+	},
+
+	applyAnalytics(reply) {
+		if (!this.usbNote) return;
+		const show = !!reply && reply.events === true && reply.running === true &&
+			reply.usb === true && reply.usbReady === false && typeof reply.pending === 'boolean';
+		this.usbNote.hidden = !show;
+		this.noHistory.hidden = show || this.first != null;
+	},
+
 	async refresh() {
 		if (this.refreshing) return;
 		this.refreshing = true;
@@ -572,6 +591,7 @@ return view.extend({
 		} finally {
 			this.refreshing = false;
 		}
+		this.refreshAnalytics();
 
 		if (snap) {
 			this.clients = Array.isArray(snap.clients) ? snap.clients : this.clients;
@@ -950,6 +970,9 @@ return view.extend({
 			this.rail
 		]);
 		this.atBox = E('section', { class: 'ew-tl-at', hidden: '' });
+		this.usbNote = E('p', { class: 'ew-tl-nohistory', role: 'status', hidden: '' }, [
+			_('The approved drive is missing. New history is kept in memory and saved to the drive when it returns. A restart before then loses it.')
+		]);
 		this.noHistory = E('p', { class: 'ew-tl-nohistory', hidden: '' }, [
 			_('To see past device states, turn on Keep timeline events in '),
 			E('a', { href: L.url('admin/insights') }, [ _('Insights › Collection settings') ]), '.'
@@ -969,7 +992,7 @@ return view.extend({
 		window.addEventListener('scroll', () => {
 			if (!this.innerScroll()) this.listScroll();
 		}, { passive: true });
-		const list = E('div', { class: 'ew-tl-list' }, [ this.noHistory, this.atBox, cols, this.scroller ]);
+		const list = E('div', { class: 'ew-tl-list' }, [ this.noHistory, this.usbNote, this.atBox, cols, this.scroller ]);
 		const body = E('div', { class: 'ew-tl-body' }, [ railCol, list ]);
 		const main = E('section', {}, [ head, body ]);
 
@@ -1030,7 +1053,7 @@ return view.extend({
 		this.dateInput.max = today;
 		this.mDateInput.max = today;
 		this.mCat.value = this.category || '';
-		this.noHistory.hidden = this.first != null;
+		this.noHistory.hidden = this.first != null || !this.usbNote.hidden;
 
 		this.drawFilters(counts);
 		this.drawDevices(dateEvents);

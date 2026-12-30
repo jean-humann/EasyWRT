@@ -21,7 +21,7 @@ function rewrite(src, mapping) {
   return src;
 }
 
-function fixture() {
+function fixture({ usbInfo = true } = {}) {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ew-analytics-'));
   const etc = path.join(tmp, 'etc');
   const dir = path.join(etc, 'easywrt-analytics');
@@ -54,6 +54,7 @@ function fixture() {
   fs.writeFileSync(path.join(mod, 'cortex/analyticsstore.uc'),
     `'use strict'; import * as fs from 'fs';\n` +
     `export function usbReady() { return trim(fs.readfile('${usb}', 64) || '') != ''; }\n` +
+    (usbInfo ? `export function usbInfo() { let raw = fs.readfile('${tmp}/usbinfo.json', 1024); return raw ? json(raw) : {}; }\n` : '') +
     `export function switchCheck() { return { ok: true }; };\n`);
 
   let source = fs.readFileSync(backendPath, 'utf8');
@@ -104,6 +105,40 @@ test('analytics RPC status reports flags, geoip and running state', (t) => {
     assert.deepEqual(fx.call('status'), { events: false, regions: false, usb: false, geoip: true, running: true });
     fs.writeFileSync(fx.running, '0');
     assert.equal(fx.call('status').running, false);
+  } finally { fx.cleanup(); }
+});
+
+test('analytics RPC reports pending and saved state when the store provides it', (t) => {
+  if (!hasUcode) return t.skip('ucode build unavailable');
+  const fx = fixture();
+  try {
+    fs.mkdirSync(fx.dir, { recursive: true, mode: 0o700 });
+    fs.writeFileSync(path.join(fx.dir, 'usb.enabled'), '');
+    assert.deepEqual(fx.call('status'), {
+      events: false, regions: false, usb: true, geoip: true, running: true, usbReady: true
+    });
+    fs.writeFileSync(path.join(fx.tmp, 'usbinfo.json'), JSON.stringify({ pending: true, saved: 1700003600 }));
+    assert.deepEqual(fx.call('status'), {
+      events: false, regions: false, usb: true, geoip: true, running: true, usbReady: true,
+      pending: true, saved: 1700003600
+    });
+    fs.writeFileSync(path.join(fx.tmp, 'usbinfo.json'), JSON.stringify({ pending: false, saved: 'bad' }));
+    assert.deepEqual(fx.call('status'), {
+      events: false, regions: false, usb: true, geoip: true, running: true, usbReady: true,
+      pending: false
+    });
+  } finally { fx.cleanup(); }
+});
+
+test('analytics RPC still works when the store lacks usbInfo', (t) => {
+  if (!hasUcode) return t.skip('ucode build unavailable');
+  const fx = fixture({ usbInfo: false });
+  try {
+    fs.mkdirSync(fx.dir, { recursive: true, mode: 0o700 });
+    fs.writeFileSync(path.join(fx.dir, 'usb.enabled'), '');
+    assert.deepEqual(fx.call('status'), {
+      events: false, regions: false, usb: true, geoip: true, running: true, usbReady: true
+    });
   } finally { fx.cleanup(); }
 });
 
