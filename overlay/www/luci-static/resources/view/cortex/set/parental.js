@@ -687,11 +687,6 @@ return view.extend({
 
 			const statusActions = [];
 			if (!state.readOnly) {
-				statusActions.push(E('button', { type: 'button', class: 'btn', disabled: state.busy ? '' : null,
-					click: () => edit(null) }, [ data.icon('plus'), _('Create New') ]));
-				if (s.recovery || (s.enabled && s.boot !== false && (s.runtime?.last_error || !s.checked || !s.cron?.present)))
-					statusActions.push(E('button', { type: 'button', class: 'btn', disabled: state.busy ? '' : null,
-						click: () => run(() => callRecover(), _('Parental controls were refreshed.')) }, [ data.icon('refresh-cw'), _('Repair') ]));
 				const sw = E('input', { type: 'checkbox', class: 'u-toggle', role: 'switch', 'aria-label': _('Parental controls'),
 					checked: s.enabled ? '' : null, disabled: state.busy ? '' : null,
 					change: async (ev) => {
@@ -706,6 +701,11 @@ return view.extend({
 				statusActions.push(E('label', { class: 'u-fcheck ew-parental-switch' }, [
 					E('span', {}, [ s.enabled ? _('On') : _('Off') ]), sw
 				]));
+				statusActions.push(E('button', { type: 'button', class: 'btn', disabled: state.busy ? '' : null,
+					click: () => edit(null) }, [ data.icon('plus'), _('Create New') ]));
+				if (s.recovery || (s.enabled && s.boot !== false && (s.runtime?.last_error || !s.checked || !s.cron?.present)))
+					statusActions.push(E('button', { type: 'button', class: 'btn', disabled: state.busy ? '' : null,
+						click: () => run(() => callRecover(), _('Parental controls were refreshed.')) }, [ data.icon('refresh-cw'), _('Repair') ]));
 			}
 			const clk = clockText(s);
 			nodes.push(E('header', { class: 'ew-parental-head' }, [ E('h2', {}, [ _('Parental Controls') ]) ]));
