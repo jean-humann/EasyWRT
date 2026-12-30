@@ -1,8 +1,10 @@
 'use strict';
 'require view';
-'require rpc';
 'require ui';
+'require rpc';
 'require cortex.set as set';
+'require cortex.data as data';
+'require cortex.ui as cui';
 
 /*
  * Settings > Parental Controls.
@@ -11,17 +13,19 @@
  */
 
 const callStatus = rpc.declare({ object: 'easywrt.parental', method: 'status' });
-const callReview = rpc.declare({ object: 'easywrt.parental', method: 'review', params: ['config', 'enabled'] });
-const callApply = rpc.declare({ object: 'easywrt.parental', method: 'apply', params: ['config', 'enabled', 'confirm', 'fingerprint'] });
-const callPause = rpc.declare({ object: 'easywrt.parental', method: 'pause', params: ['profile', 'minutes', 'confirm'] });
-const callResume = rpc.declare({ object: 'easywrt.parental', method: 'resume', params: ['profile', 'confirm', 'minutes'] });
-const callDisable = rpc.declare({ object: 'easywrt.parental', method: 'disable', params: ['confirm'] });
+const callReview = rpc.declare({ object: 'easywrt.parental', method: 'review', params: [ 'config', 'enabled' ] });
+const callApply = rpc.declare({ object: 'easywrt.parental', method: 'apply', params: [ 'config', 'enabled', 'confirm', 'fingerprint' ] });
+const callPause = rpc.declare({ object: 'easywrt.parental', method: 'pause', params: [ 'profile', 'minutes', 'confirm' ] });
+const callResume = rpc.declare({ object: 'easywrt.parental', method: 'resume', params: [ 'profile', 'confirm', 'minutes' ] });
+const callDisable = rpc.declare({ object: 'easywrt.parental', method: 'disable', params: [ 'confirm' ] });
 const callRecover = rpc.declare({ object: 'easywrt.parental', method: 'recover' });
 
 const DAYS = [ 'sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat' ];
 const DAY_LABEL = { sun: _('Sun'), mon: _('Mon'), tue: _('Tue'), wed: _('Wed'), thu: _('Thu'), fri: _('Fri'), sat: _('Sat') };
 const DAY_NAMES = [ _('Sunday'), _('Monday'), _('Tuesday'), _('Wednesday'), _('Thursday'), _('Friday'), _('Saturday') ];
-const PAUSE_CHOICES = [ 30, 60, 120, 240 ];
+const DAY_CHOICES = DAYS.map((d) => [ d, DAY_LABEL[d] ]);
+const PAUSE_CHOICES = [ 30, 60, 120, 240, 480, 720, 1440 ];
+let nextId = 0;
 
 const ERROR_TEXT = {
 	drift: _('Saved profiles changed outside EasyWRT. Restore the original settings before making changes.'),
@@ -49,6 +53,7 @@ const ERROR_TEXT = {
 };
 
 function text(v) { return typeof v === 'string' ? v.trim() : v == null ? '' : String(v).trim(); }
+function plural(n, one, many) { return n === 1 ? one : many; }
 
 function errorText(r) {
 	if (r && Array.isArray(r.blockers) && r.blockers.length)
@@ -58,6 +63,8 @@ function errorText(r) {
 }
 
 async function routeWritable() {
+	if (typeof L !== 'undefined' && typeof L.hasViewPermission === 'function' && L.hasViewPermission() === false)
+		return false;
 	if (typeof ui === 'undefined' || !ui.menu || typeof ui.menu.load !== 'function') return false;
 	try {
 		const tree = await ui.menu.load();
@@ -66,47 +73,33 @@ async function routeWritable() {
 	} catch (e) { return false; }
 }
 
-function draftFromStatus(s) {
+function cloneWindow(w) {
 	return {
-		enabled: s?.enabled === true,
-		profiles: (s?.config?.profiles || []).map((p) => ({ id: p.id, name: p.name || '', network: p.network || '', scope: p.scope || 'network', macs: (p.macs || []).join(', ') })),
-		windows: (s?.config?.windows || []).map((w) => ({
-			id: w.id || '', profile: w.profile || '',
-			days: Array.isArray(w.days) ? w.days.slice() : [],
-			start: w.start || '22:00', end: w.end || '07:00', enabled: w.enabled !== false
-		}))
+		id: w.id || '', profile: w.profile || '',
+		days: Array.isArray(w.days) ? w.days.slice() : [],
+		start: w.start || '22:00', end: w.end || '07:00', enabled: w.enabled !== false
 	};
 }
 
-function draftConfig(d) {
+function configFromStatus(s) {
 	return {
-		profiles: d.profiles.map((p) => ({ id: p.id, name: text(p.name), network: text(p.network), scope: p.scope,
-			macs: p.scope === 'devices' ? p.macs.split(/[,\s]+/).filter(Boolean) : [] })),
-		windows: d.windows.map((w) => ({ id: w.id, profile: w.profile, days: w.days.slice(),
-			start: text(w.start), end: text(w.end), enabled: w.enabled !== false }))
+		profiles: (s?.config?.profiles || []).map((p) => ({
+			id: p.id, name: p.name || '', network: p.network || '',
+			scope: p.scope || 'network', macs: (p.macs || []).slice()
+		})),
+		windows: (s?.config?.windows || []).map(cloneWindow)
 	};
 }
 
-function sameDraft(a, b) { return JSON.stringify(draftConfig(a)) === JSON.stringify(draftConfig(b)); }
+function sameConfig(a, b) { return JSON.stringify(a) === JSON.stringify(b); }
 
-function memberFields(profile, state, paint, invalidateReview) {
-	const devices = profile.scope === 'devices';
-	return [
-		E('label', {}, [ _('Applies to'), E('select', { class: 'cbi-input-select', 'aria-label': _('Applies to'),
-			disabled: state.readOnly ? '' : null, change: (ev) => {
-				profile.scope = ev.target.value;
-				state.review = null;
-				paint();
-			} }, [
-				E('option', { value: 'network', selected: devices ? null : '' }, [ _('Whole network') ]),
-				E('option', { value: 'devices', selected: devices ? '' : null }, [ _('Selected devices') ])
-			]) ]),
-		devices ? E('label', {}, [ _('Device MAC addresses'), E('input', { class: 'cbi-input-text', type: 'text',
-			value: profile.macs, disabled: state.readOnly ? '' : null, 'aria-label': _('Device MAC addresses'),
-			placeholder: _('Separate addresses with commas'), input: (ev) => { profile.macs = ev.target.value; invalidateReview(); }
-		}) ]) : '',
-		devices ? E('p', { class: 'u-warn' }, [ _('Device coverage is limited. Only requests sent from these MAC addresses are blocked. Incoming traffic and devices using a different address may still get through.') ]) : ''
-	];
+function pauseLabel(m) {
+	return m < 60 ? _('%d minutes').format(m) : m === 60 ? _('1 hour') : _('%d hours').format(m / 60);
+}
+
+function scheduleText(w) {
+	const days = (w.days || []).map((d) => DAY_LABEL[d] || d).join(', ');
+	return w.enabled === false ? _('%s %s–%s (off)').format(days, w.start, w.end) : `${days} ${w.start}–${w.end}`;
 }
 
 function clockText(s) {
@@ -128,10 +121,9 @@ function pauseText(s, a) {
 	return parts.join('; ');
 }
 
-function confirmAction(title, message, okLabel) {
-	if (typeof ui === 'undefined' || typeof ui.showModal !== 'function') {
-		return Promise.resolve(typeof window !== 'undefined' && typeof window.confirm === 'function' && window.confirm(message));
-	}
+function confirmDialog(title, children, okLabel) {
+	if (typeof ui === 'undefined' || typeof ui.showModal !== 'function')
+		return Promise.resolve(typeof window !== 'undefined' && typeof window.confirm === 'function' && window.confirm(title));
 	return new Promise((resolve) => {
 		let done = false;
 		const close = (val) => {
@@ -141,7 +133,7 @@ function confirmAction(title, message, okLabel) {
 			resolve(val);
 		};
 		ui.showModal(title, [
-			E('p', {}, [ message ]),
+			...children,
 			E('div', { class: 'right' }, [
 				E('button', { type: 'button', class: 'btn', click: () => close(false) }, [ _('Cancel') ]),
 				E('button', { type: 'button', class: 'btn primary', click: () => close(true) }, [ okLabel ])
@@ -150,80 +142,117 @@ function confirmAction(title, message, okLabel) {
 	});
 }
 
-function scheduleRow(s, state, w, paint, invalidateReview) {
-	const row = E('div', { class: 'ew-setting' });
-	const days = E('div', { class: 'ew-actions ew-days', role: 'group', 'aria-label': _('Days') }, DAYS.map((d) => {
-		const box = E('input', { type: 'checkbox', disabled: state.readOnly ? '' : null, checked: w.days.includes(d) ? '' : null,
-			change: (ev) => {
-				if (ev.target.checked) { if (!w.days.includes(d)) w.days.push(d); }
-				else w.days = w.days.filter((x) => x !== d);
-				invalidateReview();
-			} });
-		return E('label', { class: 'u-fcheck' }, [ box, E('span', {}, [ DAY_LABEL[d] ]) ]);
-	}));
-	const start = E('input', { type: 'text', class: 'cbi-input-text', value: w.start, placeholder: '22:00',
-		'aria-label': _('Start time'), disabled: state.readOnly ? '' : null, input: (ev) => { w.start = ev.target.value; invalidateReview(); } });
-	const end = E('input', { type: 'text', class: 'cbi-input-text', value: w.end, placeholder: '07:00',
-		'aria-label': _('End time'), disabled: state.readOnly ? '' : null, input: (ev) => { w.end = ev.target.value; invalidateReview(); } });
-	row.append(
-		E('div', { class: 'ew-actions ew-schedule-times' }, [
-			E('label', {}, [ _('From'), start ]),
-			E('label', {}, [ _('To'), end ]),
-			E('span', { class: 'u-muted' }, [ _('Overnight times end on the next day.') ])
-		]),
-		days
-	);
-	if (!state.readOnly) {
-		row.append(E('button', { type: 'button', class: 'btn', click: () => {
-			state.draft.windows = state.draft.windows.filter((x) => x !== w);
-			state.review = null;
-			paint();
-		} }, [ _('Remove schedule') ]));
+function confirmAction(title, message, okLabel) {
+	return confirmDialog(title, [ E('p', {}, [ message ]) ], okLabel);
+}
+
+function reviewSummary(r, enabled, wasEnabled, okLabel) {
+	const draft = r.draft || {};
+	const profiles = draft.profiles || [];
+	const windows = draft.windows || [];
+	const pn = plural(profiles.length, _('profile'), _('profiles'));
+	const wn = plural(windows.length, _('schedule'), _('schedules'));
+	let question;
+	if (enabled && !wasEnabled)
+		question = _('Turn on parental controls for %d %s and %d %s?').format(profiles.length, pn, windows.length, wn);
+	else if (enabled)
+		question = _('Save %d %s and %d %s?').format(profiles.length, pn, windows.length, wn);
+	else
+		question = _('Save %d %s and %d %s with parental controls off?').format(profiles.length, pn, windows.length, wn);
+	const nodes = [ E('p', {}, [ question ]) ];
+	const byId = Object.create(null);
+	for (const p of profiles) byId[p.id] = p;
+	for (const p of profiles)
+		nodes.push(E('p', {}, [ _('%s on %s: %s').format(p.name, p.network,
+			p.scope === 'devices' ? (p.macs || []).join(', ') : _('Whole network')) ]));
+	for (const w of windows) {
+		const p = byId[w.profile];
+		nodes.push(E('p', {}, [ _('%s: %s, %s to %s').format(p ? p.name : w.profile,
+			(w.days || []).map((d) => DAY_LABEL[d] || d).join(', '), w.start, w.end) ]));
 	}
-	return row;
+	nodes.push(E('p', { class: 'u-muted' }, [ _('A network pause blocks routed traffic both ways. Device rules only block outgoing requests. Saving ends temporary overrides. Other firewall rules still apply.') ]));
+	return confirmDialog(_('Review changes'), [ E('div', { class: 'ew-parental-review' }, nodes) ], okLabel);
+}
+
+function pauseDialog(p, mode) {
+	const title = mode === 'pause' ? _('Pause access?') : _('Allow temporary access?');
+	const okLabel = mode === 'pause' ? _('Pause') : _('Allow');
+	const detailText = (label) => mode === 'pause'
+		? (p.scope === 'devices'
+			? _('Block requests from %s on %s for %s? This will not block all incoming traffic.').format(p.name, p.network, label)
+			: _('Pause routed traffic on %s for %s? Devices on the same network can still reach each other.').format(p.name, label))
+		: _('Skip this schedule for %s for %s? Other firewall rules still apply.').format(p.name, label);
+	if (typeof ui === 'undefined' || typeof ui.showModal !== 'function') {
+		const ok = typeof window !== 'undefined' && typeof window.confirm === 'function' && window.confirm(detailText(pauseLabel(60)));
+		return Promise.resolve(ok ? 60 : null);
+	}
+	return new Promise((resolve) => {
+		let done = false;
+		const id = `ew-parental-pause-${++nextId}`;
+		const select = E('select', { class: 'cbi-input-select', 'aria-label': _('Pause length'), id }, PAUSE_CHOICES.map((m) =>
+			E('option', { value: String(m), selected: m === 60 ? '' : null }, [ pauseLabel(m) ])));
+		const detail = E('p', {}, [ detailText(pauseLabel(Number(select.value))) ]);
+		select.addEventListener('change', () => { detail.textContent = detailText(pauseLabel(Number(select.value))); });
+		const close = (val) => {
+			if (done) return;
+			done = true;
+			ui.hideModal();
+			resolve(val);
+		};
+		ui.showModal(title, [
+			detail,
+			E('div', { class: 'ew-parental-pause' }, [
+				E('label', { for: id, class: 'u-muted' }, [ _('Pause length') ]),
+				select
+			]),
+			E('div', { class: 'right' }, [
+				E('button', { type: 'button', class: 'btn', click: () => close(null) }, [ _('Cancel') ]),
+				E('button', { type: 'button', class: 'btn primary', click: () => close(Number(select.value)) }, [ okLabel ])
+			])
+		]);
+	});
 }
 
 return view.extend({
 	async load() {
-		let status = null;
-		try { status = await callStatus(); } catch (e) { status = null; }
+		let status = null, failed = false;
+		try { status = await callStatus(); } catch (e) { failed = true; }
 		try { await set.useStyles(); } catch (e) {}
+		let leases = [];
+		try { leases = (await set.leases())?.dhcp_leases || []; } catch (e) {}
 		const readOnly = !(await routeWritable());
-		return { status, readOnly };
+		return { status, failed, readOnly, leases };
 	},
 
 	render(loaded) {
 		const state = {
 			status: loaded?.status || null,
+			failed: loaded?.failed === true,
 			readOnly: loaded?.readOnly !== false,
-			draft: draftFromStatus(loaded?.status),
-			review: null,
+			leases: (loaded?.leases || []).filter((l) => l && l.macaddr),
 			busy: false,
+			openDrawer: false,
 			message: '',
 			error: ''
 		};
 		const root = E('div', { class: 'u-set ew-parental' });
 		const fromClient = new URLSearchParams(window.location.hash.slice(1)).get('device');
-		let selected = /^(?:[0-9a-f]{2}:){5}[0-9a-f]{2}$/i.test(fromClient) ? fromClient : '';
+		const selected = data.MAC.test(fromClient || '') ? fromClient.toLowerCase() : '';
 
-		const invalidateReview = () => {
-			state.review = null;
-			const old = root.querySelector('.ew-parental-review');
-			if (old) old.remove();
-		};
-
-		const refresh = async (resetDraft = false) => {
+		const refresh = async () => {
 			try {
 				const s = await callStatus();
-				state.status = s;
-				if (resetDraft) {
-					state.draft = draftFromStatus(s);
-					state.review = null;
-				}
-			} catch (e) { state.error = _('Could not read parental controls state.'); }
+				if (s) state.status = s;
+				return true;
+			} catch (e) { state.error = _('Could not read parental controls state.'); return false; }
 		};
 
-		const run = async (fn, okMessage, resetDraft = false) => {
+		const refreshAndPaint = async () => {
+			await refresh();
+			if (root.isConnected) paint();
+		};
+
+		const run = async (fn, okMessage) => {
 			if (state.busy || state.readOnly) return;
 			state.busy = true;
 			state.error = '';
@@ -233,11 +262,10 @@ return view.extend({
 				const r = await fn();
 				if (r && r.ok === true) {
 					state.message = typeof okMessage === 'function' ? okMessage(r) : okMessage;
-					await refresh(resetDraft);
+					await refresh();
 				} else {
 					state.error = errorText(r);
-					await refresh(false);
-					state.review = null;
+					await refresh();
 				}
 			} catch (e) {
 				state.error = _('The router did not answer. Check the connection and try again.');
@@ -246,25 +274,326 @@ return view.extend({
 			paint();
 		};
 
+		const reviewAndApply = async (config, enabled, opts) => {
+			let r;
+			try { r = await callReview(config, enabled); }
+			catch (e) { throw new Error(_('Could not review these changes.')); }
+			if (!r || r.ok !== true) throw new Error(errorText(r));
+			if (opts.unchanged && !opts.unchanged()) throw new Error(ERROR_TEXT.stale);
+			const ok = await reviewSummary(r, enabled, opts.wasEnabled, opts.okLabel);
+			if (!ok) return false;
+			let res;
+			try { res = await callApply(config, enabled, true, r.fingerprint); }
+			catch (e) { throw new Error(_('The router did not answer. Check the connection and try again.')); }
+			if (!res || res.ok !== true) throw new Error(errorText(res));
+			return true;
+		};
+
+		const turnOn = async () => {
+			if (state.busy || state.readOnly || !state.status) return;
+			const s = state.status;
+			const config = configFromStatus(s);
+			state.busy = true;
+			state.error = '';
+			state.message = '';
+			paint();
+			let r;
+			try { r = await callReview(config, true); }
+			catch (e) {
+				state.error = _('Could not review these changes.');
+				state.busy = false;
+				paint();
+				return;
+			}
+			if (!r || r.ok !== true) {
+				state.error = errorText(r);
+				state.busy = false;
+				paint();
+				return;
+			}
+			state.busy = false;
+			paint();
+			if (!sameConfig(config, configFromStatus(state.status)))
+				return;
+			const ok = await reviewSummary(r, true, false, _('Turn on parental controls'));
+			if (!ok) return;
+			await run(() => callApply(config, true, true, r.fingerprint), _('Parental controls are on.'));
+		};
+
+		const turnOff = async () => {
+			if (state.busy || state.readOnly) return;
+			const ok = await confirmAction(_('Turn off parental controls?'),
+				_('Turn off parental controls? Saved profiles and schedules are kept, but no networks will be paused.'), _('Turn off'));
+			if (ok) await run(() => callDisable(true), _('Parental controls are off. Saved profiles and schedules were kept.'));
+		};
+
+		const pauseProfile = async (p) => {
+			const minutes = await pauseDialog(p, 'pause');
+			if (!minutes) return;
+			await run(() => callPause(p.id, minutes, true), _('Applied the restriction for %s.').format(p.name));
+		};
+
+		const allowTemporarily = async (p) => {
+			const minutes = await pauseDialog(p, 'allow');
+			if (!minutes) return;
+			await run(() => callResume(p.id, true, minutes), _('Temporary access allowed.'));
+		};
+
+		const resumeProfile = async (p, allowed) => {
+			const ok = await confirmAction(allowed ? _('End temporary access?') : _('Resume access?'),
+				_('Use the saved rules for %s? If a schedule is active, the restriction stays in place until the schedule ends.').format(p.name),
+				_('Confirm'));
+			if (!ok) return;
+			await run(() => callResume(p.id, true, 0), (r) => r.still_paused
+				? _('%s is still restricted by a schedule.').format(p.name)
+				: _('Resumed %s.').format(p.name));
+		};
+
+		const edit = (p, prefillMac) => {
+			if (state.readOnly || !state.status) return;
+			const s = state.status;
+			const creating = !p;
+			const title = p ? p.name : _('Create Profile');
+			const wins = p ? (s.config.windows || []).filter((w) => w.profile === p.id) : [];
+			const schedules = wins.map(cloneWindow);
+			const known = [];
+			const seen = new Set();
+			for (const l of state.leases) {
+				const mac = text(l.macaddr).toLowerCase();
+				if (!data.MAC.test(mac) || seen.has(mac)) continue;
+				seen.add(mac);
+				const name = text(l.hostname) || text(l.ipaddr) || mac;
+				known.push([ mac, name === mac ? mac : `${name} (${mac})` ]);
+			}
+			const savedMacs = p ? (p.macs || []).map((m) => text(m).toLowerCase()).filter(Boolean) : [];
+			for (const mac of savedMacs) {
+				if (seen.has(mac)) continue;
+				seen.add(mac);
+				known.push([ mac, `${mac} (${_('Offline')})` ]);
+			}
+			const initialMacs = savedMacs.slice();
+			const prefill = text(prefillMac).toLowerCase();
+			if (creating && prefill && data.MAC.test(prefill)) {
+				if (!seen.has(prefill)) {
+					seen.add(prefill);
+					known.push([ prefill, `${prefill} (${_('Selected device')})` ]);
+				}
+				if (!initialMacs.includes(prefill)) initialMacs.push(prefill);
+			}
+
+			const chosen = (v) => v.scope === 'devices'
+				? [ ...new Set((v.macs || []).concat(data.splitList(v.more || '')).map((m) => text(m).toLowerCase()).filter(Boolean)) ]
+				: [];
+
+			const f = new set.Form();
+			f.input('name', _('Name'), p?.name || '', { placeholder: _('e.g. Kids Wi-Fi'), validate: (v) => text(v) ? null : _('Enter a name.') });
+			const nets = (s.networks || []).map((n) => [ n.name, n.device ? `${n.name} (${n.device})` : n.name ]);
+			if (p?.network && !nets.some(([ v ]) => v === p.network)) nets.push([ p.network, p.network ]);
+			f.select('network', _('Network'), p?.network || nets[0]?.[0] || '', nets, { validate: (v) => v ? null : _('Choose a network.') });
+			f.radios('scope', _('Applies to'), p?.scope || (prefill ? 'devices' : 'network'), [
+				[ 'network', _('Whole network') ], [ 'devices', _('Selected devices') ]
+			]);
+			f.multi('macs', _('Devices'), initialMacs, known, {
+				show: (v) => v.scope === 'devices',
+				help: _('Only requests sent from these devices are blocked. Incoming traffic and devices using a different address may still get through.'),
+				validate: (v, all) => all.scope !== 'devices' || chosen(all).length ? null : _('Select at least one device.')
+			});
+			f.input('more', _('Other MAC addresses'), '', {
+				show: (v) => v.scope === 'devices', placeholder: '02:00:00:00:00:01',
+				help: _('Use this only if the device is not listed. Separate addresses with spaces.'),
+				validate: (v) => data.splitList(v).every((m) => data.MAC.test(m)) ? null : _('Enter valid MAC addresses separated by spaces.')
+			});
+
+			const schedBox = E('div', { class: 'ew-parental-schedules' });
+			const paintSchedules = () => {
+				const blocks = schedules.map((w, idx) => {
+					const sf = new set.Form(() => {
+						const sv = sf.values();
+						w.days = sv.days || [];
+						w.start = sv.start || '00:00';
+						w.end = sv.end || '00:00';
+						w.enabled = sv.enabled !== false;
+						f.changed();
+					});
+					sf.multi('days', _('Days'), w.days, DAY_CHOICES, { validate: (v) => v && v.length ? null : _('Choose at least one day.') });
+					sf.input('start', _('Pause at'), w.start, { type: 'time', validate: data.vHHMM, cls: 'ew-parental-time' });
+					sf.input('end', _('Resume at'), w.end, { type: 'time', validate: data.vHHMM, cls: 'ew-parental-time' });
+					sf.check('enabled', _('Schedule'), w.enabled !== false, _('Enabled'));
+					return E('div', { class: 'ew-parental-schedule' }, [
+						E('div', { class: 'ew-parental-schedule-head' }, [
+							E('strong', {}, [ _('Schedule %d').format(idx + 1) ]),
+							E('button', { type: 'button', class: 'u-link u-bad', click: () => {
+								schedules.splice(idx, 1);
+								paintSchedules();
+								f.changed();
+							} }, [ _('Remove schedule') ])
+						]),
+						sf.node
+					]);
+				});
+				const add = E('button', { type: 'button', class: 'btn', click: () => {
+					schedules.push({ id: '', profile: p?.id || '', days: [ 'mon', 'tue', 'wed', 'thu', 'fri' ], start: '22:00', end: '07:00', enabled: true });
+					paintSchedules();
+					f.changed();
+				} }, [ _('Add schedule') ]);
+				schedBox.replaceChildren(...blocks, schedules.length ? add : E('div', {}, [
+					E('p', { class: 'u-muted' }, [ _('No schedules. Access stays allowed until paused.') ]), add
+				]));
+			};
+			f.add({
+				key: 'schedules', label: _('Schedules'), ctl: schedBox,
+				get: () => schedules.map((w) => ({
+					id: w.id || '', days: (w.days || []).slice(), start: w.start, end: w.end, enabled: w.enabled !== false
+				})),
+				validate: (v) => {
+					for (const w of v || []) {
+						if (!w.days || !w.days.length) return _('Choose at least one day for each schedule.');
+						if (data.vHHMM(w.start) || data.vHHMM(w.end)) return _('Enter a time (HH:MM) for each schedule.');
+						if (w.start === w.end) return _('Start and end times must differ.');
+					}
+					return null;
+				}
+			});
+			paintSchedules();
+
+			const buildConfig = (v) => {
+				const base = configFromStatus(state.status);
+				let id = p ? p.id : '';
+				if (!id) {
+					const prefix = 'p_' + text(v.network).replace(/[^A-Za-z0-9_]/g, '_').slice(0, 24);
+					id = prefix;
+					let n = 2;
+					while (base.profiles.some((x) => x.id === id)) { id = prefix + '_' + n; n++; }
+				}
+				const profile = {
+					id, name: text(v.name), network: text(v.network), scope: v.scope,
+					macs: v.scope === 'devices' ? chosen(v) : []
+				};
+				const windows = (v.schedules || []).map((w) => ({
+					id: w.id || '', profile: id, days: (w.days || []).slice(),
+					start: text(w.start), end: text(w.end), enabled: w.enabled !== false
+				}));
+				if (p) {
+					base.profiles = base.profiles.map((x) => x.id === p.id ? profile : x);
+					base.windows = base.windows.filter((w) => w.profile !== p.id).concat(windows);
+				} else {
+					base.profiles.push(profile);
+					base.windows = base.windows.concat(windows);
+				}
+				return base;
+			};
+
+			state.openDrawer = true;
+			cui.drawer(title, (close) => {
+				const done = () => {
+					state.openDrawer = false;
+					close();
+					refreshAndPaint();
+				};
+				const editor = set.editor({
+					title, form: f, creating, applyLabel: creating ? _('Add') : null,
+					back: done, saved: done,
+					save: async (v) => {
+						const config = buildConfig(v);
+						const enabled = creating ? true : state.status.enabled === true;
+						const wasEnabled = state.status.enabled === true;
+						const ok = await reviewAndApply(config, enabled, {
+							okLabel: creating ? _('Add profile') : _('Save changes'), wasEnabled,
+							unchanged: () => sameConfig(config, buildConfig(f.values()))
+						});
+						if (!ok) throw new Error(_('Changes were not saved.'));
+						state.message = creating ? _('Added %s.').format(text(v.name))
+							: enabled && !wasEnabled ? _('Parental controls are on.') : _('Changes saved.');
+						return false;
+					},
+					remove: p ? async () => {
+						const config = configFromStatus(state.status);
+						config.profiles = config.profiles.filter((x) => x.id !== p.id);
+						config.windows = config.windows.filter((w) => w.profile !== p.id);
+						const enabled = state.status.enabled === true;
+						let r;
+						try { r = await callReview(config, enabled); }
+						catch (e) { throw new Error(_('Could not review these changes.')); }
+						if (!r || r.ok !== true) throw new Error(errorText(r));
+						let res;
+						try { res = await callApply(config, enabled, true, r.fingerprint); }
+						catch (e) { throw new Error(_('The router did not answer. Check the connection and try again.')); }
+						if (!res || res.ok !== true) throw new Error(errorText(res));
+						state.message = _('Removed %s.').format(p.name);
+						return false;
+					} : null,
+					removeLabel: _('Remove Profile'),
+					removeText: p ? (() => {
+						const n = wins.length;
+						return n ? _('Remove %s? Its %d %s will also be removed.').format(p.name, n, plural(n, _('schedule'), _('schedules')))
+							: _('Remove %s? This cannot be undone.').format(p.name);
+					})() : null
+				});
+				editor.classList.add('ew-parental-editor');
+				return editor;
+			});
+		};
+
+		const rowButton = (label, fn) => E('button', {
+			type: 'button', class: 'btn', disabled: state.busy ? '' : null,
+			keydown: (ev) => ev.stopPropagation(),
+			click: (ev) => { ev.stopPropagation(); if (!state.busy) fn(); }
+		}, [ label ]);
+
 		const paint = () => {
 			const s = state.status;
 			const nodes = [];
-			nodes.push(E('header', { class: 'ew-head' }, [ E('h2', {}, [ _('Parental Controls') ]) ]));
+			if (state.failed && !s) {
+				nodes.push(E('header', { class: 'ew-parental-head' }, [ E('h2', {}, [ _('Parental Controls') ]) ]));
+				nodes.push(E('p', { class: 'alert-message error', role: 'alert' }, [ _('Could not read parental controls state.') ]));
+				nodes.push(E('button', { type: 'button', class: 'btn', click: () => { state.failed = false; state.error = ''; refreshAndPaint(); } }, [ _('Refresh') ]));
+				root.replaceChildren(...nodes);
+				return;
+			}
 			if (!s) {
+				nodes.push(E('header', { class: 'ew-parental-head' }, [ E('h2', {}, [ _('Parental Controls') ]) ]));
 				nodes.push(E('p', { class: 'u-muted' }, [ _('Parental controls are not available on this router.') ]));
 				root.replaceChildren(...nodes);
 				return;
 			}
-			nodes.push(E('p', { class: 'u-muted' }, [
-				_('Pause routed access for a whole network or restrict requests from selected devices. Devices on the same network can still reach each other. DNS filtering is separate.')
+			const profiles = s.config?.profiles || [];
+			const windows = s.config?.windows || [];
+			const pausedCount = (s.active || []).length;
+			const pnoun = plural(profiles.length, _('profile'), _('profiles'));
+			const summary = s.enabled
+				? _('%d %s · %d paused').format(profiles.length, pnoun, pausedCount)
+				: _('%d %s saved').format(profiles.length, pnoun);
+
+			const topActions = [];
+			if (!state.readOnly) {
+				if (s.enabled)
+					topActions.push(E('button', { type: 'button', class: 'btn', disabled: state.busy ? '' : null, click: turnOff }, [ _('Turn off') ]));
+				else
+					topActions.push(E('button', { type: 'button', class: 'btn primary', disabled: state.busy ? '' : null, click: turnOn }, [ _('Turn on') ]));
+				if (s.recovery || (s.enabled && s.boot !== false && (s.runtime?.last_error || !s.checked || !s.cron?.present)))
+					topActions.push(E('button', { type: 'button', class: 'btn', disabled: state.busy ? '' : null,
+						click: () => run(() => callRecover(), _('Parental controls were refreshed.')) }, [ _('Repair') ]));
+			}
+			nodes.push(E('header', { class: 'ew-parental-head' }, [
+				E('h2', {}, [ _('Parental Controls') ]),
+				E('div', { class: 'ew-parental-summary' }, [
+					set.status(s.enabled, s.enabled ? _('On') : _('Off')),
+					E('span', {}, [ summary ])
+				]),
+				topActions.length ? E('div', { class: 'ew-parental-actions' }, topActions) : ''
 			]));
-			if (s.drift || s.recovery || (s.enabled && (!s.cron?.present || s.checked === false)))
+
+			if (s.drift || s.recovery || (s.enabled && (!s.cron?.present || s.checked === false))) {
 				nodes.push(E('p', { class: 'alert-message warning', role: 'alert' }, [
-					s.drift ? ERROR_TEXT.drift : s.recovery ? ERROR_TEXT.recovery : s.boot === false ? _('Saved profiles are inactive. Review them before turning controls back on.') : _('Access rules could not be verified. Check the network and schedule service.')
+					s.drift ? ERROR_TEXT.drift : s.recovery ? ERROR_TEXT.recovery : s.boot === false
+						? _('Saved profiles are inactive. Review them before turning controls back on.')
+						: _('Access rules could not be verified. Check the network and schedule service.')
 				]));
+			}
 			if (s.table?.error === 'nft_missing') {
 				nodes.push(E('p', { class: 'alert-message warning', role: 'alert' }, [ _('Install nftables before turning on parental controls.') ]));
-			} else if (s.offload?.active) {
+			}
+			if (s.offload?.active) {
 				nodes.push(E('p', { class: 'alert-message warning', role: 'alert' }, [
 					_('Flow offloading is on. Turn off software and hardware flow offloading in '),
 					E('a', { href: L.url('admin/network/firewall') }, [ _('Firewall settings') ]),
@@ -280,186 +609,61 @@ return view.extend({
 
 			const activeBy = Object.create(null);
 			for (const a of (s.active || [])) activeBy[a.profile] = a;
-
-			nodes.push(E('h3', {}, [ _('Network profiles') ]));
-			if (!state.draft.profiles.length)
-				nodes.push(E('p', { class: 'u-muted' }, [ _('No network profiles yet. Add a network to pause it.') ]));
-			for (const p of state.draft.profiles) {
+			const netLabel = (name) => {
+				const n = (s.networks || []).find((x) => x.name === name);
+				return n?.device ? `${n.name} (${n.device})` : name;
+			};
+			const statusCell = (p) => {
+				const active = activeBy[p.id];
+				const allowed = s.allows?.[p.id] > s.time;
+				let label, cls = '';
+				if (allowed) { label = _('Allowed for %d more minutes').format(Math.max(1, Math.ceil((s.allows[p.id] - s.time) / 60))); cls = 'info'; }
+				else if (active) {
+					if (s.checked === false) { label = _('Pause not verified'); cls = 'warn'; }
+					else { label = p.scope === 'devices' ? _('Outgoing requests restricted') : _('Paused'); cls = 'warn'; }
+				} else label = _('Not paused');
+				const main = cls ? set.chip(label, cls) : E('span', {}, [ label ]);
+				const detail = active ? pauseText(s, active) : '';
+				return detail ? E('div', { class: 'u-two' }, [ main, E('small', {}, [ detail ]) ]) : main;
+			};
+			const actionCell = (p) => {
+				if (state.readOnly || !s.enabled || s.boot === false) return '';
 				const active = activeBy[p.id];
 				const manual = active && active.reasons.includes('manual');
 				const allowed = s.allows?.[p.id] > s.time;
-				const saved = s.config.profiles.find((x) => x.id === p.id);
-				const row = E('div', { class: 'ew-setting ew-parental-profile' });
-				const nameInput = E('input', { type: 'text', class: 'cbi-input-text', value: p.name, 'aria-label': _('Profile name'),
-					disabled: state.readOnly ? '' : null, input: (ev) => { p.name = ev.target.value; invalidateReview(); } });
-				const netSelect = E('select', { class: 'cbi-input-select', 'aria-label': _('Network'),
-					disabled: state.readOnly ? '' : null, change: (ev) => { p.network = ev.target.value; invalidateReview(); } },
-					(s.networks || []).map((n) => E('option', { value: n.name, selected: n.name === p.network ? '' : null },
-						[ n.device ? `${n.name} (${n.device})` : n.name ])));
-				if (!(s.networks || []).some((n) => n.name === p.network) && p.network)
-					netSelect.append(E('option', { value: p.network, selected: '' }, [ p.network ]));
-				row.append(
-					E('div', { class: 'ew-actions ew-parental-fields' }, [
-						E('label', {}, [ _('Name'), nameInput ]),
-						E('label', {}, [ _('Network'), netSelect ]),
-						...memberFields(p, state, paint, invalidateReview)
-					]),
-					E('div', { class: 'ew-parental-state' }, [
-						E('strong', {}, [ !saved ? _('Not saved') : allowed ? _('Allowed for %d more minutes').format(Math.ceil((s.allows[p.id] - s.time) / 60)) :
-							active ? (s.checked === false ? _('Pause not verified') : saved.scope === 'devices' ? _('Outgoing requests restricted') : _('Paused')) : _('Not paused') ]),
-						active ? E('span', { class: 'u-muted' }, [ ' — ' + pauseText(s, active) ]) : ''
-					])
-				);
-				if (!state.readOnly) {
-					const actions = E('div', { class: 'ew-actions' });
-					if (s.enabled && s.boot !== false && saved) {
-						const mins = E('select', { class: 'cbi-input-select', 'aria-label': _('Pause length') },
-							PAUSE_CHOICES.map((m) => E('option', { value: String(m), selected: m === 60 ? '' : null },
-								[ _('%d minutes').format(m) ])));
-						actions.append(mins, E('button', { type: 'button', class: 'btn', disabled: state.busy ? '' : null,
-							click: async () => {
-								const m = Number(mins.value);
-								const ok = await confirmAction(_('Pause access?'),
-									saved.scope === 'devices'
-										? _('Block requests from %s on %s for %d minutes? This will not block all incoming traffic.').format(saved.name, saved.network, m)
-										: _('Pause routed traffic on %s for %d minutes? Devices on the same network can still reach each other.').format(saved.name, m),
-									_('Pause'));
-								if (!ok) return;
-								await run(() => callPause(p.id, m, true), _('Applied the restriction for %s.').format(saved.name));
-							} }, [ _('Pause') ]));
-						if (active?.schedule && !manual)
-							actions.append(E('button', { type: 'button', class: 'btn', disabled: state.busy ? '' : null,
-								click: async () => {
-									const m = Number(mins.value);
-									if (await confirmAction(_('Allow temporary access?'),
-										_('Skip this schedule for %s for %d minutes? Other firewall rules still apply.').format(saved.name, m), _('Allow')))
-										await run(() => callResume(p.id, true, m), _('Temporary access allowed.'));
-								} }, [ _('Allow temporarily') ]));
-						if (manual || allowed)
-							actions.append(E('button', { type: 'button', class: 'btn', disabled: state.busy ? '' : null,
-								click: async () => {
-									const ok = await confirmAction(allowed ? _('End temporary access?') : _('Resume access?'),
-										_('Use the saved rules for %s? If a schedule is active, the restriction stays in place until the schedule ends.').format(saved.name),
-										_('Confirm'));
-									if (!ok) return;
-									await run(() => callResume(p.id, true, 0), (r) => r.still_paused
-										? _('%s is still restricted by a schedule.').format(saved.name)
-										: _('Resumed %s.').format(saved.name));
-								} }, [ allowed ? _('End temporary access') : _('Resume') ]));
-					}
-					actions.append(E('button', { type: 'button', class: 'btn', disabled: state.busy ? '' : null,
-						click: () => {
-							state.draft.profiles = state.draft.profiles.filter((x) => x !== p);
-							state.draft.windows = state.draft.windows.filter((w) => w.profile !== p.id);
-							state.review = null;
-							paint();
-						} }, [ _('Remove profile') ]));
-					row.append(actions);
+				const actions = [];
+				if (manual || allowed) {
+					actions.push(rowButton(allowed ? _('End temporary access') : _('Resume'), () => resumeProfile(p, allowed)));
+				} else {
+					actions.push(rowButton(_('Pause'), () => pauseProfile(p)));
+					if (active?.schedule) actions.push(rowButton(_('Allow temporarily'), () => allowTemporarily(p)));
 				}
-				nodes.push(row);
+				return E('div', { class: 'ew-parental-actions' }, actions);
+			};
+			const scheduleCell = (p) => {
+				const ws = windows.filter((w) => w.profile === p.id);
+				return ws.length ? E('div', {}, ws.map((w) => E('div', {}, [ scheduleText(w) ]))) : _('No schedule');
+			};
+			const cols = [
+				[ _('Name'), (p) => E('strong', {}, [ p.name ]) ],
+				[ _('Status'), statusCell ]
+			];
+			if (!state.readOnly) cols.push([ '', actionCell ]);
+			cols.push(
+				[ _('Network'), (p) => {
+					const count = (p.macs || []).length;
+					const scope = p.scope === 'devices'
+						? _('%d %s').format(count, plural(count, _('device'), _('devices')))
+						: _('Whole network');
+					return E('div', { class: 'u-two' }, [ E('span', {}, [ netLabel(p.network) ]), E('small', {}, [ scope ]) ]);
+				} ],
+				[ _('Schedule'), scheduleCell ]
+			);
+			const table = set.table(cols, profiles, !state.readOnly ? (p) => edit(p) : null, _('No profiles yet.'));
 
-				const wins = state.draft.windows.filter((w) => w.profile === p.id);
-				if (wins.length) {
-					nodes.push(E('div', { class: 'ew-parental-windows' }, wins.map((w) => scheduleRow(s, state, w, paint, invalidateReview))));
-				}
-				if (!state.readOnly) {
-					nodes.push(E('div', { class: 'ew-actions' }, [
-						E('button', { type: 'button', class: 'btn', disabled: state.busy ? '' : null,
-							click: () => {
-								state.draft.windows.push({ id: '', profile: p.id, days: [ 'mon', 'tue', 'wed', 'thu', 'fri' ],
-									start: '22:00', end: '07:00', enabled: true });
-								state.review = null;
-								paint();
-							} }, [ _('Add schedule') ])
-					]));
-				}
-			}
-
-			if (!state.readOnly) {
-				const newName = E('input', { type: 'text', class: 'cbi-input-text', placeholder: _('e.g. Kids Wi-Fi'), 'aria-label': _('New profile name') });
-				const newNet = E('select', { class: 'cbi-input-select', 'aria-label': _('New profile network') },
-					(s.networks || []).map((n) => E('option', { value: n.name }, [ n.device ? `${n.name} (${n.device})` : n.name ])));
-				nodes.push(E('div', { class: 'ew-setting ew-parental-add' }, [
-					selected ? E('p', { class: 'u-muted' }, [ _('New device profile for %s. Choose its network.').format(selected) ]) : '',
-					E('label', {}, [ _('Profile name'), newName ]),
-					E('label', {}, [ _('Network'), newNet ]),
-					E('button', { type: 'button', class: 'btn', disabled: state.busy || !(s.networks || []).length ? '' : null,
-						click: () => {
-							const name = text(newName.value), network = newNet.value;
-							if (!name || !network) { state.error = _('Enter a profile name and choose a network.'); paint(); return; }
-							const base = 'p_' + network.replace(/[^A-Za-z0-9_]/g, '_').slice(0, 24);
-							let id = base, n = 2;
-							while (state.draft.profiles.some((p) => p.id === id)) { id = base + '_' + n; n++; }
-							state.draft.profiles.push({ id, name, network, scope: selected ? 'devices' : 'network', macs: selected });
-							selected = '';
-							state.draft.enabled = true;
-							state.review = null;
-							paint();
-						} }, [ _('Add profile') ])
-				]));
-			}
-
-			if (!state.readOnly) {
-				const dirty = !sameDraft(state.draft, draftFromStatus(s)) || state.draft.enabled !== (s.enabled === true);
-				nodes.push(E('h3', {}, [ _('Save changes') ]));
-				if (dirty) nodes.push(E('p', { class: 'u-muted' }, [ _('These changes are not saved yet.') ]));
-				const on = E('input', { type: 'checkbox', checked: state.draft.enabled ? '' : null,
-					change: (ev) => { state.draft.enabled = ev.target.checked; invalidateReview(); } });
-				nodes.push(E('label', { class: 'u-fcheck' }, [ on, E('span', {}, [ _('Enable parental controls') ]) ]));
-				nodes.push(E('div', { class: 'ew-actions' }, [
-					E('button', { type: 'button', class: 'btn primary', disabled: state.busy ? '' : null,
-						click: async () => {
-							if (state.busy) return;
-							const submitted = draftConfig(state.draft);
-							const submittedEnabled = state.draft.enabled === true;
-							state.busy = true; state.error = ''; state.message = ''; state.review = null;
-							paint();
-							try {
-								const r = await callReview(submitted, submittedEnabled);
-								const unchanged = JSON.stringify(draftConfig(state.draft)) === JSON.stringify(submitted) &&
-									(state.draft.enabled === true) === submittedEnabled;
-								if (!r || r.ok !== true) {
-									if (unchanged) state.error = errorText(r);
-									state.review = null;
-								} else state.review = unchanged ? r : null;
-							} catch (e) { state.error = _('Could not review these changes.'); state.review = null; }
-							state.busy = false;
-							paint();
-						} }, [ _('Review changes') ]),
-					s.enabled ? E('button', { type: 'button', class: 'btn', disabled: state.busy ? '' : null,
-						click: async () => {
-							const ok = await confirmAction(_('Turn off parental controls?'),
-								_('Turn off parental controls? Saved profiles and schedules are kept, but no networks will be paused.'), _('Turn off'));
-							if (ok) await run(() => callDisable(true), _('Parental controls are off. Saved profiles and schedules were kept.'), true);
-						} }, [ _('Turn off') ]) : '',
-					s.recovery || (s.enabled && s.boot !== false && (s.runtime?.last_error || !s.checked || !s.cron?.present)) ? E('button', { type: 'button', class: 'btn', disabled: state.busy ? '' : null,
-						click: () => run(() => callRecover(), _('Parental controls were refreshed.')) }, [ _('Repair') ]) : ''
-				]));
-				if (state.review) {
-					const r = state.review;
-					const okLabel = state.draft.enabled ? _('Turn on parental controls') : _('Save changes');
-					nodes.push(E('div', { class: 'ew-parental-review', role: 'region', 'aria-label': _('Review changes') }, [
-						E('h4', {}, [ _('Review') ]),
-						E('p', {}, [ state.draft.enabled
-							? _('Turn on parental controls for %d network profile(s) and %d schedule(s)?').format(r.changes?.profiles ?? state.draft.profiles.length, r.changes?.windows ?? state.draft.windows.length)
-							: _('Save %d network profile(s) and %d schedule(s) with parental controls off?').format(r.changes?.profiles ?? state.draft.profiles.length, r.changes?.windows ?? state.draft.windows.length) ]),
-						...r.draft.profiles.map((p) => E('p', {}, [
-							_('%s on %s: %s').format(p.name, p.network, p.scope === 'devices' ? p.macs.join(', ') : _('Whole network'))
-						])),
-						...r.draft.windows.map((w) => E('p', {}, [ _('%s: %s, %s to %s').format(
-							r.draft.profiles.find((p) => p.id === w.profile)?.name, w.days.map((d) => DAY_LABEL[d]).join(', '), w.start, w.end)
-						])),
-						E('p', { class: 'u-muted' }, [ _('A network pause blocks routed traffic both ways. Device rules only block outgoing requests. Saving ends temporary overrides. Other firewall rules still apply.') ]),
-						E('div', { class: 'ew-actions' }, [
-							E('button', { type: 'button', class: 'btn primary', disabled: state.busy ? '' : null,
-								click: () => run(() => callApply(draftConfig(state.draft), state.draft.enabled === true, true, r.fingerprint),
-									state.draft.enabled ? _('Parental controls are on.') : _('Changes saved.'), true ) }, [ okLabel ]),
-							E('button', { type: 'button', class: 'btn', disabled: state.busy ? '' : null,
-								click: () => { state.review = null; paint(); } }, [ _('Cancel') ])
-						])
-					]));
-				}
-			}
+			nodes.push(set.box(null, null, table, state.readOnly ? null : [
+				[ _('Create New'), () => edit(null) ]
+			]));
 			root.replaceChildren(...nodes);
 		};
 
@@ -469,11 +673,12 @@ return view.extend({
 			try {
 				const s = await callStatus();
 				if (!s) return;
-				state.status = s;
 				if (!root.isConnected) {
 					if (observedTimer) { window.clearInterval(observedTimer); observedTimer = null; }
 					return;
 				}
+				state.status = s;
+				if (state.openDrawer || state.busy) return;
 				if (root.contains(document.activeElement)) { observedDirty = true; return; }
 				observedDirty = false;
 				paint();
@@ -482,7 +687,7 @@ return view.extend({
 		root.addEventListener('focusout', () => {
 			if (!observedDirty) return;
 			window.setTimeout(() => {
-				if (!root.contains(document.activeElement)) {
+				if (!root.contains(document.activeElement) && !state.openDrawer && !state.busy) {
 					observedDirty = false;
 					paint();
 				}
@@ -491,6 +696,7 @@ return view.extend({
 		observedTimer = window.setInterval(updateObserved, 30000);
 
 		paint();
+		if (selected && !state.readOnly && state.status) edit(null, selected);
 		return root;
 	},
 

@@ -7,7 +7,9 @@ const path = require('node:path');
 const { JSDOM } = require('jsdom');
 
 const root = path.join(__dirname, '..');
-const viewPath = path.join(root, 'overlay/www/luci-static/resources/view/cortex/set/parental.js');
+const resources = path.join(root, 'overlay/www/luci-static/resources');
+const viewPath = path.join(resources, 'view/cortex/set/parental.js');
+const setPath = path.join(resources, 'cortex/set.js');
 const tick = async (n = 10) => { for (let i = 0; i < n; i++) await new Promise(setImmediate); };
 
 if (!String.prototype.format) {
@@ -23,13 +25,15 @@ function makeDom() {
   window.__intervals = [];
   window.setInterval = (fn, ms) => { window.__intervals.push({ fn, ms, active: true }); return window.__intervals.length; };
   window.clearInterval = (id) => { if (window.__intervals[id - 1]) window.__intervals[id - 1].active = false; };
+  window.HTMLElement.prototype.scrollIntoView = () => {};
   function E(tag, attrs, children = []) {
     const el = document.createElement(tag);
     for (const [key, val] of Object.entries(attrs || {})) {
       if (typeof val === 'function') el.addEventListener(key, val);
       else if (val != null && val !== false) {
         el.setAttribute(key, val === true ? '' : val);
-        if (key === 'checked' || key === 'disabled' || key === 'selected') el[key] = val !== false && val != null;
+        if (key === 'checked' || key === 'disabled' || key === 'selected' || key === 'hidden')
+          el[key] = val !== false && val != null;
       }
     }
     const add = (item) => {
@@ -46,20 +50,26 @@ function makeDom() {
 
 function baseStatus(over = {}) {
   return {
-    present: true, enabled: true, generation: 'abc', coverage: 'network',
+    present: true, enabled: true, generation: 'abc', coverage: 'network_bidirectional_device_outbound',
     config: { profiles: [{ id: 'kids', name: 'Kids Wi-Fi', network: 'kids' }],
       windows: [{ id: 'school', profile: 'kids', days: ['mon', 'tue'], start: '22:00', end: '07:00', enabled: true }] },
     networks: [{ name: 'lan', device: 'br-lan' }, { name: 'kids', device: 'br-lan.20' }],
-    active: [], paused: [], active_networks: [], pauses: {},
+    active: [], paused: [], active_networks: [], pauses: {}, allows: {},
     runtime: { last_ok: 1, last_error: null, active: [], generation: 'abc', updated: 1 },
     offload: { software: false, hardware: false, live: false, active: false },
     blockers: [], table: { exists: true, owned: true, error: null }, cron: { present: true },
     time: 1767652200, clock: { hour: 22, min: 30, wday: 1, mday: 5, mon: 1, year: 2026 },
+    drift: false, boot: true, recovery: false, checked: true,
     ...over
   };
 }
 
-function setup({ status = baseStatus(), review, readonly = false, handlers: extra = {} } = {}) {
+const DEFAULT_LEASES = [
+  { hostname: 'Kids tablet', ipaddr: '192.168.1.26', macaddr: '02:00:00:00:00:06', expires: 3600 },
+  { hostname: 'Living Room TV', ipaddr: '192.168.1.22', macaddr: '02:00:00:00:00:02', expires: 3600 }
+];
+
+function setup({ status = baseStatus(), review, readonly = false, leases = DEFAULT_LEASES, handlers: extra = {} } = {}) {
   const { window, document, E } = makeDom();
   const calls = [];
   let current = status;
@@ -67,7 +77,7 @@ function setup({ status = baseStatus(), review, readonly = false, handlers: extr
     status: async () => { calls.push(['status']); return current; },
     review: async (config, enabled) => {
       calls.push(['review', config, enabled]);
-      if (review) return review;
+      if (review) return typeof review === 'function' ? review(config, enabled) : review;
       return { ok: true, fingerprint: 'f'.repeat(64), blockers: [],
         draft: { enabled, profiles: config.profiles, windows: config.windows },
         changes: { profiles: config.profiles.length, windows: config.windows.length } };
@@ -101,35 +111,107 @@ function setup({ status = baseStatus(), review, readonly = false, handlers: extr
   const tree = { children: { admin: { children: { settings: { children: {
     parental: { satisfied: true, readonly }
   } } } } } };
+  const modalNodes = [];
   const ui = {
     menu: { load: async () => tree },
-    showModal(title, children) { document.body.append(E('div', { class: 'test-modal' }, children)); },
-    hideModal() { document.querySelectorAll('.test-modal').forEach((n) => n.remove()); }
+    showModal(title, children) {
+      const modal = E('div', { class: 'test-modal' });
+      modal.append(E('h4', {}, [ title ]));
+      for (const item of [ children ].flat(Infinity)) {
+        if (item == null || item === false) continue;
+        modal.append(item instanceof window.Node ? item : document.createTextNode(String(item)));
+      }
+      document.body.append(modal);
+      modalNodes.push(modal);
+    },
+    hideModal() { document.querySelectorAll('.test-modal').forEach((n) => n.remove()); },
+    changes: { init: async () => { calls.push(['changes.init']); }, apply: () => {} },
+    addNotification: (t, m, kind) => { calls.push(['notification', kind]); }
+  };
+  const drawerEl = document.createElement('aside');
+  drawerEl.className = 'test-drawer u-psec-form';
+  const drawerState = { title: null, open: false };
+  const cui = {
+    drawer(title, build) {
+      drawerEl.replaceChildren();
+      drawerState.title = title;
+      const close = () => { drawerEl.replaceChildren(); drawerState.open = false; };
+      const node = build(close);
+      drawerEl.append(node);
+      drawerState.open = true;
+      return { close };
+    }
+  };
+  const uci = {
+    load: async () => {}, save: async () => { calls.push(['uci.save']); },
+    sections: () => [], get: () => null, set: () => {}, unset: () => {}, add: () => 'x', remove: () => {}
+  };
+  const MAC = /^([0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2}$/;
+  const HHMM = /^([01]?[0-9]|2[0-3]):[0-5][0-9]$/;
+  const dom = {
+    content(node, children) {
+      node.replaceChildren(...[ children ].flat(Infinity).filter((x) => x != null && x !== false && x !== '')
+        .map((x) => x instanceof window.Node ? x : document.createTextNode(String(x))));
+      return node;
+    }
+  };
+  const L = { url: (s) => '/' + s, toArray: (v) => v == null ? [] : Array.isArray(v) ? v : [ v ], hasViewPermission: () => true };
+  const data = {
+    IP4: /^(?:\d{1,3}\.){3}\d{1,3}$/, MAC, HHMM, HOSTNAME: /^[A-Za-z0-9-]+$/,
+    splitList: (v) => L.toArray(v).join(' ').split(/[ \t\r\n,]+/).filter(Boolean),
+    vHHMM: (v) => HHMM.test(String(v ?? '').trim()) ? null : 'Enter a time (HH:MM).',
+    icon: () => E('span', { class: 'cx-icon' }),
+    loadCss: async () => {}, useStyles: async () => {}, store: () => null,
+    chip: (t, cls) => E('span', { class: `u-chip${cls ? ' ' + cls : ''}` }, [ t ]),
+    leases: async () => ({ dhcp_leases: leases }),
+    ip2n: () => 0, n2ip: () => '0.0.0.0', v6expand: (s) => s,
+    isIp: () => false, isIp6: () => false, netOf: () => 0, RELAY_PROTO: 'relay',
+    loadOpt: async () => {}, ifaces: async () => [], radios: async () => [], ports: async () => []
+  };
+  const baseclass = {
+    extend(methods) {
+      if (!methods.__init__) return methods;
+      function Widget(...args) { this.__init__(...args); }
+      Widget.prototype = methods;
+      return Widget;
+    }
   };
   const env = {
     window, document, E, _: (s) => s, view: { extend: (x) => x },
     rpc: { declare: ({ method }) => handlers[method] || (async () => ({ ok: true })) },
-    ui, set: { useStyles: async () => {} },
-    L: { url: (s) => '/' + s }
+    ui, uci, dom, baseclass, data, L, cui,
+    Event: window.Event, HTMLElement: window.HTMLElement
   };
+  const set = window.Function(...Object.keys(env), fs.readFileSync(setPath, 'utf8'))(...Object.values(env));
+  env.set = set;
   const source = fs.readFileSync(viewPath, 'utf8');
   const mod = window.Function(...Object.keys(env), source)(...Object.values(env));
   const mount = async () => {
     const loaded = await mod.load();
     const node = mod.render(loaded);
-    document.body.replaceChildren(node);
-    await tick();
+    document.body.replaceChildren(node, drawerEl);
+    await tick(20);
     return node;
   };
   const find = (sel) => document.querySelector(sel);
-  const buttons = () => [...document.querySelectorAll('button')];
+  const buttons = (scope = document) => [ ...scope.querySelectorAll('button') ];
   const click = async (label, scope = document) => {
-    const btn = [...scope.querySelectorAll('button')].find((b) => b.textContent.trim() === label || b.textContent.includes(label));
-    assert.ok(btn, `missing button ${label}; buttons: ${buttons().map((b) => b.textContent).join('|')}`);
+    const btn = buttons(scope).find((b) => b.textContent.trim() === label) ||
+      buttons(scope).find((b) => b.textContent.includes(label));
+    assert.ok(btn, `missing button ${label}; buttons: ${buttons(scope).map((b) => b.textContent).join('|')}`);
     btn.click();
-    await tick(15);
+    await tick(25);
   };
-  return { mod, document, calls, handlers, mount, find, click, buttons, getStatus: () => current, setStatus: (s) => { current = s; }, text: () => document.body.textContent };
+  const fire = (el, type = 'input') => el.dispatchEvent(new window.Event(type, { bubbles: true }));
+  const row = (label) => [ ...drawerEl.querySelectorAll('.u-frow') ].find((r) => r.querySelector('.u-flabel')?.textContent === label);
+  return {
+    mod, document, window, E, calls, handlers, mount, find, click, buttons, fire, row,
+    getStatus: () => current, setStatus: (s) => { current = s; },
+    text: () => document.body.textContent,
+    modal: () => find('.test-modal'),
+    drawer: drawerEl, drawerState,
+    input: (label) => find(`[aria-label="${label}"]`)
+  };
 }
 
 test('static contract: ACL is narrow, menu path matches view, helper and init are executable', () => {
@@ -160,31 +242,68 @@ test('absent add-on renders an honest unavailable message', async () => {
   assert.equal(c.find('button'), null);
 });
 
-test('profile, router time, offload warning and read-only mode render without write controls', async () => {
+test('status failure shows an error with a working refresh', async () => {
+  let fail = true;
+  const c = setup({ handlers: { status: async () => { c.calls.push(['status']); if (fail) { fail = false; throw new Error('offline'); } return baseStatus(); } } });
+  await c.mount();
+  assert.ok(c.find('[role=alert]'));
+  assert.match(c.text(), /Could not read parental controls state/);
+  await c.click('Refresh');
+  await tick(20);
+  assert.match(c.text(), /Kids Wi-Fi/);
+});
+
+test('read-only mode shows saved details and warnings without write controls', async () => {
   const off = baseStatus({ offload: { software: true, hardware: false, live: false, active: true } });
   const c = setup({ status: off, readonly: true });
+  c.document.defaultView.location.hash = '#device=02%3A00%3A00%3A00%3A00%3A06';
   await c.mount();
-  assert.equal(c.find('.ew-parental-profile input').value, 'Kids Wi-Fi');
+  assert.match(c.text(), /Kids Wi-Fi/);
+  assert.match(c.text(), /kids \(br-lan\.20\)/);
+  assert.match(c.text(), /Mon, Tue 22:00–07:00/);
   assert.match(c.text(), /Router time: Monday 22:30/);
   assert.match(c.text(), /Flow offloading is on/);
   assert.match(c.text(), /Read-only access/);
   assert.equal(c.find('button'), null);
-  assert.match(c.find('select').outerHTML, /kids \(br-lan\.20\)/);
+  assert.equal(c.find('.u-set input, .u-set select'), null);
+  assert.equal(c.drawer.children.length, 0);
 });
 
-test('review and confirmation apply the draft with a fingerprint', async () => {
+test('empty list has a clear message and create action', async () => {
+  const c = setup({ status: baseStatus({ enabled: false, config: { profiles: [], windows: [] }, table: { exists: false, owned: false, error: null }, cron: { present: false }, checked: false }) });
+  await c.mount();
+  assert.match(c.text(), /No profiles yet/);
+  assert.ok(c.buttons().some((b) => b.textContent === 'Create New'));
+  assert.match(c.text(), /0 profiles saved/);
+});
+
+test('table lists profile state and keeps Pause separate from Remove', async () => {
+  const c = setup();
+  await c.mount();
+  const table = c.find('.u-stbl');
+  assert.ok(table);
+  assert.match(table.textContent, /Kids Wi-Fi/);
+  assert.match(table.textContent, /Not paused/);
+  assert.match(table.textContent, /Whole network/);
+  assert.match(table.textContent, /Mon, Tue 22:00–07:00/);
+  assert.ok(c.buttons(table).some((b) => b.textContent === 'Pause'));
+  assert.ok(!c.buttons(table).some((b) => /Remove/.test(b.textContent)));
+  table.querySelector('tbody tr').click();
+  await tick(20);
+  assert.equal(c.drawerState.open, true);
+  assert.ok(c.buttons(c.drawer).some((b) => b.textContent === 'Remove Profile'));
+});
+
+test('turn on reviews, confirms with fingerprint, and applies', async () => {
   const c = setup({ status: baseStatus({ enabled: false, config: { profiles: [{ id: 'kids', name: 'Kids Wi-Fi', network: 'kids' }], windows: [] }, table: { exists: false, owned: false, error: null }, cron: { present: false } }) });
   await c.mount();
-  const on = c.find('input[type=checkbox]');
-  assert.ok(on);
-  on.checked = true;
-  on.dispatchEvent(new c.document.defaultView.Event('change'));
-  await tick();
-  await c.click('Review changes');
+  await c.click('Turn on');
   assert.equal(c.calls.filter((x) => x[0] === 'review').length, 1);
-  assert.match(c.text(), /Review/);
-  assert.match(c.text(), /Turn on parental controls for 1 network profile\(s\) and 0 schedule\(s\)/);
-  await c.click('Turn on parental controls');
+  const modal = c.modal();
+  assert.ok(modal);
+  assert.match(modal.textContent, /Review changes/);
+  assert.match(modal.textContent, /Turn on parental controls for 1 profile and 0 schedules/);
+  await c.click('Turn on parental controls', modal);
   const apply = c.calls.find((x) => x[0] === 'apply');
   assert.ok(apply);
   assert.equal(apply[1].profiles[0].id, 'kids');
@@ -195,10 +314,11 @@ test('review and confirmation apply the draft with a fingerprint', async () => {
 });
 
 test('review blockers are shown and no confirm button appears', async () => {
-  const c = setup({ review: { ok: false, blockers: [{ code: 'offload', message: 'Turn off flow offloading in Firewall settings before using parental controls.' }], draft: {}, changes: {} } });
+  const c = setup({ status: baseStatus({ enabled: false }), review: { ok: false, blockers: [{ code: 'offload', message: 'Turn off flow offloading in Firewall settings before using parental controls.' }], draft: {}, changes: {} } });
   await c.mount();
-  await c.click('Review changes');
+  await c.click('Turn on');
   assert.match(c.text(), /Turn off flow offloading/);
+  assert.equal(c.modal(), null);
   assert.ok(!c.buttons().some((b) => b.textContent === 'Turn on parental controls'));
   assert.ok(!c.calls.some((x) => x[0] === 'apply'));
 });
@@ -206,85 +326,196 @@ test('review blockers are shown and no confirm button appears', async () => {
 test('manual pause and resume require confirmation and explain a remaining schedule', async () => {
   const c = setup();
   await c.mount();
-  const page = c.document.querySelector('.u-set');
-  await c.click('Pause', page);
-  const modal = c.find('.test-modal');
+  await c.click('Pause', c.find('.u-stbl'));
+  const modal = c.modal();
   assert.ok(modal);
-  assert.match(modal.textContent, /Pause routed traffic on Kids Wi-Fi for 60 minutes/);
+  assert.match(modal.textContent, /Pause routed traffic on Kids Wi-Fi for 1 hour/);
+  assert.ok(modal.querySelector('select option[value="480"]'));
   await c.click('Pause', modal);
   const pause = c.calls.find((x) => x[0] === 'pause');
   assert.deepEqual(pause, ['pause', 'kids', 60, true]);
-  await tick(10);
+  await tick(20);
   assert.match(c.text(), /Manual pause, about 60 min left/);
-  await c.click('Resume', c.document.querySelector('.u-set'));
-  const modal2 = c.find('.test-modal');
+  await c.click('Resume', c.find('.u-stbl'));
+  const modal2 = c.modal();
   assert.match(modal2.textContent, /If a schedule is active/);
   await c.click('Confirm', modal2);
   assert.deepEqual(c.calls.find((x) => x[0] === 'resume'), ['resume', 'kids', true, 0]);
   assert.match(c.text(), /Resumed Kids Wi-Fi/);
 });
 
+test('pause offers an overnight length and passes it to the router', async () => {
+  const c = setup();
+  await c.mount();
+  await c.click('Pause', c.find('.u-stbl'));
+  const modal = c.modal();
+  const select = modal.querySelector('select');
+  select.value = '480';
+  c.fire(select, 'change');
+  assert.match(modal.textContent, /for 8 hours/);
+  await c.click('Pause', modal);
+  assert.deepEqual(c.calls.find((x) => x[0] === 'pause'), ['pause', 'kids', 480, true]);
+});
+
 test('a scheduled profile allows temporary access only after confirmation', async () => {
   const c = setup({ status: baseStatus({ active: [{ profile: 'kids', reasons: ['schedule'], schedule: true }] }) });
   await c.mount();
-  await c.click('Allow temporarily');
+  await c.click('Allow temporarily', c.find('.u-stbl'));
   assert.ok(!c.calls.some(([op]) => op === 'resume'));
-  await c.click('Allow', c.find('.test-modal'));
+  await c.click('Allow', c.modal());
   assert.deepEqual(c.calls.find(([op]) => op === 'resume'), ['resume', 'kids', true, 60]);
+  await tick(20);
   assert.match(c.text(), /Allowed for 60 more minutes/);
+  assert.ok(c.buttons(c.find('.u-stbl')).some((b) => b.textContent === 'End temporary access'));
 });
 
-test('device enrolment stays a limited, explicit scope through review', async () => {
-  const c = setup();
-  c.document.defaultView.location.hash = '#device=02%3A00%3A00%3A00%3A00%3A01';
+test('editing one profile in the drawer uses Form fields, device names, native times and several schedules', async () => {
+  const status = baseStatus({
+    config: {
+      profiles: [
+        { id: 'kids', name: 'Kids Wi-Fi', network: 'kids', scope: 'network', macs: [] },
+        { id: 'tablet', name: 'Kids tablet', network: 'lan', scope: 'devices', macs: ['02:00:00:00:00:09'] }
+      ],
+      windows: [
+        { id: 'school', profile: 'kids', days: ['mon', 'tue'], start: '22:00', end: '07:00', enabled: true },
+        { id: 'weekend', profile: 'kids', days: ['sat', 'sun'], start: '23:00', end: '08:00', enabled: true },
+        { id: 'bed', profile: 'tablet', days: ['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat'], start: '20:00', end: '07:00', enabled: true }
+      ]
+    }
+  });
+  const c = setup({ status });
   await c.mount();
-  c.find('[aria-label="New profile name"]').value = 'Tablet';
-  await c.click('Add profile');
-  assert.match(c.text(), /Device coverage is limited/);
-  await c.click('Review changes');
+  c.find('.u-stbl tbody tr').click();
+  await tick(20);
+  assert.equal(c.drawerState.open, true);
+  assert.equal(c.drawerState.title, 'Kids Wi-Fi');
+  assert.equal(c.input('Name').value, 'Kids Wi-Fi');
+  assert.equal(c.input('Network').tagName, 'SELECT');
+  const scheduleBlocks = c.drawer.querySelectorAll('.ew-parental-schedule');
+  assert.equal(scheduleBlocks.length, 2);
+  assert.equal(scheduleBlocks[0].querySelector('input[type=time]').value, '22:00');
+  assert.equal(scheduleBlocks[0].querySelectorAll('input[type=time]')[1].value, '07:00');
+  assert.equal(scheduleBlocks[1].querySelector('input[type=time]').value, '23:00');
+  // Add and remove schedules without leaving the drawer.
+  await c.click('Add schedule', c.drawer);
+  assert.equal(c.drawer.querySelectorAll('.ew-parental-schedule').length, 3);
+  await c.click('Remove schedule', c.drawer.querySelectorAll('.ew-parental-schedule')[2]);
+  assert.equal(c.drawer.querySelectorAll('.ew-parental-schedule').length, 2);
+  // Save changes through review and confirmation.
+  c.input('Name').value = 'Kids Wi-Fi Updated';
+  c.fire(c.input('Name'), 'input');
+  await c.click('Apply Changes', c.drawer);
+  const review = c.calls.find((x) => x[0] === 'review');
+  assert.ok(review);
+  assert.equal(review[1].profiles.find((p) => p.id === 'kids').name, 'Kids Wi-Fi Updated');
+  assert.equal(review[1].windows.filter((w) => w.profile === 'kids').length, 2);
+  await c.click('Save changes', c.modal());
+  const apply = c.calls.find((x) => x[0] === 'apply');
+  assert.ok(apply);
+  assert.equal(apply[3], true);
+  assert.equal(apply[4], 'f'.repeat(64));
+  assert.ok(!c.calls.some((x) => x[0] === 'uci.save'));
+  assert.equal(c.drawer.children.length, 0);
+  assert.match(c.text(), /Changes saved/);
+});
+
+test('device picker keeps saved offline devices and offers a typed MAC fallback', async () => {
+  const status = baseStatus({
+    config: {
+      profiles: [{ id: 'tablet', name: 'Kids tablet', network: 'lan', scope: 'devices', macs: ['02:00:00:00:00:09'] }],
+      windows: [{ id: 'bed', profile: 'tablet', days: ['mon'], start: '20:00', end: '07:00', enabled: true }]
+    }
+  });
+  const c = setup({ status });
+  await c.mount();
+  c.find('.u-stbl tbody tr').click();
+  await tick(20);
+  const group = c.drawer.querySelector('[role=group][aria-label="Devices"]');
+  assert.ok(group);
+  const labels = [ ...group.querySelectorAll('label') ].map((l) => l.textContent);
+  assert.ok(labels.some((l) => /Kids tablet \(02:00:00:00:00:06\)/.test(l)));
+  assert.ok(labels.some((l) => /02:00:00:00:00:09 \(Offline\)/.test(l)));
+  const offline = [ ...group.querySelectorAll('label') ].find((l) => /Offline/.test(l.textContent));
+  assert.equal(offline.querySelector('input').checked, true);
+  assert.equal(c.input('Other MAC addresses').type, 'text');
+});
+
+test('device enrolment via #device= preselects a named device and keeps the limited scope through review', async () => {
+  const c = setup();
+  c.document.defaultView.location.hash = '#device=02%3A00%3A00%3A00%3A00%3A06';
+  await c.mount();
+  assert.equal(c.drawerState.open, true);
+  assert.equal(c.drawerState.title, 'Create Profile');
+  assert.equal(c.drawer.querySelector('input[aria-label="Applies to"]'), null);
+  const scope = c.drawer.querySelector('input[type=radio][value="devices"]');
+  assert.equal(scope.checked, true);
+  const group = c.drawer.querySelector('[role=group][aria-label="Devices"]');
+  const tablet = [ ...group.querySelectorAll('label') ].find((l) => /Kids tablet/.test(l.textContent));
+  assert.equal(tablet.querySelector('input').checked, true);
+  assert.match(c.drawer.textContent, /Only requests sent from these devices are blocked/);
+  c.input('Name').value = 'Tablet';
+  c.fire(c.input('Name'), 'input');
+  await c.click('Add', c.drawer);
   const profile = c.calls.find((x) => x[0] === 'review')[1].profiles.at(-1);
   assert.equal(profile.scope, 'devices');
-  assert.equal(profile.macs[0], '02:00:00:00:00:01');
+  assert.equal(profile.macs[0], '02:00:00:00:00:06');
   assert.ok(!c.calls.some((x) => x[0] === 'apply'));
+  await c.click('Add profile', c.modal());
+  const apply = c.calls.find((x) => x[0] === 'apply');
+  assert.ok(apply);
+  assert.equal(apply[4], 'f'.repeat(64));
 });
 
-test('turn off requires confirmation and keeps profiles visible', async () => {
+test('typed MAC fallback validates input and is only used when no device is picked', async () => {
   const c = setup();
   await c.mount();
-  await c.click('Turn off', c.document.querySelector('.u-set'));
-  const modal = c.find('.test-modal');
-  assert.match(modal.textContent, /Saved profiles and schedules are kept/);
-  await c.click('Turn off', modal);
-  assert.deepEqual(c.calls.find((x) => x[0] === 'disable'), ['disable', true]);
-  assert.match(c.text(), /Parental controls are off/);
-  assert.equal(c.find('.ew-parental-profile input').value, 'Kids Wi-Fi');
-});
-
-test('editing profile fields removes the rendered review without moving focus', async () => {
-  const c = setup();
-  await c.mount();
-  const ev = (name) => new c.document.defaultView.Event(name, { bubbles: true });
-  const editAndCheck = async (selector, mutate) => {
-    await c.click('Review changes');
-    assert.ok(c.find('.ew-parental-review'));
-    const el = c.find(selector);
-    el.focus();
-    mutate(el);
-    assert.equal(c.find('.ew-parental-review'), null);
-    assert.equal(c.document.activeElement, el);
-  };
-  await editAndCheck('[aria-label="Profile name"]', (el) => { el.value = 'Edited'; el.dispatchEvent(ev('input')); });
-  await editAndCheck('[aria-label="Network"]', (el) => { el.value = 'lan'; el.dispatchEvent(ev('change')); });
-  await editAndCheck('[aria-label="Start time"]', (el) => { el.value = '23:00'; el.dispatchEvent(ev('input')); });
-  await editAndCheck('.ew-days input[type=checkbox]', (el) => { el.checked = !el.checked; el.dispatchEvent(ev('change')); });
-  const scope = c.find('[aria-label="Applies to"]');
-  scope.value = 'devices';
-  scope.dispatchEvent(ev('change'));
+  await c.click('Create New');
+  c.input('Name').value = 'Spare';
+  c.fire(c.input('Name'), 'input');
+  const scope = c.drawer.querySelector('input[type=radio][value="devices"]');
+  scope.checked = true;
+  c.fire(scope, 'change');
   await tick();
-  await editAndCheck('[aria-label="Device MAC addresses"]', (el) => { el.value = '02:00:00:00:00:01'; el.dispatchEvent(ev('input')); });
+  const more = c.input('Other MAC addresses');
+  assert.ok(more);
+  more.value = 'not-a-mac';
+  c.fire(more, 'input');
+  await c.click('Add', c.drawer);
+  assert.match(c.drawer.textContent, /Enter valid MAC addresses/);
+  assert.ok(!c.calls.some((x) => x[0] === 'review'));
+  more.value = '02:00:00:00:00:aa';
+  c.fire(more, 'input');
+  await c.click('Add', c.drawer);
+  const profile = c.calls.find((x) => x[0] === 'review')[1].profiles.at(-1);
+  assert.deepEqual(profile.macs, ['02:00:00:00:00:aa']);
 });
 
-test('delayed review response does not restore confirmation after draft changes', async () => {
+test('remove profile is in the editor footer, uses review/apply and never calls uci.save', async () => {
+  const c = setup();
+  await c.mount();
+  c.find('.u-stbl tbody tr').click();
+  await tick(20);
+  await c.click('Remove Profile', c.drawer);
+  const modal = c.modal();
+  assert.ok(modal);
+  assert.match(modal.textContent, /Remove Kids Wi-Fi/);
+  await c.click('Remove Profile', modal);
+  await tick(25);
+  const review = c.calls.find((x) => x[0] === 'review');
+  assert.ok(review);
+  assert.equal(review[1].profiles.length, 0);
+  assert.equal(review[1].windows.length, 0);
+  const apply = c.calls.find((x) => x[0] === 'apply');
+  assert.ok(apply);
+  assert.equal(apply[4], 'f'.repeat(64));
+  assert.ok(!c.calls.some((x) => x[0] === 'uci.save'));
+  assert.ok(!c.calls.some((x) => x[0] === 'changes.init'));
+  assert.equal(c.drawer.children.length, 0);
+  assert.match(c.text(), /Removed Kids Wi-Fi/);
+  assert.match(c.text(), /No profiles yet/);
+});
+
+test('delayed review response cannot show confirmation for a changed draft', async () => {
   let resolveReview;
   const c = setup({
     handlers: {
@@ -295,19 +526,24 @@ test('delayed review response does not restore confirmation after draft changes'
     }
   });
   await c.mount();
-  const name = c.find('[aria-label="Profile name"]');
-  name.value = 'First';
-  name.dispatchEvent(new c.document.defaultView.Event('input', { bubbles: true }));
-  await c.click('Review changes');
-  const edited = c.find('[aria-label="Profile name"]');
-  edited.value = 'Second';
-  edited.dispatchEvent(new c.document.defaultView.Event('input', { bubbles: true }));
-  resolveReview({ ok: true, fingerprint: 'f'.repeat(64), blockers: [],
-    draft: { enabled: true, profiles: [{ id: 'kids', name: 'Second', network: 'kids' }], windows: [] },
-    changes: { profiles: 1, windows: 0 } });
+  c.find('.u-stbl tbody tr').click();
   await tick(20);
-  assert.equal(c.find('.ew-parental-review'), null);
-  assert.equal(c.find('[aria-label="Profile name"]').value, 'Second');
+  const name = c.input('Name');
+  name.value = 'First';
+  c.fire(name, 'input');
+  c.buttons(c.drawer).find((b) => b.textContent === 'Apply Changes').click();
+  await tick(5);
+  const edited = c.input('Name');
+  edited.value = 'Second';
+  c.fire(edited, 'input');
+  resolveReview({ ok: true, fingerprint: 'f'.repeat(64), blockers: [],
+    draft: { enabled: true, profiles: [{ id: 'kids', name: 'First', network: 'kids', scope: 'network', macs: [] }], windows: [] },
+    changes: { profiles: 1, windows: 0 } });
+  await tick(25);
+  assert.equal(c.modal(), null);
+  assert.equal(c.input('Name').value, 'Second');
+  assert.match(c.drawer.textContent, /configuration changed/);
+  assert.ok(!c.calls.some((x) => x[0] === 'apply'));
 });
 
 test('prototype-named profile IDs render as ordinary profiles', async () => {
@@ -316,12 +552,12 @@ test('prototype-named profile IDs render as ordinary profiles', async () => {
     active: []
   }) });
   await c.mount();
-  assert.equal(c.find('.ew-parental-profile input').value, 'Constructor');
+  assert.match(c.text(), /Constructor/);
   assert.match(c.text(), /Not paused/);
   assert.doesNotMatch(c.text(), /function Object/);
 });
 
-test('status refresh preserves unsaved draft after rejected apply and pause', async () => {
+test('rejected apply keeps the drawer and its edited fields open', async () => {
   const c = setup({
     handlers: {
       apply: async (...args) => {
@@ -331,26 +567,28 @@ test('status refresh preserves unsaved draft after rejected apply and pause', as
     }
   });
   await c.mount();
-  const name = c.find('[aria-label="Profile name"]');
-  name.value = 'Unsaved';
-  name.dispatchEvent(new c.document.defaultView.Event('input', { bubbles: true }));
-  await c.click('Review changes');
-  await c.click('Turn on parental controls');
-  assert.equal(c.find('[aria-label="Profile name"]').value, 'Unsaved');
-  await c.click('Pause', c.document.querySelector('.u-set'));
-  await c.click('Pause', c.find('.test-modal'));
+  c.find('.u-stbl tbody tr').click();
   await tick(20);
-  assert.equal(c.find('[aria-label="Profile name"]').value, 'Unsaved');
+  const name = c.input('Name');
+  name.value = 'Unsaved';
+  c.fire(name, 'input');
+  await c.click('Apply Changes', c.drawer);
+  await c.click('Save changes', c.modal());
+  await tick(20);
+  assert.equal(c.drawerState.open, true);
+  assert.equal(c.input('Name').value, 'Unsaved');
+  assert.match(c.drawer.textContent, /Could not save/);
+  await c.click('Cancel', c.drawer);
+  await tick(20);
+  assert.equal(c.drawer.children.length, 0);
 });
 
-test('periodic status refresh keeps draft and focus, then updates observed state on blur', async () => {
+test('periodic status refresh keeps focus and updates observed state after blur', async () => {
   const c = setup();
   await c.mount();
-  const input = c.find('[aria-label="Profile name"]');
-  input.value = 'Unsaved';
-  input.dispatchEvent(new c.document.defaultView.Event('input', { bubbles: true }));
-  input.focus();
-  assert.equal(c.document.activeElement, input);
+  const pause = c.buttons(c.find('.u-stbl')).find((b) => b.textContent === 'Pause');
+  pause.focus();
+  assert.equal(c.document.activeElement, pause);
   const win = c.document.defaultView;
   const timer = win.__intervals.at(-1);
   assert.ok(timer && timer.ms <= 60000);
@@ -362,11 +600,53 @@ test('periodic status refresh keeps draft and focus, then updates observed state
   }));
   await timer.fn();
   await tick(10);
-  assert.equal(c.document.activeElement, input);
-  assert.equal(c.find('[aria-label="Profile name"]').value, 'Unsaved');
-  input.blur();
+  assert.equal(c.document.activeElement, pause);
+  assert.match(c.find('.u-stbl').textContent, /Not paused/);
+  pause.blur();
   await new Promise((resolve) => setTimeout(resolve, 10));
   await tick(10);
-  assert.equal(c.find('[aria-label="Profile name"]').value, 'Unsaved');
   assert.match(c.text(), /Manual pause, about 60 min left/);
+});
+
+test('periodic refresh leaves an open editor draft untouched', async () => {
+  const c = setup();
+  await c.mount();
+  c.find('.u-stbl tbody tr').click();
+  await tick(20);
+  const name = c.input('Name');
+  name.value = 'Draft';
+  c.fire(name, 'input');
+  name.focus();
+  const timer = c.document.defaultView.__intervals.at(-1);
+  c.setStatus(baseStatus({ enabled: false }));
+  await timer.fn();
+  await tick(10);
+  assert.equal(c.drawerState.open, true);
+  assert.equal(c.input('Name').value, 'Draft');
+  assert.equal(c.document.activeElement, name);
+});
+
+test('turn off requires confirmation and keeps profiles visible', async () => {
+  const c = setup();
+  await c.mount();
+  await c.click('Turn off', c.find('.ew-parental-head'));
+  const modal = c.modal();
+  assert.match(modal.textContent, /Saved profiles and schedules are kept/);
+  await c.click('Turn off', modal);
+  assert.deepEqual(c.calls.find((x) => x[0] === 'disable'), ['disable', true]);
+  assert.match(c.text(), /Parental controls are off/);
+  assert.match(c.find('.u-stbl').textContent, /Kids Wi-Fi/);
+  assert.equal(c.find('.u-stbl input'), null);
+});
+
+test('drift, recovery and repair are surfaced', async () => {
+  const drift = setup({ status: baseStatus({ drift: true }) });
+  await drift.mount();
+  assert.match(drift.text(), /changed outside EasyWRT/);
+  const recovery = setup({ status: baseStatus({ recovery: true }) });
+  await recovery.mount();
+  assert.match(recovery.text(), /previous change did not finish/);
+  assert.ok(recovery.buttons().some((b) => b.textContent === 'Repair'));
+  await recovery.click('Repair');
+  assert.ok(recovery.calls.some((x) => x[0] === 'recover'));
 });

@@ -853,3 +853,32 @@ button.u-link.u-wiz-skip-sm { display: none; color: var(--u-t3) !important; font
 	.u-upd-actions .btn, .u-mgmt-actions .btn { flex: 1 1 auto; }
 	.u-stbl-wrap { margin-inline: 0; }
 }
+
+/* Parental controls */
+.ew-parental-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin-bottom: 16px; }
+.ew-parental-head h2 { flex: 1 1 auto; margin: 0; color: var(--u-t1); font-size: 20px; font-weight: 600; line-height: 28px; }
+.ew-parental-summary { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; color: var(--u-t2); font-size: 13px; line-height: 20px; }
+.ew-parental-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.ew-parental-schedules > .btn, .ew-parental-schedules > div > .btn { margin-top: 8px; }
+.ew-parental-schedule + .ew-parental-schedule { margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--u-div); }
+.ew-parental-schedule-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.ew-parental-schedule-head strong { color: var(--u-t1); font-size: 13px; font-weight: 600; }
+.ew-parental-schedule .u-form { padding: 0; }
+.ew-parental-schedule .u-frow { padding: 4px 0; }
+.ew-parental-time .u-fctl { max-width: 140px; }
+.ew-parental-pause { display: grid; gap: 6px; margin: 12px 0; }
+.ew-parental-pause select { max-width: 180px; height: 36px; }
+.ew-parental .u-stbl .u-two > .u-chip { align-self: flex-start; }
+.ew-parental-review p { margin: 0 0 6px; color: var(--u-t1); font-size: 13px; line-height: 20px; overflow-wrap: anywhere; }
+.ew-parental-review .u-muted { margin-top: 10px; }
+@media (max-width: 768px) {
+	.ew-parental-head h2 { flex-basis: 100%; font-size: 18px; }
+	.ew-parental-editor button, .ew-parental-editor .btn, .ew-parental-editor .u-link { min-height: 44px; }
+	.ew-parental-editor .u-fctl > input, .ew-parental-editor .u-fctl > select { min-height: 44px; }
+	.ew-parental-editor .u-fcheck { min-height: 44px; }
+	.ew-parental-editor .ew-parental-time .u-fctl { max-width: 100%; }
+	.ew-parental .u-stbl :is(td, th) { white-space: normal; }
+	.ew-parental .u-stbl :is(td, th):nth-child(2) { max-width: 112px; }
+	.ew-parental .u-stbl .u-two small { white-space: normal; }
+	.ew-parental .u-stbl .btn { padding-inline: 10px; }
+}

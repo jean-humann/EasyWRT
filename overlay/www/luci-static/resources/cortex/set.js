@@ -626,7 +626,11 @@ return baseclass.extend({
 					E('button', { 'class': 'btn cbi-button-negative important', 'click': () => {
 						ui.hideModal();
 						return stage(async () => {
-							await o.remove();
+							const staged = await o.remove();
+							if (staged === false) {
+								o.back();
+								return;
+							}
 							await uci.save();
 							await refreshChanges(true);
 							o.back();
