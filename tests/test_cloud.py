@@ -867,14 +867,14 @@ class StorageCloudPairingTest(unittest.TestCase):
                 modules = base / 'cortex'
                 modules.mkdir()
                 (modules / 'cloud.uc').write_text(
-                    'export function cloud(action, args) { return action == "status" ? { configured: true } : { ok: true }; }\n')
+                    'export function cloud(action, args) { return action == "status" ? { configured: true } : { ok: true }; };\n')
                 (modules / 'sync.uc').write_text(
                     "import * as fs from 'fs'; export function sync(action, args) { fs.writefile('"
-                    + str(base / 'sync.log') + "', action); return { ok: true }; }\n")
+                    + str(base / 'sync.log') + "', action); return { ok: true }; };\n")
                 (modules / 'usb.uc').write_text(
-                    'export function scan() { return { media: {}, volumes: [] }; }\n'
-                    'export function change() { return { ok: true }; }\n'
-                    'export function detectUSB() { return {}; }\n')
+                    'export function scan() { return { media: {}, volumes: [] }; };\n'
+                    'export function change() { return { ok: true }; };\n'
+                    'export function detectUSB() { return {}; };\n')
                 module = (ROOT / 'overlay/usr/share/ucode/cortex/storage.uc').read_text()
                 module = (module.replace('/etc/easywrt-activity', str(conf))
                     .replace('/tmp/easywrt-activity/state.json', str(ram / 'state.json'))
@@ -1356,7 +1356,7 @@ print(json.dumps({'columns': ['mac', 'rx_bytes', 'tx_bytes'],
         self.assertEqual(self.uc('connect', provider='easywrt', token=self.token), {'ok': True})
         cortex = self.base / 'cortex'
         (cortex / 'cloud.uc').write_text((self.base / 'cloud.uc').read_text())
-        (cortex / 'storage.uc').write_text('export function storage(action, args) { return { ok: true }; }\n')
+        (cortex / 'storage.uc').write_text('export function storage(action, args) { return { ok: true }; };\n')
         rpc_src = (ROOT / 'overlay/usr/share/rpcd/ucode/easywrt-cloud.uc').read_text()
         marker = "return { 'easywrt.cloud': {"
         self.assertIn("args: { checkin: true, dns: true, devices: true, backups: true }", rpc_src)
@@ -1461,6 +1461,55 @@ print(json.dumps({'columns': ['mac', 'rx_bytes', 'tx_bytes'],
         self.assertEqual(state['resumes'], [earlier])
         ubus = self.base / 'ubus.log'
         self.assertFalse(ubus.exists())
+
+    def test_pause_extension_requires_saved_deadline(self):
+        self.assertEqual(self.uc('connect', provider='easywrt', token=self.token), {'ok': True})
+        now = int(time.time())
+        self.write_state({'resumes': [{'at': now + 600, 'action': 'protection', 'value': 'on'}]})
+        # Block only the confirmation write, then let check-in save the action results.
+        self.ubus.write_text('#!/bin/sh\nmkdir conf/state.json.new\necho \'{"ok":true}\'\n')
+        self.wifi.write_text('#!/bin/sh\nrmdir conf/state.json.new\n')
+        self.respond({'actions': [
+            {'id': 1, 'type': 'adguard_pause', 'args': {'minutes': 30}},
+            {'id': 2, 'type': 'wifi_restart'}]})
+        self.assertEqual(self.uc('checkin'), {'ok': True})
+        state = self.read_state()
+        self.assertEqual(state['results'][0], {
+            'id': 1, 'ok': False, 'detail': 'AdGuard pause failed: storage'})
+        self.assertGreaterEqual(state['resumes'][0]['at'], now + 1800)
+
+    def test_rejected_pause_restores_previous_resumes(self):
+        self.assertEqual(self.uc('connect', provider='easywrt', token=self.token), {'ok': True})
+        earlier = {'at': int(time.time()) + 600, 'action': 'resume', 'value': 'Pixel'}
+        self.write_state({'resumes': [earlier]})
+        self.ubus.write_text('#!/bin/sh\necho \'{"error":"duplicate"}\'\n')
+        self.respond({'actions': [
+            {'id': 1, 'type': 'adguard_pause', 'args': {'minutes': 5, 'client': 'Pixel'}},
+            {'id': 2, 'type': 'adguard_pause', 'args': {'minutes': 15, 'client': 'Phone'}}]})
+        self.assertEqual(self.uc('checkin'), {'ok': True})
+        state = self.read_state()
+        self.assertEqual(state['resumes'], [earlier])
+        self.assertEqual([r['ok'] for r in state['results']], [False, False])
+
+    def test_uncertain_pause_keeps_earliest_recovery_for_each_target(self):
+        self.assertEqual(self.uc('connect', provider='easywrt', token=self.token), {'ok': True})
+        self.respond({'actions': [
+            {'id': 1, 'type': 'adguard_pause', 'args': {'minutes': 30}},
+            {'id': 2, 'type': 'adguard_pause', 'args': {'minutes': 15, 'client': 'Pixel'}}]})
+        for reply in ['exit 1', 'echo invalid', 'echo \'{"error":"response"}\'']:
+            with self.subTest(reply=reply):
+                self.ubus.write_text('#!/bin/sh\n' + reply + '\n')
+                now = int(time.time())
+                earlier = {'at': now + 600, 'action': 'protection', 'value': 'on'}
+                self.write_state({'resumes': [earlier]})
+                self.assertEqual(self.uc('checkin'), {'ok': True})
+                state = self.read_state()
+                self.assertEqual([r['ok'] for r in state['results']], [False, False])
+                self.assertEqual(len(state['resumes']), 2)
+                self.assertIn(earlier, state['resumes'])
+                pixel, = [r for r in state['resumes'] if r['action'] == 'resume' and r['value'] == 'Pixel']
+                self.assertLessEqual(now + 900, pixel['at'])
+                self.assertLessEqual(pixel['at'], int(time.time()) + 900)
 
     def test_checkin_skips_actions_when_disconnected_during_request(self):
         self.assertEqual(self.uc('connect', provider='easywrt', token=self.token), {'ok': True})

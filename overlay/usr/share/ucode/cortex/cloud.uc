@@ -908,9 +908,10 @@ function ubus_call(obj, method, payload) {
 function protection_call(action, value) {
 	let body = sprintf('%J', { user: '', password: '', action: action, value: value });
 	let r = ubus_call('easywrt.protection', 'configure', body);
-	if (!r.ok) return { ok: false, error: r.error };
+	if (!r.ok) return r;
 	if (type(r.data) == 'object' && r.data.ok === true) return { ok: true };
-	return { ok: false, error: type(r.data?.error) == 'string' ? r.data.error : 'failed' };
+	let error = type(r.data?.error) == 'string' ? r.data.error : null;
+	return { ok: false, error: error || 'failed', rejected: !!error && error != 'response' && error != 'unavailable' };
 }
 
 function run_resumes(st, now) {
@@ -976,14 +977,25 @@ function execute_action(act, args, st, now) {
 	if (act == 'adguard_pause') {
 		let action = args.client ? 'resume' : 'protection';
 		let value = args.client ? args.client : 'on';
-		let before = st.resumes;
-		st.resumes = filter(st.resumes, r => !(type(r) == 'object' && r.action == action && r.value == value));
-		push(st.resumes, { at: now + args.minutes * 60, action: action, value: value });
+		let before = st.resumes, at = now + args.minutes * 60;
+		let resume = { at, action, value };
+		// Until the pause is confirmed, one resume at the earlier deadline covers either outcome.
+		st.resumes = [];
+		for (let r in before) {
+			if (r.action != action || r.value != value) push(st.resumes, r);
+			else if (r.at < resume.at) resume.at = r.at;
+		}
+		push(st.resumes, resume);
 		if (!state_save(st)) {
 			st.resumes = before;
 			return { ok: false, detail: 'AdGuard pause failed: storage' };
 		}
 		let res = args.client ? protection_call('pause', args.client) : protection_call('protection', 'off');
+		if (res.rejected || (res.ok && resume.at != at)) {
+			if (res.rejected) st.resumes = before;
+			else resume.at = at;
+			if (!state_save(st)) return { ok: false, detail: 'AdGuard pause failed: storage' };
+		}
 		if (!res.ok) return { ok: false, detail: 'AdGuard pause failed: ' + res.error };
 		return { ok: true, detail: 'Paused for ' + args.minutes + ' minutes' };
 	}

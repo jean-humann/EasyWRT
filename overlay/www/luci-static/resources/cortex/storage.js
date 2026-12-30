@@ -230,7 +230,7 @@ function editor(state, modal = false) {
 					panel.replaceChildren(warn(_('Could not check cloud settings.'), true), button(_('Try again'), () => select(mode)));
 					return;
 				}
-				panel.replaceChildren(cloudModule.render(state, info, commit, message => refresh(message), {
+				panel.replaceChildren(cloudModule.render(state, info, commit, info.curl ? refresh : () => select(mode), {
 					E, el, button, note, warn, choice, approve, time, ranking, primary, consequence, data
 				}));
 			});
