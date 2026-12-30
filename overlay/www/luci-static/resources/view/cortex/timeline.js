@@ -840,7 +840,7 @@ return view.extend({
 			}
 		});
 
-		const side = E('div', { class: 'ew-tl-side' }, [
+		const side = E('div', {}, [
 			E('h2', { class: 'ew-tl-side-title' }, [ _('Timeline') ]),
 			E('hr', { class: 'ew-tl-sep' }),
 			E('h3', { class: 'ew-tl-side-h' }, [ _('Event type') ]),
@@ -971,7 +971,7 @@ return view.extend({
 		}, { passive: true });
 		const list = E('div', { class: 'ew-tl-list' }, [ this.noHistory, this.atBox, cols, this.scroller ]);
 		const body = E('div', { class: 'ew-tl-body' }, [ railCol, list ]);
-		const main = E('section', { class: 'ew-tl-main' }, [ head, body ]);
+		const main = E('section', {}, [ head, body ]);
 
 		this.root = E('div', { class: 'ew-timeline' }, [ phonebar, mobile, main ]);
 
@@ -1275,7 +1275,7 @@ return view.extend({
 				E('button', { type: 'button', class: 'ew-tl-close', 'data-focus-id': 'at:close', click: () => this.closeAt() }, [ _('Hide') ])
 			]),
 			!state ? E('p', { class: 'ew-tl-note' }, [ _('Loading…') ]) :
-				rows.length ? E('div', { class: 'ew-tl-atlist', role: 'list' }, rows) : E('p', { class: 'ew-tl-note' }, [ _('No devices recorded at this time.') ])
+				rows.length ? E('div', { role: 'list' }, rows) : E('p', { class: 'ew-tl-note' }, [ _('No devices recorded at this time.') ])
 		]);
 	},
 

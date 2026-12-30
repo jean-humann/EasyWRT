@@ -165,14 +165,13 @@ return baseclass.extend({
 		const preset = presetOf(powers, d);
 		const rssi = d.rssi_reject_assoc_rssi;
 
-		f.head(data.BAND[d.band] ? `${data.BAND[d.band]} · ${name}` : name, { cls: 'u-rad-band' });
+		f.head(data.BAND[d.band] ? `${data.BAND[d.band]} · ${name}` : name);
 		if (ws.length > 1)
 			f.chips(k('width'), _('Channel Width'), curW || ws[0], ws.map((w) => [ w, w ]), { cls: 'u-rad-w', show: (v) => v[k('tx')] != 'off' });
 		f.select(k('channel'), _('Channel'), d.channel || 'auto', chans, { cls: ws.length > 1 ? 'u-rad-ch' : null, show: (v) => v[k('tx')] != 'off' });
 		f.chips(k('tx'), _('Transmit Power'), preset, [
 			[ 'auto', _('Auto') ], [ 'high', _('High') ], [ 'medium', _('Medium') ], [ 'low', _('Low') ], [ 'custom', _('Custom') ], [ 'off', _('Disabled') ]
 		].filter(([ v ]) => powers.length || [ 'auto', 'off', preset ].includes(v)), {
-			cls: 'u-rad-tx',
 			help: d.band == '5g' ? _('Auto uses the most the radio rules allow on the channel.') : null, helpPopover: true
 		});
 		f.input(k('dbm'), '', preset == 'custom' ? (d.txpower || '') : String(powers.length ? level(powers, 'high') : ''), {

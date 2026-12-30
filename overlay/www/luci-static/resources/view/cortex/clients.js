@@ -1053,7 +1053,7 @@ return view.extend({
 					[ _('Connected for'), c.uptime ? data.fmtDuration(c.uptime) : null ]
 				])
 			]),
-			this.clientidAvailable ? cui.section(null, [ this.history(c) ], { cls: 'u-psec-chart' }) : '',
+			this.clientidAvailable ? cui.section(null, [ this.history(c) ]) : '',
 			c.rx_bytes == null ? '' : cui.section(_('Period Totals'), [
 				E('div', { 'class': 'u-pair' }, [
 					E('div', {}, [ E('span', { 'class': 'u-muted' }, [ _('Download') ]), E('strong', { 'class': 'u-down' }, [ data.fmtBytes(c.rx_bytes) ]) ]),
@@ -1264,7 +1264,7 @@ return view.extend({
 				stage(_('Reservation removal staged.'));
 			}
 		} });
-		const editor = E('div', { 'class': 'u-pfix', 'hidden': host ? null : '' }, [ ipIn ]);
+		const editor = E('div', { 'hidden': host ? null : '' }, [ ipIn ]);
 		const save = E('div', { 'class': 'u-acts-row u-mt8', 'hidden': host ? null : '' }, [
 			E('button', { 'class': 'btn', 'click': saveIp }, [ host ? _('Update') : _('Reserve') ]) ]);
 

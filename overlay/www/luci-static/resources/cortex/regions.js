@@ -396,7 +396,7 @@ function create() {
 				data.icon('chevron-left'),
 				E('span', {}, [ _('All regions') ])
 			]),
-			E('div', { 'class': 'u-reg-dhead' }, [
+			E('div', {}, [
 				E('div', { 'class': 'u-reg-dtitle' }, [
 					E('h3', { 'class': 'u-reg-title' }, regionLabel(region)),
 					E('span', { 'class': 'u-reg-dperiod' }, [ rangeLong() ])

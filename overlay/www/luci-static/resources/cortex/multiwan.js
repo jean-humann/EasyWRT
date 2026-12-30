@@ -143,7 +143,7 @@ return baseclass.extend({
 				[ _('Status'), (r) => health(r.w) ],
 				[ _('Traffic'), (r) => st.steering && r.w.share ? _('Active') : (st.active == r.w.name && st.running ? _('Active') : '-') ],
 				[ _('Use'), (r) => r.on ],
-				[ '', (r) => E('span', { 'style': 'display:inline-flex;gap:4px;white-space:nowrap' }, [ r.up, r.down, r.del ]), 'u-tr' ]
+				[ '', (r) => E('span', { 'style': 'display:inline-flex;gap:4px;white-space:nowrap' }, [ r.up, r.down, r.del ]) ]
 			], rows, null, _('No WAN is assigned to failover yet.'));
 
 			const extra = st.candidates.filter((n) => !wans.some((w) => w.name == n));

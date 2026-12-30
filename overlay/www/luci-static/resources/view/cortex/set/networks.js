@@ -585,7 +585,7 @@ return view.extend({
 		}
 
 		return E('div', { 'class': 'u-form u-nw-glob' }, [
-			E('p', { 'class': 'u-muted u-nw-glob-note', 'id': 'u-nw-glob-note' }, [
+			E('p', { 'class': 'u-muted', 'id': 'u-nw-glob-note' }, [
 				_('These settings are read-only here because they belong to the LAN zone or bridge. Use the link on a row to change them, or create a port profile below.')
 			]),
 			row(_('Default Security Posture'), E('div', {}, [ radio('nw-posture', [ [ 'allow', _('Allow All') ], [ 'block', _('Block All') ] ], posture,

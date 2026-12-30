@@ -1148,7 +1148,7 @@ return view.extend({
 							client.globalServices === false ? _('Blocked services: %d.').format((client.services || []).length) : ''].filter(Boolean).join(' ');
 					devices.push(line(E('div', { class: 'ew-grow' }, [
 						E('strong', {}, [client.name]), note(hint),
-						E('details', { class: 'ew-client-zoom' }, [
+						E('details', {}, [
 							E('summary', {}, [_('Device details')]),
 							note((client.ids || []).join(', ')),
 							...clientBlocks(client, state.blocks)
