@@ -1,6 +1,7 @@
 """Exercise lifecycle hooks for the expanded optional pilot modules."""
 from pathlib import Path
 import os
+import runpy
 import shutil
 import subprocess
 import tempfile
@@ -331,6 +332,22 @@ class DnsActivityHookTest(ModuleHookBase):
 
 
 class ReloadOnlyHookTest(ModuleHookBase):
+    def test_history_packages_install_the_same_guarded_uplink_hook_as_the_installer(self):
+        build = runpy.run_path(str(ROOT / 'packaging/build-pilot.py'))
+        scripts = (build['ipk_hook']('install', 'upgrade', HOOKS['history']),
+                   build['fixed_hook']('upgrade', HOOKS['history']))
+        expected = (ROOT / 'install.sh').read_text().split("<<'HISTORY' || return 1\n")[1].split('\nHISTORY\n')[0] + '\n'
+        for script in scripts:
+            root, _, env, _ = self.make_root('history')
+            hook = root / 'etc/hotplug.d/iface/95-easywrt-history'
+            subprocess.run(['sh'], input=script, env=dict(env, IPKG_INSTROOT=str(root)), check=True)
+            self.assertFalse(hook.exists())
+            subprocess.run(['sh'], input=script, env=env, check=True)
+            self.assertEqual(hook.read_text(), expected)
+            hook.write_text('# local hook\n')
+            subprocess.run(['sh'], input=script, env=env, check=True)
+            self.assertEqual(hook.read_text(), '# local hook\n')
+
     def test_history_never_takes_over_collectd_or_rrdtool(self):
         root, log, env, _ = self.make_root(
             'history', extra_commands=('collectd', 'rrdtool'))

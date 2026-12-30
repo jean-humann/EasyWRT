@@ -45,7 +45,7 @@ function activityView({ storageRoute = false, protectionRoute = false, adguard =
   });
   const snap = state === null ? null : {
     enabled: true, source, available: true, total: 10, unique: 2, since: 1,
-    adguard, apps: [], sites: [], domains: []
+    adguard, apps: [], sites: [], domains: [], ...state
   };
   const env = {
     view: { extend: o => o }, E, _: s => s, window, document,
@@ -188,6 +188,19 @@ test('DNS Activity renders safely when the menu or snapshot is unavailable', asy
   assert.equal(unavailable.calls.configure, 0);
 });
 
+
+test('an opted-in collector without a snapshot can be resumed without resetting counts', async () => {
+  for (const source of ['adguard', 'dnsmasq']) {
+    const v = activityView({ source, state: { available: false } });
+    const root = v.view.render(await v.view.load());
+    const resume = [...root.querySelectorAll('a')].find(a => a.textContent === 'Resume collection');
+    assert.ok(resume);
+    assert.equal(v.calls.configure, 0);
+    resume.click();
+    const submit = v.modal().flatMap(el => [...el.querySelectorAll('button')]).at(-1);
+    assert.equal(submit.textContent, source === 'adguard' ? 'Collect from AdGuard Home' : 'Collect from dnsmasq');
+  }
+});
 
 test('DNS Activity guidance follows the selected source rather than the AdGuard capability flag', async () => {
   const adguard = activityView({ source: 'adguard', adguard: false });

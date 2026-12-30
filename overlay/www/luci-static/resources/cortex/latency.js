@@ -511,7 +511,8 @@ const Widget = baseclass.extend({
 		const ts = st.targets.filter((t) => t.enabled);
 
 		/* the name says each target and its value (an aria-label would hide them) */
-		dom.content(this.bar, [ data.icon('globe'), E('span', { 'class': 'u-cx-sr' }, [ _('Internet Latency') ]), ...(ts.length ? ts.slice(0, 3).map((t) => E('span', { 'class': `u-dlat-t ${level(t)}`,
+		dom.content(this.bar, !st.enabled ? [ E('span', { 'class': 'u-dlat-t' }, [ _('Latency monitoring is off') ]) ] :
+			[ data.icon('globe'), E('span', { 'class': 'u-cx-sr' }, [ _('Internet Latency') ]), ...(ts.length ? ts.slice(0, 3).map((t) => E('span', { 'class': `u-dlat-t ${level(t)}`,
 			'data-tip': `${t.name} · ${LEVEL[level(t)]}` }, [ avatar(t), E('span', { 'class': 'u-cx-sr' }, [ `${t.name}:` ]), t.current != null ? ms(t.current) : '-' ])) : [ _('No latency targets') ]) ]);
 
 		if (!ts.length) {
