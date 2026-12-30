@@ -10,7 +10,7 @@
 
 import * as fs from 'fs';
 
-export const SERVICES = [ 'adguard', 'usteer', 'sqm' ];
+export const SERVICES = [ 'adguard', 'usteer', 'sqm', 'parental' ];
 export const STATE_PATH = '/etc/easywrt/service-ownership.json';
 export const BACKUP_ROOT = '/etc/easywrt/backups';
 export const TX_DIR = '/etc/easywrt/transactions';

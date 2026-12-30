@@ -18,6 +18,7 @@ are unchanged. Every overlay file has one package owner.
 | `cloud` | `easywrt-addon-cloud` | core, `easywrt-addon-storage` | Optional Cloudflare history upload and credentials |
 | `storage` | `easywrt-addon-storage` | core | Log storage destination, USB preparation and mount guards |
 | `sqm` | `easywrt-addon-sqm` | core | Smart Queue settings and dashboard/Internet integration |
+| `parental` | `easywrt-addon-parental` | core | Timed network and device restrictions |
 
 Existing packages remain: core `luci-theme-easywrt`, `easywrt-wifi`,
 `easywrt-multiap`, `easywrt-addon-speedtest`, `easywrt-addon-adguard`,
@@ -117,6 +118,10 @@ independent; neither requires the other.
 ### sqm
 - `www/luci-static/resources/cortex/sqm.js` supplies WAN fields and the dashboard widget.
 - `usr/share/ucode/cortex/sqm.uc`, the `easywrt-sqm.uc` rpcd plugin and its ACL provide reviewed changes and recovery. The browser has read-only SQM UCI access. OpenWrt’s sqm-scripts owns the queues and service.
+
+### parental
+- `usr/share/ucode/cortex/parental.uc`, the `easywrt-parental.uc` rpcd plugin and its ACL own profile changes. The menu and `view/cortex/set/parental.js` ship together.
+- `/etc/init.d/easywrt-parental` and `/usr/libexec/easywrt-parental` reconcile the tagged cron line and private `inet easywrt_parental` table. Removal stops enforcement but keeps `/etc/config/easywrt_parental` and its ownership record.
 
 ## Explicit deferrals
 

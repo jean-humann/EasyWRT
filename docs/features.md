@@ -27,6 +27,19 @@ Install the Smart Queue add-on and OpenWrt’s **sqm-scripts** for your exact fi
 
 Active external queues and changed EasyWRT queues are read-only. Turn off an owned queue before removing its connection. Turning it off keeps its rates. **Restore previous settings** undoes the last change if the saved configuration still matches. Removing the add-on leaves SQM running as configured.
 
+## Parental controls (development build)
+
+Install the Parental controls add-on on the routing gateway. It needs firewall4, nftables and cron. Check the router’s time and time zone. Turn off software and hardware flow offloading before enabling controls. Installing the add-on does not activate any rules.
+
+In **Settings → Parental controls**, add a profile, pick its network and choose a whole network or selected devices. **Client Devices → Parental controls** prefills a device address. Add weekly schedules in router time; an overnight window belongs to its starting day. Review the scope and times, then confirm.
+
+- A whole-network pause blocks IPv4 and IPv6 forwarding **both ways**, including traffic between routed networks. It does not isolate peers on the same bridge or cut off the router’s own services.
+- A device rule matches outgoing traffic by source MAC on that network. It cannot block all incoming traffic. A changed address, a routed access point or another gateway can bypass it. Use a dedicated network for stronger coverage.
+- **Pause** adds a timer. **Resume** clears it without cancelling a schedule. **Allow temporarily** skips the profile’s schedule for the selected time, not other firewall rules. Saving profiles or rebooting clears timers.
+- Rules refresh every minute. If refresh stops, restrictions expire within three minutes. Turning controls off or removing the add-on keeps profiles and schedules. Review retained profiles to reactivate them after reinstallation.
+
+These controls do not change DNS, web filtering or the separate **Block** and **Disconnect** actions.
+
 ## Access points
 
 **No Lookout, usteer, agent or additional web service is required for adoption.** Use a trusted HTTPS or SSH-forwarded LuCI session. On the controller only, install `openssh-client openssh-keygen` with APK or OPKG. This can switch the system's default SSH/SCP clients; EasyWRT never does this automatically.
