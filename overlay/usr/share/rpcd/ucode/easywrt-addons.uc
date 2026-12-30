@@ -80,7 +80,8 @@ const FEATURES = {
 	channels: { name: 'Channel AI', packages: [ 'ucode-mod-uloop', 'ucode-mod-nl80211' ] },
 	protection: { name: 'DNS protection', packages: [ 'ucode-mod-socket' ] },
 	protection_pairing: { name: 'Protection account pairing', packages: [ 'python3-light', 'python3-bcrypt', 'coreutils-stat', 'curl' ] },
-	vpn: { name: 'VPN server', packages: [ 'luci-proto-wireguard', 'wireguard-tools' ] }
+	vpn: { name: 'VPN server', packages: [ 'luci-proto-wireguard', 'wireguard-tools' ] },
+	wifi_qr: { name: 'WiFi QR codes', packages: [ 'luci-lib-uqr' ] }
 };
 const ADGUARD_CONFIG = '/etc/adguardhome/adguardhome.yaml';
 const ADGUARD_INIT = '/etc/init.d/adguardhome';

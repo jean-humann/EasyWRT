@@ -950,7 +950,8 @@ return view.extend({
 				dom.content(qr, svg);
 			}).catch(() => {
 				qr.remove();
-				dom.content(msg, _('QR codes are not available on this router.'));
+				dom.content(msg, [ _('QR codes need the luci-lib-uqr package.'), ' ',
+					E('a', { 'class': 'u-link', 'href': L.url('admin/settings/management') }, [ _('Open Feature dependencies') ]) ]);
 			});
 		};
 

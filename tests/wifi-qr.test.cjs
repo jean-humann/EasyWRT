@@ -309,7 +309,8 @@ test('missing uqr shows a plain message and leaves the page working', async () =
 
   assert.ok(h.calls.modal);
   assert.equal(h.calls.modal.querySelector('svg'), null);
-  assert.match(h.calls.modal.textContent, /QR codes are not available on this router\./);
+  assert.match(h.calls.modal.textContent, /QR codes need the luci-lib-uqr package\./);
+  assert.match(h.calls.modal.querySelector('a').getAttribute('href'), /admin\/settings\/management$/);
   assert.ok(root.querySelector('table'));
   assert.ok(h.wifi.groups().length > 0);
 });

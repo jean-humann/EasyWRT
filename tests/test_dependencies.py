@@ -46,6 +46,8 @@ PATHS = [
     '/www/luci-static/resources/cortex/wg.js',
     '/www/luci-static/resources/protocol/wireguard.js',
     '/usr/bin/wg',
+    '/www/luci-static/resources/view/cortex/set/wifi.js',
+    '/www/luci-static/resources/uqr.js',
 ]
 KEYS = {'live', 'clients', 'activity', 'history', 'measurements', 'channels', 'protection', 'protection_pairing', 'vpn'}
 PAIRING = {'python3-light', 'python3-bcrypt', 'coreutils-stat', 'curl'}
@@ -348,6 +350,18 @@ class DependenciesTest(unittest.TestCase):
                 self.assertNotIn('vpn', result['missing'])
                 self.assertEqual(result['modules']['vpn'],
                                  {'installed': False, 'healthy': False, 'missing': []})
+
+    def test_wifi_qr_library_is_reported_only_with_the_wifi_add_on(self):
+        for exe in BINS:
+            with self.subTest(exe=exe):
+                self.reset_root()
+                self.full_runtime()
+                lib = self.make_lib(exe)
+                self.assertNotIn('wifi_qr', self.run_deps(exe, lib)['missing'])
+                self.add('/www/luci-static/resources/view/cortex/set/wifi.js')
+                self.assertEqual(self.run_deps(exe, lib)['missing']['wifi_qr'], ['luci-lib-uqr'])
+                self.add('/www/luci-static/resources/uqr.js')
+                self.assertEqual(self.run_deps(exe, lib)['missing']['wifi_qr'], [])
 
     def test_optional_modules_report_presence_and_no_phantom_missing(self):
         for exe in BINS:
