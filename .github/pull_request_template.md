@@ -22,6 +22,8 @@ Use sample data and the same page and window size for both. Mark the changed are
 | Desktop | | |
 | Phone (390 px) | | |
 
+<!-- New page or changed flow: add the result of docs/personas.md, one line per person. -->
+
 ## Router changes
 
 <!-- New or changed packages, services, permissions, stored settings, or upgrade and removal steps. Otherwise write "None". -->

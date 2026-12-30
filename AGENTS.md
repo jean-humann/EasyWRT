@@ -6,6 +6,7 @@ Before any UI work, follow this order:
 2. Name the closest existing page and copy its structure and helpers. Settings pages use `cortex/set.js` (`set.box`, `set.table`, `set.Form`, `set.editor`) and `cortex/ui.js` (`cui.drawer`); do not hand-build forms or unstyled classes.
 3. List saved items first; edit one item in a drawer/editor. Keep state, immediate actions, saved fields and destructive actions separate.
 4. Add sample data for a new page in `demo/demo.js` and `demo/sample.js`, render it, and look at it at desktop and 390 px phone width in light and dark. Fix what is wrong before finishing.
+5. For a new page or a changed flow, do the [persona check](docs/personas.md) on the rendered page. Report what passed, what failed and what you could not check.
 
 Summary rule: if a design choice only exists to show that its maker could make it, delete it.
 
