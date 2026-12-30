@@ -69,7 +69,7 @@ function unavailable() {
 }
 
 // Only the LuCI helpers used by these views. No router transport or credentials.
-let ticks = 0, idle = 0, cancelled = false;
+let ticks = 0, idle = 0, cancelled = false, parentalErrorShown = false;
 function health() {
   const time = Date.now(), step = Math.floor(time / 3000);
   const [down, up] = interfaceRates('wan', time / 1000);
@@ -107,9 +107,9 @@ const modules = {
     get_first(name, type, key) { return this.get(name, `@${type}[0]`, key); }
   },
   ui: { addNotification: unavailable, menu: { load: async () => menu, getChildren: node => Object.values(node.children) },
-    showModal(title, body) {
+    showModal(title, body, ...classes) {
       const opener = document.activeElement;
-      const dialog = E('dialog', { class: 'modal' }, [E('h4', {}, title), body]);
+      const dialog = E('dialog', { class: ['modal', ...classes].filter(Boolean).join(' ') }, [E('h4', {}, title), body]);
       const onKey = ev => { if (ev.key === 'Escape') { ev.preventDefault(); dialog.close(); } };
       document.addEventListener('keydown', onKey, true);
       dialog.addEventListener('close', () => {
@@ -149,6 +149,28 @@ const modules = {
       if (method === 'onboarding') return mac ? { ok: false, error: 'Read-only demo' } : { state: 'none', step: null, mode: null, addons: [] };
       if (method === 'adguard_service_state') return { ok: true, ownership: { mode: 'managed', origin: 'demo' }, installed: true, ready: true, setup: true };
       if (method === 'job_status') return { done: true, ok: false, error: 'unavailable' };
+      return { ok: false, error: 'Read-only demo' };
+    }
+    if (object === 'easywrt.parental') {
+      if (method === 'status') {
+        if (location.hash === '#error' && !parentalErrorShown) {
+          parentalErrorShown = true;
+          throw new Error('Parental controls are unavailable');
+        }
+        if (location.hash === '#empty') return { ...parental, present: false, enabled: false,
+          config: { profiles: [], windows: [] }, active: [], paused: [], pauses: {}, allows: {}, active_networks: [],
+          runtime: { ...parental.runtime, active: [], last_error: null }, table: { exists: false, owned: false, error: null },
+          cron: { present: false }, checked: false };
+        return parental;
+      }
+      if (method === 'review') {
+        const config = mac || { profiles: [], windows: [] };
+        const enabled = range === true || range === 1 || range === '1';
+        return { ok: true, blockers: [], fingerprint: 'demo'.repeat(16), generation: 'demo',
+          draft: { enabled, profiles: config.profiles || [], windows: config.windows || [] },
+          changes: { was_present: true, was_enabled: parental.enabled, will_enabled: enabled,
+            profiles: (config.profiles || []).length, windows: (config.windows || []).length } };
+      }
       return { ok: false, error: 'Read-only demo' };
     }
     if (object === 'easywrt.protection' && method === 'engine')
@@ -420,7 +442,7 @@ function navigation(page) {
       ['WiFi', id => id.startsWith('settings/wifi') || id === 'settings/profiles' || id === 'settings/accesspoints'],
       ['Networks', id => id === 'settings/networks'],
       ['Internet', id => id === 'settings/internet'],
-      ['Security', id => id === 'settings/protection'],
+      ['Security', id => id === 'settings/protection' || id === 'settings/parental'],
       ['Traffic', id => id === 'settings/activity' || id === 'settings/storage'],
       ['Services', id => id === 'settings/addons'],
       ['System', id => id === 'settings/management' || id === 'settings/onboarding'],

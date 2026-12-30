@@ -175,3 +175,31 @@ const inventory = {
     update_available: false, action: 'open', route, reason: null, dependencies: []
   }))
 };
+
+const parentalClockDate = new Date(now * 1000);
+const parentalPause = now + 45 * 60;
+const parental = {
+  present: true, enabled: true, generation: 'demo', coverage: 'network_bidirectional_device_outbound',
+  config: {
+    profiles: [
+      { id: 'kids', name: 'Kids Wi-Fi', network: 'kids', scope: 'network', macs: [] },
+      { id: 'tablet', name: 'Kids tablet', network: 'lan', scope: 'devices', macs: [ snap.clients[6].mac ] }
+    ],
+    windows: [
+      { id: 'school', profile: 'kids', days: [ 'mon', 'tue', 'wed', 'thu', 'fri' ], start: '21:00', end: '07:00', enabled: true },
+      { id: 'weekend', profile: 'kids', days: [ 'sat', 'sun' ], start: '22:30', end: '08:00', enabled: true },
+      { id: 'bedtime', profile: 'tablet', days: [ 'sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat' ], start: '20:00', end: '07:00', enabled: true }
+    ]
+  },
+  networks: [ { name: 'lan', device: 'br-lan' }, { name: 'kids', device: 'br-lan.20' } ],
+  active: [ { profile: 'kids', reasons: [ 'manual' ], manual_expires: parentalPause, schedule: false } ],
+  paused: [ 'kids' ], active_networks: [ { device: 'br-lan.20', profiles: [ 'kids' ], timeout: 2700 } ],
+  pauses: { kids: parentalPause }, allows: {},
+  runtime: { last_ok: now - 20, last_error: null, active: [ 'kids' ], generation: 'demo', updated: now - 20 },
+  offload: { software: false, hardware: false, live: false, active: false },
+  blockers: [], table: { exists: true, owned: true, error: null }, cron: { present: true },
+  time: now, clock: { hour: parentalClockDate.getHours(), min: parentalClockDate.getMinutes(),
+    wday: parentalClockDate.getDay(), mday: parentalClockDate.getDate(), mon: parentalClockDate.getMonth() + 1,
+    year: parentalClockDate.getFullYear() },
+  drift: false, boot: true, recovery: false, checked: true
+};

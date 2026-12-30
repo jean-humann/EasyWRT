@@ -12,10 +12,7 @@ const NAME = /^(?:u|ew)-[A-Za-z0-9_]+(?:-[A-Za-z0-9_]+)*$/;
 /* Names JS or a test looks up but no stylesheet styles. Each entry needs the hook that reads it. */
 const HOOKS = {
 	'ew-addon': 'set/addons.js queries ".ew-addon [data-action], .ew-addon a[href], .ew-addon button:not([disabled])" to find its controls',
-	'ew-days': 'tests/parental.test.cjs ticks a day through ".ew-days input[type=checkbox]"',
 	'ew-editor': 'profiles.js queries ".u-ap-head button, .ew-editor button, .ew-editor input, .ew-editor select" to disable the editor',
-	'ew-parental-profile': 'tests/parental.test.cjs reads the name input through ".ew-parental-profile input"',
-	'ew-parental-review': 'set/parental.js queries ".ew-parental-review" to repaint the review box',
 	'u-cp-restore': 'tests/chanai-ui-polish.test.cjs checks the restore row through closest(".u-cp-restore")',
 	'u-editor': 'tests/management.test.cjs swaps the editor out through ".u-editor"',
 	'u-feat-body': 'tests/management.test.cjs finds the feature status and alert lines through ".u-feat-body [role]"',

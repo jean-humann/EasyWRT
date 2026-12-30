@@ -780,10 +780,12 @@ return baseclass.extend({
 	 */
 	drawerTurn: 0,
 
-	drawer(title, build) {
+	drawer(title, build, onclose) {
 		this.drawerTurn++;
 
 		const panel = this.formDrawer ??= new Panel({});
+		if (!panel.opts) panel.opts = {};
+		panel.opts.onclose = onclose || null;
 
 		const close = () => panel.close();
 		const body = build(close);
