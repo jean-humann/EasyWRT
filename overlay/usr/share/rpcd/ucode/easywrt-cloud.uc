@@ -23,10 +23,34 @@ function select(action, args) {
 }
 /* each read is a request to the cloud; the router uploads at the configured interval */
 let usage_cache;
-function usage() {
-	if (!usage_cache || time() - usage_cache.at >= 300 || time() < usage_cache.at)
+function usage_value(fetch) {
+	if (fetch && (!usage_cache || time() - usage_cache.at >= 300 || time() < usage_cache.at))
 		usage_cache = { at: time(), value: usage_extra() };
-	return usage_cache.value;
+	return usage_cache ? usage_cache.value : { error: 'not_ready' };
+}
+let bus;
+function session_can_fetch(sid) {
+	if (type(sid) != 'string' || !length(sid))
+		return false;
+	try {
+		bus ??= require('ubus').connect();
+		if (!bus)
+			return false;
+	} catch (e) {
+		return false;
+	}
+	return bus;
+}
+function usage(req) {
+	let sid = req?.args?.ubus_rpc_session;
+	let b = session_can_fetch(sid);
+	if (!b)
+		return usage_value(false);
+	return b.defer('session', 'get', { ubus_rpc_session: sid, keys: [ 'acls' ] }, (rc, got) => {
+		let acls = rc == 0 && type(got) == 'object' ? got.acls : null;
+		let admin = type(acls) == 'object' && (exists(acls, 'luci-app-cortex') || exists(acls, '*'));
+		req.reply(usage_value(admin));
+	});
 }
 function summary() {
 	const info = storage('cloudStatus');
