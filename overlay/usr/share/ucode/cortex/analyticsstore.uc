@@ -108,7 +108,10 @@ function unsavedMax(key) {
 // Runs just before the drive's file is replaced. Adding the copy again after a
 // reboot would count traffic twice.
 function dropUnsaved(key) {
-	return !fs.lstat(unsavedPath(key)) || fs.unlink(unsavedPath(key));
+	if (!fs.lstat(unsavedPath(key))) return true;
+	if (!fs.unlink(unsavedPath(key))) return false;
+	system([ 'sync' ]); // A power cut must not bring the copy back.
+	return true;
 }
 
 export function read(key) {

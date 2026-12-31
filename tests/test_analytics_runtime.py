@@ -698,6 +698,30 @@ print(sprintf('%J', [store.loadUnsaved(), store.restore(mergers)]));
             self.assertEqual(self.region_total(path), 1500)
             self.assertFalse(copy.exists())
 
+    def test_router_copy_is_kept_until_memory_can_be_written(self):
+        fast_service(self.fx)
+        path, flag = self.pending_fixture('events', [old_event(1767261500, 'Boot')])
+        code = "import * as store from 'cortex.analyticsstore'; store.pin();"
+        new = json.dumps([old_event(1767261600, 'New')])
+        self.assertTrue(self.fx.run_expr(
+            code + f"store.markPending(); store.write('events', {new}); print(sprintf('%J', store.keepUnsaved()));"))
+        copy = self.fx.etc_dir / 'unsaved-events.json'
+        self.reboot()
+        flag.write_text('1')
+        # A file in place of the RAM directory makes every write fail.
+        self.fx.ram_dir.write_text('')
+        proc = self.fx.start_service()
+        try:
+            time.sleep(0.5)
+            self.assertTrue(copy.exists())
+            self.fx.ram_dir.unlink()
+            self.fx.wait_for(lambda: len(json.loads(path.read_text())) == 2)
+        finally:
+            proc.terminate()
+            proc.communicate(timeout=6)
+        self.assertEqual([e['action'] for e in json.loads(path.read_text())], ['Boot', 'New'])
+        self.assertFalse(copy.exists())
+
     def test_full_size_history_fits_in_the_router_copy(self):
         self.pending_fixture('events', [])
         code = "import * as store from 'cortex.analyticsstore'; store.pin();"
