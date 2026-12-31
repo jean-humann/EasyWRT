@@ -685,7 +685,7 @@ return view.extend({
 					return setErr(_('Enter your current password to confirm.'));
 				setErr('');
 				actionBtn.disabled = true;
-				Promise.resolve().then(() => callUpdate(acc.username, acc.role, acc.display_name || '', disabling, currentPw)).then((res) => {
+				Promise.resolve().then(() => callUpdate(acc.username, null, null, disabling, currentPw)).then((res) => {
 					if (res?.ok) {
 						ui.hideModal?.();
 						this.notify(disabling ? _('Account disabled.') : _('Account enabled.'));

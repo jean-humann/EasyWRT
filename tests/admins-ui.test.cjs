@@ -333,8 +333,10 @@ test('Account create, edit, disable, reset password, and delete require step-up 
 			update: (args, state) => {
 				const acc = state.accounts.find((a) => a.username === args[0]);
 				if (acc) {
-					acc.role = args[1];
-					acc.display_name = args[2];
+					if (args[1] != null && args[1] !== '')
+						acc.role = args[1];
+					if (typeof args[2] === 'string')
+						acc.display_name = args[2];
 					acc.disabled = args[3];
 				}
 				return { ok: true };
@@ -411,6 +413,8 @@ test('Account create, edit, disable, reset password, and delete require step-up 
 	assert.equal(h.getModal(), null);
 	const toggleCall = h.rpcCalls.filter((c) => c.method === 'update')[1];
 	assert.equal(toggleCall.args[0], 'alice');
+	assert.equal(toggleCall.args[1], null);
+	assert.equal(toggleCall.args[2], null);
 	assert.equal(toggleCall.args[3], true);
 
 	// 4. Reset password for alice.
@@ -539,6 +543,43 @@ test('Read-only ACL mode shows read-only notice and hides all mutators across Ac
 	assert.equal(h.root.querySelector('[data-action="revoke-session"]'), null);
 	assert.equal(h.root.querySelector('[data-action="save-timeout"]'), null);
 	assert.equal(h.root.querySelector('input[name="timeout_minutes"]').disabled, true);
+});
+
+test('Enable/disable sends only enabled state and cannot restore a stale role or display name', async () => {
+	const h = await mountAdminsView({
+		accounts: [
+			{ username: 'root', role: 'admin', role_label: 'Administrator', display_name: 'Primary', disabled: false, is_root: true, is_current: true, active_sessions: 1 },
+			{ username: 'bob', role: 'admin', role_label: 'Administrator', display_name: 'Old Name', disabled: true, is_root: false, is_current: false, active_sessions: 0 }
+		],
+		handlers: {
+			update: (args, state) => {
+				const acc = state.accounts.find((a) => a.username === args[0]);
+				if (acc) {
+					if (args[1] != null && args[1] !== '')
+						acc.role = args[1];
+					if (typeof args[2] === 'string')
+						acc.display_name = args[2];
+					acc.disabled = args[3];
+				}
+				return { ok: true };
+			}
+		}
+	});
+	// Another admin demoted bob while this page was open.
+	h.state.accounts = h.state.accounts.map((a) => a.username == 'bob'
+		? Object.assign({}, a, { role: 'viewer', role_label: 'Viewer', display_name: 'New Name' })
+		: a);
+	h.root.querySelector('[data-action="toggle-status"][data-user="bob"]').click();
+	const modal = h.getModal();
+	modal.querySelector('input[name="current_password"]').value = 'RootPass123!';
+	modal.querySelector('form').dispatchEvent(new h.window.Event('submit', { cancelable: true }));
+	await flush();
+	const call = h.rpcCalls.find((c) => c.method === 'update');
+	assert.deepEqual(call.args, ['bob', null, null, false, 'RootPass123!']);
+	const bob = h.state.accounts.find((a) => a.username === 'bob');
+	assert.equal(bob.role, 'viewer');
+	assert.equal(bob.display_name, 'New Name');
+	assert.equal(bob.disabled, false);
 });
 
 async function mountMenu({ includeAdminsRoute, dispatchpath = ['admin', 'admins'] }) {
