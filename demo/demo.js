@@ -180,6 +180,7 @@ const modules = {
     if (object === 'easywrt.storage' && method === 'status') return { mode: 'ram', collecting: true, volumes: [] };
     if (object === 'easywrt.activity' && method === 'snapshot') return activity;
     if (object === 'easywrt.timeline' && method === 'events') return { events: timelineEvents, persistent: false, truncated: false };
+    if (object === 'easywrt.logs') return { ok: true, text: events + '\n' + extraEvents };
     if (object === 'cortex.hw' && method === 'hardware') return hardware;
     if (object === 'cortex.hw' && method === 'offload') return { software: true, hardware: false, hardware_driver: false, flows: { total: 412, software: 118, hardware: 0 } };
     if (object === 'cortex.hw' && method === 'processes') return {
