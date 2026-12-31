@@ -1259,7 +1259,8 @@ test('menu-easywrt routes Admins rail icon directly to admin/admins when install
 	assert.equal(adminsLink.getAttribute('href'), '/cgi-bin/luci/admin/admins');
 	assert.equal(adminsLink.classList.contains('active'), true);
 	assert.equal(settingsLink.classList.contains('active'), false);
-	const sideLinks = [...withAddon.document.querySelectorAll('#u-snav a')].map((a) => a.getAttribute('href'));
+	const sideLinks = [...withAddon.document.querySelectorAll('#u-snav-list a')].map((a) => a.getAttribute('href'));
+	assert.ok(sideLinks.some((h) => h && h.includes('/admin/settings/management')));
 	assert.equal(sideLinks.some((h) => h && h.includes('/admin/admins')), false);
 
 	// Addon absent -> preserves fallback to admin/settings/management#password.
