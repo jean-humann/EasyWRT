@@ -57,6 +57,18 @@ if (!samplerLock || !samplerLock.lock('xn')) exit(1);
 // marker before an asynchronous stop completes, never checkpoint to the new one.
 let storageMode = type(store.pin) == 'function' ? store.pin() : mode();
 
+// Read back history a reboot interrupted, once the clock is set. Retry a failed
+// memory write: going on would let the next save remove a copy not read yet.
+let loaded = null;
+while (!stopping && enabled()) {
+	attempt('load', () => {
+		loaded = store.loadUnsaved?.();
+		return !loaded?.error || loaded.error == 'clock';
+	});
+	if (index([ 'clock', 'pending', 'write' ], loaded?.error) < 0) break;
+	sleep(1000);
+}
+
 // The approved USB volume may mount after this service starts. Capture to
 // RAM even while it is missing, and merge once the drive returns.
 const mergers = {
@@ -81,16 +93,18 @@ while (!stopping && enabled()) {
 		attempt('events', () => history.capture());
 		attempt('states', () => devicestate.capture());
 	}
-	if (ready) attempt('checkpoint', () => {
+	let saved = ready && attempt('checkpoint', () => {
 		let r = store.checkpoint();
 		if (r?.error == 'usb') reattach();
 		return !(type(r) == 'object' && r && r.error);
 	});
+	if (!saved) attempt('copy', () => store.keepUnsaved?.());
 
 	for (let n = 0; n < INTERVAL && !stopping && enabled(); n++)
 		sleep(1000);
 }
 
 try {
-	if (ready && mode() == storageMode) store.checkpoint(true);
+	let r = ready && mode() == storageMode ? store.checkpoint(true) : null;
+	if (!ready || r?.error) store.keepUnsaved?.(true);
 } catch (e) {}

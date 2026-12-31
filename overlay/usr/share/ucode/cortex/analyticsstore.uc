@@ -65,7 +65,7 @@ function encode(obj, max) {
 	return data;
 }
 
-function atomicWrite(base, name, data, max) {
+function atomicWrite(base, name, data, max, before) {
 	max = max || MAX_BYTES;
 	let target = base + '/' + name;
 	let st = fs.lstat(target);
@@ -88,11 +88,30 @@ function atomicWrite(base, name, data, max) {
 			fs.unlink(tmp);
 			return false;
 		}
-		if (fs.rename(tmp, target)) return true;
+		if ((!before || before()) && fs.rename(tmp, target)) return true;
 		fs.unlink(tmp);
 		return false;
 	}
 	return false;
+}
+
+// Router copy of history the approved drive has not received yet.
+function unsavedPath(key) {
+	return FLASH_DIR + '/unsaved-' + key + '.json';
+}
+
+// The copy also names its drive, so leave room beside full-size history.
+function unsavedMax(key) {
+	return keyMax(key, 'flash') + 512;
+}
+
+// Runs just before the drive's file is replaced. Adding the copy again after a
+// reboot would count traffic twice.
+function dropUnsaved(key) {
+	if (!fs.lstat(unsavedPath(key))) return true;
+	if (!fs.unlink(unsavedPath(key))) return false;
+	system([ 'sync' ]); // A power cut must not bring the copy back.
+	return true;
 }
 
 export function read(key) {
@@ -382,7 +401,8 @@ export function checkpoint(force) {
 						result = { error: 'space' };
 						break;
 					}
-					if (!atomicWrite(t.path, item.key + '.json', item.data, item.max)) {
+					if (!atomicWrite(t.path, item.key + '.json', item.data, item.max,
+						() => t.mode != 'usb' || dropUnsaved(item.key))) {
 						result = { error: 'write' };
 						break;
 					}
@@ -519,5 +539,51 @@ export function restore(mergers) {
 		}
 	} catch (e) { result = { error: 'storage' }; }
 	if (t.fd) t.fd.close();
+	return result;
+};
+
+// While the drive cannot be saved to, copy RAM history to the router once a day
+// and on stop, so a reboot does not lose it. It belongs to the approved drive.
+export function keepUnsaved(force) {
+	if (pin() != 'usb' || !pinnedDrive || changed()) return true;
+	if (!private(fs.lstat(FLASH_DIR))) return false;
+	let p = pendingRead();
+	if (!p.ok) return false;
+	let ok = true;
+	for (let key in KEYS) {
+		let max = unsavedMax(key), path = unsavedPath(key);
+		let st = fs.lstat(path), now = time();
+		if (st && !force && st.mtime <= now && now - st.mtime < 86400) continue;
+		let val = read(key);
+		if (val == null) continue;
+		let entry = p.entries[key];
+		let data = encode({ drive: pinnedDrive,
+			pending: entry != null && (entry == '' || entry == stamp(key)), data: val }, max);
+		if (data == null || !hasSpace(FLASH_DIR, length(data)) ||
+		    !atomicWrite(FLASH_DIR, 'unsaved-' + key + '.json', data, max)) ok = false;
+	}
+	return ok;
+};
+
+// After a reboot, put the router copy back in RAM before anything is captured.
+export function loadUnsaved() {
+	if (pin() != 'usb' || !pinnedDrive) return { ok: true };
+	if (!private(fs.lstat(FLASH_DIR))) return { error: 'directory' };
+	let p = pendingRead();
+	if (!p.ok) return { error: 'pending' };
+	let result = { ok: true };
+	for (let key in KEYS) {
+		let path = unsavedPath(key), st = fs.lstat(path);
+		if (!st || read(key) != null) continue;
+		if (clockUnset(st)) return { error: 'clock' };
+		let copy = loadSaved(path, st, unsavedMax(key));
+		if (copy == null) { result = { error: 'data' }; continue; }
+		if (copy.drive != pinnedDrive) continue;
+		if (copy.pending) {
+			p.entries[key] = '';
+			if (!pendingWrite(p.entries)) return { error: 'pending' };
+		}
+		if (!write(key, copy.data)) return { error: 'write' };
+	}
 	return result;
 };

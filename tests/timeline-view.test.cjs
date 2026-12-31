@@ -393,9 +393,9 @@ test('missing USB drive notice follows analytics status and stays hidden on erro
 	assert.ok(el);
 	assert.equal(el.hidden, false);
 	assert.match(el.textContent, /approved drive is missing/);
-	assert.match(el.textContent, /kept in memory/);
+	assert.match(el.textContent, /kept on the router/);
 	assert.match(el.textContent, /saved to the drive when it returns/);
-	assert.match(el.textContent, /restart before then loses it/);
+	assert.match(el.textContent, /power cut before then can lose a day or more/);
 
 	// Existing refresh updates and hides it without a new timer.
 	ctx.setAnalytics({ ...missing, usbReady: true, pending: false });
