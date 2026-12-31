@@ -476,7 +476,8 @@ function saveClient(o) {
 		const zone = net ? set.zoneOf(net['.name']) : null;
 		if (!zone) fail(_('The device %s is not in a firewall zone.').format(d.name || d.mac));
 		const covered = isCovered(ip, allSubnets);
-		devInfo.push({ ...d, ip, host, createHost, zone, covered });
+		/* an existing reservation keeps its own name, or none; the picker label is not one */
+		devInfo.push({ ...d, hostName: host ? String(host.name || '') : d.name, ip, host, createHost, zone, covered });
 		zoneNames.add(zone.name);
 	}
 
@@ -632,7 +633,7 @@ function saveClient(o) {
 		put('dhcp', hs, 'mac', d.mac);
 		put('dhcp', hs, 'ip', d.ip);
 		/* dnsmasq rejects a host name like "iPad Air" */
-		if (data.HOSTNAME.test(d.name)) put('dhcp', hs, 'name', d.name);
+		if (data.HOSTNAME.test(d.hostName)) put('dhcp', hs, 'name', d.hostName);
 		/* OpenWrt ignores a host's dhcp_option unless it has a networkid. With the
 		 * client and kill switch both off, the VPN's DNS server is out of reach. */
 		if (dns4.length && block6) {

@@ -520,3 +520,14 @@ test('taking over a leftover reservation keeps the other devices it lists', () =
 	assert.deepEqual(w.confs.dhcp.map((h) => [ h['.name'], h.mac, h.ip ]), [ [ 'old', [ MAC, MAC2 ], '192.168.7.60' ] ]);
 	assert.ok(w.confs.network.some((r) => r.cortex_vpn === 'ewvpn_2' && r.src === '192.168.7.60/32'));
 });
+
+test('editing a client does not name an unnamed reservation', () => {
+	const w = world({ ...base(), dhcp: [] });
+	const dev = { mac: MAC, ip: '192.168.7.60', name: 'Phone' };
+	const id = save(w, { devices: [ dev ] });
+	assert.equal(w.confs.dhcp[0].name, 'Phone');
+	w.confs.dhcp[0].name = null;
+	w.wg.saveClient({ id, name: 'Provider', networks: [], devices: [ dev ], enabled: true, killswitch: true });
+	assert.equal(w.confs.dhcp.length, 1);
+	assert.equal(w.confs.dhcp[0].name, undefined);
+});
