@@ -893,6 +893,42 @@ print(sprintf('%J', { logged, alice_ref }));
             '\x1b',
         ):
             self.assertNotIn(secret, blob)
+    def test_step_up_password_attempts_are_rate_limited_per_account(self):
+        out = self.run_ucode(r'''
+let env = make_env();
+let created = admins.create({
+	ubus_rpc_session: 'sid_root_main_000000000000000001',
+	current_password: 'RootPass123!',
+	username: 'bob',
+	password: 'BobPass123!',
+	role: 'viewer'
+}, env.deps);
+let t = 1700000000;
+env.deps.now = () => t;
+let failures = [];
+for (let i = 0; i < 5; i++)
+	push(failures, admins.change_my_password({
+		ubus_rpc_session: 'sid_root_main_000000000000000001',
+		current_password: 'WrongPass123!',
+		new_password: 'NewPass123!'
+	}, env.deps));
+let limited = admins.change_my_password({
+	ubus_rpc_session: 'sid_root_main_000000000000000001',
+	current_password: 'RootPass123!',
+	new_password: 'NewPass123!'
+}, env.deps);
+t += 31;
+let after_wait = admins.change_my_password({
+	ubus_rpc_session: 'sid_root_main_000000000000000001',
+	current_password: 'RootPass123!',
+	new_password: 'NewPass123!'
+}, env.deps);
+print(sprintf('%J', { created_ok: created.ok, failures, limited, after_wait }));
+''')
+        self.assertTrue(out['created_ok'])
+        self.assertEqual([r['error'] for r in out['failures']], ['invalid_password'] * 5)
+        self.assertEqual(out['limited'], {'ok': False, 'error': 'rate_limited'})
+        self.assertEqual(out['after_wait'], {'ok': True, 'revoked_sessions': 0})
 
     def test_rpcd_plugin_uses_deferred_ubus_without_deadlock(self):
         fake_ubus = r'''

@@ -19,6 +19,8 @@ export const MAX_PASSWORD_LEN = 128;
 export const MIN_TIMEOUT = 300;
 export const MAX_TIMEOUT = 86400;
 export const DEFAULT_TIMEOUT = 3600;
+export const STEP_UP_MAX_FAILURES = 5;
+export const STEP_UP_LOCK_SECONDS = 30;
 
 const ZERO_SID = '00000000000000000000000000000000';
 const SALT_ALPHABET = './0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz';
@@ -655,6 +657,28 @@ export function whoami(args, overrides) {
 	};
 };
 
+let step_up_failures = {};
+
+function verify_step_up(username, candidate, login, meta, d) {
+	let now = d.now();
+	let st = step_up_failures[username];
+	if (st && st.locked_until > now)
+		return { ok: false, error: 'rate_limited' };
+	if (st && now - st.first > STEP_UP_LOCK_SECONDS)
+		st = null;
+	if (!verify_password(username, candidate, login, meta, d)) {
+		if (!st)
+			st = { first: now, count: 0, locked_until: 0 };
+		st.count++;
+		if (st.count >= STEP_UP_MAX_FAILURES)
+			st.locked_until = now + STEP_UP_LOCK_SECONDS;
+		step_up_failures[username] = st;
+		return { ok: false, error: 'invalid_password' };
+	}
+	delete step_up_failures[username];
+	return { ok: true };
+};
+
 export function change_my_password(args, overrides) {
 	let d = resolve_deps(overrides);
 	let caller = resolve_caller(args, d);
@@ -667,8 +691,9 @@ export function change_my_password(args, overrides) {
 	let state = load_state(c);
 	let login = state.logins[caller.username];
 	let meta = state.metas[caller.username];
-	if (!verify_password(caller.username, args?.current_password, login, meta, d))
-		return { ok: false, error: 'invalid_password' };
+	let step = verify_step_up(caller.username, args?.current_password, login, meta, d);
+	if (!step.ok)
+		return { ok: false, error: step.error };
 
 	let stored = login?.password ?? (caller.username == 'root' ? '$p$root' : '');
 	if (caller.username == 'root' || substr(stored, 0, 3) == '$p$') {
@@ -716,8 +741,9 @@ export function create(args, overrides) {
 	let auth = require_admin(args, d, c);
 	if (!auth.ok)
 		return { ok: false, error: auth.error };
-	if (!verify_password(auth.caller.username, args?.current_password, auth.login, auth.meta, d))
-		return { ok: false, error: 'invalid_password' };
+	let step = verify_step_up(auth.caller.username, args?.current_password, auth.login, auth.meta, d);
+	if (!step.ok)
+		return { ok: false, error: step.error };
 
 	let uv = validate_username(args?.username, false);
 	if (!uv.ok)
@@ -782,8 +808,9 @@ export function update(args, overrides) {
 	let auth = require_admin(args, d, c);
 	if (!auth.ok)
 		return { ok: false, error: auth.error };
-	if (!verify_password(auth.caller.username, args?.current_password, auth.login, auth.meta, d))
-		return { ok: false, error: 'invalid_password' };
+	let step = verify_step_up(auth.caller.username, args?.current_password, auth.login, auth.meta, d);
+	if (!step.ok)
+		return { ok: false, error: step.error };
 
 	let uv = validate_username(args?.username, true);
 	if (!uv.ok)
@@ -902,8 +929,9 @@ export function reset_password(args, overrides) {
 	let auth = require_admin(args, d, c);
 	if (!auth.ok)
 		return { ok: false, error: auth.error };
-	if (!verify_password(auth.caller.username, args?.current_password, auth.login, auth.meta, d))
-		return { ok: false, error: 'invalid_password' };
+	let step = verify_step_up(auth.caller.username, args?.current_password, auth.login, auth.meta, d);
+	if (!step.ok)
+		return { ok: false, error: step.error };
 
 	let uv = validate_username(args?.username, true);
 	if (!uv.ok)
@@ -960,8 +988,9 @@ export function remove_account(args, overrides) {
 	let auth = require_admin(args, d, c);
 	if (!auth.ok)
 		return { ok: false, error: auth.error };
-	if (!verify_password(auth.caller.username, args?.current_password, auth.login, auth.meta, d))
-		return { ok: false, error: 'invalid_password' };
+	let step = verify_step_up(auth.caller.username, args?.current_password, auth.login, auth.meta, d);
+	if (!step.ok)
+		return { ok: false, error: step.error };
 
 	let uv = validate_username(args?.username, true);
 	if (!uv.ok)
