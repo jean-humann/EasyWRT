@@ -230,7 +230,7 @@ function editor(state, modal = false, opts = {}) {
 			if (readonly) {
 				const head = E('div', {}, [E('h3', {}, [_('Cloud')]), note(_('Changing cloud settings requires write access.'))]);
 				panel.append(head);
-				cloudModule.status().catch(() => null).then(info => {
+				cloudModule.summary().catch(() => null).then(info => {
 					if (generation !== scan) return;
 					const lines = [];
 					if (!info || info.error) lines.push(warn(_('Could not check cloud settings.'), true));
@@ -239,7 +239,7 @@ function editor(state, modal = false, opts = {}) {
 						const every = [1, 5, 15, 30, 60].includes(Number(info.interval)) ? Number(info.interval) : 30;
 						lines.push(note(_('Upload every %s minutes.').format(every)));
 						if (info.lastError) lines.push(warn(_('The last upload failed. Check the cloud address and token.'), true));
-						lines.push(note(info.lastUpload ? _('Last upload: %s').format(time(info.lastUpload)) : _('No confirmed uploads yet.')));
+						lines.push(note(info.lastUpload ? _('Last upload: succeeded.') : _('Last upload: none yet.')));
 					}
 					panel.append(...lines);
 				});

@@ -4,6 +4,7 @@
 'require cortex.data as data';
 
 const status = rpc.declare({ object: 'easywrt.cloud', method: 'status' });
+const summary = rpc.declare({ object: 'easywrt.cloud', method: 'summary' });
 const connect = rpc.declare({ object: 'easywrt.cloud', method: 'connect', params: ['provider', 'origin', 'url', 'token', 'interval', 'scope'], nobatch: true });
 const scope = rpc.declare({ object: 'easywrt.cloud', method: 'scope', params: ['scope'], nobatch: true });
 const callInterval = rpc.declare({ object: 'easywrt.cloud', method: 'interval', params: ['interval'], nobatch: true });
@@ -466,4 +467,4 @@ function render(state, info, commit, retry, h) {
 	return cloud(state, info, commit, retry, h);
 }
 
-return baseclass.extend({ status, connect, scope, interval: callInterval, disconnect, history, render });
+return baseclass.extend({ status, summary, connect, scope, interval: callInterval, disconnect, history, render });

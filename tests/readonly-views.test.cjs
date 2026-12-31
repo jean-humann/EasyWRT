@@ -859,16 +859,17 @@ test('storage.js and cortex/storage.js enforce read-only UI and block location/s
 		rpcHandler: (object, method) => async (...args) => {
 			if (object === 'easywrt.storage' && method === 'status')
 				return { mode: 'cloud', active: 'cloud', configured: 'cloud', choices: { cloud: true }, retention_days: 30, drives: [], flash_free_kb: 8192 };
-			if (object === 'easywrt.cloud' && method === 'status') {
+			if (object === 'easywrt.cloud' && method === 'summary') {
 				cloudCalls.push(method);
-				return { configured: true, provider: 'cloudflare', interval: 15, lastUpload: 1700000000, lastError: 'timeout', curl: true };
+				return { configured: true, provider: 'cloudflare', interval: 15, active: true, lastUpload: true, lastError: true };
 			}
 			hCloud.rpcMutations.push([object, method, args]);
 			return { ok: true };
 		}
 	});
 	const cloudMod = {
-		status: () => hCloud.env.rpc.declare({ object: 'easywrt.cloud', method: 'status' })(),
+		summary: () => hCloud.env.rpc.declare({ object: 'easywrt.cloud', method: 'summary' })(),
+		status: () => { throw new Error('read-only panel must use summary'); },
 		render: () => { throw new Error('write renderer must not be used'); }
 	};
 	const hCloud2 = createHarness({
@@ -877,9 +878,9 @@ test('storage.js and cortex/storage.js enforce read-only UI and block location/s
 		rpcHandler: (object, method) => async (...args) => {
 			if (object === 'easywrt.storage' && method === 'status')
 				return { mode: 'cloud', active: 'cloud', configured: 'cloud', choices: { cloud: true }, retention_days: 30, drives: [], flash_free_kb: 8192 };
-			if (object === 'easywrt.cloud' && method === 'status') {
+			if (object === 'easywrt.cloud' && method === 'summary') {
 				cloudCalls.push(method);
-				return { configured: true, provider: 'cloudflare', interval: 15, lastUpload: 1700000000, lastError: 'timeout', curl: true };
+				return { configured: true, provider: 'cloudflare', interval: 15, active: true, lastUpload: true, lastError: true };
 			}
 			hCloud2.rpcMutations.push([object, method, args]);
 			return { ok: true };
@@ -888,7 +889,8 @@ test('storage.js and cortex/storage.js enforce read-only UI and block location/s
 	const storageCloudMod = hCloud2.load('cortex/storage');
 	const cloudEditor = storageCloudMod.editor({ mode: 'cloud', active: 'cloud', configured: 'cloud', choices: { cloud: true }, retention_days: 30, drives: [], flash_free_kb: 8192 }, false, { readonly: true });
 	await flush(10);
-	assert.ok(cloudCalls.includes('status'));
+	assert.ok(cloudCalls.includes('summary'));
+	assert.equal(cloudCalls.includes('status'), false);
 	assert.match(cloudEditor.textContent, /Upload every 15 minutes/);
 	assert.match(cloudEditor.textContent, /Last upload:/);
 	assert.match(cloudEditor.textContent, /last upload failed/i);

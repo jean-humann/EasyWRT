@@ -67,6 +67,36 @@ if [ "$1" = enabled ]; then [ "$ENABLED" = yes ]; else [ "$1" != "$FAIL" ]; fi
                     self.assertEqual(calls, ['stop', 'disable'])
                     self.assertIn('service_stop', out)
 
+    def test_rpcd_summary_hides_pairing_and_secrets(self):
+        for binary in BUILDS:
+            with self.subTest(binary=binary), tempfile.TemporaryDirectory() as tmp:
+                base = Path(tmp)
+                (base / 'cortex').mkdir()
+                (base / 'cortex/cloud.uc').write_text(
+                    "export function cloud() { return {}; }; export function usage_extra() {};\n")
+                (base / 'cortex/storage.uc').write_text(
+                    "export function storage(action) {\n"
+                    "  if (action == 'cloudStatus') return { configured: true, provider: 'easywrt', interval: 30,"
+                    " active: true, lastUpload: 1700000000, lastError: null,"
+                    " pairing: { code: 'PAIR-CODE', url: 'https://pair.example/PAIR-CODE', expires: 99 },"
+                    " options: { dns: false }, passphrase: true, origin: 'https://secret.example',"
+                    " url: 'https://secret.example', curl: true };\n"
+                    "  return { ok: true };\n"
+                    "};\n")
+                (base / 'cloud.uc').write_text(
+                    (ROOT / 'overlay/usr/share/rpcd/ucode/easywrt-cloud.uc').read_text())
+                expr = ("let p = loadfile('cloud.uc')()['easywrt.cloud']; "
+                        "print(sprintf('%J', p.summary.call()));")
+                out = subprocess.check_output(
+                    [binary, '-L', str(binary.parent / '*.so'), '-L', str(base / '*.uc'), '-e', expr],
+                    cwd=base, text=True, timeout=10)
+                self.assertEqual(json.loads(out), {
+                    'configured': True, 'provider': 'easywrt', 'interval': 30,
+                    'active': True, 'lastUpload': True, 'lastError': False,
+                })
+                for secret in ('PAIR-CODE', 'pair.example', 'secret.example'):
+                    self.assertNotIn(secret, out)
+
     def test_cloud(self):
         for binary in BUILDS:
             with self.subTest(binary=binary), tempfile.TemporaryDirectory() as tmp:
