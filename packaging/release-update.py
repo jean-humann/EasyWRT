@@ -17,8 +17,10 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 VERSION_RE = re.compile(r'^([0-9]{1,5})\.([0-9]{1,5})\.([0-9]{1,5})-r([0-9]{1,5})$')
 NAME = 'luci-theme-easywrt'
-R28_MODULES = ('vpn', 'multiwan', 'notify', 'parental')
+R28_MODULES = ('vpn', 'multiwan', 'notify')
 R28_SINCE = '1.1.0-r28'
+R29_MODULES = ('parental', 'admins')
+R29_SINCE = '1.1.0-r29'
 SPLIT_MODULES = {
     'wifi': ('easywrt-wifi', [NAME]),
     'multiap': ('easywrt-multiap', [NAME, 'easywrt-wifi']),
@@ -89,7 +91,8 @@ def module_package_name(pkg, version, kind):
 
 def split_set(version, folder, only=None):
     folder = Path(folder)
-    introduced = {'analytics': '1.1.0-r25', **{key: R28_SINCE for key in R28_MODULES}}
+    introduced = {'analytics': '1.1.0-r25', **{key: R28_SINCE for key in R28_MODULES},
+                  **{key: R29_SINCE for key in R29_MODULES}}
     version_key(version)
     result = {}
     for key, (pkg, depends) in SPLIT_MODULES.items():
@@ -162,16 +165,17 @@ def build_metadata(version, apk, ipk, changelog, existing=None, rollbacks=(), pa
     if '1.1.0-r23' in sets_doc or '1.1.0-r24' in sets_doc:
         for entry in sets_doc.values():
             entry.pop('analytics', None)
-    # Older panels reject unknown IDs. Offer new r28 modules only when every
+    # Older panels reject unknown IDs. Offer new modules only when every
     # listed updater knows them.
-    transition = any(version_key(v) < version_key(R28_SINCE) for v in sets_doc)
-    for v, entry in sets_doc.items():
-        for key in R28_MODULES:
-            if transition:
-                entry.pop(key, None)
-            elif key not in entry:
-                # Restore rollback packages omitted by earlier transition feeds.
-                entry.update(split_set(v, packages_dir or Path(existing).parent, key))
+    for modules, since in ((R28_MODULES, R28_SINCE), (R29_MODULES, R29_SINCE)):
+        transition = any(version_key(v) < version_key(since) for v in sets_doc)
+        for v, entry in sets_doc.items():
+            for key in modules:
+                if transition:
+                    entry.pop(key, None)
+                elif key not in entry:
+                    # Restore rollback packages omitted by earlier transition feeds.
+                    entry.update(split_set(v, packages_dir or Path(existing).parent, key))
     text = Path(changelog).read_text()
     if not re.search(r'^##\s+\[?' + re.escape(version) + r'\]?(?:\(|\s|$)', text, re.M):
         raise ValueError(f'Changelog has no release heading for {version}')
