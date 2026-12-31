@@ -19,6 +19,7 @@
 const callKeys = rpc.declare({ object: 'luci.wireguard', method: 'generateKeyPair', expect: { keys: {} } });
 const callPub = rpc.declare({ object: 'luci.wireguard', method: 'getPublicAndPrivateKeyFromPrivate', params: [ 'privkey' ], expect: { keys: {} } });
 const callPsk = rpc.declare({ object: 'luci.wireguard', method: 'generatePsk', expect: { psk: '' } });
+const callProtos = rpc.declare({ object: 'network', method: 'get_proto_handlers', expect: { '': {} } });
 const callInst = rpc.declare({ object: 'luci.wireguard', method: 'getWgInstances', expect: { '': {} } });
 const callDependencies = rpc.declare({ object: 'easywrt', method: 'dependencies', params: [ 'pairing' ], expect: { modules: {} } });
 
@@ -629,6 +630,8 @@ return baseclass.extend({
 
 	pub: (priv) => set.quiet(callPub(priv), {}).then((k) => KEY.test(k?.pub || '') ? k.pub : ''),
 	instances: () => set.quiet(callInst(), {}),
+	/* netifd reads protocol handlers only when it starts, so a new install needs a restart */
+	needsRestart: () => set.quiet(callProtos(), {}).then((p) => Object.keys(p || {}).length > 0 && !p.wireguard),
 
 	/* WireGuard interfaces that listen on a port (tunnels only dial out) */
 	servers: () => uci.sections('network', 'interface').filter((s) => s.proto == PROTO && s.listen_port),

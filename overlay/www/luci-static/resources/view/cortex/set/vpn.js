@@ -20,15 +20,16 @@
 return view.extend({
 	load() {
 		return Promise.all([ set.useStyles(), uci.load([ 'network', 'firewall', 'dhcp' ]), wg.missing(), wg.instances(), set.ifaces(),
-			data.knownClients ? data.knownClients().catch(() => []) : [] ]);
+			data.knownClients ? data.knownClients().catch(() => []) : [], wg.needsRestart ? wg.needsRestart() : false ]);
 	},
 
-	render([ , , missing, live, ifaces, known ]) {
+	render([ , , missing, live, ifaces, known, restart ]) {
 		const names = set.wans().map((s) => s['.name']);
 		const wan = ifaces.filter((i) => i.up && names.indexOf(i.interface) >= 0 && i['ipv4-address']?.length)[0];
 		const ip = wan?.['ipv4-address'][0].address || '';
 
 		this.missing = missing;
+		this.restart = !!restart;
 		this.live = live || {};
 		this.ifaces = ifaces || [];
 		this.known = known || [];
@@ -51,6 +52,7 @@ return view.extend({
 				_('VPN needs %s. Install the missing packages, then restart the router.').format(this.missing.join(', ')), ' ',
 				E('a', { 'class': 'u-link', 'href': L.url('admin/settings/management') }, [ _('Open Management') ])
 			])),
+			ready && this.restart ? set.info(_('WireGuard is installed but not running yet. VPN tunnels stay down until you restart the router.')) : '',
 			this.privateIp ? set.info(this.reachText()) : '',
 			set.box(_('VPN Server'), 'lock', [
 				set.table([

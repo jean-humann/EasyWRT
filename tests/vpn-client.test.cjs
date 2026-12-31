@@ -81,6 +81,7 @@ function world(confs, opts = {}) {
 	};
 	const answers = {
 		getWgInstances: () => opts.live || {},
+		get_proto_handlers: () => opts.protos || {},
 		dependencies: () => ({ vpn: { installed: true, missing: [] } })
 	};
 	const rpc = { declare: ({ method }) => (...args) => Promise.resolve().then(() => answers[method]?.(...args) ?? {}) };
@@ -270,6 +271,15 @@ test('VPN DNS is not handed out when both the client and its kill switch are off
 	assert.equal(w.confs.dhcp[0].ip, '192.168.7.60');
 	assert.equal(w.confs.dhcp[0].dhcp_option, undefined);
 	assert.equal(w.confs.dhcp[0].networkid, undefined);
+});
+
+test('the page asks for a restart until netifd knows WireGuard', async () => {
+	const before = world(base(), { protos: { static: {}, dhcp: {} } });
+	await before.open();
+	assert.match(before.text(), /stay down until you restart the router/);
+	const after = world(base(), { protos: { static: {}, wireguard: {} } });
+	await after.open();
+	assert.doesNotMatch(after.text(), /restart the router/);
 });
 
 test('removing a client deletes only owned sections and keeps unowned config', () => {

@@ -97,7 +97,7 @@ class OverlayTest(unittest.TestCase):
         self.assertEqual(vpn_menu['admin/settings/vpn']['depends']['acl'],
                          ['luci-app-cortex', 'easywrt-vpn'])
         vpn = json.loads((acl_dir / 'easywrt-vpn.json').read_text())['easywrt-vpn']
-        self.assertEqual(vpn['read']['ubus'], {'luci.wireguard': ['getWgInstances']})
+        self.assertEqual(vpn['read']['ubus'], {'luci.wireguard': ['getWgInstances'], 'network': ['get_proto_handlers']})
         self.assertEqual(set(vpn['write']['ubus']['luci.wireguard']),
                          {'generateKeyPair', 'generatePsk', 'getPublicAndPrivateKeyFromPrivate'})
         self.assertNotIn('luci.wireguard', json.dumps(core_acl))
