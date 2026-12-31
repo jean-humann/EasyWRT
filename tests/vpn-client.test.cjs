@@ -209,6 +209,8 @@ test('device selection reserves an address with VPN DNS and blocks IPv4 and IPv6
 	assert.equal(host.mac, MAC);
 	assert.equal(host.ip, '192.168.7.60');
 	assert.deepEqual(host.dhcp_option, [ '6,1.1.1.1' ]);
+	/* without it OpenWrt never sends the option */
+	assert.equal(host.networkid, id);
 	const rules = w.confs.network.filter((x) => x['.type'] === 'rule' && x.cortex_vpn === id);
 	assert.ok(rules.some((r) => r.src === '192.168.7.60/32' && r.lookup === w.sec('network', id).cortex_table));
 	assert.ok(rules.some((r) => r.src === '192.168.7.60/32' && r.action === 'unreachable'));
@@ -257,6 +259,17 @@ test('IPv6 is left alone when both the client and its kill switch are off', () =
 	const id = w.wg.saveClient({ name: 'Provider', text: CONFIG, networks: [ 'lan' ], enabled: false, killswitch: false });
 	assert.ok(!w.confs.network.some((x) => x['.type'] === 'rule6' && x.cortex_vpn === id));
 	assert.ok(!w.confs.firewall.some((x) => x['.type'] === 'rule' && x.cortex_vpn === id));
+});
+
+test('VPN DNS is not handed out when both the client and its kill switch are off', () => {
+	const confs = base();
+	confs.dhcp = [];
+	const w = world(confs);
+	w.wg.saveClient({ name: 'Provider', text: CONFIG, networks: [], enabled: false, killswitch: false,
+		devices: [ { mac: MAC, ip: '192.168.7.60', name: 'Phone' } ] });
+	assert.equal(w.confs.dhcp[0].ip, '192.168.7.60');
+	assert.equal(w.confs.dhcp[0].dhcp_option, undefined);
+	assert.equal(w.confs.dhcp[0].networkid, undefined);
 });
 
 test('removing a client deletes only owned sections and keeps unowned config', () => {

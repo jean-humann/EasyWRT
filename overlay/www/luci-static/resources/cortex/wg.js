@@ -581,7 +581,12 @@ function saveClient(o) {
 		put('dhcp', hs, 'mac', d.mac);
 		put('dhcp', hs, 'ip', d.ip);
 		if (d.name) put('dhcp', hs, 'name', d.name);
-		if (dns4.length) put('dhcp', hs, 'dhcp_option', [ `6,${dns4.join(',')}` ]);
+		/* OpenWrt ignores a host's dhcp_option unless it has a networkid. With the
+		 * client and kill switch both off, the VPN's DNS server is out of reach. */
+		if (dns4.length && block6) {
+			put('dhcp', hs, 'networkid', id);
+			put('dhcp', hs, 'dhcp_option', [ `6,${dns4.join(',')}` ]);
+		}
 		put('dhcp', hs, 'cortex_vpn', id);
 	}
 
