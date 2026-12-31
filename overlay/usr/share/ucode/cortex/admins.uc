@@ -1042,14 +1042,14 @@ export function change_my_password(args, overrides) {
 	d.after_revoke({ username: caller.username, keep_sid: caller.sid });
 	let pre_revoke = revoke_user_sessions(caller.username, caller.sid, d, pre);
 	if (!pre_revoke.ok)
-		return { ok: false, error: pre_revoke.error, revoked_sessions: pre_revoke.revoked };
+		return { ok: false, error: pre_revoke.error, revoked_sessions: pre_revoke.revoked, saved: true };
 	let post = list_all_sessions(d);
 	let post_revoke = post ? revoke_user_sessions(caller.username, caller.sid, d, post)
 		: { ok: false, error: 'session_list_failed', revoked: 0 };
 	let revoked = pre_revoke.revoked + post_revoke.revoked;
 	d.audit('password_changed actor=' + caller.username + ' target=' + caller.username + ' mode=self revoked=' + revoked);
 	if (!post_revoke.ok)
-		return { ok: false, error: post_revoke.error, revoked_sessions: revoked };
+		return { ok: false, error: post_revoke.error, revoked_sessions: revoked, saved: true };
 	return { ok: true, revoked_sessions: revoked };
 };
 
@@ -1261,7 +1261,7 @@ export function update(args, overrides) {
 		' role=' + next_role + ' disabled=' + (next_disabled ? '1' : '0') +
 		' changed=' + (length(changed) ? join(',', changed) : 'none') + ' revoked=' + revoked);
 	if (!revoke_result.ok)
-		return { ok: false, error: revoke_result.error, revoked_sessions: revoked };
+		return { ok: false, error: revoke_result.error, revoked_sessions: revoked, saved: true };
 	return {
 		ok: true,
 		revoked_sessions: revoked,
@@ -1382,7 +1382,7 @@ export function reset_password(args, overrides) {
 	let revoked = revoke_result.revoked;
 	d.audit('password_changed actor=' + auth.caller.username + ' target=' + username + ' mode=reset revoked=' + revoked);
 	if (!revoke_result.ok)
-		return { ok: false, error: revoke_result.error, revoked_sessions: revoked };
+		return { ok: false, error: revoke_result.error, revoked_sessions: revoked, saved: true };
 	return { ok: true, revoked_sessions: revoked };
 };
 
@@ -1452,7 +1452,7 @@ export function remove_account(args, overrides) {
 	let revoked = revoke_result.revoked;
 	d.audit('account_deleted actor=' + auth.caller.username + ' target=' + username + ' revoked=' + revoked);
 	if (!revoke_result.ok)
-		return { ok: false, error: revoke_result.error, revoked_sessions: revoked };
+		return { ok: false, error: revoke_result.error, revoked_sessions: revoked, saved: true };
 	return { ok: true, revoked_sessions: revoked };
 };
 

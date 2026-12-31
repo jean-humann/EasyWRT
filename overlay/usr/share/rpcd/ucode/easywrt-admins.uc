@@ -91,6 +91,8 @@ function dispatch(req, fn) {
 							result.revoked_sessions = destroyed_ok;
 						if ('revoked' in result)
 							result.revoked = destroyed_ok;
+						if ('revoked_sessions' in result)
+							result.saved = true;
 					} else if (destroyed_failed) {
 						result.ok = false;
 						result.error = 'session_destroy_failed';
@@ -98,6 +100,8 @@ function dispatch(req, fn) {
 							result.revoked_sessions = destroyed_ok;
 						if ('revoked' in result)
 							result.revoked = destroyed_ok;
+						if ('revoked_sessions' in result)
+							result.saved = true;
 					} else if (extra_ok) {
 						if ('revoked_sessions' in result)
 							result.revoked_sessions = (result.revoked_sessions ?? 0) + extra_ok;

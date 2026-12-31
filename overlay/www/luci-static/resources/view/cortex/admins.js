@@ -170,6 +170,17 @@ function stepUpErrorText(res, fallback, isRoot) {
 	return text;
 }
 
+function sessionErrorText(res, signOut) {
+	if (signOut) {
+		if (res?.error == 'session_destroy_failed')
+			return _('Some sessions could not be signed out.');
+		return _('The router could not check active sessions, so some sessions may not have been signed out.');
+	}
+	if (res?.saved === true)
+		return errorText(res);
+	return _('The router could not check active sessions. Nothing was changed.');
+}
+
 function readTabHash() {
 	const raw = (typeof window != 'undefined' && window.location?.hash || '').replace(/^#/, '');
 	return TABS.some((t) => t.id == raw) ? raw : TABS[0].id;
@@ -539,7 +550,7 @@ return view.extend({
 				return this.refresh();
 			}
 			if (isPartialSessionError(res)) {
-				this.showBanner(errorText(res));
+				this.showBanner(sessionErrorText(res, true));
 				return this.refresh();
 			}
 			if (btn) btn.disabled = false;
@@ -562,7 +573,7 @@ return view.extend({
 				return this.refresh();
 			}
 			if (isPartialSessionError(res)) {
-				this.showBanner(errorText(res));
+				this.showBanner(sessionErrorText(res, true));
 				return this.refresh();
 			}
 			if (btn) btn.disabled = false;
@@ -654,10 +665,15 @@ return view.extend({
 						return this.refresh();
 					}
 					if (isPartialSessionError(res)) {
-						if (dlg?.current())
-							dlg.close();
-						this.showBanner(errorText(res));
-						return this.refresh();
+						if (res.saved === true) {
+							if (dlg?.current())
+								dlg.close();
+							this.showBanner(errorText(res));
+							return this.refresh();
+						}
+						saveBtn.disabled = false;
+						setErr(sessionErrorText(res, false));
+						return;
 					}
 					saveBtn.disabled = false;
 					setErr(stepUpErrorText(res, _('Could not create account.'), this.currentUser == 'root'));
@@ -732,10 +748,15 @@ return view.extend({
 						return this.refresh();
 					}
 					if (isPartialSessionError(res)) {
-						if (dlg?.current())
-							dlg.close();
-						this.showBanner(errorText(res));
-						return this.refresh();
+						if (res.saved === true) {
+							if (dlg?.current())
+								dlg.close();
+							this.showBanner(errorText(res));
+							return this.refresh();
+						}
+						saveBtn.disabled = false;
+						setErr(sessionErrorText(res, false));
+						return;
 					}
 					saveBtn.disabled = false;
 					setErr(stepUpErrorText(res, _('Could not update account.'), this.currentUser == 'root'));
@@ -802,10 +823,15 @@ return view.extend({
 						return this.refresh();
 					}
 					if (isPartialSessionError(res)) {
-						if (dlg?.current())
-							dlg.close();
-						this.showBanner(errorText(res));
-						return this.refresh();
+						if (res.saved === true) {
+							if (dlg?.current())
+								dlg.close();
+							this.showBanner(errorText(res));
+							return this.refresh();
+						}
+						actionBtn.disabled = false;
+						setErr(sessionErrorText(res, false));
+						return;
 					}
 					actionBtn.disabled = false;
 					setErr(stepUpErrorText(res, _('Could not update account.'), this.currentUser == 'root'));
@@ -877,10 +903,15 @@ return view.extend({
 						return this.refresh();
 					}
 					if (isPartialSessionError(res)) {
-						if (dlg?.current())
-							dlg.close();
-						this.showBanner(errorText(res));
-						return this.refresh();
+						if (res.saved === true) {
+							if (dlg?.current())
+								dlg.close();
+							this.showBanner(errorText(res));
+							return this.refresh();
+						}
+						saveBtn.disabled = false;
+						setErr(sessionErrorText(res, false));
+						return;
 					}
 					saveBtn.disabled = false;
 					setErr(stepUpErrorText(res, _('Could not reset password.'), this.currentUser == 'root'));
@@ -934,10 +965,15 @@ return view.extend({
 						return this.refresh();
 					}
 					if (isPartialSessionError(res)) {
-						if (dlg?.current())
-							dlg.close();
-						this.showBanner(errorText(res));
-						return this.refresh();
+						if (res.saved === true) {
+							if (dlg?.current())
+								dlg.close();
+							this.showBanner(errorText(res));
+							return this.refresh();
+						}
+						delBtn.disabled = false;
+						setErr(sessionErrorText(res, false));
+						return;
 					}
 					delBtn.disabled = false;
 					setErr(stepUpErrorText(res, _('Could not delete account.'), this.currentUser == 'root'));

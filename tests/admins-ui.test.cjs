@@ -765,21 +765,26 @@ test('Server last_admin flag locks delete, disable and demote, and last_admin er
 	assert.match(modal.querySelector('.u-pw-err').textContent, /At least one active Administrator must remain/);
 });
 
-test('Partial session errors report the saved change and reload the list', async () => {
+test('Session errors distinguish saved changes from nothing changed and sign-out failures', async () => {
 	let listCalls = 0;
+	let mode = 'saved_destroy';
 	const h = await mountAdminsView({
 		handlers: {
 			list: (_, state) => {
 				listCalls++;
 				return { ok: true, current_user: state.currentUser, session_timeout: state.sessionTimeout, accounts: state.accounts };
 			},
-			update: () => ({ ok: false, error: 'session_destroy_failed', revoked_sessions: 1 }),
-			revoke_other_sessions: () => ({ ok: false, error: 'session_list_failed', revoked: 0 })
+			update: () => mode === 'saved_destroy'
+				? { ok: false, error: 'session_destroy_failed', revoked_sessions: 1, saved: true }
+				: { ok: false, error: 'session_list_failed', revoked_sessions: 0 },
+			revoke_other_sessions: () => ({ ok: false, error: 'session_destroy_failed', revoked: 0 }),
+			revoke_session: () => ({ ok: false, error: 'session_list_failed', revoked: 0 })
 		}
 	});
-	const before = listCalls;
+	// Saved change: close dialog, show saved warning, reload list.
+	let before = listCalls;
 	h.root.querySelector('[data-action="toggle-status"][data-user="alice"]').click();
-	const modal = h.getModal();
+	let modal = h.getModal();
 	modal.querySelector('input[name="current_password"]').value = 'RootPass123!';
 	modal.querySelector('form').dispatchEvent(new h.window.Event('submit', { cancelable: true }));
 	await flush();
@@ -787,13 +792,29 @@ test('Partial session errors report the saved change and reload the list', async
 	assert.match(h.root.querySelector('.ew-adm-status').textContent, /change was saved.*could not be signed out/i);
 	assert.ok(listCalls > before);
 
+	// Unsaved error: keep dialog open and say nothing was changed.
+	mode = 'unsaved_list';
+	before = listCalls;
+	h.root.querySelector('[data-action="toggle-status"][data-user="alice"]').click();
+	modal = h.getModal();
+	modal.querySelector('input[name="current_password"]').value = 'RootPass123!';
+	modal.querySelector('form').dispatchEvent(new h.window.Event('submit', { cancelable: true }));
+	await flush();
+	assert.ok(h.getModal());
+	assert.equal(modal.querySelector('.u-pw-err').textContent, 'The router could not check active sessions. Nothing was changed.');
+	assert.equal(listCalls, before);
+
+	// Sign-out failures never claim an account change was saved.
 	h.root.querySelector('[data-tab="sessions"]').click();
 	await flush();
-	const afterToggle = listCalls;
 	h.root.querySelector('[data-action="revoke-others"]').click();
 	await flush();
-	assert.match(h.root.querySelector('.ew-adm-status').textContent, /change was saved.*could not check active sessions/i);
-	assert.ok(listCalls > afterToggle);
+	assert.match(h.root.querySelector('.ew-adm-status').textContent, /Some sessions could not be signed out\./);
+	assert.equal(h.root.textContent.includes('change was saved'), false);
+
+	h.root.querySelector('[data-action="revoke-session"][data-user="alice"]').click();
+	await flush();
+	assert.match(h.root.querySelector('.ew-adm-status').textContent, /could not check active sessions.*may not have been signed out/i);
 });
 
 test('Root step-up password errors mention setting a root password first', async () => {
