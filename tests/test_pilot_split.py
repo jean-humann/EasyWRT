@@ -334,5 +334,12 @@ class PilotSplitTest(unittest.TestCase):
                 self.assertEqual((out / name).read_bytes(), data, name)
 
 
+    def test_guest_removal_keeps_admins_config(self):
+        text = (ROOT / 'runtime/pilot-guest.sh').read_text()
+        self.assertIn('[ "$rel" = etc/config/easywrt-admins ] && continue', text)
+        self.assertIn('[ -f /etc/config/easywrt-admins ]', text)
+        self.assertIn('/etc/config/easywrt-admins', text.split('sha256sum /etc/config/easywrt')[1].splitlines()[0])
+
+
 if __name__ == '__main__':
     unittest.main()

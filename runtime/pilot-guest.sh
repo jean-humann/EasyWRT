@@ -487,8 +487,10 @@ check_removed() {
         fi
     done
     for rel in $new_optional_files; do
+        [ "$rel" = etc/config/easywrt-admins ] && continue
         [ ! -e "/$rel" ] && [ ! -L "/$rel" ] || { echo "removed module file remains: /$rel"; exit 1; }
     done
+    [ -f /etc/config/easywrt-admins ] || { echo "administrator metadata was not preserved"; exit 1; }
     [ ! -e /usr/share/luci/menu.d/easywrt-wifi.json ]
     [ ! -e /usr/share/luci/menu.d/easywrt-multiap.json ]
     [ ! -e /usr/share/luci/menu.d/easywrt-adguard.json ]
@@ -606,7 +608,7 @@ printf '{"keep":true}\n' > /etc/easywrt-analytics/state.json
 printf 'keep\n' > /mnt/data/history-test
 mkdir -p /etc/easywrt-aps
 printf 'keep\n' > /etc/easywrt-aps/trust-test
-sha256sum /etc/config/easywrt /etc/config/cortex-speedtest \
+sha256sum /etc/config/easywrt /etc/config/easywrt-admins /etc/config/cortex-speedtest \
     /etc/config/cortex-latency /etc/config/cortex-chanai \
     /etc/cortex-clientid/cache.json /tmp/cortex-clientid/clients.json \
     /etc/easywrt-activity/enabled /etc/easywrt-analytics/events.enabled \
