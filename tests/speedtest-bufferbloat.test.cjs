@@ -57,9 +57,9 @@ function sqm(over = {}) {
     nine: (r) => Math.max(0.001, Math.floor(r * 0.9 * 1000) / 1000)
   };
 }
-function settings(hist, advice) {
+function settings(hist, advice, opts) {
   const t = load();
-  return { t, nodes: t.mod.settings(t.set, t.sched, hist, () => {}, advice) };
+  return { t, nodes: t.mod.settings(t.set, t.sched, hist, () => {}, advice, opts) };
 }
 function textOf(nodes) {
   return nodes.map((n) => typeof n === 'string' ? n : n?.textContent || '').join(' ');
@@ -114,6 +114,11 @@ test('high added delay suggests Smart Queues with the 90% rates and opens the co
   assert.equal(buttons.length, 1);
   buttons[0].click();
   assert.deepEqual(opened, [ wan ]);
+
+  const ro = settings([ base ], { sqm: sqm(), wan: () => wan, edit: (s) => opened.push(s) }, { readonly: true });
+  const roText = textOf(ro.nodes);
+  assert.match(roText, /High added delay: 50 ms/);
+  assert.doesNotMatch(roText, /Set up Smart Queues/);
 });
 
 test('low or moderate added delay does not suggest Smart Queues', () => {

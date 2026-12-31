@@ -240,7 +240,7 @@ function delayInfo(r) {
 	return { ms, level, label: `${DELAY_LEVEL[level]} (${ms} ms)` };
 }
 
-function delayAdvice(r, advice, set) {
+function delayAdvice(r, advice, set, readonly) {
 	const d = delayInfo(r);
 
 	if (!d || d.level != 'high') return '';
@@ -266,7 +266,7 @@ function delayAdvice(r, advice, set) {
 			if (safe && sqm.nine)
 				parts.push(_('Suggested 90%% of the measured rates: ↓ %s / ↑ %s Mbit/s.').format(sqm.nine(safe.down), sqm.nine(safe.up)));
 		}
-		if (sqm && wan && n && advice.edit)
+		if (sqm && wan && n && advice.edit && !readonly)
 			parts.push(E('button', { 'type': 'button', 'class': 'u-link', 'click': () => advice.edit(wan) }, [ _('Set up Smart Queues') ]));
 	}
 	if (x?.offload)
@@ -383,7 +383,7 @@ return baseclass.extend({
 				[ _('Engine'), (r) => engine(r.engine) || '-', 'hide-sm' ],
 				[ _('Started By'), (r) => r.trigger == 'schedule' ? _('Schedule') : _('Manual'), 'hide-sm' ]
 			], hist.slice(0, 20), null, _('No speed tests yet. Run one below to see results here.')),
-			delayAdvice(last, advice, set)
+			delayAdvice(last, advice, set, readonly)
 		];
 	}
 });

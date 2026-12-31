@@ -98,6 +98,9 @@
 				],
 				"easywrt.cloud": [
 					"usage"
+				],
+				"easywrt.sqm": [
+					"status"
 				]
 			},
 			"file": {
