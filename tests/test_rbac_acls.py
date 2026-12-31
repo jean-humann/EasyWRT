@@ -328,6 +328,25 @@ class RbacAclTest(unittest.TestCase):
         self.assertIn('admin/settings/storage', visible({'*'}) - network)
         self.assertIn('admin/settings/parental', visible({'*'}) - network)
 
+    def test_migrated_legacy_login_sees_exactly_its_old_pages(self):
+        menu = {}
+        for path in sorted((OVERLAY / 'usr/share/luci/menu.d').glob('*.json')):
+            menu.update(json.loads(path.read_text()))
+        leaf = {k: v for k, v in menu.items() if v.get('action', {}).get('type') != 'firstchild'}
+        old_cortex_only = {
+            'admin/clients', 'admin/dashboard', 'admin/devices', 'admin/insights', 'admin/ports',
+            'admin/settings/internet', 'admin/settings/management', 'admin/settings/networks',
+            'admin/settings/overview', 'admin/settings/policy/objects',
+            'admin/settings/policy/policies', 'admin/settings/policy/routing',
+            'admin/settings/policy/table', 'admin/settings/policy/zones',
+            'admin/settings/security', 'admin/settings/system', 'admin/status/easywrt',
+            'admin/status/logs/events', 'admin/topology',
+        }
+        migrated = {'easywrt-monitoring', 'easywrt-network', 'easywrt-system'}
+        visible = {route for route, node in leaf.items()
+                   if set(node['depends']['acl']).issubset(migrated)}
+        self.assertEqual(visible, old_cortex_only)
+
     def test_menu_acl_migration_preserves_existing_logins(self):
         script = OVERLAY / 'etc/uci-defaults/97-easywrt-menu-acl'
         with tempfile.TemporaryDirectory() as tmp:
@@ -343,6 +362,16 @@ class RbacAclTest(unittest.TestCase):
                              'read': ['luci-app-*', 'unknown'], 'write': ['luci-app-c*', 'easywrt-vpn']},
                     'other': {'type': 'login', 'options': {'username': 'other'},
                               'read': ['luci-app-other'], 'write': ['luci-app-other']},
+                    'readonly': {'type': 'login', 'options': {'username': 'readonly'},
+                                 'read': ['luci-app-cortex'], 'write': []},
+                    'denied_legacy': {'type': 'login', 'options': {'username': 'denied_legacy'},
+                                      'read': ['!luci-app-*', 'luci-app-cortex'], 'write': []},
+                    'excluded_group': {'type': 'login', 'options': {'username': 'excluded_group'},
+                                       'read': ['luci-app-cortex', '!easywrt-system'], 'write': []},
+                    'excluded_all': {'type': 'login', 'options': {'username': 'excluded_all'},
+                                     'read': ['luci-app-cortex', '!easywrt-*'], 'write': []},
+                    'glob_group': {'type': 'login', 'options': {'username': 'glob_group'},
+                                   'read': ['luci-app-cortex', 'easywrt-*'], 'write': []},
                 },
                 'commits': 0,
             }
@@ -394,17 +423,19 @@ else:
             self.assertEqual(sections['root']['write'], ['*'])
             legacy = sections['legacy']
             self.assertEqual(legacy['options'], {'username': 'legacy', 'password': 'x', 'other': 'keep'})
-            self.assertEqual(legacy['read'][:3], ['custom-before', 'luci-app-cortex', 'custom-after'])
-            self.assertIn('easywrt-monitoring', legacy['read'])
-            self.assertIn('cortex-chanai', legacy['read'])
-            self.assertNotIn('easywrt-admins', legacy['read'])
-            self.assertEqual(legacy['write'][:1], ['luci-app-cortex'])
-            self.assertIn('easywrt-system', legacy['write'])
+            expected = ['easywrt-monitoring', 'easywrt-network', 'easywrt-system']
+            self.assertEqual(legacy['read'], ['custom-before', 'luci-app-cortex', 'custom-after'] + expected)
+            self.assertEqual(legacy['write'], ['luci-app-cortex'] + expected)
+            self.assertEqual(sections['readonly']['read'], ['luci-app-cortex'] + expected)
+            self.assertEqual(sections['readonly']['write'], [])
+            self.assertEqual(sections['denied_legacy'], state['sections']['denied_legacy'])
+            self.assertEqual(sections['excluded_group']['read'], ['luci-app-cortex', '!easywrt-system',
+                                                                   'easywrt-monitoring', 'easywrt-network'])
+            self.assertEqual(sections['excluded_all'], state['sections']['excluded_all'])
+            self.assertEqual(sections['glob_group'], state['sections']['glob_group'])
             glob = sections['glob']
-            self.assertEqual(glob['read'][:2], ['luci-app-*', 'unknown'])
-            self.assertIn('easywrt-monitoring', glob['read'])
-            self.assertEqual(glob['write'].count('easywrt-vpn'), 1)
-            self.assertIn('easywrt-system', glob['write'])
+            self.assertEqual(glob['read'], ['luci-app-*', 'unknown'] + expected)
+            self.assertEqual(glob['write'], ['luci-app-c*', 'easywrt-vpn'] + expected)
             self.assertEqual(sections['other'], state['sections']['other'])
 
     def test_new_acls_are_owned_by_core_package(self):

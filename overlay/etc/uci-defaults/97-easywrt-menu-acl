@@ -2,28 +2,51 @@
 # Preserve page access for existing rpcd logins after menu ACLs moved from
 # luci-app-cortex to scoped easywrt-* groups. Idempotent.
 LEGACY=luci-app-cortex
-MENU_GROUPS="easywrt-monitoring easywrt-timeline easywrt-network easywrt-system easywrt-protection easywrt-wifi cortex-chanai easywrt-activity easywrt-addons easywrt-aps easywrt-notify easywrt-parental easywrt-storage easywrt-profiles easywrt-vpn"
+MENU_GROUPS="easywrt-monitoring easywrt-network easywrt-system"
+
+set -f
+
+matches() {
+	case "$1" in
+		$2) return 0 ;;
+	esac
+	return 1
+}
 
 changed=0
 sections=$(uci -q show rpcd | sed -n 's/^rpcd\.\([^.]*\)=login$/\1/p')
 for sec in $sections; do
 	for dir in read write; do
 		vals=$(uci -q get "rpcd.$sec.$dir") || vals=
-		matched=0
+		granted=0
+		denied=0
 		skip=0
 		for val in $vals; do
 			[ "$val" = "*" ] && skip=1 && break
-			[ "$val" = "$LEGACY" ] && matched=1 && break
-			case "$LEGACY" in
-				$val) matched=1; break ;;
+			case "$val" in
+				!*)
+					matches "$LEGACY" "${val#!}" && denied=1
+					;;
+				*)
+					matches "$LEGACY" "$val" && granted=1
+					;;
 			esac
 		done
 		[ "$skip" = 1 ] && continue
-		[ "$matched" = 1 ] || continue
+		[ "$granted" = 1 ] && [ "$denied" = 0 ] || continue
 		for group in $MENU_GROUPS; do
-			case " $vals " in
-				*" $group "*) continue ;;
-			esac
+			present=0
+			for val in $vals; do
+				case "$val" in
+					!*)
+						matches "$group" "${val#!}" && present=1 && break
+						;;
+					*)
+						matches "$group" "$val" && present=1 && break
+						;;
+				esac
+			done
+			[ "$present" = 1 ] && continue
 			uci add_list "rpcd.$sec.$dir=$group" || exit 1
 			vals="$vals $group"
 			changed=1
