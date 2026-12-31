@@ -762,6 +762,46 @@ test('wifi.js enforces read-only UI, disables channel plan controls, and blocks 
 	assert.equal(h.uciMutations.length, 0);
 });
 
+test('wifi.js read-only details treat psk and psk-mixed as password and edit never renders the key', async () => {
+	const h = createHarness({
+		url: 'https://router.test/admin/settings/wifi#new',
+		menuTree: makeMenuTree(['admin', 'settings', 'wifi'], { satisfied: true, readonly: true }),
+		uciSections: (cfg, type) => {
+			if (cfg === 'wireless' && type === 'wifi-device')
+				return [ { '.name': 'radio0', band: '5g', channel: '36', htmode: 'HE80', country: 'US' } ];
+			if (cfg === 'wireless' && type === 'wifi-iface')
+				return [
+					{ '.name': 'w0', device: 'radio0', mode: 'ap', ssid: 'Legacy', network: 'lan', encryption: 'psk', key: 'legacy-secret' },
+					{ '.name': 'w1', device: 'radio0', mode: 'ap', ssid: 'Mixed', network: 'lan', encryption: 'psk-mixed', key: 'mixed-secret' },
+					{ '.name': 'w2', device: 'radio0', mode: 'ap', ssid: 'Open', network: 'lan', encryption: 'none' }
+				];
+			return [];
+		}
+	});
+	const radio = {
+		devices: () => [ { '.name': 'radio0', band: '5g', channel: '36', htmode: 'HE80', country: 'US' } ],
+		ifaces: () => [],
+		band: () => '5g', widthOf: (m) => m ? m.replace(/\D+/g, '') : '20', widths: () => ['20', '40', '80'],
+		meta: () => ({ band: '5 GHz', channels: [36, 40], widths: ['HE80'] }),
+		BAND: { '2g': '2.4 GHz', '5g': '5 GHz', '6g': '6 GHz' },
+		STATE: { stopped: 'Stopped', off: 'Off', watching: 'Monitoring', suggestion: 'Suggestion' },
+		bandLabel: () => '5 GHz', widthLabel: (w) => w || 'Auto', powerLabel: () => 'Auto'
+	};
+	const vlan = { model: () => ({ nets: [ { id: 'lan', name: 'Default' } ], profiles: [], ports: [], bridges: [], vidOfNet: () => null }) };
+	const wifi = h.load('view/cortex/set/wifi', { radio, vlan, vui: { io: h.env.uci, label: (n) => n }, wifiwan: { load: async () => null }, repeater: { load: async () => null } });
+	await wifi.load();
+	const groups = wifi.groups();
+	for (const [ ssid, expected, secret ] of [ ['Legacy', 'Set', 'legacy-secret'], ['Mixed', 'Set', 'mixed-secret'], ['Open', 'Not needed', null] ]) {
+		const before = h.drawerCalls.length;
+		wifi.edit(groups.find((g) => g.ssid === ssid));
+		assert.equal(h.drawerCalls.length, before + 1);
+		const text = h.drawerCalls[h.drawerCalls.length - 1].body().textContent;
+		assert.match(text, new RegExp('Password' + expected));
+		if (secret) assert.doesNotMatch(text, new RegExp(secret));
+		assert.equal(h.drawerCalls[h.drawerCalls.length - 1].body().querySelector('input'), null);
+	}
+});
+
 test('vpn.js enforces read-only UI and blocks server/peer/client creation and editing', async () => {
 	const h = createHarness({
 		menuTree: makeMenuTree(['admin', 'settings', 'vpn'], { satisfied: true, readonly: true })
