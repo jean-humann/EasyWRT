@@ -24,6 +24,7 @@ HOOKS = {
     'vpn': PILOT / 'vpn-hook.sh',
     'multiwan': PILOT / 'multiwan-hook.sh',
     'notify': PILOT / 'notify-hook.sh',
+    'admins': PILOT / 'admins-hook.sh',
 }
 
 

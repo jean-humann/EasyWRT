@@ -232,7 +232,7 @@ test('static contract: ACL is narrow, menu path matches view, helper and init ar
   assert.equal(rule.write.file, undefined);
   const menu = JSON.parse(fs.readFileSync(path.join(root, 'overlay/usr/share/luci/menu.d/easywrt-parental.json'), 'utf8'));
   assert.equal(menu['admin/settings/parental'].action.path, 'cortex/set/parental');
-  assert.deepEqual(menu['admin/settings/parental'].depends.acl, ['luci-app-cortex', 'easywrt-parental']);
+  assert.deepEqual(menu['admin/settings/parental'].depends.acl, ['easywrt-parental']);
   const rpcd = fs.readFileSync(path.join(root, 'overlay/usr/share/rpcd/ucode/easywrt-parental.uc'), 'utf8');
   for (const m of ['status', 'review', 'apply', 'pause', 'resume', 'disable', 'recover'])
     assert.match(rpcd, new RegExp(`\\b${m}:`));

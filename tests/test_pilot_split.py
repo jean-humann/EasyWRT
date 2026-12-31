@@ -199,6 +199,12 @@ NOTIFY = {
     'usr/share/ucode/cortex/notify.uc',
     'www/luci-static/resources/view/cortex/set/notify.js',
 }
+ADMINS = {
+    'etc/config/easywrt-admins',
+    'usr/share/rpcd/acl.d/easywrt-admins.json',
+    'usr/share/rpcd/ucode/easywrt-admins.uc',
+    'usr/share/ucode/cortex/admins.uc',
+}
 
 
 class PilotSplitTest(unittest.TestCase):
@@ -234,6 +240,7 @@ class PilotSplitTest(unittest.TestCase):
             vpn = self.read(out / 'easywrt-addon-vpn-files.tar.gz')
             multiwan = self.read(out / 'easywrt-addon-multiwan-files.tar.gz')
             notify = self.read(out / 'easywrt-addon-notify-files.tar.gz')
+            admins = self.read(out / 'easywrt-addon-admins-files.tar.gz')
             clientid_expected = CLIENTID_FIXED | {
                 p.relative_to(OVERLAY).as_posix()
                 for p in (OVERLAY / 'usr/share/ucode/cortex/clientid').glob('*.uc')}
@@ -258,11 +265,11 @@ class PilotSplitTest(unittest.TestCase):
             self.assertEqual(set(sqm), SQM)
             self.assertEqual(set(parental), PARENTAL)
             self.assertEqual(set(notify), NOTIFY)
+            self.assertEqual(set(admins), ADMINS)
             self.assertEqual(set(multiwan), MULTIWAN)
             self.assertEqual(set(vpn), VPN)
             all_modules = (addon, multiap, wifi, adguard, usteer, traffic, latency,
-                           clientid, chanai, dns_activity, history, analytics, cloud, storage, sqm,
-                           parental, vpn, multiwan, notify)
+                           clientid, chanai, dns_activity, history, analytics, cloud, storage, sqm, parental, vpn, multiwan, notify, admins)
             owned = set().union(*map(set, all_modules))
             self.assertEqual(set(core), expected - owned)
             groups = (core,) + all_modules
@@ -302,16 +309,16 @@ class PilotSplitTest(unittest.TestCase):
             self.assertNotIn('admin/settings/notify', core_menu)
             self.assertEqual(adguard_menu['admin/settings/protection']['action']['path'], 'cortex/set/protection')
             self.assertEqual(adguard_menu['admin/settings/protection']['depends']['acl'],
-                             ['luci-app-cortex', 'easywrt-protection'])
+                             ['easywrt-protection'])
             self.assertEqual(usteer_menu['admin/settings/profiles']['action']['path'], 'cortex/set/profiles')
             self.assertEqual(usteer_menu['admin/settings/profiles']['depends']['acl'],
-                             ['luci-app-cortex', 'easywrt-profiles'])
+                             ['easywrt-profiles'])
             self.assertEqual(ap_menu['admin/settings/accesspoints']['action']['path'], 'cortex/set/accesspoints')
             self.assertEqual(ap_menu['admin/settings/accesspoints']['depends']['acl'],
-                             ['luci-app-cortex', 'easywrt-aps'])
+                             ['easywrt-aps'])
             self.assertEqual(wifi_menu['admin/settings/wifi']['action']['path'], 'cortex/set/wifi')
             self.assertEqual(wifi_menu['admin/settings/wifi']['depends']['acl'],
-                             ['luci-app-cortex', 'easywrt-wifi'])
+                             ['easywrt-wifi'])
             first = {name: (out / name).read_bytes() for name in (
                 'easywrt-core-files.tar.gz', 'easywrt-addon-speedtest-files.tar.gz',
                 'easywrt-multiap-files.tar.gz', 'easywrt-wifi-files.tar.gz',
@@ -321,12 +328,17 @@ class PilotSplitTest(unittest.TestCase):
                 'easywrt-addon-dns-activity-files.tar.gz', 'easywrt-addon-history-files.tar.gz',
                 'easywrt-addon-analytics-files.tar.gz',
                 'easywrt-addon-cloud-files.tar.gz', 'easywrt-addon-storage-files.tar.gz',
-                'easywrt-addon-sqm-files.tar.gz', 'easywrt-addon-parental-files.tar.gz',
-                'easywrt-addon-vpn-files.tar.gz', 'easywrt-addon-multiwan-files.tar.gz',
-                'easywrt-addon-notify-files.tar.gz')}
+                'easywrt-addon-sqm-files.tar.gz', 'easywrt-addon-vpn-files.tar.gz', 'easywrt-addon-multiwan-files.tar.gz', 'easywrt-addon-parental-files.tar.gz', 'easywrt-addon-notify-files.tar.gz', 'easywrt-addon-admins-files.tar.gz')}
             self.build(out)
             for name, data in first.items():
                 self.assertEqual((out / name).read_bytes(), data, name)
+
+
+    def test_guest_removal_keeps_admins_config(self):
+        text = (ROOT / 'runtime/pilot-guest.sh').read_text()
+        self.assertIn('[ "$rel" = etc/config/easywrt-admins ] && continue', text)
+        self.assertIn('[ -f /etc/config/easywrt-admins ]', text)
+        self.assertIn('/etc/config/easywrt-admins', text.split('sha256sum /etc/config/easywrt')[1].splitlines()[0])
 
 
 if __name__ == '__main__':

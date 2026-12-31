@@ -3,10 +3,10 @@
 		"title": "Add-ons",
 		"order": 11,
 		"action": { "type": "view", "path": "cortex/set/addons" },
-		"depends": { "acl": [ "luci-app-cortex", "easywrt-addons" ] }
+		"depends": { "acl": [ "easywrt-addons" ] }
 	},
 	"admin/settings/onboarding": {
 		"action": { "type": "view", "path": "cortex/onboarding" },
-		"depends": { "acl": [ "luci-app-cortex", "easywrt-addons" ] }
+		"depends": { "acl": [ "easywrt-addons" ] }
 	}
 }

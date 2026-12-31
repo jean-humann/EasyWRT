@@ -1,0 +1,32 @@
+{
+	"easywrt-admins": {
+		"description": "Manage EasyWRT administrator accounts, roles, and sessions",
+		"read": {
+			"ubus": {
+				"easywrt.admins": [
+					"list",
+					"sessions"
+				]
+			},
+			"uci": [
+				"easywrt-admins"
+			]
+		},
+		"write": {
+			"ubus": {
+				"easywrt.admins": [
+					"create",
+					"update",
+					"reset_password",
+					"delete",
+					"revoke_session",
+					"revoke_other_sessions",
+					"set_timeout"
+				]
+			},
+			"uci": [
+				"easywrt-admins"
+			]
+		}
+	}
+}

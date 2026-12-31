@@ -50,6 +50,7 @@ def make_opkg_fixture(base, version, *, tag='ok', overlap=False, bad_file=None):
         'vpn': ('easywrt-addon-vpn', ['luci-theme-easywrt']),
         'multiwan': ('easywrt-addon-multiwan', ['luci-theme-easywrt']),
         'notify': ('easywrt-addon-notify', ['luci-theme-easywrt']),
+        'admins': ('easywrt-addon-admins', ['luci-theme-easywrt']),
     }
     catalog = {
         'schema': 1,
@@ -120,6 +121,7 @@ def make_apk_fixture(base, version, *, tag='ok'):
         'vpn': ('easywrt-addon-vpn', ['luci-theme-easywrt']),
         'multiwan': ('easywrt-addon-multiwan', ['luci-theme-easywrt']),
         'notify': ('easywrt-addon-notify', ['luci-theme-easywrt']),
+        'admins': ('easywrt-addon-admins', ['luci-theme-easywrt']),
     }
     catalog = {
         'schema': 1,

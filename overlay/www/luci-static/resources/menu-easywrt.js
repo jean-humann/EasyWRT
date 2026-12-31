@@ -16,6 +16,12 @@
    Admins open the router's real counterparts (see RAIL_ALIAS). */
 const callUpdateStatus = rpc.declare({ object: 'easywrt.update', method: 'status', params: [ 'badge' ] });
 const callOnboarding = rpc.declare({ object: 'easywrt.addons', method: 'onboarding' });
+const callWhoami = rpc.declare({ object: 'easywrt.admins', method: 'whoami' });
+function encodeURIComponentBytes(s) {
+	return encodeURIComponent(s).replace(/%[0-9A-F]{2}|./g, 'x').length;
+}
+
+const callChangeMyPassword = rpc.declare({ object: 'easywrt.admins', method: 'change_my_password', params: [ 'current_password', 'new_password' ] });
 
 const RAIL = [
 	[ 'dashboard', 'gauge', _('Dashboard'), 0 ],
@@ -273,6 +279,129 @@ return baseclass.extend({
 				first.focus();
 			}
 		});
+
+		this.loadIdentity(menu, closeMenu);
+	},
+
+	loadIdentity(menu, closeMenu) {
+		if (!menu || typeof callWhoami != 'function')
+			return;
+
+		Promise.resolve().then(() => callWhoami()).then((who) => {
+			if (!who || !who.ok || typeof who.username != 'string' || !who.username)
+				return;
+
+			const roleMap = { admin: _('Administrator'), network_admin: _('Network Admin'), viewer: _('Viewer') };
+			const roleLabel = roleMap[who.role] || who.role_label || '';
+			const head = menu.querySelector('.u-um-head');
+			if (head && !head.querySelector('.u-um-user')) {
+				const text = roleLabel ? `${who.username} · ${roleLabel}` : who.username;
+				head.appendChild(E('span', {
+					'class': 'u-um-user',
+					'title': who.display_name || null
+				}, [ text ]));
+			}
+
+			if (typeof callChangeMyPassword != 'function' || menu.querySelector('.u-um-pw'))
+				return;
+
+			const pwItem = E('button', {
+				'type': 'button',
+				'class': 'u-um-item u-um-pw',
+				'role': 'menuitem',
+				'click': () => {
+					closeMenu();
+					this.openPasswordModal(who);
+				}
+			}, [ icon('key-round'), _('Change password') ]);
+
+			const anchor = menu.querySelector('.u-um-logout') || menu.querySelector('.u-um-ver');
+			if (anchor)
+				anchor.before(pwItem);
+			else
+				menu.appendChild(pwItem);
+		}).catch(() => {});
+	},
+
+	openPasswordModal(who) {
+		if (typeof ui.showModal != 'function')
+			return;
+
+		const curInput = E('input', { 'type': 'password', 'id': 'u-pw-cur', 'name': 'current_password', 'autocomplete': 'current-password', 'required': '' });
+		const newInput = E('input', { 'type': 'password', 'id': 'u-pw-new', 'name': 'new_password', 'autocomplete': 'new-password', 'maxlength': '128', 'required': '' });
+		const cfmInput = E('input', { 'type': 'password', 'id': 'u-pw-confirm', 'name': 'confirm_password', 'autocomplete': 'new-password', 'maxlength': '128', 'required': '' });
+		const errEl = E('p', { 'class': 'u-pw-err', 'role': 'alert', 'hidden': '' });
+
+		const setErr = (msg) => {
+			errEl.textContent = msg || '';
+			errEl.hidden = !msg;
+		};
+
+		let active = true;
+		const saveBtn = E('button', { 'type': 'submit', 'class': 'btn cbi-button-action' }, [ _('Save') ]);
+		const cancelBtn = E('button', { 'type': 'button', 'class': 'btn', 'click': () => { active = false; ui.hideModal?.(); } }, [ _('Cancel') ]);
+
+		const errMessages = {
+			invalid_password: _('Current password is incorrect.'),
+			rate_limited: _('Too many wrong password attempts. Wait 30 seconds and try again.'),
+			password_too_short: _('New password must be at least 8 characters.'),
+			password_too_long: _('New password must be 128 characters or fewer.'),
+			unauthenticated: _('Session expired. Sign in again.')
+		};
+
+		const form = E('form', {
+			'class': 'u-pw-form',
+			'submit': (ev) => {
+				ev.preventDefault();
+				const cur = curInput.value;
+				const next = newInput.value;
+				const cfm = cfmInput.value;
+				if (!cur)
+					return setErr(_('Enter your current password.'));
+				const nextBytes = typeof TextEncoder == 'function'
+					? new TextEncoder().encode(next).length
+					: encodeURIComponentBytes(next);
+				if (nextBytes < 8)
+					return setErr(_('New password must be at least 8 characters.'));
+				if (nextBytes > 128)
+					return setErr(_('New password must be 128 characters or fewer.'));
+				if (next != cfm)
+					return setErr(_('New passwords do not match.'));
+
+				setErr('');
+				saveBtn.disabled = true;
+				Promise.resolve().then(() => callChangeMyPassword(cur, next)).then((res) => {
+					if (res?.ok) {
+						if (active) {
+							active = false;
+							if (form.isConnected)
+								ui.hideModal?.();
+							if (typeof ui.addNotification == 'function')
+								ui.addNotification(null, E('p', {}, [ _('Password updated.') ]), 'info');
+						}
+						return;
+					}
+					if (!active)
+						return;
+					saveBtn.disabled = false;
+					setErr(errMessages[res?.error] || _('Could not update password.'));
+				}).catch(() => {
+					if (!active)
+						return;
+					saveBtn.disabled = false;
+					setErr(_('Could not update password.'));
+				});
+			}
+		}, [
+			E('div', { 'class': 'u-pw-field' }, [ E('label', { 'for': 'u-pw-cur' }, [ _('Current password') ]), curInput ]),
+			E('div', { 'class': 'u-pw-field' }, [ E('label', { 'for': 'u-pw-new' }, [ _('New password') ]), newInput ]),
+			E('div', { 'class': 'u-pw-field' }, [ E('label', { 'for': 'u-pw-confirm' }, [ _('Confirm new password') ]), cfmInput ]),
+			errEl,
+			E('div', { 'class': 'right' }, [ cancelBtn, ' ', saveBtn ])
+		]);
+
+		ui.showModal(who?.username ? `${_('Change password')} — ${who.username}` : _('Change password'), [ form ]);
+		curInput.focus?.();
 	},
 
 	setSideOpen(open, restoreFocus = true) {

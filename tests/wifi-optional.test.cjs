@@ -118,7 +118,7 @@ test('Wi-Fi package files, menu route and least-privilege ACL stay intact in the
   assert.ok(chanaiMenu['admin/settings/wifi/chanai']);
   assert.equal(wifiMenu['admin/settings/wifi'].title, 'WiFi');
   assert.equal(wifiMenu['admin/settings/wifi'].action.path, 'cortex/set/wifi');
-  assert.deepEqual(wifiMenu['admin/settings/wifi'].depends.acl, ['luci-app-cortex', 'easywrt-wifi']);
+  assert.deepEqual(wifiMenu['admin/settings/wifi'].depends.acl, ['easywrt-wifi']);
   assert.equal(chanaiMenu['admin/settings/wifi/chanai'].action.path, 'cortex/set/chanai');
   assert.ok(chanaiMenu['admin/settings/wifi/chanai'].depends.acl.includes('easywrt-wifi'));
   assert.equal(coreMenu['admin/settings/wifi/chanai'], undefined);

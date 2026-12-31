@@ -203,6 +203,12 @@ NOTIFY = {
     'usr/share/ucode/cortex/notify.uc',
     'www/luci-static/resources/view/cortex/set/notify.js',
 }
+ADMINS = {
+    'etc/config/easywrt-admins',
+    'usr/share/rpcd/acl.d/easywrt-admins.json',
+    'usr/share/rpcd/ucode/easywrt-admins.uc',
+    'usr/share/ucode/cortex/admins.uc',
+}
 NEW_PACKAGES = {
     'traffic': ('easywrt-addon-traffic', ['luci-theme-easywrt'], [], TRAFFIC),
     'latency': ('easywrt-addon-latency', ['luci-theme-easywrt'],
@@ -222,6 +228,8 @@ NEW_PACKAGES = {
                  ['/etc/config/cortex-multiwan'], MULTIWAN),
     'notify': ('easywrt-addon-notify', ['luci-theme-easywrt'],
                ['/etc/config/easywrt-notify'], NOTIFY),
+    'admins': ('easywrt-addon-admins', ['luci-theme-easywrt'],
+               ['/etc/config/easywrt-admins'], ADMINS),
 }
 
 
@@ -579,7 +587,7 @@ esac
         result, exists, apks = self.run_with_fake_apk('root')
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertTrue(exists)
-        self.assertEqual(len(apks), 21 if self.catalog_signed else 20)
+        self.assertEqual(len(apks), 22 if self.catalog_signed else 21)
 
     def test_simulated_apk_rejects_unsafe_or_failed_inspection(self):
         for mode in ('nonroot', 'nonroot-group', 'xattrs', 'fail', 'empty'):

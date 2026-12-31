@@ -34,6 +34,11 @@ function read_log() {
 	return { ok: true, text: join('', lines) };
 }
 
+function syslog_tag(line) {
+	let m = match(line, /^[A-Za-z]{3}[ \t]+[A-Za-z]{3}[ \t]+[0-9]+[ \t]+([0-9:]+[ \t]+)?([0-9]+[ \t]+)?([^ \t]+[ \t]+)?[a-z]+\.[a-z]+[ \t]+([A-Za-z0-9_.-]+)(\[[0-9]+\])?:/);
+	return m ? m[4] : null;
+}
+
 function redact(line) {
 	let s = '' + (line ?? '');
 	const lower = lc(s);
@@ -44,13 +49,21 @@ function redact(line) {
 	if (index(s, '://') >= 0)
 		s = replace(s, /([a-zA-Z][a-zA-Z0-9+.-]*:\/\/)([^\/ \t?#]*@)?([^\/ \t?#]+)[^ \t]*/g, '$1$3/…');
 	if (hinted) {
-		s = replace(s, /(Bearer|Basic)[ \t]+[^ \t"',;]+/gi, '$1 [redacted]');
 		s = replace(s, /(^|[^A-Za-z0-9_])(authorization)[ \t"']*[=:].*/gi, '$1$2=[redacted]');
 		s = replace(s, /(^|[^A-Za-z0-9_])(password|passwd|pwd|secret|token|apikey|api_key|key|psk|sae_password|auth_secret|wpa_psk_file|access_token|client_secret|wpa_passphrase|passphrase)[ \t"']*[=:][ \t]*("(\\.|[^"\\])*"|'(\\.|[^'\\])*'|[^ \t,;]+)/gi, '$1$2=[redacted]');
 		s = replace(s, /(^|[^A-Za-z0-9_])(password|passwd|pwd|secret|token|psk|access_token|client_secret|wpa_passphrase|passphrase)[ \t]+("(\\.|[^"\\])*"|'(\\.|[^'\\])*'|[^ \t,;]+)/gi, '$1$2 [redacted]');
+		s = replace(s, /(Bearer|Basic)[ \t]+("(\\.|[^"\\])*"|'(\\.|[^'\\])*'|[^ \t"',;]+)/gi, '$1 [redacted]');
 	}
-	if (length(s) >= 32)
-		s = replace(s, /[A-Za-z0-9+_-]{32,}={0,2}/g, '[redacted]');
+	if (length(s) >= 32) {
+		s = replace(s, /[A-Za-z0-9+_\/-]{32,}={0,2}/g, function(tok) {
+			if (index(tok, '/') < 0)
+				return '[redacted]';
+			/* relative paths are usually all-lowercase; mixed-case Base64 is a secret */
+			if (tok == lc(tok))
+				return tok;
+			return '[redacted]';
+		});
+	}
 	return substr(s, 0, MAX_LINE);
 }
 
@@ -61,7 +74,10 @@ return { 'easywrt.logs': {
 		if (!r.ok) return r;
 		const parts = split(r.text, '\n');
 		if (length(parts) && parts[length(parts) - 1] == '') pop(parts);
-		const lines = map(slice(parts, -MAX_EVENT_LINES), redact);
+		const visible = [];
+		for (let line in parts)
+			if (syslog_tag(line) != 'easywrt-admins') push(visible, line);
+		const lines = map(slice(visible, -MAX_EVENT_LINES), redact);
 		let start = length(lines);
 		let bytes = 0;
 		for (let i = length(lines) - 1; i >= 0; i--) {

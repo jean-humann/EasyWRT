@@ -49,8 +49,8 @@ catalog_file() {
     fi
 }
 
-optional_specs="wifi:easywrt-wifi multiap:easywrt-multiap speedtest:easywrt-addon-speedtest adguard:easywrt-addon-adguard usteer:easywrt-addon-usteer traffic:easywrt-addon-traffic latency:easywrt-addon-latency clientid:easywrt-addon-clientid chanai:easywrt-addon-chanai dns-activity:easywrt-addon-dns-activity history:easywrt-addon-history analytics:easywrt-addon-analytics storage:easywrt-addon-storage cloud:easywrt-addon-cloud sqm:easywrt-addon-sqm parental:easywrt-addon-parental vpn:easywrt-addon-vpn multiwan:easywrt-addon-multiwan notify:easywrt-addon-notify catalog:easywrt-pilot-catalog"
-optional_pkgs="easywrt-wifi easywrt-multiap easywrt-addon-speedtest easywrt-addon-adguard easywrt-addon-usteer easywrt-addon-traffic easywrt-addon-latency easywrt-addon-clientid easywrt-addon-chanai easywrt-addon-dns-activity easywrt-addon-history easywrt-addon-analytics easywrt-addon-storage easywrt-addon-cloud easywrt-addon-sqm easywrt-addon-parental easywrt-addon-vpn easywrt-addon-multiwan easywrt-addon-notify easywrt-pilot-catalog"
+optional_specs="wifi:easywrt-wifi multiap:easywrt-multiap speedtest:easywrt-addon-speedtest adguard:easywrt-addon-adguard usteer:easywrt-addon-usteer traffic:easywrt-addon-traffic latency:easywrt-addon-latency clientid:easywrt-addon-clientid chanai:easywrt-addon-chanai dns-activity:easywrt-addon-dns-activity history:easywrt-addon-history analytics:easywrt-addon-analytics storage:easywrt-addon-storage cloud:easywrt-addon-cloud sqm:easywrt-addon-sqm parental:easywrt-addon-parental vpn:easywrt-addon-vpn multiwan:easywrt-addon-multiwan notify:easywrt-addon-notify admins:easywrt-addon-admins catalog:easywrt-pilot-catalog"
+optional_pkgs="easywrt-wifi easywrt-multiap easywrt-addon-speedtest easywrt-addon-adguard easywrt-addon-usteer easywrt-addon-traffic easywrt-addon-latency easywrt-addon-clientid easywrt-addon-chanai easywrt-addon-dns-activity easywrt-addon-history easywrt-addon-analytics easywrt-addon-storage easywrt-addon-cloud easywrt-addon-sqm easywrt-addon-parental easywrt-addon-vpn easywrt-addon-multiwan easywrt-addon-notify easywrt-addon-admins easywrt-pilot-catalog"
 new_optional_files="
 www/luci-static/resources/cortex/nlbw.js
 usr/share/rpcd/acl.d/easywrt-traffic.json
@@ -117,8 +117,12 @@ usr/share/rpcd/acl.d/easywrt-notify.json
 usr/share/rpcd/ucode/easywrt-notify.uc
 usr/share/ucode/cortex/notify.uc
 www/luci-static/resources/view/cortex/set/notify.js
+etc/config/easywrt-admins
+usr/share/rpcd/acl.d/easywrt-admins.json
+usr/share/rpcd/ucode/easywrt-admins.uc
+usr/share/ucode/cortex/admins.uc
 "
-new_module_objects="cortex.latency cortex.clientid cortex.chanai easywrt.activity easywrt.analytics easywrt.cloud easywrt.storage easywrt.sqm easywrt.parental easywrt.notify"
+new_module_objects="cortex.latency cortex.clientid cortex.chanai easywrt.activity easywrt.analytics easywrt.cloud easywrt.storage easywrt.sqm easywrt.parental easywrt.notify easywrt.admins"
 
 install_core() {
     v=$1
@@ -148,7 +152,7 @@ install_addons() {
 }
 
 remove_addons() {
-    remove_order="easywrt-addon-cloud easywrt-addon-vpn easywrt-addon-multiwan easywrt-addon-notify easywrt-addon-sqm easywrt-addon-parental easywrt-addon-history easywrt-addon-analytics easywrt-addon-dns-activity easywrt-addon-clientid easywrt-addon-latency easywrt-addon-traffic easywrt-addon-chanai easywrt-addon-usteer easywrt-addon-adguard easywrt-addon-speedtest easywrt-multiap easywrt-addon-storage easywrt-wifi easywrt-pilot-catalog"
+    remove_order="easywrt-addon-cloud easywrt-addon-vpn easywrt-addon-multiwan easywrt-addon-notify easywrt-addon-admins easywrt-addon-sqm easywrt-addon-parental easywrt-addon-history easywrt-addon-analytics easywrt-addon-dns-activity easywrt-addon-clientid easywrt-addon-latency easywrt-addon-traffic easywrt-addon-chanai easywrt-addon-usteer easywrt-addon-adguard easywrt-addon-speedtest easywrt-multiap easywrt-addon-storage easywrt-wifi easywrt-pilot-catalog"
     if [ "$pm" = apk ]; then
         run apk --no-network del $remove_order
     else
@@ -246,7 +250,9 @@ check_pkg_files() {
     [ -s /tmp/pilot-pkg-files ] || { echo "package has no files: $pkg"; exit 1; }
     while IFS= read -r path; do
         [ -n "$path" ] || continue
-        [ "$path" = /etc/uci-defaults/99-easywrt ] && continue
+        case "$path" in
+            /etc/uci-defaults/97-easywrt-menu-acl|/etc/uci-defaults/99-easywrt) continue ;;
+        esac
         [ -e "$path" ] || [ -L "$path" ] || { echo "missing $path from $pkg"; exit 1; }
     done < /tmp/pilot-pkg-files
 }
@@ -375,6 +381,7 @@ check_full_install() {
         /usr/share/rpcd/acl.d/easywrt-vpn.json \
         /usr/share/rpcd/acl.d/cortex-multiwan.json \
         /usr/share/rpcd/acl.d/easywrt-notify.json \
+        /usr/share/rpcd/acl.d/easywrt-admins.json \
         /usr/share/rpcd/acl.d/easywrt-wifi.json \
         /usr/share/rpcd/acl.d/easywrt-aps.json \
         /usr/share/rpcd/acl.d/easywrt-protection.json \
@@ -423,6 +430,10 @@ check_full_install() {
     pkg_owns easywrt-addon-multiwan usr/share/rpcd/acl.d/cortex-multiwan.json
     pkg_owns easywrt-addon-notify usr/sbin/easywrt-notify
     pkg_owns easywrt-addon-notify usr/share/luci/menu.d/easywrt-notify.json
+    pkg_owns easywrt-addon-admins etc/config/easywrt-admins
+    pkg_owns easywrt-addon-admins usr/share/rpcd/acl.d/easywrt-admins.json
+    pkg_owns easywrt-addon-admins usr/share/rpcd/ucode/easywrt-admins.uc
+    pkg_owns easywrt-addon-admins usr/share/ucode/cortex/admins.uc
     for pkg in $optional_pkgs; do
         depends_on "$pkg" luci-theme-easywrt
     done
@@ -433,7 +444,7 @@ check_full_install() {
     rpcd_reload
     have_socket=0
     [ -s /usr/lib/ucode/socket.so ] && have_socket=1
-    required_objects="easywrt easywrt.update easywrt.addons easywrt.protection easywrt.usteer easywrt.aps cortex.clientid cortex.chanai easywrt.activity easywrt.analytics easywrt.cloud easywrt.storage easywrt.sqm easywrt.parental easywrt.notify"
+    required_objects="easywrt easywrt.update easywrt.addons easywrt.protection easywrt.usteer easywrt.aps cortex.clientid cortex.chanai easywrt.activity easywrt.analytics easywrt.cloud easywrt.storage easywrt.sqm easywrt.parental easywrt.notify easywrt.admins"
     if [ "$have_socket" = 1 ]; then
         required_objects="$required_objects cortex.speedtest cortex.latency"
     else
@@ -465,7 +476,7 @@ check_full_install() {
     if [ ! -e /etc/easywrt-analytics/events.enabled ] && [ ! -e /etc/easywrt-analytics/regions.enabled ]; then
         check_no_analytics_daemon
     fi
-    echo "all 21 pilot packages installed at r$v; ownership, menus/ACLs, dependencies and real rpcd objects verified"
+    echo "all 22 pilot packages installed at r$v; ownership, menus/ACLs, dependencies and real rpcd objects verified"
 }
 
 check_removed() {
@@ -476,8 +487,10 @@ check_removed() {
         fi
     done
     for rel in $new_optional_files; do
+        [ "$rel" = etc/config/easywrt-admins ] && continue
         [ ! -e "/$rel" ] && [ ! -L "/$rel" ] || { echo "removed module file remains: /$rel"; exit 1; }
     done
+    [ -f /etc/config/easywrt-admins ] || { echo "administrator metadata was not preserved"; exit 1; }
     [ ! -e /usr/share/luci/menu.d/easywrt-wifi.json ]
     [ ! -e /usr/share/luci/menu.d/easywrt-multiap.json ]
     [ ! -e /usr/share/luci/menu.d/easywrt-adguard.json ]
@@ -595,7 +608,7 @@ printf '{"keep":true}\n' > /etc/easywrt-analytics/state.json
 printf 'keep\n' > /mnt/data/history-test
 mkdir -p /etc/easywrt-aps
 printf 'keep\n' > /etc/easywrt-aps/trust-test
-sha256sum /etc/config/easywrt /etc/config/cortex-speedtest \
+sha256sum /etc/config/easywrt /etc/config/easywrt-admins /etc/config/cortex-speedtest \
     /etc/config/cortex-latency /etc/config/cortex-chanai \
     /etc/cortex-clientid/cache.json /tmp/cortex-clientid/clients.json \
     /etc/easywrt-activity/enabled /etc/easywrt-analytics/events.enabled \

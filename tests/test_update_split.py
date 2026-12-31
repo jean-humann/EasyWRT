@@ -39,6 +39,7 @@ NEW_MODULES = {
     'vpn': ('easywrt-addon-vpn', [CORE]),
     'multiwan': ('easywrt-addon-multiwan', [CORE]),
     'notify': ('easywrt-addon-notify', [CORE]),
+    'admins': ('easywrt-addon-admins', [CORE]),
 }
 ALL_MODULES = {**MODULES, **NEW_MODULES}
 V19 = '1.1.0-r19'
@@ -47,6 +48,10 @@ V20 = '1.1.0-r20'
 
 def q(path):
     return "'" + str(path).replace("'", "'\\''") + "'"
+
+
+def version_key(v):
+    return tuple(int(x) for x in v.split('1.1.0-r')[1].split('.'))
 
 
 def pkg_name(pkg, version, kind):
@@ -1442,7 +1447,7 @@ fi
             changelog.write_text(f'## {new}\n')
             for version in (old, new):
                 for pkg in [CORE, *(pkg for pkg, _ in ALL_MODULES.values())]:
-                    if pkg == 'easywrt-addon-parental' or (version == old and pkg in ('easywrt-addon-analytics', 'easywrt-addon-vpn', 'easywrt-addon-multiwan', 'easywrt-addon-notify')):
+                    if version == old and pkg in ('easywrt-addon-analytics', 'easywrt-addon-vpn', 'easywrt-addon-multiwan', 'easywrt-addon-notify', 'easywrt-addon-parental', 'easywrt-addon-admins'):
                         continue
                     for kind in ('apk', 'ipk'):
                         write_pkg(base / pkg_name(pkg, version, kind), pkg, version)
@@ -1453,7 +1458,7 @@ fi
                                              sets=[(old, base), (new, base)])
             self.assertEqual(set(feed['releases']), {old, new})
             for version in (old, new):
-                self.assertEqual(set(feed['sets'][version]), set(ALL_MODULES) - {'analytics', 'parental', 'vpn', 'multiwan', 'notify'})
+                self.assertEqual(set(feed['sets'][version]), set(ALL_MODULES) - {'analytics', 'vpn', 'multiwan', 'notify', 'parental', 'admins'})
             full = release['build_metadata'](*args, sets=[(new, base)])
             self.assertIn('analytics', full['sets'][new])
             for key in release['R28_MODULES']:
@@ -1469,41 +1474,59 @@ fi
             changelog.write_text(f'## {later}\n')
             for version in (old, first, later):
                 for pkg in [CORE, *(pkg for pkg, _ in ALL_MODULES.values())]:
+                    # Match the published r27/r28 archives: no parental controls or admins.
+                    if version in (old, first) and pkg in ('easywrt-addon-parental', 'easywrt-addon-admins'):
+                        continue
                     if version == old and pkg in ('easywrt-addon-vpn', 'easywrt-addon-multiwan', 'easywrt-addon-notify'):
                         continue
                     for kind in ('apk', 'ipk'):
                         write_pkg(base / pkg_name(pkg, version, kind), pkg, version)
             args = (later, base / pkg_name(CORE, later, 'apk'), base / pkg_name(CORE, later, 'ipk'), changelog)
-            for previous, listed in ((old, False), (first, True)):
+            for previous, r28_listed, r29_listed in ((old, False, False), (first, True, False)):
                 feed = release['build_metadata'](*args, rollbacks=[previous], packages_dir=base,
                                                  sets=[(previous, base), (later, base)])
                 for version in (previous, later):
                     for key in release['R28_MODULES']:
-                        self.assertEqual(key in feed['sets'][version], listed, (previous, version))
-            # Once pre-r28 entries age past the 8-release window, r28 modules are restored.
+                        self.assertEqual(key in feed['sets'][version], r28_listed, (previous, version))
+                    for key in release['R29_MODULES']:
+                        self.assertEqual(key in feed['sets'][version], r29_listed, (previous, version))
+            # Published r28 rollback sets stay valid without Admins or Parental Controls.
+            r28_set = release['split_set'](first, base)
+            self.assertNotIn('admins', r28_set)
+            self.assertNotIn('parental', r28_set)
+            self.assertTrue(set(release['R28_MODULES']).issubset(r28_set))
+            # Once pre-r29 entries age past the 8-release window, new modules are restored.
             existing = base / 'existing.json'
-            old_releases = {f'1.1.0-r{n}': {} for n in range(27, 35)}
+            old_releases = {f'1.1.0-r{n}': {} for n in range(27, 36)}
             old_sets = {v: {} for v in old_releases}
             for v in list(old_releases)[1:]:
+                if version_key(v) < version_key(release['R29_SINCE']):
+                    continue
                 for kind in ('apk', 'ipk'):
-                    for key in release['R28_MODULES']:
+                    for key in release['R28_MODULES'] + release['R29_MODULES']:
                         pkg = ALL_MODULES[key][0]
                         write_pkg(base / pkg_name(pkg, v, kind), pkg, v)
             existing.write_text(json.dumps({'schema': 1, 'releases': old_releases, 'sets': old_sets}))
-            r35 = '1.1.0-r35'
-            changelog.write_text(f'## {r35}\n')
+            r36 = '1.1.0-r36'
+            changelog.write_text(f'## {r36}\n')
             for pkg in [CORE, *(pkg for pkg, _ in ALL_MODULES.values())]:
                 for kind in ('apk', 'ipk'):
-                    write_pkg(base / pkg_name(pkg, r35, kind), pkg, r35)
+                    write_pkg(base / pkg_name(pkg, r36, kind), pkg, r36)
             pruned = release['build_metadata'](
-                r35, base / pkg_name(CORE, r35, 'apk'), base / pkg_name(CORE, r35, 'ipk'),
-                changelog, existing=existing, sets=[(r35, base)])
+                r36, base / pkg_name(CORE, r36, 'apk'), base / pkg_name(CORE, r36, 'ipk'),
+                changelog, existing=existing, sets=[(r36, base)])
             self.assertNotIn('1.1.0-r27', pruned['sets'])
             for v, entry in pruned['sets'].items():
                 for key in release['R28_MODULES']:
                     self.assertEqual(entry[key]['version'], v)
+                if version_key(v) >= version_key(release['R29_SINCE']):
+                    for key in release['R29_MODULES']:
+                        self.assertEqual(entry[key]['version'], v)
+                else:
+                    for key in release['R29_MODULES']:
+                        self.assertNotIn(key, entry)
 
-    def test_r27_transition_offers_parental_only_through_new_catalog(self):
+    def test_published_r28_fixture_omits_new_r29_modules(self):
         import runpy
         release = runpy.run_path(str(ROOT / 'packaging/release-update.py'))
         old, new = '1.1.0-r27', '1.1.0-r28'
@@ -1513,7 +1536,9 @@ fi
             changelog.write_text(f'## {new}\n')
             for version in (old, new):
                 for pkg in [CORE, *(pkg for pkg, _ in ALL_MODULES.values())]:
-                    if version == old and pkg == 'easywrt-addon-parental':
+                    if pkg in ('easywrt-addon-parental', 'easywrt-addon-admins'):
+                        continue
+                    if version == old and pkg in ('easywrt-addon-vpn', 'easywrt-addon-multiwan', 'easywrt-addon-notify'):
                         continue
                     for kind in ('apk', 'ipk'):
                         write_pkg(base / pkg_name(pkg, version, kind), pkg, version)
@@ -1521,9 +1546,10 @@ fi
             feed = release['build_metadata'](*args, rollbacks=[old], packages_dir=base,
                                              sets=[(old, base), (new, base)])
             for version in (old, new):
-                self.assertEqual(set(feed['sets'][version]), set(ALL_MODULES) - {'parental', 'vpn', 'multiwan', 'notify'})
+                self.assertEqual(set(feed['sets'][version]),
+                                 set(ALL_MODULES) - {'parental', 'admins', 'vpn', 'multiwan', 'notify'})
             full = release['build_metadata'](*args, sets=[(new, base)])
-            self.assertEqual(set(full['sets'][new]), set(ALL_MODULES))
+            self.assertEqual(set(full['sets'][new]), set(ALL_MODULES) - {'parental', 'admins'})
 
     def test_release_tool_adds_and_preserves_split_sets(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -1543,7 +1569,7 @@ fi
                 folder.mkdir()
                 for kind in ('apk', 'ipk'):
                     for key_id, (pkg, _) in ALL_MODULES.items():
-                        if version == V19 and key_id in ('analytics', 'vpn', 'multiwan', 'notify'):
+                        if version == V19 and key_id in ('analytics', 'vpn', 'multiwan', 'notify', 'parental', 'admins'):
                             continue
                         write_pkg(folder / pkg_name(pkg, version, kind), pkg, version)
                 write_pkg(pkgdir / pkg_name(CORE, version, 'apk'), CORE, version)
@@ -1569,7 +1595,7 @@ fi
             self.assertEqual(wifi['ipk']['sha256'],
                              hashlib.sha256((base / f'split-{V20}' /
                                              pkg_name('easywrt-wifi', V20, 'ipk')).read_bytes()).hexdigest())
-            self.assertEqual(set(doc['sets'][V20]), set(ALL_MODULES) - {'parental', 'vpn', 'multiwan', 'notify'})
+            self.assertEqual(set(doc['sets'][V20]), set(ALL_MODULES) - {'vpn', 'multiwan', 'notify', 'parental', 'admins'})
             self.assertEqual(doc['sets'][V20]['chanai']['depends'], [CORE, 'easywrt-wifi'])
             self.assertEqual(doc['sets'][V20]['cloud']['depends'], [CORE, 'easywrt-addon-storage'])
             # A later release without new split artifacts preserves prior sets.

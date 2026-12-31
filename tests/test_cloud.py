@@ -97,6 +97,66 @@ if [ "$1" = enabled ]; then [ "$ENABLED" = yes ]; else [ "$1" != "$FAIL" ]; fi
                 for secret in ('PAIR-CODE', 'pair.example', 'secret.example'):
                     self.assertNotIn(secret, out)
 
+    def test_rpcd_usage_uses_session_access_and_is_cache_only_for_monitors(self):
+        for binary in BUILDS:
+            with self.subTest(binary=binary), tempfile.TemporaryDirectory() as tmp:
+                base = Path(tmp)
+                (base / 'cortex').mkdir()
+                (base / 'cortex/cloud.uc').write_text(
+                    "let n = 0; export function cloud() { return {}; }; "
+                    "export function usage_extra() { n++; return { calls: n, extra: 42 }; };\n")
+                (base / 'cortex/storage.uc').write_text(
+                    "export function storage() { return { ok: true }; };\n")
+                (base / 'ubus.uc').write_text(r"""'use strict';
+let calls = [];
+let bus = {
+	defer: (obj, method, params, cb) => {
+		push(calls, { obj: obj, method: method, params: params });
+		if (obj == 'session' && method == 'get')
+			cb(0, { values: {} });
+		else if (obj == 'session' && method == 'access')
+			cb(0, { access: params?.ubus_rpc_session == 'sid_admin' });
+		else
+			cb(1, null);
+		return true;
+	}
+};
+return { connect: () => bus, recorded_calls: () => calls };
+""")
+                (base / 'cloud.uc').write_text(
+                    (ROOT / 'overlay/usr/share/rpcd/ucode/easywrt-cloud.uc').read_text())
+                expr = r"""
+let ubus = require('ubus');
+let p = loadfile('cloud.uc')()['easywrt.cloud'];
+function call(sid) {
+	let out = null;
+	p.usage.call({ args: { ubus_rpc_session: sid }, reply: (r) => { out = r; } });
+	return out;
+}
+let monitor_empty = call('sid_monitor');
+let admin_first = call('sid_admin');
+let monitor_cached = call('sid_monitor');
+let admin_cached = call('sid_admin');
+let access = [];
+for (let c in ubus.recorded_calls())
+	if (c.method == 'access') push(access, c);
+print(sprintf('%J', { monitor_empty, admin_first, monitor_cached, admin_cached, access }));
+"""
+                out = subprocess.check_output(
+                    [binary, '-L', str(binary.parent / '*.so'), '-L', str(base / '*.uc'), '-e', expr],
+                    cwd=base, text=True, timeout=10)
+                got = json.loads(out)
+                self.assertEqual(got['monitor_empty'], {'error': 'not_ready'})
+                self.assertEqual(got['admin_first'], {'calls': 1, 'extra': 42})
+                self.assertEqual(got['monitor_cached'], {'calls': 1, 'extra': 42})
+                self.assertEqual(got['admin_cached'], {'calls': 1, 'extra': 42})
+                self.assertEqual(len(got['access']), 4)
+                for c in got['access']:
+                    self.assertEqual(c['obj'], 'session')
+                    self.assertEqual(c['params']['scope'], 'access-group')
+                    self.assertEqual(c['params']['object'], 'luci-app-cortex')
+                    self.assertEqual(c['params']['function'], 'read')
+
     def test_cloud(self):
         for binary in BUILDS:
             with self.subTest(binary=binary), tempfile.TemporaryDirectory() as tmp:

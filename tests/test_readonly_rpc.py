@@ -74,6 +74,13 @@ class ReadonlyRpcTest(unittest.TestCase):
                     'Mon Jan 1 daemon.info app[16]: Bearer ' + 'A' * 36 + '.SHORTTAIL',
                     'Mon Jan 1 daemon.info app[17]: Basic dXNlcjpwYXNzL3dvcmQ=',
                     'Mon Jan 1 daemon.info app[18]: Authorization: Bearer eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c',
+                    'Mon Jan 1 daemon.info app[19]: Bearer "abc\\"QUOTEDBEARER"',
+                    'Mon Jan 1 daemon.info app[20]: password="Bearer abc\\"PASSWORDHIDDEN"',
+                    'Mon Jan 1 daemon.info app[21]: blob QUJDREVGR0hJSktMTU5PUFFSU1RVVldY/MTIzNDU2Nzg5MA==',
+                    'Mon Jan 1 daemon.info app[22]: path /usr/share/ucode/cortex/easywrt_analytics_store.uc',
+                    'Mon Jan 1 daemon.info app[23]: blob /QUJDREVGR0hJSktMTU5PUFFSU1RVVldYMTIzNDU2Nzg5MA==',
+                    'Mon Jan 1 daemon.info app[24]: blob QUJDREVGR0hJSktMTU5PUFFSU1RVVldYMTIzNDU2Nzg5MA==/',
+                    'Mon Jan 1 daemon.info app[25]: blob QUJDREVGR0hJSktM//TU5PUFFSU1RVVldYMTIzNDU2Nzg5MA==',
                 ]
                 got = self.run_logs(binary, base, lines)
                 self.assertEqual((base / 'args').read_text().strip(), 'args:-l 5000')
@@ -85,7 +92,9 @@ class ReadonlyRpcTest(unittest.TestCase):
                                'eyJhbGciOiJIUzI1NiJ9', 'A' * 64, 'S3CRET1', 'S3CRET2', 'S3CRET3', 'S3CRET4',
                                'ACCESSSECRET', 'CLIENTSECRET', 'WPASECRET', 'PASSPHRASE', 'HIDDEN',
                                'ESCAPED', 'TAIL', 'SHORTTAIL', 'dXNlcjpwYXNzL3dvcmQ=',
-                               'eyJhbGciOiJIUzI1NiJ9', 'SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c'):
+                               'eyJhbGciOiJIUzI1NiJ9', 'SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c',
+                               'QUOTEDBEARER', 'PASSWORDHIDDEN', 'QUJDREVGR0hJSktMTU5PUFFSU1RVVldY',
+                               'QUJDREVGR0hJSktMTU5PUFFSU1RVVldYMTIzNDU2Nzg5MA', 'QUJDREVGR0hJSktM//TU5'):
                     self.assertNotIn(secret, ev)
                 self.assertIn('aa:bb:cc:dd:ee:ff', ev)
                 self.assertIn('example.com', ev)
@@ -94,6 +103,8 @@ class ReadonlyRpcTest(unittest.TestCase):
                 self.assertIn('monkey: banana', ev)
                 self.assertIn('DHCPACK(eth0) 192.168.1.20 aa:bb:cc:dd:ee:ff host', ev)
                 self.assertIn('wlan0: STA aa:bb:cc:dd:ee:ff IEEE 802.11: associated', ev)
+                self.assertIn('/usr/share/ucode/cortex/easywrt_analytics_store.uc', ev)
+                self.assertIn('example.com/…', ev)
 
     def test_log_rpc_caps_output(self):
         for binary in BUILDS:
@@ -148,6 +159,31 @@ class ReadonlyRpcTest(unittest.TestCase):
                 self.assertNotIn('MARK-0200', got['ev'])
                 self.assertIn('MARK-0201', got['ev'])
                 self.assertIn('MARK-1200', got['ev'])
+
+    def test_log_events_drops_admin_audit_lines_by_tag_before_cap(self):
+        for binary in BUILDS:
+            with self.subTest(binary=binary), tempfile.TemporaryDirectory() as tmp:
+                base = Path(tmp)
+                lines = [f'Mon Jan 1 daemon.info app[{i}]: MARK-{i:04d}' for i in range(950)]
+                lines += [
+                    'Mon Jan 1 daemon.info easywrt-admins[7]: account_created actor=root target=bob',
+                    'Mon Jan 1 daemon.notice easywrt-admins: account_deleted actor=root target=bob',
+                    'Thu Jan  1 00:00:00 1970 user.notice easywrt-admins[9]: account_updated actor=root',
+                ]
+                lines += [f'Mon Jan 1 daemon.info easywrt-admins[7]: audit-{i:03d}' for i in range(97)]
+                lines.append('Mon Jan 1 daemon.info app[9999]: logger -t easywrt-admins message')
+                got = self.run_logs(binary, base, lines)
+                self.assertTrue(got['ev_ok'])
+                ev = got['ev']
+                self.assertIn('MARK-0000', ev)
+                self.assertIn('MARK-0949', ev)
+                self.assertIn('logger -t easywrt-admins message', ev)
+                self.assertNotIn('account_created', ev)
+                self.assertNotIn('account_deleted', ev)
+                self.assertNotIn('account_updated', ev)
+                self.assertNotIn('audit-000', ev)
+                self.assertIn('account_created actor=root target=bob', got['raw_text'])
+                self.assertIn('audit-096', got['raw_text'])
 
     def test_log_rpc_reports_failed_logread(self):
         for binary in BUILDS:

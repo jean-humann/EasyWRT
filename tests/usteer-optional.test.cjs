@@ -88,7 +88,7 @@ test('uSteer files are self-contained and core has no top-level uSteer imports o
   const menu = JSON.parse(read('usr/share/luci/menu.d/easywrt-usteer.json'));
   assert.deepEqual(Object.keys(menu), ['admin/settings/profiles']);
   assert.equal(menu['admin/settings/profiles'].action.path, 'cortex/set/profiles');
-  assert.deepEqual(menu['admin/settings/profiles'].depends.acl, ['luci-app-cortex', 'easywrt-profiles']);
+  assert.deepEqual(menu['admin/settings/profiles'].depends.acl, ['easywrt-profiles']);
 
   const { copy, cleanup } = copyResources(USTEEER_RESOURCES);
   try {

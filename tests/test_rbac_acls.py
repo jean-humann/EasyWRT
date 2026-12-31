@@ -247,6 +247,320 @@ class RbacAclTest(unittest.TestCase):
         self.assertEqual(set(acl['read']['ubus']['easywrt.wireless']), {'status'})
         self.assertEqual(set(acl['read']['ubus']['easywrt.logs']), {'read', 'events'})
 
+    def test_core_menu_routes_use_scoped_profiles(self):
+        menu = json.loads((OVERLAY / 'usr/share/luci/menu.d/easywrt.json').read_text())
+        expected = {
+            'admin/status/easywrt': ['easywrt-monitoring'],
+            'admin/dashboard': ['easywrt-monitoring'],
+            'admin/topology': ['easywrt-monitoring'],
+            'admin/devices': ['easywrt-monitoring'],
+            'admin/clients': ['easywrt-monitoring'],
+            'admin/timeline': ['easywrt-monitoring', 'easywrt-timeline'],
+            'admin/ports': ['easywrt-monitoring'],
+            'admin/insights': ['easywrt-monitoring'],
+            'admin/status/logs/events': ['easywrt-monitoring'],
+            'admin/settings/overview': ['easywrt-network'],
+            'admin/settings/networks': ['easywrt-network'],
+            'admin/settings/internet': ['easywrt-network'],
+            'admin/settings/security': ['easywrt-network'],
+            'admin/settings/policy/zones': ['easywrt-network'],
+            'admin/settings/policy/objects': ['easywrt-network'],
+            'admin/settings/policy/table': ['easywrt-network'],
+            'admin/settings/policy/routing': ['easywrt-network'],
+            'admin/settings/policy/policies': ['easywrt-network'],
+            'admin/settings/management': ['easywrt-system'],
+            'admin/settings/system': ['easywrt-system'],
+        }
+        self.assertEqual(set(menu), set(expected) | {'admin/settings', 'admin/settings/policy'})
+        for route, groups in expected.items():
+            with self.subTest(route=route):
+                self.assertEqual(menu[route]['depends']['acl'], groups)
+        for route in ('admin/settings', 'admin/settings/policy'):
+            self.assertNotIn('depends', menu[route], route)
+
+
+    def test_all_menu_nodes_use_scoped_groups_and_roles_match(self):
+        menu = {}
+        for path in sorted((OVERLAY / 'usr/share/luci/menu.d').glob('*.json')):
+            menu.update(json.loads(path.read_text()))
+        leaf = {k: v for k, v in menu.items() if v.get('action', {}).get('type') != 'firstchild'}
+        for route, node in menu.items():
+            with self.subTest(route=route):
+                self.assertNotIn('luci-app-cortex', node.get('depends', {}).get('acl', []))
+        for route, node in leaf.items():
+            self.assertTrue(node.get('depends', {}).get('acl'), route)
+
+        def visible(groups):
+            if '*' in groups:
+                return set(leaf)
+            return {route for route, node in leaf.items()
+                    if set(node['depends']['acl']).issubset(groups)}
+
+        monitoring = {'admin/status/easywrt', 'admin/dashboard', 'admin/topology',
+                      'admin/devices', 'admin/clients', 'admin/ports', 'admin/insights',
+                      'admin/status/logs/events'}
+        viewer = monitoring | {'admin/timeline'}
+        network = (monitoring | {'admin/timeline', 'admin/settings/overview',
+                   'admin/settings/networks', 'admin/settings/internet',
+                   'admin/settings/security', 'admin/settings/policy/zones',
+                   'admin/settings/policy/objects', 'admin/settings/policy/table',
+                   'admin/settings/policy/routing', 'admin/settings/policy/policies',
+                   'admin/settings/protection', 'admin/settings/wifi',
+                   'admin/settings/wifi/chanai', 'admin/settings/activity',
+                   'admin/settings/accesspoints', 'admin/settings/profiles',
+                   'admin/settings/notify', 'admin/settings/vpn'})
+        viewer_groups = {'easywrt-self', 'easywrt-monitoring', 'easywrt-timeline',
+                         'easywrt-history', 'easywrt-traffic',
+                         'cortex-clientid', 'cortex-latency', 'cortex-multiwan',
+                         'cortex-speedtest', 'luci-base'}
+        network_groups = {'easywrt-self', 'easywrt-monitoring', 'easywrt-network',
+                          'easywrt-wifi', 'easywrt-vpn', 'easywrt-sqm', 'easywrt-aps',
+                          'easywrt-profiles', 'easywrt-protection', 'easywrt-timeline',
+                          'easywrt-activity', 'easywrt-analytics', 'easywrt-history',
+                          'easywrt-traffic', 'easywrt-notify',
+                          'cortex-chanai', 'cortex-clientid',
+                          'cortex-latency', 'cortex-multiwan', 'cortex-speedtest',
+                          'luci-base'}
+        self.assertEqual(visible(viewer_groups), viewer)
+        self.assertEqual(visible(network_groups), network)
+        self.assertEqual(visible({'*'}), set(leaf))
+        self.assertIn('admin/settings/addons', visible({'*'}) - network)
+        self.assertIn('admin/settings/storage', visible({'*'}) - network)
+        self.assertIn('admin/settings/parental', visible({'*'}) - network)
+
+    def test_migrated_legacy_login_sees_exactly_its_old_pages(self):
+        menu = {}
+        for path in sorted((OVERLAY / 'usr/share/luci/menu.d').glob('*.json')):
+            menu.update(json.loads(path.read_text()))
+        leaf = {k: v for k, v in menu.items() if v.get('action', {}).get('type') != 'firstchild'}
+        old_cortex_only = {
+            'admin/clients', 'admin/dashboard', 'admin/devices', 'admin/insights', 'admin/ports',
+            'admin/settings/internet', 'admin/settings/management', 'admin/settings/networks',
+            'admin/settings/overview', 'admin/settings/policy/objects',
+            'admin/settings/policy/policies', 'admin/settings/policy/routing',
+            'admin/settings/policy/table', 'admin/settings/policy/zones',
+            'admin/settings/security', 'admin/settings/system', 'admin/status/easywrt',
+            'admin/status/logs/events', 'admin/topology',
+        }
+        migrated = {'easywrt-monitoring', 'easywrt-network', 'easywrt-system'}
+        visible = {route for route, node in leaf.items()
+                   if set(node['depends']['acl']).issubset(migrated)}
+        self.assertEqual(visible, old_cortex_only)
+
+    def test_menu_acl_migration_preserves_existing_logins(self):
+        script = OVERLAY / 'etc/uci-defaults/97-easywrt-menu-acl'
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            state = {
+                'sections': {
+                    'root': {'type': 'login', 'options': {'username': 'root', 'password': '$p$root'},
+                             'read': ['*'], 'write': ['*']},
+                    'legacy': {'type': 'login', 'options': {'username': 'legacy', 'password': 'x', 'other': 'keep'},
+                               'read': ['custom-before', 'luci-app-cortex', 'custom-after'],
+                               'write': ['luci-app-cortex']},
+                    'glob': {'type': 'login', 'options': {'username': 'glob'},
+                             'read': ['luci-app-*', 'unknown'], 'write': ['luci-app-c*', 'easywrt-vpn']},
+                    'other': {'type': 'login', 'options': {'username': 'other'},
+                              'read': ['luci-app-other'], 'write': ['luci-app-other']},
+                    'readonly': {'type': 'login', 'options': {'username': 'readonly'},
+                                 'read': ['luci-app-cortex'], 'write': []},
+                    'denied_legacy': {'type': 'login', 'options': {'username': 'denied_legacy'},
+                                      'read': ['!luci-app-*', 'luci-app-cortex'], 'write': []},
+                    'excluded_group': {'type': 'login', 'options': {'username': 'excluded_group'},
+                                       'read': ['luci-app-cortex', '!easywrt-system'], 'write': []},
+                    'excluded_all': {'type': 'login', 'options': {'username': 'excluded_all'},
+                                     'read': ['luci-app-cortex', '!easywrt-*'], 'write': []},
+                    'glob_group': {'type': 'login', 'options': {'username': 'glob_group'},
+                                   'read': ['luci-app-cortex', 'easywrt-*'], 'write': []},
+                    'plain_option': {'type': 'login', 'options': {'username': 'plain_option'},
+                                     'read': 'luci-app-cortex', 'write': []},
+                    'negated_space': {'type': 'login', 'options': {'username': 'negated_space'},
+                                      'read': ['luci-app-cortex', '! luci-app-cortex'], 'write': []},
+                    'excluded_group_space': {'type': 'login', 'options': {'username': 'excluded_group_space'},
+                                             'read': ['luci-app-cortex', '! easywrt-system'], 'write': []},
+                },
+                'commits': 0,
+            }
+            state_path = tmp_path / 'state.json'
+            state_path.write_text(json.dumps(state))
+            lib = tmp_path / 'ucimod'
+            lib.mkdir()
+            (lib / 'uci.uc').write_text("""import * as fs from 'fs';
+export function cursor() {
+	const path = getenv('UCI_STATE');
+	let data = json(fs.readfile(path));
+	let local = false;
+	return {
+		foreach(cfg, stype, cb) {
+			if (cfg != 'rpcd') return;
+			for (let name, sec in data.sections) {
+				if (sec.type != stype) continue;
+				let obj = { '.name': name, '.type': sec.type };
+				for (let k, v in sec.options) obj[k] = v;
+				if (sec.read != null) obj.read = sec.read;
+				if (sec.write != null) obj.write = sec.write;
+				cb(obj);
+			}
+		},
+		set(cfg, sec, key, val) {
+			data.sections[sec][key] = val;
+			local = true;
+			return true;
+		},
+		changes(cfg) {
+			if (local) return { pending: true };
+			if (cfg == 'rpcd') {
+				for (let p in data.pending ?? [])
+					if (p == 'rpcd') return { pending: true };
+			}
+			return {};
+		},
+		commit(cfg) {
+			data.commits = (data.commits ?? 0) + 1;
+			if (data.pending) data.pending = [];
+			fs.writefile(path, sprintf('%J', data));
+			return true;
+		}
+	};
+}
+""")
+            ucode = next((p for p in (ROOT / '.work').glob('ctest*/ucode')
+                          if p.is_file() and (p.parent / 'fs.so').exists()), None)
+            if ucode is None:
+                import shutil
+                found = shutil.which('ucode')
+                self.assertIsNotNone(found, 'ucode binary not found')
+                ucode = Path(found)
+            env = dict(__import__('os').environ)
+            env['UCI_STATE'] = str(state_path)
+            # Run it as OpenWrt's boot script does: sourced by sh, with ucode in PATH.
+            shim = tmp_path / 'bin/ucode'
+            shim.parent.mkdir()
+            shim.write_text(f'#!/bin/sh\nexec "{ucode}" -L "{ucode.parent}/*.so" -L "{lib}" "$@"\n')
+            shim.chmod(0o755)
+            env['PATH'] = f"{shim.parent}:{env['PATH']}"
+            cmd = ['/bin/sh', '-c', f'( . "{script}" )']
+            subprocess.run(cmd, check=True, env=env)
+            first = json.loads(state_path.read_text())
+            subprocess.run(cmd, check=True, env=env)
+            second = json.loads(state_path.read_text())
+            self.assertEqual(first, second)
+            self.assertEqual(second['commits'], 1)
+            sections = second['sections']
+            self.assertEqual(sections['root']['read'], ['*'])
+            self.assertEqual(sections['root']['write'], ['*'])
+            legacy = sections['legacy']
+            self.assertEqual(legacy['options'], {'username': 'legacy', 'password': 'x', 'other': 'keep'})
+            expected = ['easywrt-monitoring', 'easywrt-network', 'easywrt-system']
+            self.assertEqual(legacy['read'], ['custom-before', 'luci-app-cortex', 'custom-after'] + expected)
+            self.assertEqual(legacy['write'], ['luci-app-cortex'] + expected)
+            self.assertEqual(sections['readonly']['read'], ['luci-app-cortex'] + expected)
+            self.assertEqual(sections['readonly']['write'], [])
+            self.assertEqual(sections['denied_legacy'], state['sections']['denied_legacy'])
+            self.assertEqual(sections['excluded_group']['read'], ['luci-app-cortex', '!easywrt-system',
+                                                                   'easywrt-monitoring', 'easywrt-network'])
+            self.assertEqual(sections['excluded_all'], state['sections']['excluded_all'])
+            self.assertEqual(sections['glob_group'], state['sections']['glob_group'])
+            glob = sections['glob']
+            self.assertEqual(glob['read'], ['luci-app-*', 'unknown'] + expected)
+            self.assertEqual(glob['write'], ['luci-app-c*', 'easywrt-vpn'] + expected)
+            self.assertEqual(sections['other'], state['sections']['other'])
+            self.assertEqual(sections['plain_option'], state['sections']['plain_option'])
+            self.assertEqual(sections['negated_space'], state['sections']['negated_space'])
+            self.assertEqual(sections['excluded_group_space']['read'],
+                             ['luci-app-cortex', '! easywrt-system',
+                              'easywrt-monitoring', 'easywrt-network'])
+
+    def test_menu_acl_migration_commits_pending_groups_on_retry(self):
+        script = OVERLAY / 'etc/uci-defaults/97-easywrt-menu-acl'
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            groups = ['easywrt-monitoring', 'easywrt-network', 'easywrt-system']
+            state = {
+                'sections': {
+                    'legacy': {'type': 'login', 'options': {'username': 'legacy'},
+                               'read': ['luci-app-cortex'] + groups, 'write': []},
+                },
+                'commits': 0,
+                'pending': ['rpcd'],
+            }
+            state_path = tmp_path / 'state.json'
+            state_path.write_text(json.dumps(state))
+            lib = tmp_path / 'ucimod'
+            lib.mkdir()
+            (lib / 'uci.uc').write_text("""import * as fs from 'fs';
+export function cursor() {
+	const path = getenv('UCI_STATE');
+	let data = json(fs.readfile(path));
+	let local = false;
+	return {
+		foreach(cfg, stype, cb) {
+			if (cfg != 'rpcd') return;
+			for (let name, sec in data.sections) {
+				if (sec.type != stype) continue;
+				let obj = { '.name': name, '.type': sec.type };
+				for (let k, v in sec.options) obj[k] = v;
+				if (sec.read != null) obj.read = sec.read;
+				if (sec.write != null) obj.write = sec.write;
+				cb(obj);
+			}
+		},
+		set(cfg, sec, key, val) {
+			data.sections[sec][key] = val;
+			local = true;
+			return true;
+		},
+		changes(cfg) {
+			if (local) return { pending: true };
+			if (cfg == 'rpcd') {
+				for (let p in data.pending ?? [])
+					if (p == 'rpcd') return { pending: true };
+			}
+			return {};
+		},
+		commit(cfg) {
+			data.commits = (data.commits ?? 0) + 1;
+			if (data.pending) data.pending = [];
+			fs.writefile(path, sprintf('%J', data));
+			return true;
+		}
+	};
+}
+""")
+            ucode = next((p for p in (ROOT / '.work').glob('ctest*/ucode')
+                          if p.is_file() and (p.parent / 'fs.so').exists()), None)
+            if ucode is None:
+                import shutil
+                found = shutil.which('ucode')
+                self.assertIsNotNone(found, 'ucode binary not found')
+                ucode = Path(found)
+            env = dict(__import__('os').environ)
+            env['UCI_STATE'] = str(state_path)
+            # Run it as OpenWrt's boot script does: sourced by sh, with ucode in PATH.
+            shim = tmp_path / 'bin/ucode'
+            shim.parent.mkdir()
+            shim.write_text(f'#!/bin/sh\nexec "{ucode}" -L "{ucode.parent}/*.so" -L "{lib}" "$@"\n')
+            shim.chmod(0o755)
+            env['PATH'] = f"{shim.parent}:{env['PATH']}"
+            cmd = ['/bin/sh', '-c', f'( . "{script}" )']
+            subprocess.run(cmd, check=True, env=env)
+            first = json.loads(state_path.read_text())
+            subprocess.run(cmd, check=True, env=env)
+            second = json.loads(state_path.read_text())
+            self.assertEqual(first['commits'], 1)
+            self.assertEqual(first['pending'], [])
+            self.assertEqual(first, second)
+
+    def test_activation_runs_menu_migration_before_refreshing_caches(self):
+        for rel in ('packaging/activate.sh', 'packaging/pilot/activate.sh'):
+            with self.subTest(script=rel):
+                text = (ROOT / rel).read_text()
+                self.assertIn('97-easywrt-menu-acl', text)
+                self.assertIn('99-easywrt', text)
+                self.assertLess(text.index('97-easywrt-menu-acl'), text.index('99-easywrt'))
+                self.assertLess(text.index('99-easywrt'), text.index('luci-indexcache'))
+                self.assertIn('/etc/init.d/rpcd', text)
+
     def test_new_acls_are_owned_by_core_package(self):
         with tempfile.TemporaryDirectory() as tmp:
             out = Path(tmp)

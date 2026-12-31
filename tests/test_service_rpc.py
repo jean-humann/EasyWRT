@@ -328,7 +328,7 @@ class ServiceRpcTest(unittest.TestCase):
                                      ('easywrt-usteer.json', 'easywrt-profiles')):
             menu = json.loads((OVERLAY / 'usr/share/luci/menu.d' / menu_name).read_text())
             route = next(iter(menu.values()))
-            self.assertEqual(route['depends']['acl'], ['luci-app-cortex', acl_group])
+            self.assertEqual(route['depends']['acl'], [acl_group])
             self.assertTrue((OVERLAY / 'usr/share/rpcd/acl.d' / (acl_group + '.json')).is_file())
 
     def test_service_state_validation_lazy_missing_module_and_core_only(self):

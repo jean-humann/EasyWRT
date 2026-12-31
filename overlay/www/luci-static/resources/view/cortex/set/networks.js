@@ -613,13 +613,15 @@ return view.extend({
 			const dns = optOf(d, 6, ' ');
 			const rdns = L.toArray(s.dns).join(' ');
 			const dhcp = d && d.ignore != '1';
+			const dyn = d && ((d.dynamicdhcpv4 != null && d.dynamicdhcpv4 !== '') ? d.dynamicdhcpv4 : d.dynamicdhcp);
+			const dynamicDhcp = dhcp && d.dhcpv4 != 'disabled' && dyn != '0';
 			const pool = sb && d ? set.dhcpPool(sb.net, d) : null;
 			const rows = [
 				[ _('Router'), uci.get('system', '@system[0]', 'hostname') || _('This router') ],
 				[ _('Gateway IP/Subnet'), sb ? `${sb.ip}/${sb.bits}` : '-' ],
 				[ _('DHCP Mode'), dhcp ? _('DHCP Server') : _('None') ],
-				[ _('DHCP Range Start'), dhcp && pool ? set.n2ip(pool.first) : '-' ],
-				[ _('DHCP Range End'), dhcp && pool ? set.n2ip(pool.last) : '-' ],
+				[ _('DHCP Range Start'), dynamicDhcp && pool ? set.n2ip(pool.first) : '-' ],
+				[ _('DHCP Range End'), dynamicDhcp && pool ? set.n2ip(pool.last) : '-' ],
 				[ _('DHCP DNS servers'), dhcp ? (dns || _('Automatic')) : '-' ],
 				[ _('Lease Time'), dhcp ? (d.leasetime || set.DHCP_DEFAULTS.leasetime) : '-' ],
 				[ _('DNS servers'), rdns || _('Automatic') ],
