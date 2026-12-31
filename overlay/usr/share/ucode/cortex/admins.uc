@@ -1569,7 +1569,10 @@ function parse_authorized_keys_line(line) {
 		return null;
 	let key_part = m[2] + ' ' + m[3];
 	let key = parse_ssh_public_key(key_part);
-	return key.ok ? key : null;
+	if (!key.ok)
+		return null;
+	key.restricted = true;
+	return key;
 }
 
 function read_authorized_keys(path, d) {
@@ -1601,10 +1604,17 @@ function unique_authorized_keys(entries) {
 	let out = [];
 	let seen = {};
 	for (let e in entries) {
-		if (!e.key || seen[e.key.blob_b64])
+		if (!e.key)
 			continue;
-		seen[e.key.blob_b64] = true;
-		push(out, e.key);
+		let b = e.key.blob_b64;
+		if (!(b in seen)) {
+			seen[b] = length(out);
+			push(out, e.key);
+		} else {
+			let idx = seen[b];
+			if (out[idx].restricted && !e.key.restricted)
+				out[idx] = e.key;
+		}
 	}
 	return out;
 }
@@ -1639,7 +1649,7 @@ function usable_authorized_keys(entries, d) {
 	let supported = dropbear_key_support(d);
 	let out = [];
 	for (let k in unique_authorized_keys(entries))
-		if (supported[k.type])
+		if (supported[k.type] && !k.restricted)
 			push(out, k);
 	return out;
 }
@@ -1827,7 +1837,8 @@ function public_ssh_key(k) {
 	return {
 		type: k.type,
 		comment: k.comment,
-		fingerprint: k.fingerprint
+		fingerprint: k.fingerprint,
+		restricted: !!k.restricted
 	};
 }
 

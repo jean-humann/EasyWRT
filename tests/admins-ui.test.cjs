@@ -790,7 +790,8 @@ test('SSH Access tab shows every Dropbear section and does not lock deletion of 
 				ok: true, installed: true, available: true,
 				keys: [
 					{ type: 'ecdsa-sha2-nistp256', comment: 'old@host', fingerprint: fp1, usable: false },
-					{ type: 'sk-ssh-ed25519@openssh.com', comment: 'sk@host', fingerprint: fp2, usable: false }
+					{ type: 'sk-ssh-ed25519@openssh.com', comment: 'sk@host', fingerprint: fp2, usable: false },
+					{ type: 'ssh-ed25519', comment: 'restricted@host', fingerprint: 'SHA256:restrictedrestrictedrestrictedrestrictedres', usable: true, restricted: true }
 				],
 				settings: {
 					enable: true, password_auth: false, root_password_auth: false,
@@ -817,6 +818,11 @@ test('SSH Access tab shows every Dropbear section and does not lock deletion of 
 		assert.ok(btn);
 		assert.equal(btn.disabled, false);
 	}
+	assert.match(h.root.textContent, /\(restricted\)/);
+	assert.ok(h.root.querySelector('[data-ssh-key-restricted="1"]'));
+	const restrictedBtn = h.root.querySelector('[data-action="delete-ssh-key"][data-fp="SHA256:restrictedrestrictedrestrictedrestrictedres"]');
+	assert.ok(restrictedBtn);
+	assert.equal(restrictedBtn.disabled, false);
 });
 
 test('Read-only ACL mode shows read-only notice and hides all mutators across Accounts, Sessions, and SSH Access tabs', async () => {

@@ -1598,7 +1598,7 @@ print(sprintf('%J', {{
 
             self.assertEqual(out['add1'], {
                 'ok': True,
-                'key': {'type': 'ssh-ed25519', 'comment': 'work@laptop', 'fingerprint': k1['fp']},
+                'key': {'type': 'ssh-ed25519', 'comment': 'work@laptop', 'fingerprint': k1['fp'], 'restricted': False},
                 'count': 1,
             })
             self.assertEqual(out['add1_dup'], {'ok': False, 'error': 'duplicate_key'})
@@ -2117,6 +2117,72 @@ print(sprintf('%J', {{
             self.assertTrue(out['unsupported_off']['ok'])
             self.assertEqual(out['after_off'], ['0', '0'])
             self.assertEqual(out['detect_fail_pw_off'], {'ok': False, 'error': 'ssh_lockout_no_keys'})
+
+    def test_ssh_restricted_key_options_not_usable_for_lockout(self):
+        k1 = self._make_ssh_key('ssh-ed25519', seed=61, comment='one@host')
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            restricted_only = base / 'restricted_only'
+            restricted_only.write_text('command="/bin/true",no-pty ' + k1['line'] + '\n')
+            restricted_only.chmod(0o600)
+            mixed = base / 'mixed'
+            mixed.write_text('restrict,from="192.168.1.10" ' + k1['line'] + '\n' + k1['line'] + '\n')
+            mixed.chmod(0o600)
+            out = self.run_ucode(f'''
+let sid = 'sid_root_main_000000000000000001';
+let pw = 'RootPass123!';
+let root_login = {{ '.name': 'root_login', '.type': 'login', username: 'root', password: '$p$root', read: ['*'], write: ['*'] }};
+function env(path) {{
+    return make_env({{
+        authorized_keys_path: path,
+        authorized_keys_uid: {os.getuid()},
+        uci: {{
+            rpcd: [ root_login ], 'easywrt-admins': [],
+            dropbear: [ {{ '.name': 'db0', '.type': 'dropbear', enable: '1', PasswordAuth: 'off', RootPasswordAuth: 'off', Port: '2222' }} ]
+        }}
+    }});
+}}
+let e1 = env({json.dumps(str(restricted_only))});
+let get1 = admins.ssh_get({{ ubus_rpc_session: sid }}, e1.deps);
+let lock1 = admins.ssh_settings_set({{
+    ubus_rpc_session: sid, current_password: pw,
+    enable: true, password_auth: false, root_password_auth: false
+}}, e1.deps);
+let del1 = admins.ssh_key_delete({{
+    ubus_rpc_session: sid, current_password: pw, fingerprint: {json.dumps(k1['fp'])}
+}}, e1.deps);
+let file_after = e1.deps.cursor().get_all ? '' : '';
+
+let e2 = env({json.dumps(str(mixed))});
+let get2 = admins.ssh_get({{ ubus_rpc_session: sid }}, e2.deps);
+let lock2 = admins.ssh_key_delete({{
+    ubus_rpc_session: sid, current_password: pw, fingerprint: {json.dumps(k1['fp'])}
+}}, e2.deps);
+
+let e3 = env({json.dumps(str(base / 'missing'))});
+e3.deps.authorized_keys_path = {json.dumps(str(base / 'newkeys'))};
+let lock3 = admins.ssh_settings_set({{
+    ubus_rpc_session: sid, current_password: pw,
+    enable: true, password_auth: false, root_password_auth: false
+}}, e3.deps);
+
+print(sprintf('%J', {{ get1, lock1, del1, get2, lock2, lock3 }}));
+''')
+            self.assertTrue(out['get1']['ok'])
+            self.assertEqual(len(out['get1']['keys']), 1)
+            self.assertTrue(out['get1']['keys'][0]['restricted'])
+            self.assertTrue(out['get1']['keys'][0]['usable'])
+            self.assertEqual(out['lock1'], {'ok': False, 'error': 'ssh_lockout_no_keys'})
+            self.assertTrue(out['del1']['ok'])
+            self.assertEqual(out['del1']['deleted'], k1['fp'])
+
+            self.assertTrue(out['get2']['ok'])
+            self.assertEqual(len(out['get2']['keys']), 1)
+            self.assertFalse(out['get2']['keys'][0]['restricted'])
+            self.assertTrue(out['get2']['keys'][0]['usable'])
+            self.assertEqual(out['lock2'], {'ok': False, 'error': 'ssh_lockout_last_key'})
+
+            self.assertEqual(out['lock3'], {'ok': False, 'error': 'ssh_lockout_no_keys'})
 
     def test_ssh_lan_requires_live_interface_address(self):
         out = self.run_ucode(r'''

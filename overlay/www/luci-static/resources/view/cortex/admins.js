@@ -195,7 +195,7 @@ function sshPasswordLoginAvailable(s) {
 }
 
 function sshKeyUsable(k) {
-	return k?.usable !== false;
+	return k?.usable !== false && !k?.restricted;
 }
 
 function activeAdminCount(accounts) {
@@ -573,7 +573,11 @@ return view.extend({
 
 		const cols = [
 			[ _('Key Type'), (k) => E('span', { 'class': 'ew-adm-static' }, [ k.type ]) ],
-			[ _('Comment'), (k) => k.comment || '—' ],
+			[ _('Comment'), (k) => k.restricted
+				? E('span', { 'class': 'ew-adm-static', 'data-ssh-key-restricted': '1' }, [
+					(k.comment ? k.comment + ' ' : '') + _('(restricted)')
+				])
+				: (k.comment || '—') ],
 			[ _('Fingerprint'), (k) => E('code', { 'class': 'ew-adm-fp' }, [ k.fingerprint ]) ]
 		];
 
