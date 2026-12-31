@@ -890,6 +890,38 @@ test('dashboard widget keeps queue-less and stopped autorate instances and hides
   assert.match(cardD.textContent, /Smart Queues on pppoe-wan_ftth \(cake-autorate\)/);
 });
 
+test('dashboard widget accepts an explicitly classified WAN bridge and reports unavailable tc as unknown', async () => {
+  const inst = autorateInst({ instance: 'brwan', running: true, dl_if: 'ifb-wan', ul_if: 'br-wan' });
+  const ctx = makeContext({
+    present: true,
+    status: {
+      ok: true,
+      autorate: { installed: true, enabled: true, running: true, instances: [inst] },
+      configured: { queues: [] },
+      observed: { tc: true, offload: { risk: false }, queues: [] }
+    }
+  });
+  ctx.state.network = { wan: { '.name': 'wan', proto: 'dhcp', device: 'br-wan' } };
+  await ctx.sqm.load();
+  const card = ctx.sqm.widget({ haveSqm: true });
+  assert.match(card.querySelector('.u-wspeed-h').textContent, /Dynamic \(cake-autorate\)/);
+  assert.match(card.textContent, /Smart Queues on br-wan \(cake-autorate\)/);
+
+  const noTc = makeContext({
+    present: true,
+    status: {
+      ok: true,
+      autorate: { installed: true, enabled: false, running: false, instances: [] },
+      configured: { queues: [{ id: 'ew_wan', interface: 'eth0', enabled: true, download: '100000', upload: '20000', owned: true, external: false, drifted: false, autorate: null }] },
+      observed: { tc: false, offload: { risk: false }, queues: [{ id: 'ew_wan', interface: 'eth0', live: false, traffic: false }] }
+    }
+  });
+  await noTc.sqm.load();
+  const unknown = noTc.sqm.widget({ haveSqm: true });
+  assert.match(unknown.querySelector('.u-wspeed-h').textContent, /Queue status unavailable/);
+  assert.doesNotMatch(unknown.textContent, /Queue not found/);
+});
+
 test('dashboard widget omits static fallback when bounds are absent and surfaces multi-WAN drift', async () => {
   const noBounds = autorateInst({
     min_dl: null, base_dl: null, max_dl: null,

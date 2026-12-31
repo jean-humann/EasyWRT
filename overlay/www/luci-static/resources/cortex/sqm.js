@@ -205,7 +205,9 @@ return baseclass.extend({
 						? _('Active CAKE queue on %s.').format(shown)
 						: _('Active CAKE queue on %s. No traffic observed yet.').format(shown) ]));
 				else
-					rows.push(E('div', {}, [ _('Configured, but the live queue was not found on %s.').format(shown) ]));
+					rows.push(E('div', {}, [ this.status?.observed?.tc === false
+						? _('The live queue status on %s is unavailable because traffic control could not be read.').format(shown)
+						: _('Configured, but the live queue was not found on %s.').format(shown) ]));
 			}
 			if (x.offload)
 				rows.push(E('div', {}, [ _('Firewall offloading is on. Offloaded traffic may skip the queue.') ]));
@@ -684,10 +686,12 @@ return baseclass.extend({
 		const { wanDevs, lanDevs } = this._wanDevSets(v);
 		const ifbName = (d) => `ifb4${d}`.slice(0, 15);
 		const isWan = (d) => {
-			if (typeof d != 'string' || !d || lanDevs.has(d) || /^br-/.test(d))
+			if (typeof d != 'string' || !d || lanDevs.has(d))
 				return false;
 			if (wanDevs.has(d))
 				return true;
+			if (/^br-/.test(d))
+				return false;
 			for (const w of wanDevs)
 				if (d == ifbName(w) || d.slice(0, 15) == ifbName(w))
 					return true;
@@ -721,6 +725,7 @@ return baseclass.extend({
 		}
 		const wanQs = this._wanQueues(st.configured?.queues || [], v, true);
 		const obs = st?.observed?.queues || [];
+		const tcKnown = st?.observed?.tc !== false;
 		const offload = st?.observed?.offload?.risk === true;
 		const enabled = wanQs.filter((q) => q.enabled === true || q.enabled == '1');
 		const arInstances = this._wanAutorate(st, v);
@@ -737,7 +742,7 @@ return baseclass.extend({
 			if (!arRunning) {
 				badge = E('span', { 'class': 'u-warn' }, [ _('cake-autorate stopped') ]);
 			} else if (enabled.length && !allLive) {
-				badge = E('span', { 'class': 'u-bad' }, [ _('Queue not found') ]);
+				badge = E('span', { 'class': 'u-bad' }, [ tcKnown ? _('Queue not found') : _('Queue status unavailable') ]);
 			} else {
 				badge = _('Dynamic (cake-autorate)');
 			}
@@ -761,7 +766,7 @@ return baseclass.extend({
 			if (!arRunning) {
 				lines.push(_('cake-autorate is stopped; shaping rates are not being adjusted dynamically.'));
 			} else if (enabled.length && !allLive) {
-				lines.push(_('Configured, but the live queue was not found.'));
+				lines.push(tcKnown ? _('Configured, but the live queue was not found.') : _('The live queue status is unavailable because traffic control could not be read.'));
 			} else {
 				const noTraffic = enabled.length > 0 && enabled.every((q) => obs.filter((o) => o.id == q.id)[0]?.traffic !== true);
 				lines.push(noTraffic ? _('Shaping rates adjust dynamically. No traffic observed yet.') : _('Shaping rates adjust dynamically.'));
@@ -782,7 +787,7 @@ return baseclass.extend({
 			} else if (!enabled.length) {
 				state = _('Off');
 			} else if (!allLive) {
-				state = _('Queue not found');
+				state = tcKnown ? _('Queue not found') : _('Queue status unavailable');
 			} else {
 				state = _('Running');
 			}

@@ -48,6 +48,7 @@ class Fixture:
         self.autorate_init = self.initd / 'cake-autorate'
         self.autorate_root_dir = self.root / 'root/cake-autorate'
         self.autorate_etc_dir = self.etc / 'cake-autorate'
+        self.autorate_lib_dir = self.root / 'usr/lib/cake-autorate'
         self.autorate_run_dir = self.root / 'var/run/cake-autorate'
         self.tc_state = self.root / 'tc-state'
         self.tc_log = self.root / 'tc.log'
@@ -181,7 +182,7 @@ elif 'filter' in args:
             "const SQM_INIT = '/etc/init.d/sqm';": f"const SQM_INIT = {str(self.sqm_init)!r};",
             "const RC_DIR = '/etc/rc.d';": f"const RC_DIR = {str(self.rcd)!r};",
             "const AUTORATE_INIT = '/etc/init.d/cake-autorate';": f"const AUTORATE_INIT = {str(self.autorate_init)!r};",
-            "const AUTORATE_DIRS = [ '/root/cake-autorate', '/etc/cake-autorate' ];": f"const AUTORATE_DIRS = [ {str(self.autorate_root_dir)!r}, {str(self.autorate_etc_dir)!r} ];",
+            "const AUTORATE_DIRS = [ '/root/cake-autorate', '/etc/cake-autorate', '/usr/lib/cake-autorate' ];": f"const AUTORATE_DIRS = [ {str(self.autorate_root_dir)!r}, {str(self.autorate_etc_dir)!r}, {str(self.autorate_lib_dir)!r} ];",
             "const AUTORATE_RUN_DIR = '/var/run/cake-autorate';": f"const AUTORATE_RUN_DIR = {str(self.autorate_run_dir)!r};",
             "const TC_PATHS = [ '/sbin/tc', '/usr/sbin/tc', '/usr/bin/tc', '/bin/tc' ];": f"const TC_PATHS = [ {str(self.tc)!r} ];",
         }
@@ -199,7 +200,7 @@ elif 'filter' in args:
             rc.unlink()
 
     def write_autorate_config(self, instance='primary', content='', where='root'):
-        d = self.autorate_root_dir if where == 'root' else self.autorate_etc_dir
+        d = { 'root': self.autorate_root_dir, 'etc': self.autorate_etc_dir, 'lib': self.autorate_lib_dir }[where]
         d.mkdir(parents=True, exist_ok=True)
         p = d / f'config.{instance}.sh'
         p.write_text(content)
@@ -693,6 +694,17 @@ class SqmRpcTest(unittest.TestCase):
         self.assertTrue(r['can_apply'], r)
         a = self.fx.run('apply', 'enable', {'wan': 'wan', 'download': '90', 'upload': '18', 'base': r['base'], 'confirm': True})
         self.assertTrue(a['ok'], a)
+
+    def test_autorate_usr_lib_config_dir_is_detected(self):
+        self.fx.write_autorate_init(running=True, enabled=True)
+        self.fx.write_autorate_config('libdir', 'dl_if=ifb4eth0\nul_if=eth0\n', where='lib')
+        st = self.fx.run('status')
+        by_name = { i['instance']: i for i in st['autorate']['instances'] }
+        self.assertIn('libdir', by_name)
+        self.assertEqual(by_name['libdir']['ul_if'], 'eth0')
+        r = self.fx.run('review', 'enable', { 'wan': 'wan', 'download': '90', 'upload': '18' })
+        self.assertFalse(r['ok'], r)
+        self.assertIn('autorate', r['blockers'][0].lower())
 
     def test_autorate_export_prefix_and_inverted_bounds(self):
         self.fx.write_autorate_init(running=True, enabled=True)
