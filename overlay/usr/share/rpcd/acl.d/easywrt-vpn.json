@@ -4,7 +4,8 @@
 		"read": {
 			"ubus": {
 				"luci.wireguard": [ "getWgInstances" ],
-				"network": [ "get_proto_handlers" ]
+				"network": [ "get_proto_handlers" ],
+				"uci": [ "get", "changes" ]
 			},
 			"file": {
 				"/etc/iproute2/rt_tables": [ "read" ]
@@ -13,7 +14,8 @@
 		},
 		"write": {
 			"ubus": {
-				"luci.wireguard": [ "generateKeyPair", "getPublicAndPrivateKeyFromPrivate", "generatePsk" ]
+				"luci.wireguard": [ "generateKeyPair", "getPublicAndPrivateKeyFromPrivate", "generatePsk" ],
+				"uci": [ "add", "set", "delete", "order", "rename", "revert", "apply", "confirm" ]
 			},
 			"uci": [ "network", "firewall", "dhcp" ]
 		}

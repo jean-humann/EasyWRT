@@ -176,7 +176,9 @@
 					"delete",
 					"order",
 					"rename",
-					"revert"
+					"revert",
+					"apply",
+					"confirm"
 				],
 				"cortex.isp": [
 					"set_settings"

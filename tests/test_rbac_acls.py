@@ -149,7 +149,7 @@ class RbacAclTest(unittest.TestCase):
         self.assertEqual(set(acl['read']['ubus']['uci']), {'get', 'changes'})
         self.assertEqual(
             set(acl['write']['ubus']['uci']),
-            {'add', 'set', 'delete', 'order', 'rename', 'revert'},
+            {'add', 'set', 'delete', 'order', 'rename', 'revert', 'apply', 'confirm'},
         )
         self.assertEqual(set(acl['read']['ubus']['cortex.wan']), {'certs'})
         self.assertEqual(set(acl['write']['ubus']['cortex.wan']), {'mtu_probe'})
@@ -189,6 +189,23 @@ class RbacAclTest(unittest.TestCase):
         self.assertEqual(set(acl['write']['ubus']['cortex.isp']), {'set_settings'})
         self.assertEqual(set(acl['read']['ubus']['easywrt.backup']), {'list'})
         self.assertEqual(set(acl['write']['ubus']['easywrt.backup']), {'create', 'download', 'delete'})
+        self.assertEqual(
+            set(acl['write']['ubus']['uci']),
+            {'add', 'set', 'delete', 'order', 'rename', 'revert', 'apply', 'confirm'},
+        )
+
+    def test_scoped_writers_can_apply_and_confirm_uci_changes(self):
+        writers = {'easywrt-network', 'easywrt-system', 'easywrt-wifi', 'easywrt-vpn', 'luci-app-cortex'}
+        for name in writers:
+            acl = load_acl(name + '.json')
+            with self.subTest(name=name):
+                write_uci = acl['write']['ubus']['uci']
+                self.assertTrue({'apply', 'confirm'}.issubset(write_uci))
+                self.assertTrue({'apply', 'confirm'}.isdisjoint(acl['read']['ubus'].get('uci', [])))
+        vpn = load_acl('easywrt-vpn.json')
+        self.assertEqual(set(vpn['read']['ubus']['uci']), {'get', 'changes'})
+        self.assertEqual(set(vpn['write']['ubus']['uci']),
+                         {'add', 'set', 'delete', 'order', 'rename', 'revert', 'apply', 'confirm'})
 
     def test_self_acl_is_minimal_self_service_only(self):
         acl = load_acl('easywrt-self.json')

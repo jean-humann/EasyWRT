@@ -15,7 +15,7 @@
 		"write": {
 			"ubus": {
 				"iwinfo": [ "scan" ],
-				"uci": [ "add", "set", "delete", "order", "rename", "revert" ],
+				"uci": [ "add", "set", "delete", "order", "rename", "revert", "apply", "confirm" ],
 				"easywrt.wifi": [ "set_schedule", "delete_schedule" ]
 			},
 			"uci": [ "wireless" ]

@@ -43,7 +43,9 @@
 					"delete",
 					"order",
 					"rename",
-					"revert"
+					"revert",
+					"apply",
+					"confirm"
 				],
 				"easywrt.update": [
 					"check",
