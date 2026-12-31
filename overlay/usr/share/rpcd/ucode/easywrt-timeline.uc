@@ -35,10 +35,7 @@ function events(req) {
 	const read = (include_admins) => {
 		if (!args.from && !args.to)
 			return snapshot({ include_admins: include_admins });
-		let doc = range(args.from, args.to);
-		if (!include_admins)
-			doc.events = filter(doc.events, (e) => e.source != 'easywrt-admins');
-		return doc;
+		return range(args.from, args.to, { include_admins: include_admins });
 	};
 	let sid = args.ubus_rpc_session;
 	if (type(sid) != 'string' || !length(sid))

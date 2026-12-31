@@ -597,7 +597,7 @@ function history_stamp() {
 	return null;
 };
 
-function read_history(from, to) {
+function read_history(from, to, include_admins) {
 	let out = [];
 	let truncated = false;
 	try {
@@ -619,6 +619,7 @@ function read_history(from, to) {
 		}
 		for (let item in all) {
 			if (from != null && (item.time < from || item.time > to)) continue;
+			if (!include_admins && item.source == 'easywrt-admins') continue;
 			push(out, item);
 		}
 		if (length(out) > MAX_EVENTS) {
@@ -640,7 +641,7 @@ function enrich_events(events) {
 	return events;
 };
 
-function collect(from, to) {
+function collect(from, to, include_admins) {
 	const log = read_log();
 	const module = installed();
 	const persistent = module && marker();
@@ -648,6 +649,7 @@ function collect(from, to) {
 	const seen = {};
 	const add = (e) => {
 		if (from != null && (e.time < from || e.time > to)) return;
+		if (!include_admins && e.source == 'easywrt-admins') return;
 		const k = key(e);
 		if (seen[k]) return;
 		seen[k] = true;
@@ -656,7 +658,7 @@ function collect(from, to) {
 	for (let e in log.events) add(e);
 	let history_truncated = false;
 	if (module) {
-		const history = read_history(from, to);
+		const history = read_history(from, to, include_admins);
 		history_truncated = history.truncated;
 		for (let e in history.events) add(e);
 	}
@@ -667,9 +669,9 @@ function collect(from, to) {
 	return { all, persistent, truncated: log.truncated || history_truncated };
 };
 
-function gather() {
+function gather(include_admins) {
 	const now = time();
-	const g = collect(null, null);
+	const g = collect(null, null, include_admins);
 	let all = g.all;
 	let truncated = g.truncated;
 	if (length(all) > SNAPSHOT_MAX) {
@@ -680,11 +682,12 @@ function gather() {
 	return { events: all, persistent: g.persistent, truncated, time: now };
 };
 
-export function range(from, to) {
+export function range(from, to, opts) {
 	from = int(from) || 0;
 	const now = time();
 	to = int(to) || now;
-	const g = collect(from, to);
+	const include_admins = opts === true || (type(opts) == 'object' && opts != null && opts.include_admins === true);
+	const g = collect(from, to, include_admins);
 	let all = g.all;
 	let truncated = false;
 	if (length(all) > RANGE_MAX) {
@@ -704,9 +707,5 @@ export function recent() {
 };
 
 export function snapshot(opts) {
-	const doc = gather();
-	if (opts?.include_admins === true)
-		return doc;
-	doc.events = filter(doc.events, (e) => e.source != 'easywrt-admins');
-	return doc;
+	return gather(opts?.include_admins === true);
 };

@@ -528,6 +528,53 @@ class TimelineTest(unittest.TestCase):
                 self.assertNotIn('actor=admin', blob)
                 self.assertNotIn('disabled=2', blob)
 
+    def test_admin_events_filtered_before_snapshot_and_range_limits(self):
+        from datetime import timedelta
+        def stamp(dt):
+            return dt.strftime('%a %b %e %H:%M:%S %Y')
+        base_admin = datetime(2026, 1, 1, 10, 0, 0)
+        base_normal = datetime(2026, 1, 1, 9, 0, 0)
+        admin_lines = [
+            f'{stamp(base_admin + timedelta(seconds=i))} auth.notice easywrt-admins: account_created actor=root target=u{i} role=viewer'
+            for i in range(1005)
+        ]
+        normal_lines = [
+            f'{stamp(base_normal + timedelta(seconds=i))} daemon.notice netifd: Interface \'wan{i}\' is up'
+            for i in range(5)
+        ]
+        lines = admin_lines + normal_lines
+        from_ts, to_ts = ts(2026, 1, 1, 8, 0, 0), ts(2026, 1, 1, 11, 0, 0)
+        expr = (
+            'import { snapshot, range, recent } from "cortex.timeline"; '
+            'print({ viewer: snapshot(), admin: snapshot({ include_admins: true }), '
+            f'viewer_range: range({from_ts}, {to_ts}), '
+            f'admin_range: range({from_ts}, {to_ts}, {{ include_admins: true }}), '
+            'recent_admin: length(filter(recent(), (e) => e.source == "easywrt-admins")), '
+            'recent_all: length(recent()) });'
+        )
+        for binary in BINS:
+            with self.subTest(binary=binary):
+                doc, _ = self.run_case(binary, lines, extra=expr)
+                viewer = doc['viewer']
+                self.assertEqual(len(viewer['events']), 5)
+                self.assertFalse(viewer['truncated'])
+                self.assertTrue(all(e['source'] != 'easywrt-admins' for e in viewer['events']))
+                admin = doc['admin']
+                self.assertEqual(len(admin['events']), 400)
+                self.assertTrue(admin['truncated'])
+                self.assertTrue(any(e['source'] == 'easywrt-admins' for e in admin['events']))
+
+                vr = doc['viewer_range']
+                self.assertEqual(len(vr['events']), 5)
+                self.assertFalse(vr['truncated'])
+                self.assertEqual(vr['oldest'], ts(2026, 1, 1, 9, 0, 0))
+                self.assertTrue(all(e['source'] != 'easywrt-admins' for e in vr['events']))
+                ar = doc['admin_range']
+                self.assertEqual(len(ar['events']), 1000)
+                self.assertTrue(ar['truncated'])
+                self.assertTrue(any(e['source'] == 'easywrt-admins' for e in ar['events']))
+                self.assertEqual(doc['recent_admin'], 1005)
+
     def test_admin_audit_events_require_easywrt_admins_permission(self):
         for binary in BINS:
             with self.subTest(binary=binary):
