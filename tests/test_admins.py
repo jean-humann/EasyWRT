@@ -240,14 +240,14 @@ class AdminsBackendTest(unittest.TestCase):
             'easywrt-vpn', 'easywrt-sqm', 'easywrt-aps', 'easywrt-profiles',
             'easywrt-protection', 'easywrt-timeline', 'easywrt-activity',
             'easywrt-analytics', 'easywrt-history', 'easywrt-traffic',
-            'easywrt-notify', 'easywrt-wol', 'easywrt-members',
+            'easywrt-notify',
             'cortex-chanai', 'cortex-clientid', 'cortex-latency',
             'cortex-multiwan', 'cortex-speedtest', 'luci-base',
         }
         expected_net_write = {
             'easywrt-self', 'easywrt-network', 'easywrt-wifi', 'easywrt-vpn',
             'easywrt-sqm', 'easywrt-aps', 'easywrt-profiles', 'easywrt-protection',
-            'easywrt-activity', 'easywrt-notify', 'easywrt-wol', 'easywrt-members',
+            'easywrt-activity', 'easywrt-notify',
             'cortex-chanai', 'cortex-clientid', 'cortex-latency',
             'cortex-multiwan', 'cortex-speedtest',
         }
@@ -264,7 +264,7 @@ class AdminsBackendTest(unittest.TestCase):
         viewer = out['viewer']
         expected_viewer_read = {
             'easywrt-self', 'easywrt-monitoring', 'easywrt-timeline', 'easywrt-history',
-            'easywrt-traffic', 'easywrt-members', 'cortex-clientid', 'cortex-latency',
+            'easywrt-traffic', 'cortex-clientid', 'cortex-latency',
             'cortex-multiwan', 'cortex-speedtest', 'luci-base',
         }
         self.assertEqual(set(viewer['read']), expected_viewer_read)

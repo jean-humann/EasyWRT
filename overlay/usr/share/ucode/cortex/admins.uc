@@ -72,8 +72,6 @@ export const ROLE_ACLS = {
 			'easywrt-history',
 			'easywrt-traffic',
 			'easywrt-notify',
-			'easywrt-wol',
-			'easywrt-members',
 			'cortex-chanai',
 			'cortex-clientid',
 			'cortex-latency',
@@ -92,8 +90,6 @@ export const ROLE_ACLS = {
 			'easywrt-protection',
 			'easywrt-activity',
 			'easywrt-notify',
-			'easywrt-wol',
-			'easywrt-members',
 			'cortex-chanai',
 			'cortex-clientid',
 			'cortex-latency',
@@ -108,7 +104,6 @@ export const ROLE_ACLS = {
 			'easywrt-timeline',
 			'easywrt-history',
 			'easywrt-traffic',
-			'easywrt-members',
 			'cortex-clientid',
 			'cortex-latency',
 			'cortex-multiwan',
@@ -316,11 +311,24 @@ function default_set_system_password(user, password) {
 
 function default_reload_rpcd() {
 	if (fs.access('/etc/init.d/rpcd', 'x'))
-		system('/etc/init.d/rpcd reload >/dev/null 2>&1 </dev/null &');
+		system('/etc/init.d/rpcd reload >/dev/null 2>&1 </dev/null');
 }
 
+function clean_audit_message(val) {
+	if (type(val) != 'string')
+		return '';
+	let out = '';
+	for (let i = 0; i < length(val); i++) {
+		let c = ord(val, i);
+		if (c < 0x20 || c === 0x7f)
+			continue;
+		out += substr(val, i, 1);
+	}
+	return trim(out);
+};
+
 function default_audit(msg) {
-	let clean = clean_display_name(msg);
+	let clean = clean_audit_message(msg);
 	if (!length(clean)) return;
 	let bin = fs.access('/usr/bin/logger', 'x') ? '/usr/bin/logger' :
 		fs.access('/bin/logger', 'x') ? '/bin/logger' : null;

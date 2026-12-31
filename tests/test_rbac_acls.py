@@ -310,15 +310,15 @@ class RbacAclTest(unittest.TestCase):
                    'admin/settings/accesspoints', 'admin/settings/profiles',
                    'admin/settings/notify', 'admin/settings/vpn'})
         viewer_groups = {'easywrt-self', 'easywrt-monitoring', 'easywrt-timeline',
-                         'easywrt-history', 'easywrt-traffic', 'easywrt-members',
+                         'easywrt-history', 'easywrt-traffic',
                          'cortex-clientid', 'cortex-latency', 'cortex-multiwan',
                          'cortex-speedtest', 'luci-base'}
         network_groups = {'easywrt-self', 'easywrt-monitoring', 'easywrt-network',
                           'easywrt-wifi', 'easywrt-vpn', 'easywrt-sqm', 'easywrt-aps',
                           'easywrt-profiles', 'easywrt-protection', 'easywrt-timeline',
                           'easywrt-activity', 'easywrt-analytics', 'easywrt-history',
-                          'easywrt-traffic', 'easywrt-notify', 'easywrt-wol',
-                          'easywrt-members', 'cortex-chanai', 'cortex-clientid',
+                          'easywrt-traffic', 'easywrt-notify',
+                          'cortex-chanai', 'cortex-clientid',
                           'cortex-latency', 'cortex-multiwan', 'cortex-speedtest',
                           'luci-base'}
         self.assertEqual(visible(viewer_groups), viewer)
