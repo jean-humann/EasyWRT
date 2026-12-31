@@ -26,10 +26,11 @@
 			]
 		},
 		"write": {
-			"cgi-io": [
-				"exec",
-				"read"
-			],
+			"cgi-io": {
+				"exec": [
+					"read"
+				]
+			},
 			"file": {
 				"/usr/libexec/easywrt-backup": [
 					"exec"

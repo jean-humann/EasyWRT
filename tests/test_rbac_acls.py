@@ -174,7 +174,7 @@ class RbacAclTest(unittest.TestCase):
                 self.assertNotIn(forbidden, acl[section]['uci'])
 
         self.assertNotIn('cgi-io', acl['read'])
-        self.assertEqual(set(acl['write']['cgi-io']), {'exec', 'read'})
+        self.assertEqual(acl['write']['cgi-io'], {'exec': ['read']})
         self.assertEqual(acl['write']['file'], {'/usr/libexec/easywrt-backup': ['exec']})
         self.assertEqual(set(acl['read']['ubus']['easywrt.update']), {'status'})
         self.assertEqual(set(acl['write']['ubus']['easywrt.update']), {'check', 'install', 'set_auto'})
