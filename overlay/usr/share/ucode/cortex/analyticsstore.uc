@@ -361,7 +361,7 @@ export function checkpoint(force) {
 	try {
 		if (changed()) result = { error: 'changed' };
 		else {
-			let now = time(), items = [], total = 0, due = false;
+			let now = time(), items = [], due = false;
 			for (let key in KEYS) {
 				let max = keyMax(key, t.mode);
 				let st = fs.lstat(t.path + '/' + key + '.json');
@@ -373,17 +373,20 @@ export function checkpoint(force) {
 				let data = encode(val, max);
 				if (data == null) { result = { error: 'data' }; break; }
 				push(items, { key, data, max });
-				total += length(data);
 			}
 			if (!result.error && !due && !force) result = { ok: true, skipped: 'interval' };
 			if (!result.error && !result.skipped && length(items)) {
 				if (changed()) result = { error: 'changed' };
-				else if (!hasSpace(t.path, total)) result = { error: 'space' };
-				else for (let item in items)
+				else for (let item in items) {
+					if (!hasSpace(t.path, length(item.data))) {
+						result = { error: 'space' };
+						break;
+					}
 					if (!atomicWrite(t.path, item.key + '.json', item.data, item.max)) {
 						result = { error: 'write' };
 						break;
 					}
+				}
 			}
 		}
 	} catch (e) { result = { error: 'storage' }; }

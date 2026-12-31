@@ -16,6 +16,7 @@
  */
 
 const callEvents = rpc.declare({ object: 'easywrt.timeline', method: 'events', expect: { '': {} } });
+const callEventRange = rpc.declare({ object: 'easywrt.timeline', method: 'events', params: [ 'from', 'to' ], expect: { '': {} } });
 const callState = rpc.declare({ object: 'easywrt.timeline', method: 'state', params: [ 'time' ], expect: { '': {} } });
 const callChanges = rpc.declare({ object: 'easywrt.timeline', method: 'changes', params: [ 'from', 'to', 'version' ], expect: { '': {} } });
 const callAnalytics = rpc.declare({ object: 'easywrt.analytics', method: 'status', expect: { '': {} } });
@@ -308,6 +309,120 @@ function connectionRows(events) {
 	return rows.flatMap(r => r.attempts === 1 ? r.steps : r).sort((a, b) => b.time - a.time);
 }
 
+const PRESENCE_ON = new Set([ 'Connected', 'Reconnected', 'Online' ]);
+const PRESENCE_OFF = new Set([ 'Disconnected', 'Offline' ]);
+const eventKeyOf = (e) => [ e.time, e.category, e.device, e.action, e.detail ].join('|');
+
+function presenceKind(row) {
+	if (!row) return '';
+	if (PRESENCE_ON.has(row.action)) return 'on';
+	if (PRESENCE_OFF.has(row.action)) return 'off';
+	return '';
+}
+
+const foldStep = (row) => row.chip ? row : { ...row, chip: STEP_ICON[row.action] || (presenceKind(row) === 'on' ? 'wifi' : 'wifi-off') };
+const foldSteps = (items) => items.flatMap(row => Array.isArray(row.steps) && row.steps.length ? row.steps : [ row ]).map(foldStep);
+
+/* Collapse a burst of connection changes for the same device into one row. */
+function foldFlaps(rows) {
+	const byDevice = new Map();
+	for (const row of rows) {
+		const kind = presenceKind(row);
+		if (!kind || !row.device) continue;
+		const key = cleanText(row.device).toUpperCase();
+		const list = byDevice.get(key) || [];
+		list.push(row);
+		byDevice.set(key, list);
+	}
+	const marked = new Map();
+	for (const list of byDevice.values()) {
+		list.sort((a, b) => a.time - b.time);
+		let start = 0;
+		for (let i = 1; i <= list.length; i++) {
+			const hasNext = i < list.length;
+			const gap = hasNext ? list[i].time - list[i - 1].time : Infinity;
+			const day = hasNext && eventDay(list[i].time) === eventDay(list[i - 1].time);
+			const within = hasNext && day && gap <= 1800 && list[i].time - list[start].time <= 1800;
+			if (!within) {
+				if (i - start >= 3) {
+					const items = list.slice(start, i);
+					const newest = items[items.length - 1];
+					const cluster = { items, row: {
+						...newest,
+						action: _('Frequent reconnects'),
+						tone: 'warn',
+						detail: '',
+						signal: '',
+						source: '',
+						meta: _('%d connection changes').format(items.length),
+						steps: foldSteps(items),
+						folded: 'flap'
+					} };
+					for (const item of items) marked.set(item, cluster);
+				}
+				start = i;
+			}
+		}
+	}
+	if (!marked.size) return rows;
+	const out = [];
+	for (const row of rows) {
+		const cluster = marked.get(row);
+		if (!cluster) { out.push(row); continue; }
+		if (!cluster.done) { cluster.done = true; out.push(cluster.row); }
+	}
+	return out;
+}
+
+/* Collapse five or more devices changing the same way inside one minute. */
+function foldMass(rows) {
+	const out = [];
+	const sorted = rows.slice().sort((a, b) => a.time - b.time);
+	const clusters = [];
+	for (const kind of [ 'off', 'on' ]) {
+		const list = sorted.filter((row) => presenceKind(row) === kind && cleanText(row.device));
+		let i = 0;
+		while (i < list.length) {
+			const start = list[i];
+			const devices = new Set();
+			let j = i;
+			while (j < list.length && list[j].time - start.time <= 60 &&
+				eventDay(list[j].time) === eventDay(start.time)) {
+				devices.add(cleanText(list[j].device).toUpperCase());
+				j++;
+			}
+			if (devices.size >= 5) {
+				const items = list.slice(i, j);
+				const newest = items[items.length - 1];
+				clusters.push({ items, row: {
+					...newest,
+					name: _('Network'),
+					device: '',
+					action: kind === 'off' ? _('Many devices disconnected') : _('Many devices connected'),
+					tone: kind === 'off' ? 'warn' : 'ok',
+					detail: '',
+					signal: '',
+					source: '',
+					meta: _('%d devices').format(devices.size),
+					steps: foldSteps(items.slice().sort((a, b) => a.time - b.time)),
+					folded: 'mass'
+				} });
+				i = j;
+			} else i++;
+		}
+	}
+	if (!clusters.length) return rows;
+	const marked = new Map();
+	for (const cluster of clusters)
+		for (const item of cluster.items) marked.set(item, cluster);
+	for (const row of rows) {
+		const cluster = marked.get(row);
+		if (!cluster) { out.push(row); continue; }
+		if (!cluster.done) { cluster.done = true; out.push(cluster.row); }
+	}
+	return out;
+}
+
 function countLabel(n) {
 	return n === 1 ? _('1 event') : _('%d events').format(n);
 }
@@ -343,6 +458,8 @@ return view.extend({
 		this.hostname = snap.board?.hostname || '';
 		this.snapAt = Date.now();
 		this.events = [];
+		this.eventDays = new Set();
+		this.lastEventsAt = nowSec();
 		this.changes = new Map();
 		this.changesVersion = '';
 		this.first = null;
@@ -367,8 +484,10 @@ return view.extend({
 		this.deviceItems = [];
 		this.refreshing = false;
 
-		if (loaded?.reply && Array.isArray(loaded.reply.events)) this.applyReply(loaded.reply);
-		else this.error = true;
+		if (loaded?.reply && Array.isArray(loaded.reply.events)) {
+			this.applyReply(loaded.reply);
+			this.lastEventsAt = Number(loaded.reply.time) || nowSec();
+		} else this.error = true;
 		this.applyChanges(loaded?.today, loaded?.changes);
 		if (loaded?.changes?.version) this.changesVersion = loaded.changes.version;
 
@@ -376,6 +495,7 @@ return view.extend({
 		this.readHash();
 		this.draw();
 		this.refreshAnalytics();
+		if (this.truncated) this.loadDayEvents(this.date).then(() => this.draw()).catch(() => {});
 
 		window.addEventListener('hashchange', () => {
 			if (this.readHash()) this.draw();
@@ -386,11 +506,18 @@ return view.extend({
 		return this.root;
 	},
 
-	applyReply(reply) {
+	applyReply(reply, merge = false) {
 		const next = sanitize(reply);
-		this.events = next.events;
-		this.persistent = next.persistent;
-		this.truncated = next.truncated;
+		if (merge) {
+			const map = new Map(this.events.map((e) => [ eventKeyOf(e), e ]));
+			for (const e of next.events) map.set(eventKeyOf(e), e);
+			this.events = Array.from(map.values()).sort((a, b) => b.time - a.time);
+			this.persistent = next.persistent;
+		} else {
+			this.events = next.events;
+			this.persistent = next.persistent;
+			this.truncated = next.truncated;
+		}
 		this.error = false;
 	},
 
@@ -403,11 +530,41 @@ return view.extend({
 		if (day) this.changes.set(day, changeEvents(reply));
 	},
 
+	async fetchRange(from, to, merge = true) {
+		let cursor = to;
+		let last = null;
+		for (let page = 0; page < 50; page++) {
+			const reply = await Promise.resolve().then(() => callEventRange(from, cursor)).catch(() => null);
+			if (!reply || !Array.isArray(reply.events)) return last ? { ...last, complete: false } : null;
+			last = reply;
+			this.applyReply(reply, merge);
+			if (!reply.truncated || reply.oldest == null) return { ...reply, complete: true };
+			const next = Number(reply.oldest) - 1;
+			if (!Number.isFinite(next) || (cursor !== 0 && next >= cursor)) return { ...reply, complete: false };
+			if (next < from) return { ...reply, complete: true };
+			cursor = next;
+		}
+		return last ? { ...last, complete: false } : null;
+	},
+
+	async loadDayEvents(day) {
+		if (this.eventDays.has(day)) return true;
+		const reply = await this.fetchRange(dayStart(day), dayEnd(day));
+		if (!reply || !reply.complete) return false;
+		this.eventDays.add(day);
+		if (day === this.date) this.truncated = false;
+		return true;
+	},
+
 	async loadDay(day) {
-		if (this.first == null || (this.changes.has(day) && day !== dateKey(new Date()))) return;
-		const from = dayStart(day);
-		const reply = await Promise.resolve().then(() => callChanges(from, Math.min(nowSec(), dayEnd(day)))).catch(() => null);
-		this.applyChanges(day, reply);
+		const today = dateKey(new Date());
+		const jobs = [ this.loadDayEvents(day) ];
+		if (this.first != null && !(this.changes.has(day) && day !== today)) {
+			const from = dayStart(day);
+			jobs.push(Promise.resolve().then(() => callChanges(from, Math.min(nowSec(), dayEnd(day)))).catch(() => null)
+				.then((reply) => this.applyChanges(day, reply)));
+		}
+		await Promise.all(jobs);
 	},
 
 	/* The oldest known event or recorded change is before this day. */
@@ -571,11 +728,13 @@ return view.extend({
 		this.refreshing = true;
 		let reply = null;
 		let snap = null;
+		const now = nowSec();
 
 		try {
 			const today = dateKey(new Date());
+			const from = Math.max(0, (this.lastEventsAt || now) - 120);
 			const jobs = [
-				Promise.resolve().then(() => callEvents()).catch(() => null),
+				this.fetchRange(from, 0),
 				Promise.resolve().then(() => callChanges(dayStart(today), dayEnd(today), this.changesVersion || '')).catch(() => null)
 			];
 			if (Date.now() - this.snapAt > 60000) jobs.push(data.load(true, { bandwidth: false }).catch(() => null));
@@ -605,7 +764,8 @@ return view.extend({
 			}
 		}
 		if (reply && Array.isArray(reply.events)) {
-			this.applyReply(reply);
+			if (reply.complete) this.lastEventsAt = Number(reply.time) || now;
+			this.error = false;
 		} else if (!this.events.length) {
 			this.error = true;
 		}
@@ -840,6 +1000,7 @@ return view.extend({
 		this.atState = this.atTime = null;
 		this.at = null;
 		this.hlKey = null;
+		this.truncated = false;
 		this.draw();
 		this.scroller.scrollTop = 0;
 		this.rail.scrollTop = 0;
@@ -1018,11 +1179,17 @@ return view.extend({
 		if (next) next.focus();
 	},
 
+	foldRows(rows) {
+		if (!Array.isArray(rows) || !rows.length) return rows || [];
+		return foldFlaps(foldMass(rows));
+	},
+
 	draw() {
 		const today = dateKey(new Date());
 		const dateEvents = this.days.flatMap((day) => this.dayEvents(day));
 		const devFiltered = this.deviceKey ? dateEvents.filter((e) => this.eventKey(e) === this.deviceKey) : dateEvents;
 		const shown = this.category ? devFiltered.filter((e) => hasCategory(e, this.category)) : devFiltered;
+		const folded = this.foldRows(shown);
 		const counts = { all: devFiltered.length };
 		CATS.forEach(([ id ]) => counts[id] = 0);
 		for (const e of devFiltered) {
@@ -1043,7 +1210,7 @@ return view.extend({
 			dateShort(this.date);
 
 		dom.content(this.title, [ title ]);
-		const firstDay = shown.filter((e) => eventDay(e.time) === this.date).length;
+		const firstDay = folded.filter((e) => eventDay(e.time) === this.date).length;
 		this.count.textContent = countLabel(firstDay);
 		this.mCount.textContent = countLabel(firstDay);
 		dom.content(this.dateLabel, [ dateText ]);
@@ -1059,7 +1226,7 @@ return view.extend({
 		this.drawDevices(dateEvents);
 		this.drawTime();
 		this.drawAt();
-		this.drawEvents(shown);
+		this.drawEvents(folded);
 		this.drawState();
 		this.drawFoot();
 	},
@@ -1347,10 +1514,13 @@ return view.extend({
 				const show = open => {
 					toggle.setAttribute('aria-expanded', String(open));
 					details.hidden = !open;
-					if (open && !details.childNodes.length) dom.content(details, event.steps.map(step =>
-						E('div', { role: 'listitem' }, [ E('span', {}, [ clockOf(step.time) ]),
+					if (open && !details.childNodes.length) dom.content(details, event.steps.map(step => {
+						const stepInfo = event.folded === 'mass' ? this.infoForEvent(step) : null;
+						const stepText = [ stepInfo?.label, this.eventDetail(step), step.meta, fmtSignal(step.signal), step.source ].filter(Boolean).join(' · ');
+						return E('div', { role: 'listitem' }, [ E('span', {}, [ clockOf(step.time) ]),
 							E('span', { class: 'ew-tl-step-action' }, [ data.icon(step.chip || STEP_ICON[step.action], 'cx-icon ' + toneOf(step)), step.action ]),
-							E('span', {}, [ [ this.eventDetail(step), step.meta, fmtSignal(step.signal), step.source ].filter(Boolean).join(' · ') ]) ])));
+							E('span', {}, [ stepText ]) ]);
+					}));
 				};
 				toggle = E('button', { type: 'button', class: 'ew-tl-toggle', 'data-focus-id': id, 'aria-controls': detailId,
 					'aria-label': _('%s: %s at %s, %s').format(info.label, event.action, clockOf(event.time), countLabel(event.steps.length)),

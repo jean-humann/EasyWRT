@@ -1,7 +1,6 @@
 import calendar
 import json
 import os
-import shutil
 import subprocess
 import tempfile
 import unittest
@@ -12,6 +11,7 @@ from zoneinfo import ZoneInfo
 ROOT = Path(__file__).resolve().parents[1]
 USR = ROOT / 'overlay/usr'
 BINS = sorted(ROOT.glob('.work/ctest*/ucode'))
+PWN = os.path.join(tempfile.gettempdir(), 'easywrt-timeline-pwn')
 
 
 def ts(y, mo, d, h=0, mi=0, s=0):
@@ -27,14 +27,14 @@ class TimelineTest(unittest.TestCase):
             mod_dir.mkdir()
             src = (USR / 'share/ucode/cortex/timeline.uc').read_text()
             logfile = base / 'logread'
-            logfile.write_text('#!/bin/sh\ncat "%s"\n' % (base / 'fixture'))
+            logfile.write_text(f'#!/bin/sh\ncat "{base / "fixture"}"\n')
             logfile.chmod(0o700)
             history_path = mod_dir / 'eventhistory.uc'
             marker_path = base / 'events.enabled'
             if marker:
                 marker_path.write_text('')
             if history is not None:
-                history_path.write_text('export function history() { return %s; };\n' % json.dumps(history))
+                history_path.write_text(f'export function history() {{ return {json.dumps(history)}; }};\n')
             src = (src.replace("const LOGREAD = '/sbin/logread';", f"const LOGREAD = '{logfile}';")
                       .replace("const HISTORY = '/usr/share/ucode/cortex/eventhistory.uc';", f"const HISTORY = '{history_path}';")
                       .replace("const MARKER = '/etc/easywrt-analytics/events.enabled';", f"const MARKER = '{marker_path}';"))
@@ -66,12 +66,12 @@ class TimelineTest(unittest.TestCase):
                     'Mon Jan  1 10:00:13 2026 daemon.info dnsmasq[42]: started, version 2.90',
                     'Mon Jan  1 10:00:14 2026 daemon.notice easywrt-nlbwmon-watchdog: nlbwmon pid 123 unresponsive; restarting service',
                     'Mon Jan  1 10:00:15 2026 kern.info kernel: reboot: Restarting system',
-                    'Mon Jan  1 10:00:16 2026 daemon.err evil: $(touch /tmp/easywrt-timeline-pwn) token=supersecret',
+                    f'Mon Jan  1 10:00:16 2026 daemon.err evil: $(touch {PWN}) token=supersecret',
                     'Mon Jan  1 10:00:17 2026 daemon.info hostapd: wlan0: STA bad:mac:address IEEE 802.11: authenticated',
                     'Mon Jan  1 10:00:18 2026 daemon.info easywrt-$(x): started, version 1',
                 ]
                 doc, base = self.run_case(binary, lines)
-                self.assertEqual(set(doc), {'events', 'persistent', 'truncated'})
+                self.assertEqual(set(doc), {'events', 'persistent', 'truncated', 'time'})
                 self.assertFalse(doc['persistent'])
                 self.assertFalse(doc['truncated'])
                 events = doc['events']
@@ -83,7 +83,7 @@ class TimelineTest(unittest.TestCase):
                 self.assertNotIn('evil', blob)
                 self.assertNotIn('bad:mac', blob)
                 self.assertNotIn('easywrt-$(x)', blob)
-                self.assertFalse(Path('/tmp/easywrt-timeline-pwn').exists())
+                self.assertFalse(Path(PWN).exists())
                 by_cat = {}
                 for e in events:
                     self.assertEqual(set(e), {'time', 'category', 'device', 'action', 'detail', 'signal', 'source'})
@@ -267,7 +267,7 @@ class TimelineTest(unittest.TestCase):
                 rpc = (USR / 'share/rpcd/ucode/easywrt-timeline.uc').read_text()
                 expr = rpc.split("return { 'easywrt.timeline':", 1)[0] + 'print(methods.events.call({ args: {} }));'
                 doc, _ = self.run_case(binary, [line], history=history, marker=True, extra=expr)
-                self.assertEqual(set(doc), {'events', 'persistent', 'truncated'})
+                self.assertEqual(set(doc), {'events', 'persistent', 'truncated', 'time'})
                 self.assertTrue(doc['persistent'])
                 self.assertTrue(any(e['action'] == 'VPN up' for e in doc['events']))
                 # recent() returns a plain event array.
@@ -275,6 +275,96 @@ class TimelineTest(unittest.TestCase):
                                        extra='import { recent } from "cortex.timeline"; print(recent());')
                 self.assertIsInstance(doc, list)
                 self.assertTrue(doc)
+
+    def test_range_edges_and_contract(self):
+        for binary in BINS:
+            with self.subTest(binary=binary):
+                lines = [
+                    "Mon Jan  1 10:00:00 2026 daemon.notice netifd: Interface 'wan0' is up",
+                    "Mon Jan  1 10:00:10 2026 daemon.notice netifd: Interface 'wan1' is up",
+                    "Mon Jan  1 10:00:20 2026 daemon.notice netifd: Interface 'wan2' is up",
+                    "Mon Jan  1 10:00:30 2026 daemon.notice netifd: Interface 'wan3' is up",
+                ]
+                from_ts, to_ts = ts(2026, 1, 1, 10, 0, 10), ts(2026, 1, 1, 10, 0, 20)
+                expr = ('import { range } from "cortex.timeline"; '
+                        f'print(range({from_ts}, {to_ts}));')
+                doc, _ = self.run_case(binary, lines, extra=expr)
+                self.assertEqual(set(doc), {'events', 'persistent', 'truncated', 'oldest', 'time'})
+                self.assertEqual([e['time'] for e in doc['events']], [to_ts, from_ts])
+                self.assertEqual(doc['oldest'], from_ts)
+                self.assertFalse(doc['truncated'])
+
+                # Empty range and reversed range (clock moved backwards) are safe.
+                expr = ('import { range } from "cortex.timeline"; '
+                        f'print(range({ts(2026,1,1,9,0,0)}, {ts(2026,1,1,9,0,5)}));')
+                doc, _ = self.run_case(binary, lines, extra=expr)
+                self.assertEqual(doc['events'], [])
+                self.assertIsNone(doc['oldest'])
+                self.assertFalse(doc['truncated'])
+                expr = ('import { range } from "cortex.timeline"; '
+                        f'print(range({to_ts}, {from_ts}));')
+                doc, _ = self.run_case(binary, lines, extra=expr)
+                self.assertEqual(doc['events'], [])
+                self.assertFalse(doc['truncated'])
+
+    def test_range_over_400_and_same_second_overflow(self):
+        for binary in BINS:
+            with self.subTest(binary=binary):
+                # 450 events in one day: snapshot keeps 400, range returns the whole day.
+                many = [f"Mon Jan  1 11:{i // 60:02d}:{i % 60:02d} 2026 daemon.notice netifd: Interface 'wan{i}' is up"
+                        for i in range(450)]
+                day_from, day_to = ts(2026, 1, 1, 11, 0, 0), ts(2026, 1, 1, 11, 59, 59)
+                snap, _ = self.run_case(binary, many)
+                self.assertEqual(len(snap['events']), 400)
+                self.assertTrue(snap['truncated'])
+                expr = ('import { range } from "cortex.timeline"; '
+                        f'print(range({day_from}, {day_to}));')
+                doc, _ = self.run_case(binary, many, extra=expr)
+                self.assertEqual(len(doc['events']), 450)
+                self.assertFalse(doc['truncated'])
+                self.assertEqual(doc['oldest'], day_from)
+
+                # A boundary second with more events than the page cap is never split.
+                boundary = ts(2026, 1, 1, 10, 0, 0)
+                lines = [f"Mon Jan  1 10:00:00 2026 daemon.notice netifd: Interface 'wan{i}' is up"
+                         for i in range(1005)]
+                lines += [
+                    "Mon Jan  1 09:59:59 2026 daemon.notice netifd: Interface 'wan' is up",
+                    "Mon Jan  1 09:59:59 2026 daemon.notice netifd: Interface 'wan' is down",
+                ]
+                expr = ('import { range } from "cortex.timeline"; '
+                        f'print(range({ts(2026,1,1,9,0,0)}, {ts(2026,1,1,11,0,0)}));')
+                doc, _ = self.run_case(binary, lines, extra=expr)
+                self.assertEqual(len(doc['events']), 1005)
+                self.assertTrue(doc['truncated'])
+                self.assertEqual(doc['oldest'], boundary)
+                self.assertTrue(all(e['time'] == boundary for e in doc['events']))
+                # Next page uses oldest - 1 and gets the remaining events.
+                expr = ('import { range } from "cortex.timeline"; '
+                        f'print(range({ts(2026,1,1,9,0,0)}, {boundary - 1}));')
+                doc, _ = self.run_case(binary, lines, extra=expr)
+                self.assertEqual(len(doc['events']), 2)
+                self.assertFalse(doc['truncated'])
+                self.assertEqual(doc['oldest'], boundary - 1)
+
+    def test_mixed_package_history_and_range(self):
+        for binary in BINS:
+            with self.subTest(binary=binary):
+                history = [
+                    {'time': ts(2026, 1, 1, 9, 0, 0) + i, 'category': 'system', 'device': 'router',
+                     'action': 'History event', 'detail': '', 'signal': None, 'source': 'history'}
+                    for i in range(1000)
+                ]
+                snap, _ = self.run_case(binary, [], history=history)
+                self.assertEqual(len(snap['events']), 400)
+                self.assertTrue(snap['truncated'])
+                expr = ('import { range } from "cortex.timeline"; '
+                        f'print(range({ts(2026,1,1,8,0,0)}, {ts(2026,1,1,10,0,0)}));')
+                doc, _ = self.run_case(binary, [], history=history, extra=expr)
+                self.assertEqual(len(doc['events']), 1000)
+                self.assertFalse(doc['truncated'])
+                self.assertEqual(doc['events'][0]['time'], ts(2026, 1, 1, 9, 0, 0) + 999)
+                self.assertEqual(doc['oldest'], ts(2026, 1, 1, 9, 0, 0))
 
     def test_incremental_matches_full_across_log_changes(self):
         for binary in BINS:
@@ -342,7 +432,10 @@ class TimelineTest(unittest.TestCase):
                     self.assertEqual(len(got), len(cases))
                     for i, lines in enumerate(cases):
                         want, _ = self.run_case(binary, lines)
-                        self.assertEqual(got[i], want, f'incremental mismatch at case {i + 1}')
+                        want.pop('time', None)
+                        got_i = dict(got[i])
+                        got_i.pop('time', None)
+                        self.assertEqual(got_i, want, f'incremental mismatch at case {i + 1}')
 
     def test_acl_only_reads_events(self):
         acl = json.loads((USR / 'share/rpcd/acl.d/easywrt-timeline.json').read_text())['easywrt-timeline']
