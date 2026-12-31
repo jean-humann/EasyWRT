@@ -1689,6 +1689,32 @@ print(sprintf('%J', { race_reply, race_destroyed, change_reply, change_destroyed
         self.assertEqual(out['change_destroyed'], ['sid_old', 'sid_race'])
         self.assertEqual(out['fail_reply'], {'ok': False, 'error': 'session_list_failed', 'revoked_sessions': 2})
 
+    def test_change_my_password_hash_failure_does_not_revoke_sessions(self):
+        out = self.run_ucode(r'''
+let env = make_env({
+	uci: {
+		rpcd: [
+			{ '.name': 'root_login', '.type': 'login', username: 'root', password: '$p$root', read: [ '*' ], write: [ '*' ] },
+			{ '.name': 'bob_login', '.type': 'login', username: 'bob', password: fake_crypt('BobOldPass1!', '$6$bobsalt00000001$'), read: [ 'easywrt-self' ], write: [] }
+		],
+		'easywrt-admins': [
+			{ '.name': 'bob_meta', '.type': 'account', username: 'bob', role: 'viewer', display_name: 'Bob', disabled: '0' }
+		]
+	},
+	sessions: {
+		'sid_bob_1': { timeout: 3600, expires: 3100, data: { username: 'bob' } },
+		'sid_bob_2': { timeout: 3600, expires: 3000, data: { username: 'bob' } }
+	}
+});
+let orig_crypt = env.deps.crypt;
+env.deps.crypt = (pw, salt) => pw == 'BobNewPass2!' ? null : orig_crypt(pw, salt);
+let res = admins.change_my_password({ ubus_rpc_session: 'sid_bob_1', current_password: 'BobOldPass1!', new_password: 'BobNewPass2!' }, env.deps);
+print(sprintf('%J', { res, destroyed: env.destroyed, old_ok: admins.verify_password('bob', 'BobOldPass1!', env.store.data.rpcd[1], {}, env.deps) }));
+''')
+        self.assertEqual(out['res'], {'ok': False, 'error': 'hash_failed'})
+        self.assertEqual(out['destroyed'], [])
+        self.assertTrue(out['old_ok'])
+
     def test_root_password_stdin_pipe_never_leaks_argv(self):
         with tempfile.TemporaryDirectory() as tmp:
             tmp = Path(tmp)

@@ -979,9 +979,6 @@ export function change_my_password(args, overrides) {
 	let pre = list_all_sessions(d);
 	if (!pre)
 		return { ok: false, error: 'session_list_failed' };
-	let pre_revoke = revoke_user_sessions(caller.username, caller.sid, d, pre);
-	if (!pre_revoke.ok)
-		return { ok: false, error: pre_revoke.error, revoked_sessions: pre_revoke.revoked };
 
 	let sys_users = system_password_users(state, caller.username);
 	let inline_secs = inline_password_sections(state, caller.username);
@@ -1036,6 +1033,9 @@ export function change_my_password(args, overrides) {
 
 	if (type(d) == 'object' && d != null)
 		d.after_revoke = { username: caller.username, keep_sid: caller.sid };
+	let pre_revoke = revoke_user_sessions(caller.username, caller.sid, d, pre);
+	if (!pre_revoke.ok)
+		return { ok: false, error: pre_revoke.error, revoked_sessions: pre_revoke.revoked };
 	let post = list_all_sessions(d);
 	let post_revoke = post ? revoke_user_sessions(caller.username, caller.sid, d, post)
 		: { ok: false, error: 'session_list_failed', revoked: 0 };
