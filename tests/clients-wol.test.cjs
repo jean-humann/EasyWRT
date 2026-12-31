@@ -102,6 +102,7 @@ async function setupView(opts = {}) {
 		sections(cfg, type) {
 			if (cfg === 'firewall' && type === 'zone') return opts.zones || [];
 			if (cfg === 'network' && type === 'interface') return opts.netIfaces || [];
+			if (cfg === 'firewall' && type === 'rule') return opts.rules || [];
 			return cfg === 'dhcp' && type === 'host' ? dhcpHosts : [];
 		},
 		add() { return 's1'; },
@@ -624,4 +625,17 @@ test('a device used by a VPN client keeps its reserved address', async () => {
 	assert.ok(plain.calls.some((c) => c[0] === 'set' && c[3] === 'ip' && c[4] === '192.168.1.77'));
 	assert.ok(plain.calls.some((c) => c[0] === 'remove'));
 	plain.cleanup();
+});
+
+test('a VPN client rule is not offered as a block to remove', async () => {
+	const mac = '02:AA:BB:CC:DD:EE';
+	const rule = { '.name': 'r1', src_mac: mac, target: 'REJECT' };
+	const shows = async (r) => {
+		const ctx = await setupView({ rules: [ r ] });
+		const text = textOf({ children: [].concat(ctx.view.actions({ mac, display: 'Phone' })) });
+		ctx.cleanup();
+		return /Unblock/.test(text);
+	};
+	assert.equal(await shows(rule), true);
+	assert.equal(await shows({ ...rule, cortex_vpn: 'ewvpn_1' }), false);
 });

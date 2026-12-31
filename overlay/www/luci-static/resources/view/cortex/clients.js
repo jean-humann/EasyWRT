@@ -1204,7 +1204,8 @@ return view.extend({
 		const hosts = uci.sections('dhcp', 'host').filter((h) => hasMac(h, 'mac'));
 		const host = hosts[0];
 		const hostIps = hosts.map((h) => h.ip).filter(Boolean);
-		const rule = uci.sections('firewall', 'rule').filter((r) => hasMac(r, 'src_mac') && /^(REJECT|DROP)$/.test(r.target) && r.enabled != '0')[0];
+		/* a VPN client's own rules are not a block: removing one would open its kill switch */
+		const rule = uci.sections('firewall', 'rule').filter((r) => !r.cortex_vpn && hasMac(r, 'src_mac') && /^(REJECT|DROP)$/.test(r.target) && r.enabled != '0')[0];
 		const synthetic = c.mac == '00:00:00:00:00:00';
 		/* a VPN client's rules use this device's reserved address */
 		const vpnClient = uci.sections('network', 'interface').find((s) => s.cortex_vpn === s['.name'] &&
