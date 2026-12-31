@@ -1647,7 +1647,7 @@ export function reset_password(args, d) {
 		}
 	d.after_revoke({ username: 'bob', keep_sid: null });
 	return { ok: true, revoked_sessions: n };
-}
+};
 export function change_my_password(args, d) {
 	let list = d.ubus_call('session', 'list', {});
 	let n = 0;
@@ -1658,7 +1658,7 @@ export function change_my_password(args, d) {
 		}
 	d.after_revoke({ username: 'bob', keep_sid: 'sid_me' });
 	return { ok: true, revoked_sessions: n };
-}
+};
 '''
         out = self.run_ucode(
             r'''
