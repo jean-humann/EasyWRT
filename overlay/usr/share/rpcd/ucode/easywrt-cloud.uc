@@ -29,7 +29,7 @@ function usage_value(fetch) {
 	return usage_cache ? usage_cache.value : { error: 'not_ready' };
 }
 let bus;
-function session_can_fetch(sid) {
+function session_bus(sid) {
 	if (type(sid) != 'string' || !length(sid))
 		return false;
 	try {
@@ -43,12 +43,13 @@ function session_can_fetch(sid) {
 }
 function usage(req) {
 	let sid = req?.args?.ubus_rpc_session;
-	let b = session_can_fetch(sid);
+	let b = session_bus(sid);
 	if (!b)
 		return usage_value(false);
-	return b.defer('session', 'get', { ubus_rpc_session: sid, keys: [ 'acls' ] }, (rc, got) => {
-		let acls = rc == 0 && type(got) == 'object' ? got.acls : null;
-		let admin = type(acls) == 'object' && (exists(acls, 'luci-app-cortex') || exists(acls, '*'));
+	return b.defer('session', 'access', {
+		ubus_rpc_session: sid, scope: 'access-group', object: 'luci-app-cortex', function: 'read'
+	}, (rc, got) => {
+		let admin = rc == 0 && type(got) == 'object' && got.access === true;
 		req.reply(usage_value(admin));
 	});
 }
