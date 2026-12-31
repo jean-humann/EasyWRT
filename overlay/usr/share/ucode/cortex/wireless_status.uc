@@ -27,7 +27,7 @@ function pick(src, keys) {
 	return out;
 }
 
-export function filter(raw) {
+function filter(raw) {
 	let out = {};
 	if (type(raw) != 'object') return out;
 	for (let name, r in raw) {
@@ -52,3 +52,4 @@ export function filter(raw) {
 	}
 	return out;
 }
+export { filter };
