@@ -1466,6 +1466,65 @@ print(sprintf('%J', { all_reply, list_fail_reply, destroy_fail_reply }));
         self.assertEqual(out['list_fail_reply'], {'ok': False, 'error': 'session_list_failed'})
         self.assertEqual(out['destroy_fail_reply'], {'ok': False, 'error': 'session_destroy_failed', 'revoked': 0})
 
+    def test_rpcd_plugin_removes_each_session_once_across_two_revoke_passes(self):
+        fake_ubus = r'''
+'use strict';
+let sessions = {
+	'sid_me': { data: { username: 'bob' } },
+	'sid_old': { data: { username: 'bob' } },
+	'sid_expired': { data: { username: 'bob' } }
+};
+let destroy_calls = [];
+function connect() {
+	return {
+		defer: (obj, method, params, cb, data_cb) => {
+			let sid = params?.ubus_rpc_session;
+			if (method == 'get') {
+				cb(0, { values: { username: 'bob' } });
+			} else if (method == 'list') {
+				for (let id, s in sessions) data_cb({ ubus_rpc_session: id, ...s });
+				// Expires between the list and the removal, as on a router.
+				delete sessions.sid_expired;
+				cb(0, null);
+			} else {
+				push(destroy_calls, sid);
+				let found = sid in sessions;
+				delete sessions[sid];
+				cb(found ? 0 : 4, null);
+			}
+			return true;
+		}
+	};
+}
+return { connect, destroy_calls };
+'''
+        # Same two passes change_my_password makes: before and after the write.
+        fake_admins = r'''
+function pass(d) {
+	let n = 0;
+	for (let sid in keys(d.ubus_call('session', 'list', {})))
+		if (sid != 'sid_me' && d.ubus_call('session', 'destroy', { ubus_rpc_session: sid }))
+			n++;
+	return n;
+}
+export function change_my_password(args, d) {
+	let first = pass(d);
+	return { ok: true, revoked_sessions: first + pass(d) };
+};
+'''
+        out = self.run_ucode(
+            r'''
+let fake_ubus = require('ubus');
+let obj = loadfile(__plugin_path__)()['easywrt.admins'];
+let result = null;
+obj.change_my_password.call({ args: { ubus_rpc_session: 'sid_me' }, reply: (r) => { result = r; } });
+print(sprintf('%J', { result, destroyed: fake_ubus.destroy_calls }));
+'''.replace('__plugin_path__', json.dumps(str(RPCD_PLUGIN))),
+            extra_modules={'ubus.uc': fake_ubus, 'cortex/admins.uc': fake_admins},
+        )
+        self.assertEqual(out['result'], {'ok': True, 'revoked_sessions': 2})
+        self.assertEqual(sorted(out['destroyed']), ['sid_expired', 'sid_old'])
+
     def test_root_password_stdin_pipe_never_leaks_argv(self):
         with tempfile.TemporaryDirectory() as tmp:
             tmp = Path(tmp)

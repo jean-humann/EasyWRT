@@ -7,6 +7,8 @@
 
 import * as admins from 'cortex.admins';
 
+const UBUS_NOT_FOUND = 4;
+
 let bus;
 
 function get_bus() {
@@ -32,6 +34,18 @@ function dispatch(req, fn) {
 		return u.defer('session', 'list', {}, (rc_list, listed) => {
 			let list_ok = rc_list == 0;
 			let destroys = [];
+			let queued = {};
+
+			// Sessions already queued for removal count as gone, so a second
+			// revoke pass in the same request does not destroy them again.
+			function live_sessions() {
+				let out = {};
+				for (let id, sess in sessions_map)
+					if (!queued[id])
+						out[id] = sess;
+				return out;
+			}
+
 			let need_reload = false;
 
 			let deps = {
@@ -39,10 +53,13 @@ function dispatch(req, fn) {
 					if (obj == 'session' && method == 'get')
 						return params?.ubus_rpc_session == sid ? got : null;
 					if (obj == 'session' && method == 'list')
-						return list_ok ? sessions_map : null;
+						return list_ok ? live_sessions() : null;
 					if (obj == 'session' && method == 'destroy') {
-						if (type(params?.ubus_rpc_session) == 'string' && length(params.ubus_rpc_session))
-							push(destroys, params.ubus_rpc_session);
+						let id = params?.ubus_rpc_session;
+						if (type(id) == 'string' && length(id) && !queued[id]) {
+							queued[id] = true;
+							push(destroys, id);
+						}
 						return {};
 					}
 					return null;
@@ -74,7 +91,8 @@ function dispatch(req, fn) {
 					return finish();
 				let target = destroys[i++];
 				return u.defer('session', 'destroy', { ubus_rpc_session: target }, (rc_destroy) => {
-					if (rc_destroy == 0)
+					// Not found: the session expired or logged out meanwhile.
+					if (rc_destroy == 0 || rc_destroy == UBUS_NOT_FOUND)
 						destroyed_ok++;
 					else
 						destroyed_failed++;
