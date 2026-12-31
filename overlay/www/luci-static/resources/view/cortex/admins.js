@@ -300,8 +300,10 @@ return view.extend({
 		if (!this.writable && typeof set.readOnlyNote == 'function')
 			this.root.appendChild(set.readOnlyNote());
 
+		this.pageStatus = E('span', { 'class': 'ew-adm-timeout-msg', 'role': 'status', 'data-page-status': '1' });
 		this.root.appendChild(this.tabBar);
 		this.root.appendChild(this.banner);
+		this.root.appendChild(this.pageStatus);
 		this.root.appendChild(this.panel);
 
 		this.draw();
@@ -325,12 +327,14 @@ return view.extend({
 
 	async refresh() {
 		const seq = this.refreshSeq = (this.refreshSeq || 0) + 1;
+		if (this.pageStatus) this.pageStatus.textContent = _('Loading…');
 		const [ listRes, sessionsRes ] = await Promise.all([
 			Promise.resolve().then(() => callList()).catch(() => readFailure()),
 			Promise.resolve().then(() => callSessions()).catch(() => readFailure())
 		]);
 		if (seq !== this.refreshSeq)
 			return;
+		if (this.pageStatus) this.pageStatus.textContent = '';
 		this.applyReads(listRes, sessionsRes);
 		this.draw();
 	},
@@ -576,8 +580,10 @@ return view.extend({
 		if (!this.writable || !sess || sess.is_current)
 			return;
 		dom.content(this.banner, '');
+		if (this.pageStatus) this.pageStatus.textContent = _('Saving…');
 		if (btn) btn.disabled = true;
 		return Promise.resolve().then(() => callRevokeSession(sess.session_ref, false)).then((res) => {
+			if (this.pageStatus) this.pageStatus.textContent = '';
 			if (res?.ok) {
 				this.notify(_('Session signed out.'));
 				return this.refresh();
@@ -589,6 +595,7 @@ return view.extend({
 			if (btn) btn.disabled = false;
 			this.showBanner(errorText(res));
 		}).catch(() => {
+			if (this.pageStatus) this.pageStatus.textContent = '';
 			if (btn) btn.disabled = false;
 			dom.content(this.banner, _('Could not sign out session.'));
 		});
@@ -598,8 +605,10 @@ return view.extend({
 		if (!this.writable)
 			return;
 		dom.content(this.banner, '');
+		if (this.pageStatus) this.pageStatus.textContent = _('Saving…');
 		if (btn) btn.disabled = true;
 		return Promise.resolve().then(() => callRevokeOther()).then((res) => {
+			if (this.pageStatus) this.pageStatus.textContent = '';
 			if (res?.ok) {
 				const n = Number(res.revoked) || 0;
 				this.notify(n == 1 ? _('Signed out 1 other session.') : _('Signed out %d other sessions.').format(n));
@@ -612,6 +621,7 @@ return view.extend({
 			if (btn) btn.disabled = false;
 			this.showBanner(errorText(res));
 		}).catch(() => {
+			if (this.pageStatus) this.pageStatus.textContent = '';
 			if (btn) btn.disabled = false;
 			dom.content(this.banner, _('Could not sign out other sessions.'));
 		});
@@ -658,6 +668,7 @@ return view.extend({
 		const cfmIn = E('input', { 'id': ids.confirm, 'type': 'password', 'name': 'confirm_password', 'autocomplete': 'new-password', 'maxlength': String(MAX_PASSWORD_LEN), 'required': '' });
 		const curIn = E('input', { 'id': ids.current, 'type': 'password', 'name': 'current_password', 'autocomplete': 'current-password', 'required': '' });
 		const errEl = E('p', { 'class': 'u-pw-err', 'role': 'alert', 'hidden': '' });
+		const statusEl = E('span', { 'class': 'ew-adm-timeout-msg', 'role': 'status', 'data-dialog-status': '1' });
 		const saveBtn = E('button', { 'type': 'submit', 'class': 'btn cbi-button-positive important' }, [ _('Create administrator') ]);
 		let dlg = null;
 		const cancelBtn = E('button', { 'type': 'button', 'class': 'btn', 'click': () => dlg?.close() }, [ _('Cancel') ]);
@@ -690,9 +701,11 @@ return view.extend({
 					return setErr(_('Enter your current password to confirm.'));
 
 				setErr('');
+				statusEl.textContent = _('Saving…');
 				saveBtn.disabled = true;
 				Promise.resolve().then(() => callCreate(username, password, role, displayName, currentPw)).then((res) => {
 					if (res?.ok) {
+						statusEl.textContent = '';
 						clearPasswordFields(form);
 						if (dlg?.current())
 							dlg.close();
@@ -701,6 +714,7 @@ return view.extend({
 					}
 					if (isPartialSessionError(res)) {
 						if (res.saved === true) {
+							statusEl.textContent = '';
 							clearPasswordFields(form);
 							if (dlg?.current())
 								dlg.close();
@@ -708,13 +722,16 @@ return view.extend({
 							return this.refresh();
 						}
 						saveBtn.disabled = false;
+						statusEl.textContent = '';
 						setErr(sessionErrorText(res, false));
 						return;
 					}
 					saveBtn.disabled = false;
+					statusEl.textContent = '';
 					applyStepUpError(setErr, res, _('Could not create account.'), this.currentUser == 'root', form);
 				}).catch(() => {
 					saveBtn.disabled = false;
+					statusEl.textContent = '';
 					setErr(_('Could not create account.'));
 				});
 			}
@@ -725,6 +742,7 @@ return view.extend({
 			E('div', { 'class': 'u-pw-field' }, [ E('label', { 'for': ids.password }, [ _('Password') ]), pwIn ]),
 			E('div', { 'class': 'u-pw-field' }, [ E('label', { 'for': ids.confirm }, [ _('Confirm password') ]), cfmIn ]),
 			E('div', { 'class': 'u-pw-field' }, [ E('label', { 'for': ids.current }, [ _('Your current password') ]), curIn ]),
+			statusEl,
 			errEl,
 			E('div', { 'class': 'right' }, [ cancelBtn, ' ', saveBtn ])
 		]);
@@ -769,6 +787,7 @@ return view.extend({
 		enabledCb.addEventListener('change', updateSessionNote);
 		updateSessionNote();
 		const errEl = E('p', { 'class': 'u-pw-err', 'role': 'alert', 'hidden': '' });
+		const statusEl = E('span', { 'class': 'ew-adm-timeout-msg', 'role': 'status', 'data-dialog-status': '1' });
 		const saveBtn = E('button', { 'type': 'submit', 'class': 'btn cbi-button-positive important' }, [ _('Save changes') ]);
 		let dlg = null;
 		const cancelBtn = E('button', { 'type': 'button', 'class': 'btn', 'click': () => dlg?.close() }, [ _('Cancel') ]);
@@ -791,9 +810,11 @@ return view.extend({
 					return setErr(_('Enter your current password to confirm.'));
 
 				setErr('');
+				statusEl.textContent = _('Saving…');
 				saveBtn.disabled = true;
 				Promise.resolve().then(() => callUpdate(acc.username, roleArg, displayArg, disabledArg, currentPw)).then((res) => {
 					if (res?.ok) {
+						statusEl.textContent = '';
 						clearPasswordFields(form);
 						if (dlg?.current())
 							dlg.close();
@@ -802,6 +823,7 @@ return view.extend({
 					}
 					if (isPartialSessionError(res)) {
 						if (res.saved === true) {
+							statusEl.textContent = '';
 							clearPasswordFields(form);
 							if (dlg?.current())
 								dlg.close();
@@ -809,13 +831,16 @@ return view.extend({
 							return this.refresh();
 						}
 						saveBtn.disabled = false;
+						statusEl.textContent = '';
 						setErr(sessionErrorText(res, false));
 						return;
 					}
 					saveBtn.disabled = false;
+					statusEl.textContent = '';
 					applyStepUpError(setErr, res, _('Could not update account.'), this.currentUser == 'root', form);
 				}).catch(() => {
 					saveBtn.disabled = false;
+					statusEl.textContent = '';
 					setErr(_('Could not update account.'));
 				});
 			}
@@ -834,6 +859,7 @@ return view.extend({
 			]),
 			sessionNote,
 			E('div', { 'class': 'u-pw-field' }, [ E('label', { 'for': ids.current }, [ _('Your current password') ]), curIn ]),
+			statusEl,
 			errEl,
 			E('div', { 'class': 'right' }, [ cancelBtn, ' ', saveBtn ])
 		]);
@@ -853,6 +879,7 @@ return view.extend({
 		const currentId = fieldId('toggle-current');
 		const curIn = E('input', { 'id': currentId, 'type': 'password', 'name': 'current_password', 'autocomplete': 'current-password', 'required': '' });
 		const errEl = E('p', { 'class': 'u-pw-err', 'role': 'alert', 'hidden': '' });
+		const statusEl = E('span', { 'class': 'ew-adm-timeout-msg', 'role': 'status', 'data-dialog-status': '1' });
 		const actionBtn = E('button', {
 			'type': 'submit',
 			'class': disabling ? 'btn cbi-button-negative important' : 'btn cbi-button-positive important'
@@ -870,9 +897,11 @@ return view.extend({
 				if (!currentPw)
 					return setErr(_('Enter your current password to confirm.'));
 				setErr('');
+				statusEl.textContent = _('Saving…');
 				actionBtn.disabled = true;
 				Promise.resolve().then(() => callUpdate(acc.username, undefined, undefined, disabling, currentPw)).then((res) => {
 					if (res?.ok) {
+						statusEl.textContent = '';
 						clearPasswordFields(form);
 						if (dlg?.current())
 							dlg.close();
@@ -881,6 +910,7 @@ return view.extend({
 					}
 					if (isPartialSessionError(res)) {
 						if (res.saved === true) {
+							statusEl.textContent = '';
 							clearPasswordFields(form);
 							if (dlg?.current())
 								dlg.close();
@@ -888,13 +918,16 @@ return view.extend({
 							return this.refresh();
 						}
 						actionBtn.disabled = false;
+						statusEl.textContent = '';
 						setErr(sessionErrorText(res, false));
 						return;
 					}
 					actionBtn.disabled = false;
+					statusEl.textContent = '';
 					applyStepUpError(setErr, res, _('Could not update account.'), this.currentUser == 'root', form);
 				}).catch(() => {
 					actionBtn.disabled = false;
+					statusEl.textContent = '';
 					setErr(_('Could not update account.'));
 				});
 			}
@@ -905,6 +938,7 @@ return view.extend({
 					: _('Enable %s so this account can sign in again?').format(acc.username)
 			]),
 			E('div', { 'class': 'u-pw-field' }, [ E('label', { 'for': currentId }, [ _('Your current password') ]), curIn ]),
+			statusEl,
 			errEl,
 			E('div', { 'class': 'right' }, [ cancelBtn, ' ', actionBtn ])
 		]);
@@ -934,6 +968,7 @@ return view.extend({
 				: _('Active sessions for this account will be signed out.')
 		]);
 		const errEl = E('p', { 'class': 'u-pw-err', 'role': 'alert', 'hidden': '' });
+		const statusEl = E('span', { 'class': 'ew-adm-timeout-msg', 'role': 'status', 'data-dialog-status': '1' });
 		const saveBtn = E('button', { 'type': 'submit', 'class': 'btn cbi-button-positive important' }, [ _('Reset password') ]);
 		let dlg = null;
 		const cancelBtn = E('button', { 'type': 'button', 'class': 'btn', 'click': () => dlg?.close() }, [ _('Cancel') ]);
@@ -958,9 +993,11 @@ return view.extend({
 					return setErr(_('Enter your current password to confirm.'));
 
 				setErr('');
+				statusEl.textContent = _('Saving…');
 				saveBtn.disabled = true;
 				Promise.resolve().then(() => callResetPassword(acc.username, next, currentPw)).then((res) => {
 					if (res?.ok) {
+						statusEl.textContent = '';
 						clearPasswordFields(form);
 						if (dlg?.current())
 							dlg.close();
@@ -969,6 +1006,7 @@ return view.extend({
 					}
 					if (isPartialSessionError(res)) {
 						if (res.saved === true) {
+							statusEl.textContent = '';
 							clearPasswordFields(form);
 							if (dlg?.current())
 								dlg.close();
@@ -976,13 +1014,16 @@ return view.extend({
 							return this.refresh();
 						}
 						saveBtn.disabled = false;
+						statusEl.textContent = '';
 						setErr(sessionErrorText(res, false));
 						return;
 					}
 					saveBtn.disabled = false;
+					statusEl.textContent = '';
 					applyStepUpError(setErr, res, _('Could not reset password.'), this.currentUser == 'root', form);
 				}).catch(() => {
 					saveBtn.disabled = false;
+					statusEl.textContent = '';
 					setErr(_('Could not reset password.'));
 				});
 			}
@@ -991,6 +1032,7 @@ return view.extend({
 			E('div', { 'class': 'u-pw-field' }, [ E('label', { 'for': ids.confirm }, [ _('Confirm new password') ]), cfmIn ]),
 			E('div', { 'class': 'u-pw-field' }, [ E('label', { 'for': ids.current }, [ _('Your current password') ]), curIn ]),
 			sessionNote,
+			statusEl,
 			errEl,
 			E('div', { 'class': 'right' }, [ cancelBtn, ' ', saveBtn ])
 		]);
@@ -1009,6 +1051,7 @@ return view.extend({
 		const currentId = fieldId('delete-current');
 		const curIn = E('input', { 'id': currentId, 'type': 'password', 'name': 'current_password', 'autocomplete': 'current-password', 'required': '' });
 		const errEl = E('p', { 'class': 'u-pw-err', 'role': 'alert', 'hidden': '' });
+		const statusEl = E('span', { 'class': 'ew-adm-timeout-msg', 'role': 'status', 'data-dialog-status': '1' });
 		const delBtn = E('button', { 'type': 'submit', 'class': 'btn cbi-button-negative important' }, [ _('Delete account') ]);
 		let dlg = null;
 		const cancelBtn = E('button', { 'type': 'button', 'class': 'btn', 'click': () => dlg?.close() }, [ _('Cancel') ]);
@@ -1024,9 +1067,11 @@ return view.extend({
 					return setErr(_('Enter your current password to confirm.'));
 
 				setErr('');
+				statusEl.textContent = _('Saving…');
 				delBtn.disabled = true;
 				Promise.resolve().then(() => callDelete(acc.username, currentPw)).then((res) => {
 					if (res?.ok) {
+						statusEl.textContent = '';
 						clearPasswordFields(form);
 						if (dlg?.current())
 							dlg.close();
@@ -1035,6 +1080,7 @@ return view.extend({
 					}
 					if (isPartialSessionError(res)) {
 						if (res.saved === true) {
+							statusEl.textContent = '';
 							clearPasswordFields(form);
 							if (dlg?.current())
 								dlg.close();
@@ -1042,13 +1088,16 @@ return view.extend({
 							return this.refresh();
 						}
 						delBtn.disabled = false;
+						statusEl.textContent = '';
 						setErr(sessionErrorText(res, false));
 						return;
 					}
 					delBtn.disabled = false;
+					statusEl.textContent = '';
 					applyStepUpError(setErr, res, _('Could not delete account.'), this.currentUser == 'root', form);
 				}).catch(() => {
 					delBtn.disabled = false;
+					statusEl.textContent = '';
 					setErr(_('Could not delete account.'));
 				});
 			}
@@ -1057,6 +1106,7 @@ return view.extend({
 				_('Delete account “%s”? This removes the account and signs out its active sessions.').format(acc.username)
 			]),
 			E('div', { 'class': 'u-pw-field' }, [ E('label', { 'for': currentId }, [ _('Your current password') ]), curIn ]),
+			statusEl,
 			errEl,
 			E('div', { 'class': 'right' }, [ cancelBtn, ' ', delBtn ])
 		]);

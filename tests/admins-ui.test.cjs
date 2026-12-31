@@ -1041,6 +1041,66 @@ test('Password fields are cleared on close and success, and current password aft
 	assert.equal(cur.value, '');
 });
 
+test('Requests and Retry show role=status Saving/Loading and clear when done', async () => {
+	let release;
+	const h = await mountAdminsView({
+		handlers: { create: () => new Promise((resolve) => { release = resolve; }) }
+	});
+	const submitCreate = async (result) => {
+		h.root.querySelector('[data-action="add-admin"]').click();
+		const modal = h.getModal();
+		modal.querySelector('input[name="username"]').value = 'charlie';
+		modal.querySelector('input[name="password"]').value = 'CharPass123!';
+		modal.querySelector('input[name="confirm_password"]').value = 'CharPass123!';
+		modal.querySelector('input[name="current_password"]').value = 'RootPass123!';
+		modal.querySelector('form').dispatchEvent(new h.window.Event('submit', { cancelable: true }));
+		await flush();
+		const status = modal.querySelector('[role="status"]');
+		assert.ok(status);
+		assert.equal(status.textContent, 'Saving…');
+		release(result);
+		await flush();
+		assert.equal(status.textContent, '');
+	};
+	await submitCreate({ ok: false, error: 'invalid_password' });
+	await submitCreate({ ok: true });
+
+	let fail = true;
+	let releaseList;
+	let releaseSessions;
+	const h2 = await mountAdminsView({
+		handlers: {
+			list: (_, state) => fail ? { ok: false, error: 'request_failed' }
+				: new Promise((resolve) => { releaseList = resolve; }),
+			sessions: (_, state) => fail ? { ok: false, error: 'request_failed' }
+				: new Promise((resolve) => { releaseSessions = resolve; })
+		}
+	});
+	fail = false;
+	h2.root.querySelector('[data-action="retry"]').click();
+	await flush();
+	const pageStatus = h2.root.querySelector('[data-page-status]');
+	assert.ok(pageStatus);
+	assert.equal(pageStatus.textContent, 'Loading…');
+	releaseList({ ok: true, current_user: 'root', session_timeout: 3600, accounts: h2.state.accounts });
+	releaseSessions({ ok: true, session_timeout: 3600, sessions: h2.state.sessions });
+	await flush(10);
+	assert.equal(pageStatus.textContent, '');
+
+	let releaseRevoke;
+	const h3 = await mountAdminsView({
+		url: 'https://router.test/cgi-bin/luci/admin/admins#sessions',
+		handlers: { revoke_other_sessions: () => new Promise((resolve) => { releaseRevoke = resolve; }) }
+	});
+	h3.root.querySelector('[data-action="revoke-others"]').click();
+	await flush();
+	const revokeStatus = h3.root.querySelector('[data-page-status]');
+	assert.equal(revokeStatus.textContent, 'Saving…');
+	releaseRevoke({ ok: true, revoked: 1 });
+	await flush(10);
+	assert.equal(revokeStatus.textContent, '');
+});
+
 test('late dialog success cannot close a modal opened by other code', async () => {
 	let release;
 	const h = await mountAdminsView({
