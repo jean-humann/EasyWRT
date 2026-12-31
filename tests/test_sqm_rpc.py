@@ -763,6 +763,59 @@ class SqmRpcTest(unittest.TestCase):
         self.assertFalse(r_vlan['can_apply'])
         self.assertTrue(any('eth0.10' in b and 'cake-autorate (vlan)' in b for b in r_vlan['blockers']), r_vlan)
 
+    def test_autorate_blocks_apply_and_recover_of_other_queue(self):
+        r = self.fx.run('review', 'enable', {'wan': 'wan', 'download': '90', 'upload': '18'})
+        self.assertTrue(self.fx.run('apply', 'enable', {'wan': 'wan', 'download': '90', 'upload': '18', 'base': r['base'], 'confirm': True})['ok'])
+        r2 = self.fx.run('review', 'enable', {'wan': 'wan2', 'download': '50', 'upload': '10'})
+        self.assertTrue(self.fx.run('apply', 'enable', {'wan': 'wan2', 'download': '50', 'upload': '10', 'base': r2['base'], 'confirm': True})['ok'])
+        before_cfg = self.fx.sqm_config.read_text()
+        before_own = self.fx.ownership()
+
+        self.fx.write_autorate_init(running=True, enabled=True)
+        self.fx.write_autorate_config('primary', 'dl_if=ifb4eth0\nul_if=eth0\nmin_dl_shaper_rate_kbps=20000\nmax_dl_shaper_rate_kbps=120000\n')
+
+        st = self.fx.run('status')
+        self.assertFalse(st['recoverable'])
+        self.assertIsNone(st['restore_wan'])
+
+        rv = self.fx.run('review', 'update', {'wan': 'wan2', 'download': '60', 'upload': '12'})
+        self.assertFalse(rv['can_apply'], rv)
+        self.assertTrue(any('Smart Queue on eth0 is dynamically managed by cake-autorate (primary)' in b and 'restarts SQM' in b for b in rv['blockers']), rv)
+        ap = self.fx.run('apply', 'update', {'wan': 'wan2', 'download': '60', 'upload': '12', 'base': rv['base'], 'confirm': True})
+        self.assertFalse(ap['ok'], ap)
+        self.assertEqual(ap['error'], 'blocked')
+        rec = self.fx.run('recover', {'confirm': True})
+        self.assertFalse(rec['ok'], rec)
+        self.assertEqual(rec['error'], 'autorate')
+        self.assertTrue(any('eth0' in b and 'primary' in b and 'Recovery restarts SQM' in b for b in rec['blockers']), rec)
+        self.assertEqual(self.fx.sqm_config.read_text(), before_cfg)
+        self.assertEqual(self.fx.ownership(), before_own)
+
+    def test_autorate_matches_truncated_ifb_name(self):
+        self.fx.network_config.write_text(
+            "config interface 'wan'\n\toption proto 'dhcp'\n\toption device 'eth0'\n\n"
+            "config interface 'wan_ftth'\n\toption proto 'pppoe'\n\toption device 'eth2'\n")
+        self.fx.firewall_config.write_text(
+            "config zone\n\toption name 'wan'\n\tlist network 'wan'\n\tlist network 'wan_ftth'\n")
+        self.fx.write_queue(sid='wanq', iface='pppoe-wan_ftth', enabled='1')
+        self.fx.write_autorate_init(running=True, enabled=True)
+        self.fx.write_autorate_config('ftth', 'dl_if=ifb4pppoe-wan_f\nmin_dl_shaper_rate_kbps=20000\nmax_dl_shaper_rate_kbps=120000\n')
+
+        # Without an observed filter, the configured truncated dl_if must still match.
+        st = self.fx.run('status')
+        self.assertIsNone(st['configured']['queues'][0]['observed']['ifb'])
+        self.assertEqual(st['configured']['queues'][0]['autorate']['instance'], 'ftth')
+        rv = self.fx.run('review', 'update', {'wan': 'wan_ftth', 'download': '80', 'upload': '15'})
+        self.assertFalse(rv['can_apply'], rv)
+        self.assertTrue(any('pppoe-wan_ftth' in b and 'cake-autorate (ftth)' in b for b in rv['blockers']), rv)
+
+        # An untruncated config also matches the observed truncated IFB.
+        self.fx.tc_state.write_text('on pppoe-wan_ftth ifb4pppoe-wan_f')
+        self.fx.write_autorate_config('ftth', 'dl_if=ifb4pppoe-wan_ftth\nmin_dl_shaper_rate_kbps=20000\nmax_dl_shaper_rate_kbps=120000\n')
+        st2 = self.fx.run('status')
+        self.assertEqual(st2['configured']['queues'][0]['observed']['ifb'], 'ifb4pppoe-wan_f')
+        self.assertEqual(st2['configured']['queues'][0]['autorate']['instance'], 'ftth')
+
     def test_autorate_init_directory_ignored_and_instance_cap(self):
         self.fx.autorate_init.mkdir()
         st = self.fx.run('status')

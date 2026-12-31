@@ -328,12 +328,20 @@ function autorate_state() {
 	};
 }
 
+function ifb_name(iface) {
+	return substr('ifb4' + iface, 0, 15);
+}
+
 function autorate_for_iface(ar, iface, obs_ifb) {
 	if (!ar || !length(ar.instances) || !valid_iface(iface)) return null;
+	let want_ifb = ifb_name(iface);
+	let obs = (obs_ifb && valid_iface(obs_ifb)) ? substr(obs_ifb, 0, 15) : null;
 	let fallback = null;
 	for (let inst in ar.instances) {
-		if (inst.ul_if == iface || inst.dl_if == iface || inst.dl_if == 'ifb4' + iface ||
-		    (obs_ifb && valid_iface(obs_ifb) && inst.dl_if == obs_ifb)) {
+		let dl = type(inst.dl_if) == 'string' ? inst.dl_if : null;
+		if (inst.ul_if == iface || dl == iface || dl == want_ifb ||
+		    (dl && substr(dl, 0, 15) == want_ifb) ||
+		    (obs && dl && substr(dl, 0, 15) == obs)) {
 			if (inst.running) return inst;
 			if (!fallback) fallback = inst;
 		}
@@ -346,6 +354,17 @@ function ingress_ifb(iface, tc) {
 	let f = sh(shq(tc) + ' filter show dev ' + shq(iface) + ' ingress 2>/dev/null').out;
 	let m = match(f, /(Redirect to device|to device)\s+([A-Za-z0-9_.:@-]+)/);
 	return (m && valid_iface(m[2])) ? m[2] : null;
+}
+
+function autorate_restart_conflict(ar, queues, tc, by_id) {
+	if (!ar || !length(ar.instances)) return null;
+	for (let q in queues) {
+		if (!q.enabled) continue;
+		let obs_ifb = by_id?.[q.id]?.ifb ?? (tc ? ingress_ifb(q.interface, tc) : null);
+		let m = autorate_for_iface(ar, q.interface, obs_ifb);
+		if (m) return { queue: q, autorate: m };
+	}
+	return null;
 }
 
 function tx_autorate_match(ar, tx, tc, by_id) {
@@ -492,7 +511,8 @@ export const status = function() {
 	}
 	let tx = read_tx(SERVICE);
 	let recoverable = !!(tx && (tx.snapshot || tx.had_config === false) && recovery_matches(tx, file_state(SQM_CONFIG)));
-	if (recoverable && tx_autorate_match(ar, tx, tc, by_id)) recoverable = false;
+	if (recoverable && (tx_autorate_match(ar, tx, tc, by_id) || autorate_restart_conflict(ar, queues, tc, by_id)))
+		recoverable = false;
 	let mode = entry.mode == 'managed' || length(owned) ? 'managed' : (length(queues) ? 'external' : 'unknown');
 	let out_queues = [];
 	for (let q in queues) {
@@ -604,6 +624,7 @@ export const review = function(action, options) {
 	let offload = offload_state();
 	if (offload.risk) push(warnings, 'Firewall offloading is on. Offloaded traffic may skip the Smart Queue; change offloading separately in Firewall settings if every packet must be shaped.');
 	let ar = autorate_state();
+	let restart_conflict = autorate_restart_conflict(ar, queues, tc, null);
 	let sid = null, iface = null, before = null, after = null;
 	let rates = null;
 	if (!net.error) {
@@ -622,6 +643,8 @@ export const review = function(action, options) {
 			}
 			if (ar_match)
 				add_blocker(blockers, 'The Smart Queue on ' + matchIface + ' is dynamically managed by cake-autorate (' + ar_match.instance + '). Manage rate bounds in cake-autorate instead of setting fixed rates here.');
+			else if (restart_conflict)
+				add_blocker(blockers, 'The Smart Queue on ' + restart_conflict.queue.interface + ' is dynamically managed by cake-autorate (' + restart_conflict.autorate.instance + '). Changing Smart Queues restarts SQM and would reset its dynamic rates. Manage it in cake-autorate or turn it off first.');
 		}
 	}
 	if (action == 'enable' || action == 'update') {
@@ -758,6 +781,12 @@ function verify_after(action, sid, iface, download) {
 
 function restore_previous(tx, expected_hash) {
 	if (file_state(SQM_CONFIG) != expected_hash) return { ok: false, error: 'drift' };
+	let ar = autorate_state();
+	if (length(ar.instances)) {
+		let tc = find_tool(TC_PATHS);
+		if (autorate_restart_conflict(ar, queue_views(ownership_entry().queues), tc, null))
+			return { ok: false, error: 'autorate' };
+	}
 	if (!update_tx(SERVICE, { state: 'restoring' }).ok) return { ok: false, error: 'transaction' };
 	let restored = expected_hash === tx.before_hash;
 	if (!restored && tx.snapshot) {
@@ -910,6 +939,11 @@ function recover_locked(options) {
 	if (ar_match)
 		return fail_result('recover', options, [
 			'The Smart Queue on ' + ar_match.iface + ' is dynamically managed by cake-autorate (' + ar_match.autorate.instance + '). Recovery was refused so fixed rates do not overwrite dynamic shaping.'
+		], [], [], { error: 'autorate' });
+	let restart_conflict = autorate_restart_conflict(ar, queue_views(ownership_entry().queues), tc, null);
+	if (restart_conflict)
+		return fail_result('recover', options, [
+			'The Smart Queue on ' + restart_conflict.queue.interface + ' is dynamically managed by cake-autorate (' + restart_conflict.autorate.instance + '). Recovery restarts SQM and would reset its dynamic rates. Manage it in cake-autorate or turn it off first.'
 		], [], [], { error: 'autorate' });
 	let expected = file_state(SQM_CONFIG);
 	if (staged() || !recovery_matches(tx, expected))

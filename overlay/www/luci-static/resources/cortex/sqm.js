@@ -51,11 +51,14 @@ function findAutorate(st, iface, q) {
 	if (!Array.isArray(list) || !list.length || !iface) return null;
 	const obs = q?.observed || (st?.observed?.queues || []).find((o) => (q?.id && o.id == q.id) || o.interface == iface) || null;
 	const ifb = obs?.ifb || null;
+	const wantIfb = `ifb4${iface}`.slice(0, 15);
+	const dlIfb = (inst) => typeof inst?.dl_if == 'string' ? inst.dl_if.slice(0, 15) : null;
 	const matches = list.filter((inst) => inst && (
 		inst.ul_if == iface ||
 		inst.dl_if == iface ||
-		inst.dl_if == `ifb4${iface}` ||
-		(ifb && inst.dl_if == ifb)
+		inst.dl_if == wantIfb ||
+		dlIfb(inst) == wantIfb ||
+		(ifb && dlIfb(inst) == ifb.slice(0, 15))
 	));
 	return matches.find((inst) => inst.running) || matches[0] || null;
 }
@@ -571,14 +574,8 @@ return baseclass.extend({
 		});
 	},
 
-	/* filter Smart Queues to WAN queues, ignoring LAN/Guest caps */
-	_wanQueues(qs, v, includeDisabled) {
-		const isEnabled = (x) => x?.enabled === true || x?.enabled == '1';
-		const list = (qs || []).filter((x) => x && (includeDisabled || isEnabled(x)));
-
-		if (!list.length)
-			return [];
-
+	/* classify configured network devices as WAN or LAN for dashboard cards */
+	_wanDevSets(v) {
 		const wanDevs = new Set();
 		const lanDevs = new Set();
 		const addDev = (target, d) => { if (typeof d == 'string' && d.trim()) target.add(d.trim()); };
@@ -661,10 +658,41 @@ return baseclass.extend({
 		});
 
 		wanDevs.forEach((d) => lanDevs.delete(d));
+		return { wanDevs, lanDevs };
+	},
 
+	/* filter Smart Queues to WAN queues, ignoring LAN/Guest caps */
+	_wanQueues(qs, v, includeDisabled) {
+		const isEnabled = (x) => x?.enabled === true || x?.enabled == '1';
+		const list = (qs || []).filter((x) => x && (includeDisabled || isEnabled(x)));
+
+		if (!list.length)
+			return [];
+
+		const { wanDevs, lanDevs } = this._wanDevSets(v);
 		const primary = list.filter((x) => wanDevs.has(x.interface));
 		const fallback = list.filter((x) => !wanDevs.has(x.interface) && !lanDevs.has(x.interface) && !/^br-/.test(x.interface || ''));
 		return primary.concat(fallback);
+	},
+
+	/* cake-autorate instances bound to WAN devices, never LAN/Guest */
+	_wanAutorate(st, v) {
+		const list = Array.isArray(st?.autorate?.instances) ? st.autorate.instances : [];
+		if (!list.length)
+			return [];
+		const { wanDevs, lanDevs } = this._wanDevSets(v);
+		const ifbName = (d) => `ifb4${d}`.slice(0, 15);
+		const isWan = (d) => {
+			if (typeof d != 'string' || !d || lanDevs.has(d) || /^br-/.test(d))
+				return false;
+			if (wanDevs.has(d))
+				return true;
+			for (const w of wanDevs)
+				if (d == ifbName(w) || d.slice(0, 15) == ifbName(w))
+					return true;
+			return false;
+		};
+		return list.filter((inst) => inst && (isWan(inst.ul_if) || isWan(inst.dl_if)));
 	},
 
 	/* pick an active WAN Smart Queue for the dashboard card, ignoring LAN/Guest caps */
@@ -694,18 +722,20 @@ return baseclass.extend({
 		const obs = st?.observed?.queues || [];
 		const offload = st?.observed?.offload?.risk === true;
 		const enabled = wanQs.filter((q) => q.enabled === true || q.enabled == '1');
-		const arState = st?.autorate || null;
-		const arInstances = Array.isArray(arState?.instances) ? arState.instances : [];
+		const arInstances = this._wanAutorate(st, v);
 		const arByQueue = enabled.map((q) => [ q, findAutorate(st, q.interface, q) ]);
 		const arMatched = arByQueue.filter(([, ar]) => !!ar);
+		const matchedNames = new Set(arMatched.map(([, ar]) => ar.instance));
+		const arUnmatched = arInstances.filter((ar) => !matchedNames.has(ar.instance));
 		const allLive = enabled.length > 0 && enabled.every((q) => obs.filter((o) => o.id == q.id)[0]?.live === true);
 		let badge, lines = [];
 
-		if (arMatched.length > 0) {
-			const arRunning = arMatched.every(([, ar]) => ar.running === true);
+		if (arMatched.length > 0 || arUnmatched.length > 0) {
+			const shownAr = arMatched.map(([, ar]) => ar).concat(arUnmatched);
+			const arRunning = shownAr.every((ar) => ar.running === true);
 			if (!arRunning) {
 				badge = E('span', { 'class': 'u-warn' }, [ _('cake-autorate stopped') ]);
-			} else if (!allLive) {
+			} else if (enabled.length && !allLive) {
 				badge = E('span', { 'class': 'u-bad' }, [ _('Queue not found') ]);
 			} else {
 				badge = _('Dynamic (cake-autorate)');
@@ -720,33 +750,21 @@ return baseclass.extend({
 					lines.push(_('Smart Queues on %s: %s.').format(q.interface || '?', rateLine(q)));
 				}
 			});
-			if (!arRunning) {
-				lines.push(_('cake-autorate is stopped; shaping rates are not being adjusted dynamically.'));
-			} else if (!allLive) {
-				lines.push(_('Configured, but the live queue was not found.'));
-			} else {
-				const noTraffic = enabled.every((q) => obs.filter((o) => o.id == q.id)[0]?.traffic !== true);
-				lines.push(noTraffic ? _('Shaping rates adjust dynamically. No traffic observed yet.') : _('Shaping rates adjust dynamically.'));
-			}
-			if (wanQs.some((q) => q.drifted)) lines.push(_('The saved queue changed outside EasyWRT.'));
-			if (offload) lines.push(_('Firewall offloading is on; some traffic may skip the queue.'));
-		} else if (!enabled.length && arInstances.length > 0) {
-			const active = arInstances.filter((i) => i.running);
-			const arRunning = arState?.running === true && (active.length > 0 || !arInstances.some((i) => i.running === false));
-			const shown = arRunning && active.length ? active : arInstances;
-			badge = arRunning
-				? _('Dynamic (cake-autorate)')
-				: E('span', { 'class': 'u-warn' }, [ _('cake-autorate stopped') ]);
-			shown.forEach((ar) => {
+			arUnmatched.forEach((ar) => {
 				const iface = ar.ul_if || ar.dl_if || ar.instance || '?';
 				const parts = autorateRangeParts(ar, null);
 				lines.push(parts.length
 					? _('Smart Queues on %s (cake-autorate): %s.').format(iface, parts.join(', '))
 					: _('Smart Queues on %s (cake-autorate).').format(iface));
 			});
-			lines.push(arRunning
-				? _('Managed dynamically by cake-autorate.')
-				: _('cake-autorate is stopped; shaping rates are not being adjusted dynamically.'));
+			if (!arRunning) {
+				lines.push(_('cake-autorate is stopped; shaping rates are not being adjusted dynamically.'));
+			} else if (enabled.length && !allLive) {
+				lines.push(_('Configured, but the live queue was not found.'));
+			} else {
+				const noTraffic = enabled.length > 0 && enabled.every((q) => obs.filter((o) => o.id == q.id)[0]?.traffic !== true);
+				lines.push(noTraffic ? _('Shaping rates adjust dynamically. No traffic observed yet.') : _('Shaping rates adjust dynamically.'));
+			}
 			if (wanQs.some((q) => q.drifted)) lines.push(_('The saved queue changed outside EasyWRT.'));
 			if (offload) lines.push(_('Firewall offloading is on; some traffic may skip the queue.'));
 		} else {

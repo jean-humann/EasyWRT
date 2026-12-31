@@ -807,6 +807,89 @@ test('dashboard widget isolates LAN/Guest br-guest caps when status is loaded', 
   assert.doesNotMatch(cardB.textContent, /Queue not found/);
 });
 
+test('dashboard widget keeps queue-less and stopped autorate instances and hides LAN instances', async () => {
+  // a) queue-less autorate on eth0 survives a normal enabled queue on another WAN (eth1)
+  const instWan = autorateInst({ instance: 'primary', running: true, dl_if: 'ifb4eth0', ul_if: 'eth0' });
+  const ctxA = makeContext({
+    present: true,
+    status: {
+      ok: true,
+      autorate: { installed: true, enabled: true, running: true, instances: [instWan] },
+      configured: { queues: [{ id: 'ew_wan2', interface: 'eth1', enabled: true, download: '50000', upload: '10000', owned: true, external: false, drifted: false, autorate: null }] },
+      observed: { tc: true, offload: { risk: false }, queues: [{ id: 'ew_wan2', interface: 'eth1', live: true, traffic: true }] }
+    }
+  });
+  ctxA.state.network = {
+    wan: { '.name': 'wan', proto: 'dhcp', device: 'eth0' },
+    wan2: { '.name': 'wan2', proto: 'dhcp', device: 'eth1' }
+  };
+  await ctxA.sqm.load();
+  const cardA = ctxA.sqm.widget({ haveSqm: true });
+  assert.match(cardA.querySelector('.u-wspeed-h').textContent, /Dynamic \(cake-autorate\)/);
+  assert.match(cardA.textContent, /Smart Queues on eth0 \(cake-autorate\)/);
+  assert.match(cardA.textContent, /Smart Queues on eth1: ↓ 50, ↑ 10 Mbit\/s\./);
+
+  // b) a stopped instance is not hidden when another instance is running
+  const instStopped = autorateInst({ instance: 'backup', running: false, dl_if: 'ifb4eth0', ul_if: 'eth0' });
+  const instRunning = autorateInst({ instance: 'primary', running: true, dl_if: 'ifb4eth1', ul_if: 'eth1' });
+  const ctxB = makeContext({
+    present: true,
+    status: {
+      ok: true,
+      autorate: { installed: true, enabled: true, running: true, instances: [instStopped, instRunning] },
+      configured: { queues: [] },
+      observed: { tc: true, offload: { risk: false }, queues: [] }
+    }
+  });
+  ctxB.state.network = {
+    wan: { '.name': 'wan', proto: 'dhcp', device: 'eth0' },
+    wan2: { '.name': 'wan2', proto: 'dhcp', device: 'eth1' }
+  };
+  await ctxB.sqm.load();
+  const cardB = ctxB.sqm.widget({ haveSqm: true });
+  assert.equal(cardB.querySelector('.u-warn').textContent, 'cake-autorate stopped');
+  assert.match(cardB.textContent, /Smart Queues on eth0 \(cake-autorate\)/);
+  assert.match(cardB.textContent, /Smart Queues on eth1 \(cake-autorate\)/);
+
+  // c) an instance on br-guest is never shown as a WAN queue
+  const instGuest = autorateInst({ instance: 'guest', running: true, dl_if: 'ifb4br-guest', ul_if: 'br-guest' });
+  const ctxC = makeContext({
+    present: true,
+    status: {
+      ok: true,
+      autorate: { installed: true, enabled: true, running: true, instances: [instGuest] },
+      configured: { queues: [] },
+      observed: { tc: true, offload: { risk: false }, queues: [] }
+    }
+  });
+  ctxC.state.network = {
+    wan: { '.name': 'wan', proto: 'dhcp', device: 'eth0' },
+    guest: { '.name': 'guest', proto: 'static', device: 'br-guest' }
+  };
+  await ctxC.sqm.load();
+  const cardC = ctxC.sqm.widget({ haveSqm: true });
+  assert.doesNotMatch(cardC.textContent, /br-guest/);
+  assert.doesNotMatch(cardC.textContent, /cake-autorate/);
+  assert.match(cardC.querySelector('.u-wspeed-h').textContent, /Off/);
+
+  // d) truncated IFB names still match an autorate instance
+  const instLong = autorateInst({ instance: 'ftth', running: true, dl_if: 'ifb4pppoe-wan_ftth', ul_if: null });
+  const ctxD = makeContext({
+    present: true,
+    status: {
+      ok: true,
+      autorate: { installed: true, enabled: true, running: true, instances: [instLong] },
+      configured: { queues: [{ id: 'wanq', interface: 'pppoe-wan_ftth', enabled: true, download: '100000', upload: '20000', owned: false, external: true, drifted: false, autorate: null, observed: { ifb: 'ifb4pppoe-wan_f' } }] },
+      observed: { tc: true, offload: { risk: false }, queues: [{ id: 'wanq', interface: 'pppoe-wan_ftth', live: true, traffic: true }] }
+    }
+  });
+  ctxD.state.network = { wan_ftth: { '.name': 'wan_ftth', proto: 'pppoe', device: 'eth2' } };
+  await ctxD.sqm.load();
+  const cardD = ctxD.sqm.widget({ haveSqm: true });
+  assert.match(cardD.querySelector('.u-wspeed-h').textContent, /Dynamic \(cake-autorate\)/);
+  assert.match(cardD.textContent, /Smart Queues on pppoe-wan_ftth \(cake-autorate\)/);
+});
+
 test('dashboard widget omits static fallback when bounds are absent and surfaces multi-WAN drift', async () => {
   const noBounds = autorateInst({
     min_dl: null, base_dl: null, max_dl: null,
