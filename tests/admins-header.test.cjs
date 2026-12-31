@@ -199,3 +199,37 @@ test('header displays Viewer identity and offers Change password', async () => {
   assert.equal(userEl.textContent, 'bob · Viewer');
   assert.ok(document.querySelector('#u-usermenu .u-um-pw'));
 });
+
+test('password modal only closes itself after a stale submission', async () => {
+  let finish;
+  const { document, getModal } = await mountHeader({
+    whoamiImpl: async () => ({
+      ok: true,
+      username: 'alice',
+      role: 'network_admin',
+      role_label: 'Network Admin',
+      display_name: '',
+      is_root: false,
+      can_manage_admins: false
+    }),
+    changePwImpl: () => new Promise(resolve => { finish = resolve; })
+  });
+
+  const pwBtn = document.querySelector('#u-usermenu .u-um-pw');
+  pwBtn.click();
+  const first = getModal();
+  const form = first.querySelector('form');
+  first.querySelector('#u-pw-cur').value = 'OldPass123!';
+  first.querySelector('#u-pw-new').value = 'NewPass123!';
+  first.querySelector('#u-pw-confirm').value = 'NewPass123!';
+  form.dispatchEvent(new first.ownerDocument.defaultView.Event('submit', { cancelable: true }));
+  await new Promise(resolve => setImmediate(resolve));
+
+  first.remove();
+  pwBtn.click();
+  const second = getModal();
+  assert.notEqual(second, first);
+  finish({ ok: true });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(getModal(), second);
+});

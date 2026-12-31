@@ -374,7 +374,8 @@ return baseclass.extend({
 					if (res?.ok) {
 						if (active) {
 							active = false;
-							ui.hideModal?.();
+							if (form.isConnected)
+								ui.hideModal?.();
 							if (typeof ui.addNotification == 'function')
 								ui.addNotification(null, E('p', {}, [ _('Password updated.') ]), 'info');
 						}
