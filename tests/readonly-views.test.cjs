@@ -486,6 +486,18 @@ test('activity.js hides mutating DNS/count actions and blocks configure() in rea
 	for (const forbidden of [ 'Use AdGuard Home', 'Use dnsmasq', 'Reset counts', 'Stop and clear' ])
 		assert.equal(labels.includes(forbidden), false, `unexpected action: ${forbidden}`);
 	assert.equal(activityCalls.length, 0);
+
+	// The opposite source direction must hide the switch to dnsmasq as well.
+	const adguardView = h.load('view/cortex/set/activity', { activity: {
+		...activityMod,
+		snapshot: async () => ({ ...(await activityMod.snapshot()), source: 'adguard', configured_source: 'adguard', adguard_configured: true }),
+		status: async () => ({ ...(await activityMod.status()), source: 'adguard', configured_source: 'adguard', adguard_configured: true })
+	}, recognition: recognitionMod });
+	const adguardRoot = adguardView.render(await adguardView.load());
+	const adguardLabels = buttonTexts(adguardRoot);
+	for (const forbidden of [ 'Use AdGuard Home', 'Use dnsmasq', 'Reset counts', 'Stop and clear' ])
+		assert.equal(adguardLabels.includes(forbidden), false, `unexpected action: ${forbidden}`);
+	assert.equal(activityCalls.length, 0);
 });
 
 test('networks.js enforces read-only UI, opens a read-only details drawer, and blocks edit/save/remove', async () => {
@@ -797,8 +809,10 @@ test('storage.js and cortex/storage.js enforce read-only UI and block location/s
 		rpcHandler: (object, method) => async (...args) => {
 			if (object === 'easywrt.storage' && method === 'status') {
 				return {
-					active: 'tmpfs',
-					configured: 'tmpfs',
+					mode: 'ram',
+					active: 'ram',
+					configured: 'ram',
+					choices: { ram: true },
 					retention_days: 30,
 					drives: [ { dev: '/dev/sda1', label: 'USB', mounted: true, mount: '/mnt/usb', free_mb: 1024 } ],
 					flash_free_kb: 8192
@@ -809,15 +823,22 @@ test('storage.js and cortex/storage.js enforce read-only UI and block location/s
 		}
 	});
 	const storageMod = h.load('cortex/storage');
-	const h2 = createHarness({
-		menuTree: makeMenuTree(['admin', 'settings', 'storage'], { satisfied: true, readonly: true }),
-		optionalModules: { 'cortex.storage': storageMod }
-	});
-	const storageView = h2.load('view/cortex/set/storage');
+	const origRequire = h.env.L.require;
+	h.env.L.require = async (mod) => mod === 'cortex.storage' ? storageMod : origRequire(mod);
+	const storageView = h.load('view/cortex/set/storage');
 	const loaded = await storageView.load();
 	const root = storageView.render(loaded);
 	await flush();
 
+	const editor = root.querySelector('.ew-storage-editor');
+	assert.ok(editor, 'storage editor renders in the same harness');
+	const locations = editor.querySelectorAll('label.ew-location');
+	assert.ok(locations.length >= 3, 'storage locations are rendered');
+	const current = editor.querySelector('input[name="activity-storage"][value="ram"]');
+	assert.ok(current, 'current storage location control is present');
+	assert.equal(current.checked, true, 'saved ram location is selected');
+	assert.match(editor.textContent, /Temporary memory/);
+	assert.match(editor.textContent, /Internal storage/);
 	assert.ok(root.querySelector('[data-readonly-note="1"]'));
 	const labels = buttonTexts(root);
 	for (const forbidden of [
@@ -825,7 +846,9 @@ test('storage.js and cortex/storage.js enforce read-only UI and block location/s
 		'Disconnect drive', 'Install', 'Apply', 'Erase', 'Download JSON'
 	])
 		assert.equal(labels.includes(forbidden), false, `unexpected button: ${forbidden}`);
-	for (const ctrl of root.querySelectorAll('input[type="radio"]'))
+	const radios = root.querySelectorAll('input[type="radio"]');
+	assert.ok(radios.length >= 3);
+	for (const ctrl of radios)
 		assert.equal(ctrl.disabled, true);
 	assert.equal(h.rpcMutations.length, 0);
 
@@ -926,6 +949,7 @@ test('chanai.js enforces read-only UI and blocks scan/apply/save operations', as
 		radio: (st, sel) => (st?.radios || []).find((r) => r.name === sel) || null,
 		status: async () => ({
 			enabled: true,
+			running: true,
 			auto_apply: false,
 			interval_hours: 24,
 			radios: [
@@ -933,11 +957,23 @@ test('chanai.js enforces read-only UI and blocks scan/apply/save operations', as
 					id: 'radio0',
 					name: 'radio0',
 					band: '5g',
+					up: true,
+					enabled_ai: true,
 					channel: 36,
+					width: 80,
 					recommended: 149,
 					score_current: 55,
 					score_recommended: 92,
-					state: 'suggestion'
+					state: 'suggestion',
+					last_run: { t: 1700000000 },
+					plan: {
+						id: 'p1',
+						trigger: 'scan',
+						created: 1700000000,
+						reason: 'channel quieter',
+						current: { channel: 36, width: 80, score: 55, ext_busy: 0.2, neighbours: 2, cochannel: 1, noise: -90 },
+						proposed: { channel: 149, width: 80, score: 92, ext_busy: 0.1, neighbours: 0, cochannel: 0, noise: -92 }
+					}
 				}
 			]
 		}),
@@ -946,6 +982,7 @@ test('chanai.js enforces read-only UI and blocks scan/apply/save operations', as
 		configure: async () => { chanaiCalls.push('configure'); return { ok: true }; },
 		BAND: { '2g': '2.4 GHz', '5g': '5 GHz', '6g': '6 GHz' },
 		STATE: { stopped: 'Stopped', off: 'Off', watching: 'Monitoring', suggestion: 'Suggestion' },
+		TRIGGER: { scan: 'Scan' },
 		bandLabel: () => '5 GHz',
 		scoreClass: () => 'u-good',
 		fmt: { ago: () => '1m', when: () => 'now', full: () => 'now', pct: (v) => `${v}%`, dbm: (v) => `${v} dBm`, score: (v) => String(v), sentence: (s) => s }
@@ -955,9 +992,12 @@ test('chanai.js enforces read-only UI and blocks scan/apply/save operations', as
 	assert.equal(view.writable, false);
 	const root = view.render(loaded);
 	assert.ok(root.querySelector('[data-readonly-note="1"]'));
+	assert.ok(root.querySelector('.ew-ai-plan'), 'live proposal must render for the read-only fixture');
+	assert.match(root.textContent, /better channel was found/i);
 	const labels = buttonTexts(root);
-	for (const forbidden of [ 'Scan now', 'Scan network', 'Apply channel', 'Keep current', 'Save' ])
+	for (const forbidden of [ 'Scan now', 'Scan network', 'Apply channel 149', 'Keep current', 'Save' ])
 		assert.equal(labels.includes(forbidden), false, `unexpected button: ${forbidden}`);
+	assert.equal(labels.some((t) => t.startsWith('Apply channel')), false, 'no channel-specific apply control');
 	for (const ctrl of root.querySelectorAll('input, select'))
 		assert.equal(ctrl.disabled, true);
 	const fold = root.querySelector('.u-fold');
@@ -1063,19 +1103,27 @@ test('read-only sessions see saved non-secret WAN, object, policy, route and zon
 /* ---------- 4. devices.js & clients.js read-only & denied-UCI hardening ---------- */
 
 test('writable sessions show the write controls that read-only sessions hide or disable', async () => {
-	// Activity
+	// Activity: both source directions expose the switch and the destructive actions.
 	{
 		const h = createHarness({ menuTree: makeMenuTree(['admin', 'settings', 'activity'], { satisfied: true }) });
-		const activityMod = {
-			snapshot: async () => ({ ready: true, enabled: true, available: true, running: true, source: 'dnsmasq', configured_source: 'dnsmasq', adguard: true, adguard_available: true, adguard_running: true, adguard_configured: false, dnsmasq_querylog: true, counts: { total: 1 }, total: 1, rows: [] }),
-			status: async () => ({ ready: true, enabled: true, available: true, running: true, source: 'dnsmasq', configured_source: 'dnsmasq', adguard: true, adguard_available: true, adguard_running: true, adguard_configured: false, dnsmasq_querylog: true, counts: { total: 1 } }),
-			configure: async () => ({ ok: true }), message: () => ''
+		const base = {
+			ready: true, enabled: true, available: true, running: true, adguard: true, adguard_available: true, adguard_running: true,
+			dnsmasq_querylog: true, counts: { total: 1 }, total: 1, rows: []
 		};
-		const view = h.load('view/cortex/set/activity', { activity: activityMod, recognition: { summary: () => null, ranking: () => [] } });
-		const root = view.render(await view.load());
-		const labels = buttonTexts(root);
-		assert.ok(labels.some((t) => /AdGuard|dnsmasq|Reset|Stop/.test(t)), 'activity write actions appear when writable');
-		assert.equal(root.querySelector('[data-readonly-note="1"]'), null);
+		for (const [ source, expectedSwitch ] of [ [ 'dnsmasq', 'Use AdGuard Home' ], [ 'adguard', 'Use dnsmasq' ] ]) {
+			const activityMod = {
+				snapshot: async () => ({ ...base, source, configured_source: source, adguard_configured: source === 'adguard' }),
+				status: async () => ({ ...base, source, configured_source: source, adguard_configured: source === 'adguard' }),
+				configure: async () => ({ ok: true }), message: () => ''
+			};
+			const view = h.load('view/cortex/set/activity', { activity: activityMod, recognition: { summary: () => null, ranking: () => [] } });
+			const root = view.render(await view.load());
+			const labels = buttonTexts(root);
+			for (const control of [ expectedSwitch, 'Reset counts', 'Stop and clear' ])
+				assert.ok(labels.includes(control), `${source}: missing write control ${control}`);
+			assert.equal(labels.includes(source === 'dnsmasq' ? 'Use dnsmasq' : 'Use AdGuard Home'), false, `${source}: current source must not offer a switch to itself`);
+			assert.equal(root.querySelector('[data-readonly-note="1"]'), null);
+		}
 	}
 	// Storage
 	{
