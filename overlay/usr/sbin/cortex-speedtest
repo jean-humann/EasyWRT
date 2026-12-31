@@ -127,9 +127,11 @@ function cmd_start(o) {
 	return { ok: true, job: job };
 }
 
-/* egress for a destination address: { iface, gateway, src } */
-function route(addr) {
-	const p = fs.popen(`ip ${index(addr, ':') >= 0 ? '-6' : '-4'} route get ${shq(addr)} 2>/dev/null`);
+/* egress for a connection: { iface, gateway, src }. The source matters: OpenWrt's
+ * IPv6 default route only matches the delegated prefix. */
+function route(addr, src) {
+	const from = src ? ` from ${shq(src)}` : '';
+	const p = fs.popen(`ip ${index(addr, ':') >= 0 ? '-6' : '-4'} route get ${shq(addr)}${from} 2>/dev/null`);
 	const l = p ? p.read('all') : '';
 
 	p?.close();
@@ -137,7 +139,7 @@ function route(addr) {
 	return {
 		iface: match(l, /dev ([^ \n]+)/)?.[1],
 		gateway: match(l, /via ([^ \n]+)/)?.[1],
-		src: match(l, /src ([^ \n]+)/)?.[1]
+		src: match(l, /src ([^ \n]+)/)?.[1] ?? src
 	};
 }
 
@@ -239,7 +241,7 @@ function cmd_run(o) {
 	S.server = { id: best.s.id, name: best.s.name, sponsor: best.s.sponsor, country: best.s.country, cc: best.s.cc, distance: best.s.distance };
 
 	const peer = sock.peername();
-	const r = peer?.address ? route(peer.address) : {};
+	const r = peer?.address ? route(peer.address, sock.sockname()?.address) : {};
 
 	S.iface = r.iface;
 	S.gateway = r.gateway;
