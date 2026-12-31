@@ -694,8 +694,23 @@ export function change_my_password(args, overrides) {
 	let stored = login?.password ?? (caller.username == 'root' ? '$p$root' : '');
 	if (caller.username == 'root' || substr(stored, 0, 3) == '$p$') {
 		let sys_user = substr(stored, 0, 3) == '$p$' ? substr(stored, 3) : 'root';
+		if (sys_user == 'root' && caller.username != 'root')
+			return { ok: false, error: 'forbidden_root_reset' };
+		let inline_hash = null;
+		if (sys_user == 'root' && login?.['.name'] && substr(stored, 0, 3) != '$p$') {
+			inline_hash = hash_password(pw_check.value, d);
+			if (!inline_hash)
+				return { ok: false, error: 'hash_failed' };
+		}
 		if (!d.set_system_password(sys_user, pw_check.value))
 			return { ok: false, error: 'password_update_failed' };
+		if (inline_hash) {
+			c.set(RPCD_CONF, login['.name'], 'password', inline_hash);
+			if (!c.commit(RPCD_CONF))
+				return { ok: false, error: 'commit_failed' };
+			d.chmod_config(RPCD_PATH);
+			d.reload_rpcd();
+		}
 	} else {
 		if (!login?.['.name'])
 			return { ok: false, error: 'not_found' };
@@ -966,8 +981,23 @@ export function reset_password(args, overrides) {
 	let login = auth.state.logins[username];
 	if (username == 'root' || substr(login?.password ?? '', 0, 3) == '$p$') {
 		let sys_user = substr(login?.password ?? '', 0, 3) == '$p$' ? substr(login.password, 3) : 'root';
+		if (sys_user == 'root' && auth.caller.username != 'root')
+			return { ok: false, error: 'forbidden_root_reset' };
+		let inline_hash = null;
+		if (username == 'root' && login?.['.name'] && substr(login?.password ?? '', 0, 3) != '$p$') {
+			inline_hash = hash_password(pv.value, d);
+			if (!inline_hash)
+				return { ok: false, error: 'hash_failed' };
+		}
 		if (!d.set_system_password(sys_user, pv.value))
 			return { ok: false, error: 'password_update_failed' };
+		if (inline_hash) {
+			c.set(RPCD_CONF, login['.name'], 'password', inline_hash);
+			if (!c.commit(RPCD_CONF))
+				return { ok: false, error: 'commit_failed' };
+			d.chmod_config(RPCD_PATH);
+			d.reload_rpcd();
+		}
 	} else {
 		if (!login?.['.name'])
 			return { ok: false, error: 'not_found' };

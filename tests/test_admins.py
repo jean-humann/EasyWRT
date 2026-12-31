@@ -927,6 +927,64 @@ print(sprintf('%J', {
             'revoke_other_sessions', 'set_timeout',
         })
 
+    def test_root_password_guard_and_inline_hash_stay_in_sync(self):
+        out = self.run_ucode(r'''
+let root_hash = fake_crypt('RootPass123!', '$6$rootsalt00000001$');
+let env = make_env({
+	uci: {
+		rpcd: [
+			{ '.name': 'root_login', '.type': 'login', username: 'root', password: root_hash, read: [ '*' ], write: [ '*' ] },
+			{ '.name': 'bob_login', '.type': 'login', username: 'bob', password: '$p$root', read: [ 'easywrt-read' ], write: [] }
+		],
+		'easywrt-admins': [
+			{ '.name': 'root_meta', '.type': 'account', username: 'root', role: 'admin', display_name: 'Root', disabled: '0' },
+			{ '.name': 'bob_meta', '.type': 'account', username: 'bob', role: 'admin', display_name: 'Bob', disabled: '0' }
+		]
+	},
+	sessions: {
+		'sid_root_1': { timeout: 3600, expires: 3400, data: { username: 'root' } },
+		'sid_bob_1': { timeout: 3600, expires: 3100, data: { username: 'bob' } }
+	},
+	shadow: { root: { pwdp: fake_crypt('RootPass123!', '$6$rootsalt00000001$') } }
+});
+let shadow_before = env.shadow.root.pwdp;
+let reset_root_via_bob = admins.reset_password({
+	ubus_rpc_session: 'sid_bob_1', current_password: 'RootPass123!', username: 'bob', new_password: 'BobNewPass2!'
+}, env.deps);
+let change_root_via_bob = admins.change_my_password({
+	ubus_rpc_session: 'sid_bob_1', current_password: 'RootPass123!', new_password: 'BobNewPass2!'
+}, env.deps);
+let shadow_after_guards = env.shadow.root.pwdp;
+
+let root_change = admins.change_my_password({
+	ubus_rpc_session: 'sid_root_1', ubus_rpc_session: 'sid_root_1',
+	current_password: 'RootPass123!', new_password: 'RootNewPass99!'
+}, env.deps);
+let root_login = null;
+for (let s in env.store.data.rpcd)
+	if (s.username == 'root' && s['.type'] == 'login') root_login = s;
+let inline_new_ok = admins.verify_password('root', 'RootNewPass99!', root_login, {}, env.deps);
+let inline_old_ok = admins.verify_password('root', 'RootPass123!', root_login, {}, env.deps);
+let shadow_new_ok = admins.verify_password('root', 'RootNewPass99!', { password: '$p$root' }, { root: env.shadow.root }, env.deps);
+
+print(sprintf('%J', {
+	reset_root_via_bob, change_root_via_bob,
+	shadow_unchanged: shadow_before == shadow_after_guards,
+	root_change, inline_new_ok, inline_old_ok, shadow_new_ok,
+	inline_hash_changed: root_login.password != root_hash,
+	sys_pw: env.sys_pw, destroyed: env.destroyed
+}));
+''')
+        self.assertEqual(out['reset_root_via_bob'], {'ok': False, 'error': 'forbidden_root_reset'})
+        self.assertEqual(out['change_root_via_bob'], {'ok': False, 'error': 'forbidden_root_reset'})
+        self.assertTrue(out['shadow_unchanged'])
+        self.assertEqual(out['root_change'], {'ok': True, 'revoked_sessions': 0})
+        self.assertTrue(out['inline_new_ok'])
+        self.assertFalse(out['inline_old_ok'])
+        self.assertTrue(out['shadow_new_ok'])
+        self.assertTrue(out['inline_hash_changed'])
+        self.assertEqual(out['sys_pw'], [{'user': 'root', 'ok': True}])
+
     def test_session_replies_and_failures_never_count_unrevoked(self):
         out = self.run_ucode(r'''
 let env = make_env({
@@ -936,8 +994,8 @@ let env = make_env({
 			{ '.name': 'bob_login', '.type': 'login', username: 'bob', password: fake_crypt('BobOldPass1!', '$6$bobsalt00000001$'), read: [ 'easywrt-read' ], write: [] }
 		],
 		'easywrt-admins': [
-			{ '.name': 'root_meta', '.type': 'meta', username: 'root', role: 'admin', display_name: 'Root', disabled: '0' },
-			{ '.name': 'bob_meta', '.type': 'meta', username: 'bob', role: 'viewer', display_name: 'Bob', disabled: '0' }
+			{ '.name': 'root_meta', '.type': 'account', username: 'root', role: 'admin', display_name: 'Root', disabled: '0' },
+			{ '.name': 'bob_meta', '.type': 'account', username: 'bob', role: 'admin', display_name: 'Bob', disabled: '0' }
 		]
 	},
 	sessions: {
@@ -958,7 +1016,7 @@ let delete_fail = admins.remove_account({ ubus_rpc_session: 'sid_root_1', curren
 let revoke_fail = admins.revoke_other_sessions({ ubus_rpc_session: 'sid_root_1' }, env.deps);
 let bob_disabled_after = null;
 for (let s in env.store.data['easywrt-admins'])
-	if (s.username == 'bob' && s['.type'] == 'meta') bob_disabled_after = s.disabled;
+	if (s.username == 'bob' && s['.type'] == 'account') bob_disabled_after = s.disabled;
 let bob_hash_after = null;
 for (let s in env.store.data.rpcd)
 	if (s.username == 'bob' && s['.type'] == 'login') bob_hash_after = s.password;
