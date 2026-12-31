@@ -1083,6 +1083,7 @@ print(sprintf('%J', {
 let sessions = {
     'sid_root_a': { timeout: 3600, expires: 3500, data: { username: 'root' } }
 };
+let pending = null;
 function connect() {
     return {
         call: () => null,
@@ -1096,13 +1097,22 @@ function connect() {
                 cb(0, { ...sessions });
                 return true;
             }
+            if (obj == 'file' && method == 'exec') {
+                pending = cb;
+                return true;
+            }
             cb(1, null);
             return false;
         },
         disconnect: () => {}
     };
 }
-return { connect };
+function finish_pending(rc, res) {
+    let cb = pending;
+    pending = null;
+    if (cb) cb(rc, res);
+}
+return { connect, finish_pending };
 """
         fake_uci = r"""
 'use strict';
@@ -1189,6 +1199,7 @@ return {
             plugin_path.write_text(plugin_src)
             script = tmp / 'run.uc'
             script.write_text(r"""
+let ubus = require('ubus');
 let plugin = loadfile(__plugin_path__)();
 let obj = plugin['easywrt.admins'];
 let reply = null;
@@ -1200,7 +1211,12 @@ obj.ssh_settings_set.call({
     },
     reply: (r) => { reply = r; }
 });
-print(sprintf('%J', { reply }));
+let first = reply;
+ubus.finish_pending(0, { code: 1 });
+let second = reply;
+ubus.finish_pending(0, { code: 1 });
+let third = reply;
+print(sprintf('%J', { first, second, third }));
 """.replace('__plugin_path__', json.dumps(str(plugin_path))))
             exe = BUILDS[0]
             cmd = [str(exe)]
@@ -1211,7 +1227,11 @@ print(sprintf('%J', { reply }));
             res = subprocess.run(cmd, capture_output=True, text=True, timeout=10)
             elapsed = time.monotonic() - started
             self.assertEqual(res.returncode, 0, f'{res.stdout}\n{res.stderr}')
-            self.assertEqual(json.loads(res.stdout), {'reply': {'ok': False, 'error': 'reload_failed_not_running'}})
+            self.assertEqual(json.loads(res.stdout), {
+                'first': None,
+                'second': None,
+                'third': {'ok': False, 'error': 'reload_failed_not_running'}
+            })
             self.assertLess(elapsed, 4.0)
 
     def test_root_password_stdin_pipe_never_leaks_argv(self):

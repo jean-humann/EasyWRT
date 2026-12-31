@@ -32,6 +32,9 @@ function dispatch(req, fn) {
 			let sessions_map = (rc_list == 0 && type(listed) == 'object') ? listed : {};
 			let destroys = [];
 			let need_reload = false;
+			let reply_done = false;
+			let result_ready = false;
+			let result = null;
 
 			let deps = {
 				ubus_call: (obj, method, params) => {
@@ -47,13 +50,30 @@ function dispatch(req, fn) {
 					return null;
 				},
 				reload_rpcd: () => { need_reload = true; },
-				reload_dropbear: () => system([ '/bin/sh', '-c', 'exec /etc/init.d/dropbear reload >/dev/null 2>&1 </dev/null' ], 10000) == 0
+				reload_dropbear_async: (cb) => {
+					let called = false;
+					let done = (ok) => {
+						if (called) return;
+						called = true;
+						cb(ok);
+					};
+					let started = u.defer('file', 'exec', {
+						command: '/bin/sh',
+						params: [ '-c', 'exec /etc/init.d/dropbear reload >/dev/null 2>&1 </dev/null' ]
+					}, (rc, res) => {
+						done(rc == 0 && res?.code === 0);
+					});
+					if (started === false)
+						done(false);
+				}
 			};
 
-			let result = fn(a, deps);
 			let i = 0;
 
 			function finish() {
+				if (reply_done || !result_ready)
+					return;
+				reply_done = true;
 				req.reply(result);
 				if (need_reload)
 					system('(sleep 0; /etc/init.d/rpcd reload) >/dev/null 2>&1 </dev/null &');
@@ -66,7 +86,17 @@ function dispatch(req, fn) {
 				return u.defer('session', 'destroy', { ubus_rpc_session: target }, () => drain());
 			}
 
-			return drain();
+			function complete(res) {
+				if (result_ready)
+					return;
+				result = res;
+				result_ready = true;
+				drain();
+			}
+
+			let ret = fn(a, deps, complete);
+			if (ret != null)
+				complete(ret);
 		});
 	});
 }
@@ -125,6 +155,6 @@ return { 'easywrt.admins': {
 	},
 	ssh_settings_set: {
 		args: { enable: true, password_auth: true, root_password_auth: true, lan_only: false, current_password: '', replace_interface: false },
-		call: (req) => dispatch(req, (a, d) => admins.ssh_settings_set(a, d))
+		call: (req) => dispatch(req, (a, d, done) => admins.ssh_settings_set(a, d, done))
 	}
 } };
