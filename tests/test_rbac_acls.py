@@ -247,6 +247,166 @@ class RbacAclTest(unittest.TestCase):
         self.assertEqual(set(acl['read']['ubus']['easywrt.wireless']), {'status'})
         self.assertEqual(set(acl['read']['ubus']['easywrt.logs']), {'read', 'events'})
 
+    def test_core_menu_routes_use_scoped_profiles(self):
+        menu = json.loads((OVERLAY / 'usr/share/luci/menu.d/easywrt.json').read_text())
+        expected = {
+            'admin/status/easywrt': ['easywrt-monitoring'],
+            'admin/dashboard': ['easywrt-monitoring'],
+            'admin/topology': ['easywrt-monitoring'],
+            'admin/devices': ['easywrt-monitoring'],
+            'admin/clients': ['easywrt-monitoring'],
+            'admin/timeline': ['easywrt-monitoring', 'easywrt-timeline'],
+            'admin/ports': ['easywrt-monitoring'],
+            'admin/insights': ['easywrt-monitoring'],
+            'admin/status/logs/events': ['easywrt-monitoring'],
+            'admin/settings/overview': ['easywrt-network'],
+            'admin/settings/networks': ['easywrt-network'],
+            'admin/settings/internet': ['easywrt-network'],
+            'admin/settings/security': ['easywrt-network'],
+            'admin/settings/policy/zones': ['easywrt-network'],
+            'admin/settings/policy/objects': ['easywrt-network'],
+            'admin/settings/policy/table': ['easywrt-network'],
+            'admin/settings/policy/routing': ['easywrt-network'],
+            'admin/settings/policy/policies': ['easywrt-network'],
+            'admin/settings/management': ['easywrt-system'],
+            'admin/settings/system': ['easywrt-system'],
+        }
+        self.assertEqual(set(menu), set(expected) | {'admin/settings', 'admin/settings/policy'})
+        for route, groups in expected.items():
+            with self.subTest(route=route):
+                self.assertEqual(menu[route]['depends']['acl'], groups)
+        for route in ('admin/settings', 'admin/settings/policy'):
+            self.assertNotIn('depends', menu[route], route)
+
+
+    def test_all_menu_nodes_use_scoped_groups_and_roles_match(self):
+        menu = {}
+        for path in sorted((OVERLAY / 'usr/share/luci/menu.d').glob('*.json')):
+            menu.update(json.loads(path.read_text()))
+        leaf = {k: v for k, v in menu.items() if v.get('action', {}).get('type') != 'firstchild'}
+        for route, node in menu.items():
+            with self.subTest(route=route):
+                self.assertNotIn('luci-app-cortex', node.get('depends', {}).get('acl', []))
+        for route, node in leaf.items():
+            self.assertTrue(node.get('depends', {}).get('acl'), route)
+
+        def visible(groups):
+            if '*' in groups:
+                return set(leaf)
+            return {route for route, node in leaf.items()
+                    if set(node['depends']['acl']).issubset(groups)}
+
+        monitoring = {'admin/status/easywrt', 'admin/dashboard', 'admin/topology',
+                      'admin/devices', 'admin/clients', 'admin/ports', 'admin/insights',
+                      'admin/status/logs/events'}
+        viewer = monitoring | {'admin/timeline'}
+        network = (monitoring | {'admin/timeline', 'admin/settings/overview',
+                   'admin/settings/networks', 'admin/settings/internet',
+                   'admin/settings/security', 'admin/settings/policy/zones',
+                   'admin/settings/policy/objects', 'admin/settings/policy/table',
+                   'admin/settings/policy/routing', 'admin/settings/policy/policies',
+                   'admin/settings/protection', 'admin/settings/wifi',
+                   'admin/settings/wifi/chanai', 'admin/settings/activity',
+                   'admin/settings/accesspoints', 'admin/settings/profiles',
+                   'admin/settings/notify', 'admin/settings/vpn'})
+        viewer_groups = {'easywrt-self', 'easywrt-monitoring', 'easywrt-timeline',
+                         'easywrt-history', 'easywrt-traffic', 'easywrt-members',
+                         'cortex-clientid', 'cortex-latency', 'cortex-multiwan',
+                         'cortex-speedtest', 'luci-base'}
+        network_groups = {'easywrt-self', 'easywrt-monitoring', 'easywrt-network',
+                          'easywrt-wifi', 'easywrt-vpn', 'easywrt-sqm', 'easywrt-aps',
+                          'easywrt-profiles', 'easywrt-protection', 'easywrt-timeline',
+                          'easywrt-activity', 'easywrt-analytics', 'easywrt-history',
+                          'easywrt-traffic', 'easywrt-notify', 'easywrt-wol',
+                          'easywrt-members', 'cortex-chanai', 'cortex-clientid',
+                          'cortex-latency', 'cortex-multiwan', 'cortex-speedtest',
+                          'luci-base'}
+        self.assertEqual(visible(viewer_groups), viewer)
+        self.assertEqual(visible(network_groups), network)
+        self.assertEqual(visible({'*'}), set(leaf))
+        self.assertIn('admin/settings/addons', visible({'*'}) - network)
+        self.assertIn('admin/settings/storage', visible({'*'}) - network)
+        self.assertIn('admin/settings/parental', visible({'*'}) - network)
+
+    def test_menu_acl_migration_preserves_existing_logins(self):
+        script = OVERLAY / 'etc/uci-defaults/97-easywrt-menu-acl'
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            state = {
+                'sections': {
+                    'root': {'type': 'login', 'options': {'username': 'root', 'password': '$p$root'},
+                             'read': ['*'], 'write': ['*']},
+                    'legacy': {'type': 'login', 'options': {'username': 'legacy', 'password': 'x', 'other': 'keep'},
+                               'read': ['custom-before', 'luci-app-cortex', 'custom-after'],
+                               'write': ['luci-app-cortex']},
+                    'glob': {'type': 'login', 'options': {'username': 'glob'},
+                             'read': ['luci-app-*', 'unknown'], 'write': ['luci-app-c*', 'easywrt-vpn']},
+                    'other': {'type': 'login', 'options': {'username': 'other'},
+                              'read': ['luci-app-other'], 'write': ['luci-app-other']},
+                },
+                'commits': 0,
+            }
+            state_path = tmp_path / 'state.json'
+            state_path.write_text(json.dumps(state))
+            fake = tmp_path / 'uci'
+            fake.write_text("""#!/usr/bin/env python3
+import json, os, sys
+path = os.environ['UCI_STATE']
+data = json.load(open(path))
+args = [a for a in sys.argv[1:] if a != '-q']
+cmd = args[0]
+def save(): json.dump(data, open(path, 'w'))
+if cmd == 'show':
+    cfg = args[1]
+    for sec, body in data['sections'].items():
+        print(f'{cfg}.{sec}={body["type"]}')
+        for key, val in body['options'].items():
+            print(f'{cfg}.{sec}.{key}={val!r}')
+        for key in ('read', 'write'):
+            for val in body.get(key, []):
+                print(f'{cfg}.{sec}.{key}={val!r}')
+elif cmd == 'get':
+    _, sec, key = args[1].split('.', 2)
+    print(' '.join(data['sections'][sec].get(key, [])))
+elif cmd == 'add_list':
+    target, val = args[1].split('=', 1)
+    _, sec, key = target.split('.', 2)
+    data['sections'][sec].setdefault(key, []).append(val)
+    save()
+elif cmd == 'commit':
+    data['commits'] += 1
+    save()
+else:
+    sys.exit(2)
+""")
+            fake.chmod(0o755)
+            env = dict(__import__('os').environ)
+            env['PATH'] = str(tmp_path) + ':' + env['PATH']
+            env['UCI_STATE'] = str(state_path)
+            subprocess.run(['sh', str(script)], check=True, env=env)
+            first = json.loads(state_path.read_text())
+            subprocess.run(['sh', str(script)], check=True, env=env)
+            second = json.loads(state_path.read_text())
+            self.assertEqual(first, second)
+            self.assertEqual(second['commits'], 1)
+            sections = second['sections']
+            self.assertEqual(sections['root']['read'], ['*'])
+            self.assertEqual(sections['root']['write'], ['*'])
+            legacy = sections['legacy']
+            self.assertEqual(legacy['options'], {'username': 'legacy', 'password': 'x', 'other': 'keep'})
+            self.assertEqual(legacy['read'][:3], ['custom-before', 'luci-app-cortex', 'custom-after'])
+            self.assertIn('easywrt-monitoring', legacy['read'])
+            self.assertIn('cortex-chanai', legacy['read'])
+            self.assertNotIn('easywrt-admins', legacy['read'])
+            self.assertEqual(legacy['write'][:1], ['luci-app-cortex'])
+            self.assertIn('easywrt-system', legacy['write'])
+            glob = sections['glob']
+            self.assertEqual(glob['read'][:2], ['luci-app-*', 'unknown'])
+            self.assertIn('easywrt-monitoring', glob['read'])
+            self.assertEqual(glob['write'].count('easywrt-vpn'), 1)
+            self.assertIn('easywrt-system', glob['write'])
+            self.assertEqual(sections['other'], state['sections']['other'])
+
     def test_new_acls_are_owned_by_core_package(self):
         with tempfile.TemporaryDirectory() as tmp:
             out = Path(tmp)

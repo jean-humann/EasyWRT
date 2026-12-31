@@ -1,0 +1,37 @@
+#!/bin/sh
+# Preserve page access for existing rpcd logins after menu ACLs moved from
+# luci-app-cortex to scoped easywrt-* groups. Idempotent.
+LEGACY=luci-app-cortex
+MENU_GROUPS="easywrt-monitoring easywrt-timeline easywrt-network easywrt-system easywrt-protection easywrt-wifi cortex-chanai easywrt-activity easywrt-addons easywrt-aps easywrt-notify easywrt-parental easywrt-storage easywrt-profiles easywrt-vpn"
+
+changed=0
+sections=$(uci -q show rpcd | sed -n 's/^rpcd\.\([^.]*\)=login$/\1/p')
+for sec in $sections; do
+	for dir in read write; do
+		vals=$(uci -q get "rpcd.$sec.$dir") || vals=
+		matched=0
+		skip=0
+		for val in $vals; do
+			[ "$val" = "*" ] && skip=1 && break
+			[ "$val" = "$LEGACY" ] && matched=1 && break
+			case "$LEGACY" in
+				$val) matched=1; break ;;
+			esac
+		done
+		[ "$skip" = 1 ] && continue
+		[ "$matched" = 1 ] || continue
+		for group in $MENU_GROUPS; do
+			case " $vals " in
+				*" $group "*) continue ;;
+			esac
+			uci add_list "rpcd.$sec.$dir=$group" || exit 1
+			vals="$vals $group"
+			changed=1
+		done
+	done
+done
+
+if [ "$changed" = 1 ]; then
+	uci commit rpcd || exit 1
+fi
+exit 0

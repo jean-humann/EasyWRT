@@ -6,7 +6,7 @@
 		},
 		"depends": {
 			"acl": [
-				"luci-app-cortex"
+				"easywrt-monitoring"
 			]
 		}
 	},
@@ -19,7 +19,7 @@
 		},
 		"depends": {
 			"acl": [
-				"luci-app-cortex"
+				"easywrt-monitoring"
 			]
 		}
 	},
@@ -32,7 +32,7 @@
 		},
 		"depends": {
 			"acl": [
-				"luci-app-cortex"
+				"easywrt-monitoring"
 			]
 		}
 	},
@@ -45,7 +45,7 @@
 		},
 		"depends": {
 			"acl": [
-				"luci-app-cortex"
+				"easywrt-monitoring"
 			]
 		}
 	},
@@ -58,7 +58,7 @@
 		},
 		"depends": {
 			"acl": [
-				"luci-app-cortex"
+				"easywrt-monitoring"
 			]
 		}
 	},
@@ -66,7 +66,7 @@
 		"title": "Timeline",
 		"order": 5,
 		"action": { "type": "view", "path": "cortex/timeline" },
-		"depends": { "acl": [ "luci-app-cortex", "easywrt-timeline" ] }
+		"depends": { "acl": [ "easywrt-monitoring", "easywrt-timeline" ] }
 	},
 	"admin/ports": {
 		"title": "Hardware",
@@ -77,7 +77,7 @@
 		},
 		"depends": {
 			"acl": [
-				"luci-app-cortex"
+				"easywrt-monitoring"
 			]
 		}
 	},
@@ -90,7 +90,7 @@
 		},
 		"depends": {
 			"acl": [
-				"luci-app-cortex"
+				"easywrt-monitoring"
 			]
 		}
 	},
@@ -103,7 +103,7 @@
 		},
 		"depends": {
 			"acl": [
-				"luci-app-cortex"
+				"easywrt-monitoring"
 			]
 		}
 	},
@@ -112,11 +112,6 @@
 		"order": 7,
 		"action": {
 			"type": "firstchild"
-		},
-		"depends": {
-			"acl": [
-				"luci-app-cortex"
-			]
 		}
 	},
 	"admin/settings/overview": {
@@ -128,7 +123,7 @@
 		},
 		"depends": {
 			"acl": [
-				"luci-app-cortex"
+				"easywrt-network"
 			]
 		}
 	},
@@ -141,7 +136,7 @@
 		},
 		"depends": {
 			"acl": [
-				"luci-app-cortex"
+				"easywrt-network"
 			]
 		}
 	},
@@ -154,7 +149,7 @@
 		},
 		"depends": {
 			"acl": [
-				"luci-app-cortex"
+				"easywrt-network"
 			]
 		}
 	},
@@ -165,7 +160,7 @@
 		},
 		"depends": {
 			"acl": [
-				"luci-app-cortex"
+				"easywrt-network"
 			]
 		}
 	},
@@ -174,11 +169,6 @@
 		"order": 10,
 		"action": {
 			"type": "firstchild"
-		},
-		"depends": {
-			"acl": [
-				"luci-app-cortex"
-			]
 		}
 	},
 	"admin/settings/policy/zones": {
@@ -190,7 +180,7 @@
 		},
 		"depends": {
 			"acl": [
-				"luci-app-cortex"
+				"easywrt-network"
 			]
 		}
 	},
@@ -203,7 +193,7 @@
 		},
 		"depends": {
 			"acl": [
-				"luci-app-cortex"
+				"easywrt-network"
 			]
 		}
 	},
@@ -216,7 +206,7 @@
 		},
 		"depends": {
 			"acl": [
-				"luci-app-cortex"
+				"easywrt-network"
 			]
 		}
 	},
@@ -229,7 +219,7 @@
 		},
 		"depends": {
 			"acl": [
-				"luci-app-cortex"
+				"easywrt-network"
 			]
 		}
 	},
@@ -240,7 +230,7 @@
 		},
 		"depends": {
 			"acl": [
-				"luci-app-cortex"
+				"easywrt-network"
 			]
 		}
 	},
@@ -253,7 +243,7 @@
 		},
 		"depends": {
 			"acl": [
-				"luci-app-cortex"
+				"easywrt-system"
 			]
 		}
 	},
@@ -264,7 +254,7 @@
 		},
 		"depends": {
 			"acl": [
-				"luci-app-cortex"
+				"easywrt-system"
 			]
 		}
 	}
