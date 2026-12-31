@@ -28,8 +28,9 @@ function dispatch(req, fn) {
 		if (rc_get != 0 || type(got) != 'object')
 			return req.reply({ ok: false, error: 'unauthenticated' });
 
+		let sessions_map = {};
 		return u.defer('session', 'list', {}, (rc_list, listed) => {
-			let sessions_map = (rc_list == 0 && type(listed) == 'object') ? listed : {};
+			let list_ok = rc_list == 0;
 			let destroys = [];
 			let need_reload = false;
 
@@ -38,7 +39,7 @@ function dispatch(req, fn) {
 					if (obj == 'session' && method == 'get')
 						return params?.ubus_rpc_session == sid ? got : null;
 					if (obj == 'session' && method == 'list')
-						return sessions_map;
+						return list_ok ? sessions_map : null;
 					if (obj == 'session' && method == 'destroy') {
 						if (type(params?.ubus_rpc_session) == 'string' && length(params.ubus_rpc_session))
 							push(destroys, params.ubus_rpc_session);
@@ -51,8 +52,18 @@ function dispatch(req, fn) {
 
 			let result = fn(a, deps);
 			let i = 0;
+			let destroyed_ok = 0;
+			let destroyed_failed = 0;
 
 			function finish() {
+				if (destroyed_failed && type(result) == 'object' && result != null) {
+					result.ok = false;
+					result.error = 'session_destroy_failed';
+					if ('revoked_sessions' in result)
+						result.revoked_sessions = destroyed_ok;
+					if ('revoked' in result)
+						result.revoked = destroyed_ok;
+				}
 				req.reply(result);
 				if (need_reload)
 					system('(sleep 0; /etc/init.d/rpcd reload) >/dev/null 2>&1 </dev/null &');
@@ -62,10 +73,19 @@ function dispatch(req, fn) {
 				if (i >= length(destroys))
 					return finish();
 				let target = destroys[i++];
-				return u.defer('session', 'destroy', { ubus_rpc_session: target }, () => drain());
+				return u.defer('session', 'destroy', { ubus_rpc_session: target }, (rc_destroy) => {
+					if (rc_destroy == 0)
+						destroyed_ok++;
+					else
+						destroyed_failed++;
+					return drain();
+				});
 			}
 
 			return drain();
+		}, (reply) => {
+			if (type(reply) == 'object' && type(reply.ubus_rpc_session) == 'string')
+				sessions_map[reply.ubus_rpc_session] = reply;
 		});
 	});
 }

@@ -832,13 +832,15 @@ let sessions = {
 };
 let deferred_calls = [];
 let sync_calls = [];
+let fail_list = false;
+let fail_destroy = null;
 function connect() {
 	return {
 		call: (obj, method, params) => {
 			push(sync_calls, [ obj, method ]);
 			return null;
 		},
-		defer: (obj, method, params, cb) => {
+		defer: (obj, method, params, cb, data_cb) => {
 			push(deferred_calls, [ obj, method, params ]);
 			if (obj == 'session' && method == 'get') {
 				let s = sessions[params?.ubus_rpc_session];
@@ -846,11 +848,20 @@ function connect() {
 				return true;
 			}
 			if (obj == 'session' && method == 'list') {
-				cb(0, { ...sessions });
+				if (fail_list) { cb(5, null); return true; }
+				let first = null;
+				for (let sid, s in sessions) {
+					let rec = { ubus_rpc_session: sid, ...s };
+					if (!first) first = rec;
+					if (data_cb) data_cb(rec);
+				}
+				cb(0, first);
 				return true;
 			}
 			if (obj == 'session' && method == 'destroy') {
-				delete sessions[params?.ubus_rpc_session];
+				let target = params?.ubus_rpc_session;
+				if (fail_destroy && target == fail_destroy) { cb(5, null); return true; }
+				delete sessions[target];
 				cb(0, {});
 				return true;
 			}
@@ -860,7 +871,7 @@ function connect() {
 		disconnect: () => {}
 	};
 }
-return { connect, deferred_calls, sync_calls };
+return { connect, deferred_calls, sync_calls, set_fail_list: (v) => { fail_list = v; }, set_fail_destroy: (v) => { fail_destroy = v; } };
 '''
         fake_uci = r'''
 'use strict';
@@ -915,6 +926,157 @@ print(sprintf('%J', {
             'reset_password', 'delete', 'sessions', 'revoke_session',
             'revoke_other_sessions', 'set_timeout',
         })
+
+    def test_session_replies_and_failures_never_count_unrevoked(self):
+        out = self.run_ucode(r'''
+let env = make_env({
+	uci: {
+		rpcd: [
+			{ '.name': 'root_login', '.type': 'login', username: 'root', password: '$p$root', read: [ '*' ], write: [ '*' ] },
+			{ '.name': 'bob_login', '.type': 'login', username: 'bob', password: fake_crypt('BobOldPass1!', '$6$bobsalt00000001$'), read: [ 'easywrt-read' ], write: [] }
+		],
+		'easywrt-admins': [
+			{ '.name': 'root_meta', '.type': 'meta', username: 'root', role: 'admin', display_name: 'Root', disabled: '0' },
+			{ '.name': 'bob_meta', '.type': 'meta', username: 'bob', role: 'viewer', display_name: 'Bob', disabled: '0' }
+		]
+	},
+	sessions: {
+		'sid_root_1': { timeout: 3600, expires: 3400, data: { username: 'root' } },
+		'sid_bob_1': { timeout: 3600, expires: 3100, data: { username: 'bob' } },
+		'sid_bob_2': { timeout: 3600, expires: 2500, data: { username: 'bob' } }
+	},
+	shadow: { root: { pwdp: fake_crypt('RootPass123!', '$6$rootsalt00000001$') } }
+});
+let orig = env.deps.ubus_call;
+
+// Listing failure aborts mutations before they change state.
+env.deps.ubus_call = (obj, method, params) => (obj == 'session' && method == 'list') ? null : orig(obj, method, params);
+let reset_fail = admins.reset_password({ ubus_rpc_session: 'sid_root_1', current_password: 'RootPass123!', username: 'bob', new_password: 'BobNewPass2!' }, env.deps);
+let change_fail = admins.change_my_password({ ubus_rpc_session: 'sid_bob_1', current_password: 'BobOldPass1!', new_password: 'BobNewPass2!' }, env.deps);
+let disable_fail = admins.update({ ubus_rpc_session: 'sid_root_1', current_password: 'RootPass123!', username: 'bob', role: 'viewer', disabled: true }, env.deps);
+let delete_fail = admins.remove_account({ ubus_rpc_session: 'sid_root_1', current_password: 'RootPass123!', username: 'bob' }, env.deps);
+let revoke_fail = admins.revoke_other_sessions({ ubus_rpc_session: 'sid_root_1' }, env.deps);
+let bob_disabled_after = null;
+for (let s in env.store.data['easywrt-admins'])
+	if (s.username == 'bob' && s['.type'] == 'meta') bob_disabled_after = s.disabled;
+let bob_hash_after = null;
+for (let s in env.store.data.rpcd)
+	if (s.username == 'bob' && s['.type'] == 'login') bob_hash_after = s.password;
+let bob_hash_before = fake_crypt('BobOldPass1!', '$6$bobsalt00000001$');
+
+// Destroy failure is reported and not counted as revoked.
+env.deps.ubus_call = (obj, method, params) => (obj == 'session' && method == 'destroy') ? null : orig(obj, method, params);
+let revoke_destroy_fail = admins.revoke_other_sessions({ ubus_rpc_session: 'sid_root_1' }, env.deps);
+let reset_destroy_fail = admins.reset_password({ ubus_rpc_session: 'sid_root_1', current_password: 'RootPass123!', username: 'bob', new_password: 'BobNewPass2!' }, env.deps);
+
+print(sprintf('%J', {
+	reset_fail, change_fail, disable_fail, delete_fail, revoke_fail,
+	bob_disabled_after, bob_hash_after, bob_hash_before,
+	revoke_destroy_fail, reset_destroy_fail,
+	sys_pw: env.sys_pw, destroyed: env.destroyed
+}));
+''')
+        for key in ('reset_fail', 'change_fail', 'disable_fail', 'delete_fail', 'revoke_fail'):
+            self.assertEqual(out[key], {'ok': False, 'error': 'session_list_failed'}, key)
+        self.assertEqual(out['bob_disabled_after'], '0')
+        self.assertEqual(out['bob_hash_after'], out['bob_hash_before'])
+        self.assertEqual(out['sys_pw'], [])
+        self.assertEqual(out['destroyed'], [])
+        self.assertEqual(out['revoke_destroy_fail'], {'ok': False, 'error': 'session_destroy_failed', 'revoked': 0})
+        self.assertEqual(out['reset_destroy_fail'], {'ok': False, 'error': 'session_destroy_failed', 'revoked_sessions': 0})
+
+    def test_rpcd_plugin_collects_all_session_replies_and_reports_failures(self):
+        fake_ubus = r'''
+'use strict';
+let sessions = {
+	'sid_root_a': { timeout: 3600, expires: 3500, data: { username: 'root' } },
+	'sid_other_b': { timeout: 3600, expires: 2000, data: { username: 'bob' } },
+	'sid_other_c': { timeout: 3600, expires: 1500, data: { username: 'bob' } }
+};
+let fail_list = false;
+let fail_destroy = null;
+function connect() {
+	return {
+		call: () => null,
+		defer: (obj, method, params, cb, data_cb) => {
+			if (obj == 'session' && method == 'get') {
+				let s = sessions[params?.ubus_rpc_session];
+				cb(s ? 0 : 4, s ? { values: { username: s.data.username } } : null);
+				return true;
+			}
+			if (obj == 'session' && method == 'list') {
+				if (fail_list) { cb(5, null); return true; }
+				let first = null;
+				for (let sid, s in sessions) {
+					let rec = { ubus_rpc_session: sid, ...s };
+					if (!first) first = rec;
+					if (data_cb) data_cb(rec);
+				}
+				cb(0, first);
+				return true;
+			}
+			if (obj == 'session' && method == 'destroy') {
+				let target = params?.ubus_rpc_session;
+				if (fail_destroy && target == fail_destroy) { cb(5, null); return true; }
+				delete sessions[target];
+				cb(0, {});
+				return true;
+			}
+			cb(1, null);
+			return false;
+		},
+		disconnect: () => {}
+	};
+}
+return {
+	connect,
+	set_fail_list: (v) => { fail_list = v; },
+	set_fail_destroy: (v) => { fail_destroy = v; },
+	restore_c: () => { sessions.sid_other_c = { timeout: 3600, expires: 1500, data: { username: 'bob' } }; }
+};
+'''
+        fake_uci = r'''
+'use strict';
+function cursor() {
+	return {
+		foreach: (cfg, stype, cb) => {
+			if (cfg == 'rpcd' && stype == 'login')
+				cb({ '.name': 'cfg01', '.type': 'login', username: 'root', password: '$p$root', read: ['*'], write: ['*'] });
+		},
+		get: () => null,
+		get_all: () => null,
+		commit: () => true
+	};
+}
+return { cursor };
+'''
+        out = self.run_ucode(
+            r'''
+let fake_ubus = require('ubus');
+let plugin = loadfile(__plugin_path__)();
+let obj = plugin['easywrt.admins'];
+
+let all_reply = null;
+obj.revoke_other_sessions.call({ args: { ubus_rpc_session: 'sid_root_a' }, reply: (r) => { all_reply = r; } });
+
+fake_ubus.set_fail_list(true);
+let list_fail_reply = null;
+obj.revoke_other_sessions.call({ args: { ubus_rpc_session: 'sid_root_a' }, reply: (r) => { list_fail_reply = r; } });
+fake_ubus.set_fail_list(false);
+
+// Restore one other session and make its destroy fail.
+fake_ubus.restore_c();
+fake_ubus.set_fail_destroy('sid_other_c');
+let destroy_fail_reply = null;
+obj.revoke_other_sessions.call({ args: { ubus_rpc_session: 'sid_root_a' }, reply: (r) => { destroy_fail_reply = r; } });
+
+print(sprintf('%J', { all_reply, list_fail_reply, destroy_fail_reply }));
+'''.replace('__plugin_path__', json.dumps(str(RPCD_PLUGIN))),
+            extra_modules={'ubus.uc': fake_ubus, 'uci.uc': fake_uci},
+        )
+        self.assertEqual(out['all_reply'], {'ok': True, 'revoked': 2})
+        self.assertEqual(out['list_fail_reply'], {'ok': False, 'error': 'session_list_failed'})
+        self.assertEqual(out['destroy_fail_reply'], {'ok': False, 'error': 'session_destroy_failed', 'revoked': 0})
 
     def test_root_password_stdin_pipe_never_leaks_argv(self):
         with tempfile.TemporaryDirectory() as tmp:

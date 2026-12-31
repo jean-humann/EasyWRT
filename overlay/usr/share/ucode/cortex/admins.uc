@@ -541,7 +541,7 @@ function find_account(accounts, username) {
 
 function list_all_sessions(d) {
 	let res = d.ubus_call('session', 'list', {});
-	return type(res) == 'object' ? res : {};
+	return type(res) == 'object' && res != null ? res : null;
 }
 
 function count_sessions_by_user(sessions_map) {
@@ -569,20 +569,28 @@ function resolve_caller(args, d) {
 	return { sid: sid, username: username };
 }
 
-function revoke_user_sessions(username, keep_sid, d) {
-	let sessions_map = list_all_sessions(d);
+function revoke_user_sessions(username, keep_sid, d, sessions_map) {
+	let map = sessions_map ?? list_all_sessions(d);
+	if (!map)
+		return { ok: false, error: 'session_list_failed', revoked: 0 };
 	let revoked = 0;
-	for (let sid, sess in sessions_map) {
+	let failed = 0;
+	for (let sid, sess in map) {
 		if (sid == ZERO_SID || type(sess) != 'object')
 			continue;
 		if (keep_sid && sid == keep_sid)
 			continue;
 		if (sess.data?.username == username) {
-			d.ubus_call('session', 'destroy', { ubus_rpc_session: sid });
-			revoked++;
+			let res = d.ubus_call('session', 'destroy', { ubus_rpc_session: sid });
+			if (type(res) == 'object' && res != null)
+				revoked++;
+			else
+				failed++;
 		}
 	}
-	return revoked;
+	if (failed)
+		return { ok: false, error: 'session_destroy_failed', revoked };
+	return { ok: true, revoked };
 }
 
 function require_admin(args, d, c) {
@@ -624,7 +632,7 @@ export function whoami(args, overrides) {
 	let acc = build_account(caller.username, state.logins[caller.username], state.metas[caller.username],
 		{}, caller.username, state.session_timeout);
 	let sessions_map = list_all_sessions(d);
-	let cur = sessions_map[caller.sid];
+	let cur = sessions_map ? sessions_map[caller.sid] : null;
 	let expires = type(cur?.expires) == 'int' ? cur.expires : null;
 	return {
 		ok: true,
@@ -676,6 +684,13 @@ export function change_my_password(args, overrides) {
 	if (!step.ok)
 		return { ok: false, error: step.error };
 
+	let pre = list_all_sessions(d);
+	if (!pre)
+		return { ok: false, error: 'session_list_failed' };
+	let pre_revoke = revoke_user_sessions(caller.username, caller.sid, d, pre);
+	if (!pre_revoke.ok)
+		return { ok: false, error: pre_revoke.error, revoked_sessions: pre_revoke.revoked };
+
 	let stored = login?.password ?? (caller.username == 'root' ? '$p$root' : '');
 	if (caller.username == 'root' || substr(stored, 0, 3) == '$p$') {
 		let sys_user = substr(stored, 0, 3) == '$p$' ? substr(stored, 3) : 'root';
@@ -694,8 +709,13 @@ export function change_my_password(args, overrides) {
 		d.reload_rpcd();
 	}
 
-	let revoked = revoke_user_sessions(caller.username, caller.sid, d);
+	let post = list_all_sessions(d);
+	let post_revoke = post ? revoke_user_sessions(caller.username, caller.sid, d, post)
+		: { ok: false, error: 'session_list_failed', revoked: 0 };
+	let revoked = pre_revoke.revoked + post_revoke.revoked;
 	d.audit('password_changed user=' + caller.username + ' revoked=' + revoked);
+	if (!post_revoke.ok)
+		return { ok: false, error: post_revoke.error, revoked_sessions: revoked };
 	return { ok: true, revoked_sessions: revoked };
 };
 
@@ -706,6 +726,8 @@ export function list(args, overrides) {
 	if (!auth.ok)
 		return { ok: false, error: auth.error };
 	let sessions_map = list_all_sessions(d);
+	if (!sessions_map)
+		return { ok: false, error: 'session_list_failed' };
 	let counts = count_sessions_by_user(sessions_map);
 	let accounts = all_accounts(auth.state, counts, auth.caller.username);
 	return {
@@ -830,6 +852,15 @@ export function update(args, overrides) {
 			return { ok: false, error: 'last_admin' };
 	}
 
+	let downgraded = (ROLE_RANK[next_role] ?? 0) < (ROLE_RANK[cur.role] ?? 0);
+	let will_revoke = next_disabled || downgraded;
+	let pre_sessions = null;
+	if (will_revoke) {
+		pre_sessions = list_all_sessions(d);
+		if (!pre_sessions)
+			return { ok: false, error: 'session_list_failed' };
+	}
+
 	let login = auth.state.logins[username];
 	let meta = auth.state.metas[username];
 	let meta_sec = ensure_meta_section(c, auth.state, username);
@@ -874,13 +905,15 @@ export function update(args, overrides) {
 	}
 	d.chmod_config(ADMINS_PATH);
 
-	let downgraded = (ROLE_RANK[next_role] ?? 0) < (ROLE_RANK[cur.role] ?? 0);
-	let revoked = 0;
-	if (next_disabled || downgraded)
-		revoked = revoke_user_sessions(username, null, d);
+	let revoke_result = will_revoke
+		? revoke_user_sessions(username, null, d, pre_sessions)
+		: { ok: true, revoked: 0 };
+	let revoked = revoke_result.revoked;
 
 	d.audit('account_updated actor=' + auth.caller.username + ' target=' + username +
 		' role=' + next_role + ' disabled=' + (next_disabled ? '1' : '0') + ' revoked=' + revoked);
+	if (!revoke_result.ok)
+		return { ok: false, error: revoke_result.error, revoked_sessions: revoked };
 	return {
 		ok: true,
 		revoked_sessions: revoked,
@@ -926,6 +959,10 @@ export function reset_password(args, overrides) {
 	if (!cur)
 		return { ok: false, error: 'not_found' };
 
+	let pre_sessions = list_all_sessions(d);
+	if (!pre_sessions)
+		return { ok: false, error: 'session_list_failed' };
+
 	let login = auth.state.logins[username];
 	if (username == 'root' || substr(login?.password ?? '', 0, 3) == '$p$') {
 		let sys_user = substr(login?.password ?? '', 0, 3) == '$p$' ? substr(login.password, 3) : 'root';
@@ -953,8 +990,11 @@ export function reset_password(args, overrides) {
 	}
 
 	let keep_sid = username == auth.caller.username ? auth.caller.sid : null;
-	let revoked = revoke_user_sessions(username, keep_sid, d);
+	let revoke_result = revoke_user_sessions(username, keep_sid, d, pre_sessions);
+	let revoked = revoke_result.revoked;
 	d.audit('password_reset actor=' + auth.caller.username + ' target=' + username + ' revoked=' + revoked);
+	if (!revoke_result.ok)
+		return { ok: false, error: revoke_result.error, revoked_sessions: revoked };
 	return { ok: true, revoked_sessions: revoked };
 };
 
@@ -985,6 +1025,10 @@ export function remove_account(args, overrides) {
 	if (cur.role == 'admin' && !cur.disabled && active_admin_count(accounts, auth.state) <= 1)
 		return { ok: false, error: 'last_admin' };
 
+	let pre_sessions = list_all_sessions(d);
+	if (!pre_sessions)
+		return { ok: false, error: 'session_list_failed' };
+
 	let rpcd_secs = [];
 	c.foreach(RPCD_CONF, 'login', (s) => {
 		if (s.username == username) push(rpcd_secs, s['.name']);
@@ -1010,8 +1054,11 @@ export function remove_account(args, overrides) {
 	if (length(meta_secs))
 		d.chmod_config(ADMINS_PATH);
 
-	let revoked = revoke_user_sessions(username, null, d);
+	let revoke_result = revoke_user_sessions(username, null, d, pre_sessions);
+	let revoked = revoke_result.revoked;
 	d.audit('account_deleted actor=' + auth.caller.username + ' target=' + username + ' revoked=' + revoked);
+	if (!revoke_result.ok)
+		return { ok: false, error: revoke_result.error, revoked_sessions: revoked };
 	return { ok: true, revoked_sessions: revoked };
 };
 
@@ -1023,6 +1070,8 @@ export function sessions(args, overrides) {
 		return { ok: false, error: auth.error };
 
 	let sessions_map = list_all_sessions(d);
+	if (!sessions_map)
+		return { ok: false, error: 'session_list_failed' };
 	let out = [];
 	for (let sid, sess in sessions_map) {
 		if (sid == ZERO_SID || type(sess) != 'object')
@@ -1064,6 +1113,8 @@ export function revoke_session(args, overrides) {
 		return { ok: false, error: 'invalid_session_ref' };
 
 	let sessions_map = list_all_sessions(d);
+	if (!sessions_map)
+		return { ok: false, error: 'session_list_failed' };
 	let matched_sid = null;
 	let matched_user = '';
 	for (let sid, sess in sessions_map) {
@@ -1080,8 +1131,11 @@ export function revoke_session(args, overrides) {
 	if (matched_sid == auth.caller.sid && !is_bool_true(args?.allow_current))
 		return { ok: false, error: 'cannot_revoke_current' };
 
-	d.ubus_call('session', 'destroy', { ubus_rpc_session: matched_sid });
+	let destroyed = d.ubus_call('session', 'destroy', { ubus_rpc_session: matched_sid });
+	let ok = type(destroyed) == 'object' && destroyed != null;
 	d.audit('session_revoked actor=' + auth.caller.username + ' target=' + matched_user + ' ref=' + ref);
+	if (!ok)
+		return { ok: false, error: 'session_destroy_failed', revoked: 0 };
 	return { ok: true, revoked: 1 };
 };
 
@@ -1093,7 +1147,10 @@ export function revoke_other_sessions(args, overrides) {
 		return { ok: false, error: auth.error };
 
 	let sessions_map = list_all_sessions(d);
+	if (!sessions_map)
+		return { ok: false, error: 'session_list_failed' };
 	let revoked = 0;
+	let failed = 0;
 	for (let sid, sess in sessions_map) {
 		if (sid == ZERO_SID || type(sess) != 'object')
 			continue;
@@ -1101,10 +1158,15 @@ export function revoke_other_sessions(args, overrides) {
 			continue;
 		if (type(sess.data?.username) != 'string' || !length(sess.data.username))
 			continue;
-		d.ubus_call('session', 'destroy', { ubus_rpc_session: sid });
-		revoked++;
+		let destroyed = d.ubus_call('session', 'destroy', { ubus_rpc_session: sid });
+		if (type(destroyed) == 'object' && destroyed != null)
+			revoked++;
+		else
+			failed++;
 	}
 	d.audit('other_sessions_revoked actor=' + auth.caller.username + ' count=' + revoked);
+	if (failed)
+		return { ok: false, error: 'session_destroy_failed', revoked: revoked };
 	return { ok: true, revoked: revoked };
 };
 
