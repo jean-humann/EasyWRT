@@ -83,7 +83,8 @@ return baseclass.extend({
 	status: () => Promise.resolve().then(() => callStatus()).then(normalize).catch(() => null),
 
 	/* set: the cortex.set module; rawSt: status(); reload(): called after save */
-	settings(set, rawSt, reload) {
+	settings(set, rawSt, reload, opts) {
+		const readonly = !!opts?.readonly;
 		const st = normalize(rawSt) || normalize({ mode: 'off', wans: [], candidates: [] });
 		const lim = st.limits;
 		const intervals = [ ...new Set((lim.intervals || []).concat(st.interval ? [ st.interval ] : [])) ].sort((a, b) => a - b);
@@ -137,16 +138,20 @@ return baseclass.extend({
 				return { w, i, up, down, on, del };
 			});
 
-			const table = set.table([
+			if (readonly) rows.forEach((r) => { r.on.disabled = true; });
+			const cols = [
 				[ _('Priority'), (r) => String(r.i + 1) ],
 				[ _('WAN'), (r) => E('strong', {}, [ data.netLabel(r.w.name) ]) ],
 				[ _('Status'), (r) => health(r.w) ],
 				[ _('Traffic'), (r) => st.steering && r.w.share ? _('Active') : (st.active == r.w.name && st.running ? _('Active') : '-') ],
-				[ _('Use'), (r) => r.on ],
-				[ '', (r) => E('span', { 'style': 'display:inline-flex;gap:4px;white-space:nowrap' }, [ r.up, r.down, r.del ]) ]
-			], rows, null, _('No WAN is assigned to failover yet.'));
+				[ _('Use'), (r) => r.on ]
+			];
+			if (!readonly)
+				cols.push([ '', (r) => E('span', { 'style': 'display:inline-flex;gap:4px;white-space:nowrap' }, [ r.up, r.down, r.del ]), 'u-tr' ]);
 
-			const extra = st.candidates.filter((n) => !wans.some((w) => w.name == n));
+			const table = set.table(cols, rows, null, _('No WAN is assigned to failover yet.'));
+
+			const extra = readonly ? [] : st.candidates.filter((n) => !wans.some((w) => w.name == n));
 			const add = extra.length ? E('select', { 'class': 'cbi-input-select', 'style': 'max-width:240px;margin-top:8px', 'aria-label': _('Add a WAN'), 'change': (ev) => {
 				if (!ev.target.value) return;
 				wans.push({ name: ev.target.value, enabled: true, exists: true, up: false, healthy: null, rtt: null, share: 0 });
@@ -209,7 +214,12 @@ return baseclass.extend({
 			state = [ 'circle-check', _('Active WAN: %s. The next healthy WAN takes over if probes fail.').format(data.netLabel(st.active)) + unused ];
 		}
 
+		if (readonly) {
+			modeSel.disabled = targets.disabled = interval.disabled = save.disabled = true;
+		}
+
 		save.addEventListener('click', (ev) => {
+			if (readonly) return;
 			if (hasConflict && mode == 'failover') {
 				dom.content(msg, conflicts[0].reason);
 				msg.className = 'u-ebar-msg u-bad';
@@ -251,7 +261,7 @@ return baseclass.extend({
 				row(_('Health Check Targets'), targets, _('Pinged through each enabled WAN. A WAN fails after %d missed rounds and recovers after %d good rounds.').format(st.down, st.up)),
 				row(_('Check Every'), interval),
 				off_warn,
-				E('div', { 'class': 'u-frow' }, [ E('div', { 'class': 'u-flabel' }), E('div', { 'class': 'u-sacts' }, [ save, msg ]) ])
+				readonly ? '' : E('div', { 'class': 'u-frow' }, [ E('div', { 'class': 'u-flabel' }), E('div', { 'class': 'u-sacts' }, [ save, msg ]) ])
 			])
 		]);
 

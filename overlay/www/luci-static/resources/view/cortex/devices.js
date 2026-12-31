@@ -137,9 +137,13 @@ return view.extend({
 		if (!chanaiModule && (typeof L == 'undefined' || !L.require) && typeof chanai != 'undefined') chanaiModule = chanai;
 		const tree = typeof ui != 'undefined' && ui.menu?.load ? await ui.menu.load().catch(() => null) : null;
 		const admin = tree?.children?.admin?.children;
+		const viewPerm = !(typeof L != 'undefined' && typeof L.hasViewPermission == 'function' && L.hasViewPermission() === false);
+		const devNode = admin?.devices;
+		this.devicesWritable = viewPerm && await set.canWrite([ 'admin', 'devices' ]);
 		this.flash = admin?.system?.children?.flash;
 		const wifi = admin?.settings?.children?.wifi;
 		this.wifiRoute = !!wifi && wifi.satisfied !== false;
+		this.wifiWritable = viewPerm && this.wifiRoute && await set.canWrite([ 'admin', 'settings', 'wifi' ]);
 		const chanaiNode = wifi?.children?.chanai;
 		const hasChildren = !!wifi && Object.prototype.hasOwnProperty.call(wifi, 'children');
 		this.chanaiRoute = this.wifiRoute && (hasChildren
@@ -159,7 +163,7 @@ return view.extend({
 		const activityMod = this.activityRoute ? await optionalModule('cortex.activity', (m) => m && typeof m.snapshot == 'function') : null;
 		this.activityAvailable = !!activityMod || (typeof dnsActivity !== 'undefined' && dnsActivity && typeof dnsActivity.snapshot == 'function');
 		this.apRoute = !!apModule && !!aps && aps.satisfied !== false;
-		this.manageAPs = this.apRoute && !aps.readonly;
+		this.manageAPs = this.apRoute && await set.canWrite([ 'admin', 'settings', 'accesspoints' ]);
 		if (!this.apRoute) apModule = null;
 		return Promise.all([ data.useStyles(), snapshot(false) ]).then(([, snap]) => snap);
 	},
@@ -512,11 +516,14 @@ return view.extend({
 				{ id: 'backups', icon: 'history', label: _('Backups'), render: () => this.apBackups(d) }
 			], refresh ? this.panel.active : 'overview');
 
-		this.panel.open(d.name, [
+		const tabs = [
 			{ id: 'overview', icon: 'binoculars', label: _('Overview'), render: () => this.overview(d) },
-			{ id: 'insights', icon: 'chart-column', label: _('Insights'), render: () => this.insights() },
-			{ id: 'settings', icon: 'settings', label: _('Settings'), render: () => this.settings() }
-		], refresh ? this.panel.active : 'overview');
+			{ id: 'insights', icon: 'chart-column', label: _('Insights'), render: () => this.insights() }
+		];
+		if (this.devicesWritable !== false)
+			tabs.push({ id: 'settings', icon: 'settings', label: _('Settings'), render: () => this.settings() });
+
+		this.panel.open(d.name, tabs, refresh ? this.panel.active : 'overview');
 	},
 
 	openAPTab(d, tab) {
@@ -1285,22 +1292,31 @@ return view.extend({
 	 * Device) show their unavailable state.
 	 */
 	settings() {
+		if (this.devicesWritable === false)
+			return E('div', {}, [ cui.section(null, [ E('p', { 'class': 'u-muted', 'data-readonly-note': '1' }, [ _('Read-only session. Changing device settings requires write access.') ]) ]) ]);
+
 		const box = E('div', {}, [ cui.section(null, [ E('span', { 'class': 'u-muted' }, [ _('Loading…') ]) ]) ]);
-		const loadRadio = !!radioModule && this.wifiRoute;
+		const loadRadio = !!radioModule && this.wifiRoute && this.wifiWritable !== false;
 		const ai = loadRadio && this.chanaiRoute && chanaiModule?.status
 			? Promise.resolve().then(() => chanaiModule.status()).catch(() => null)
 			: null;
+		const loadCfg = (c) => Promise.resolve().then(() => uci.load(c)).then(() => c, () => null);
 
-		Promise.all([ set.useStyles(), Promise.all([ uci.load([ 'system', 'network' ]), loadRadio ? data.loadOpt([ 'wireless' ]) : Promise.resolve([]) ]),
-			loadRadio ? set.radios() : null, ai ])
-			.then(([ , , rinfo, ai ]) => {
-				if (!loadRadio)
-					return dom.content(box, this.settingsForm(null));
-				const devs = radioModule.devices(rinfo);
+		Promise.all([
+			set.useStyles(),
+			Promise.all([ loadCfg('system'), loadCfg('network') ]),
+			loadRadio ? Promise.resolve().then(() => data.loadOpt([ 'wireless' ])).catch(() => []) : Promise.resolve([]),
+			loadRadio ? Promise.resolve().then(() => set.radios()).catch(() => ({})) : null,
+			ai
+		]).then(([ , coreCfgs, wifiCfgs, rinfo, ai ]) => {
+			if (coreCfgs[0] !== 'system' || coreCfgs[1] !== 'network')
+				return dom.content(box, cui.section(null, [ E('p', { 'class': 'u-muted' }, [ _('Device settings are not available for this session.') ]) ]));
+			if (!loadRadio || !Array.isArray(wifiCfgs) || wifiCfgs.indexOf('wireless') < 0)
+				return dom.content(box, this.settingsForm(null));
+			const devs = radioModule.devices(rinfo);
 
-				return radioModule.load(devs).then((lists) => dom.content(box, this.settingsForm({ rinfo, ai, devs, lists })));
-			}).catch(
-			(e) => dom.content(box, cui.section(null, [ E('span', { 'class': 'u-bad' }, [ e.message ]) ])));
+			return radioModule.load(devs).then((lists) => dom.content(box, this.settingsForm({ rinfo, ai, devs, lists })));
+		}).catch(() => dom.content(box, cui.section(null, [ E('p', { 'class': 'u-muted' }, [ _('Device settings are not available for this session.') ]) ])));
 
 		return box;
 	},

@@ -1,0 +1,137 @@
+{
+	"easywrt-monitoring": {
+		"description": "EasyWRT runtime monitoring (read-only status, topology, devices, clients, ports, insights, and logs).",
+		"read": {
+			"ubus": {
+				"system": [
+					"board",
+					"info"
+				],
+				"network.interface": [
+					"dump"
+				],
+				"network.device": [
+					"status"
+				],
+				"cortex.live": [
+					":subscribe",
+					"sample",
+					"history"
+				],
+				"cortex.isp": [
+					"status",
+					"wans"
+				],
+				"luci-rpc": [
+					"getNetworkDevices",
+					"getHostHints",
+					"getDHCPLeases"
+				],
+				"luci": [
+					"getBuiltinEthernetPorts",
+					"getConntrackList",
+					"getTimezones",
+					"getLEDs"
+				],
+				"iwinfo": [
+					"info",
+					"assoclist",
+					"freqlist",
+					"txpowerlist",
+					"countrylist"
+				],
+				"cortex.hw": [
+					"offload",
+					"hardware",
+					"processes",
+					"lldp"
+				],
+				"cortex.health": [
+					"status"
+				],
+				"easywrt": [
+					"dependencies",
+					"health",
+					"roams"
+				],
+				"cortex.fw": [
+					"counters"
+				],
+				"file": [
+					"read",
+					"list",
+					"exec"
+				],
+				"cortex.clientid": [
+					"list",
+					"history"
+				],
+				"cortex.latency": [
+					"status",
+					"history"
+				],
+				"cortex.speedtest": [
+					"status",
+					"history",
+					"get_schedule"
+				],
+				"easywrt.timeline": [
+					"events",
+					"state",
+					"changes"
+				],
+				"easywrt.analytics": [
+					"status",
+					"routes",
+					"lookup",
+					"flows",
+					"summary",
+					"geoip_status"
+				],
+				"easywrt.activity": [
+					"snapshot",
+					"uploaded"
+				],
+				"easywrt.cloud": [
+					"usage",
+					"summary"
+				],
+				"easywrt.sqm": [
+					"status"
+				],
+				"easywrt.logs": [
+					"events"
+				],
+				"easywrt.wireless": [
+					"status"
+				]
+			},
+			"file": {
+				"/sys/devices/system/cpu/online": [
+					"read"
+				],
+				"/sys/class/net/*/brforward": [
+					"read"
+				],
+				"/sys/class/net/*/brif": [
+					"list"
+				],
+				"/sys/class/net/*/brif/*/port_no": [
+					"read"
+				],
+				"/sys/devices/virtual/net/*/brforward": [
+					"read"
+				],
+				"/sys/devices/virtual/net/*/brif": [
+					"list"
+				],
+				"/sys/devices/*/brport/port_no": [
+					"read"
+				],
+				"/sbin/ip -[46] route show table all": [
+					"exec"
+				]
+			}
+		}
+	}
+}

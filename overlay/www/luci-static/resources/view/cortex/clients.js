@@ -269,7 +269,9 @@ function wolIface(c, snap, fallbackIp) {
 		const proto = String(i.proto || '').toLowerCase();
 		if (proto && WOL_NON_LAN_PROTOS.has(proto))
 			return false;
-		const zones = uci.sections('firewall', 'zone').filter((z) => String(z.network || '').split(/[,\s]+/).includes(i.interface));
+		let fwZones = [];
+		try { fwZones = uci.sections('firewall', 'zone') || []; } catch (e) {}
+		const zones = fwZones.filter((z) => String(z.network || '').split(/[,\s]+/).includes(i.interface));
 		if (zones.some((z) => /^(wan|wwan)/i.test(z.name) || (z.masq === '1' && !/^lan$/i.test(z.name))))
 			return false;
 		if (i.interface !== 'lan' && (proto === 'dhcp' || proto === 'dhcpv6'))
@@ -1038,7 +1040,7 @@ return view.extend({
 		const w = c.wireless;
 		const logs = E('div', {}, [ E('span', { 'class': 'u-muted' }, [ _('Loading…') ]) ]);
 
-		L.resolveDefault(fs.exec_direct('/sbin/logread'), '').then((text) => {
+		(typeof cui.logRead == 'function' ? cui.logRead() : Promise.resolve(null)).then((text) => text ?? '').then((text) => {
 			const mac = c.mac.toLowerCase();
 			const lines = String(text || '').split('\n').filter((l) => l.toLowerCase().indexOf(mac) >= 0).slice(-20).reverse();
 
@@ -1080,10 +1082,18 @@ return view.extend({
 	 * Save & Apply, with its rollback; Disconnect is immediate.
 	 */
 	settings(c) {
-		const box = E('div', {}, [ cui.section(null, [ E('span', { 'class': 'u-muted' }, [ _('Loading…') ]) ]) ]);
+		if (!settingsWritable)
+			return [ cui.section(null, [ E('p', { 'class': 'u-muted', 'data-readonly-note': '1' }, [ _('Read-only session. Changing client settings requires write access.') ]) ]) ];
 
-		Promise.all([ uci.load('dhcp'), uci.load('firewall'), uci.load('network') ]).then(() => dom.content(box, this.actions(c)), (e) =>
-			dom.content(box, cui.section(null, [ E('span', { 'class': 'u-bad', 'role': 'alert' }, [ e.message ]) ])));
+		const box = E('div', {}, [ cui.section(null, [ E('span', { 'class': 'u-muted' }, [ _('Loading…') ]) ]) ]);
+		const loadCfg = (name) => Promise.resolve().then(() => uci.load(name)).then(() => name, () => null);
+
+		Promise.all([ loadCfg('dhcp'), loadCfg('firewall'), loadCfg('network') ]).then((loaded) => {
+			/* all three or none: without them a VPN client's rule or reservation looks like any other */
+			if (!loaded.every(Boolean))
+				return dom.content(box, cui.section(null, [ E('p', { 'class': 'u-muted' }, [ _('Client network settings are not available for this session.') ]) ]));
+			return dom.content(box, this.actions(c));
+		}, () => dom.content(box, cui.section(null, [ E('p', { 'class': 'u-muted' }, [ _('Client network settings are not available for this session.') ]) ])));
 
 		const identity = this.identity(c);
 		return [ identity.length ? cui.section(null, identity) : '', box ];
@@ -1201,11 +1211,12 @@ return view.extend({
 	actions(c) {
 		const macUpper = String(c.mac || '').toUpperCase();
 		const hasMac = (sec, key) => !!macUpper && L.toArray(sec[key]).join(' ').toUpperCase().split(/\s+/).indexOf(macUpper) >= 0;
-		const hosts = uci.sections('dhcp', 'host').filter((h) => hasMac(h, 'mac'));
+		const safeSections = (conf, type) => { try { return uci.sections(conf, type) || []; } catch (e) { return []; } };
+		const hosts = safeSections('dhcp', 'host').filter((h) => hasMac(h, 'mac'));
 		const host = hosts[0];
 		const hostIps = hosts.map((h) => h.ip).filter(Boolean);
 		/* a VPN client's own rules are not a block: removing one would open its kill switch */
-		const rule = uci.sections('firewall', 'rule').filter((r) => !r.cortex_vpn && hasMac(r, 'src_mac') && /^(REJECT|DROP)$/.test(r.target) && r.enabled != '0')[0];
+		const rule = safeSections('firewall', 'rule').filter((r) => !r.cortex_vpn && hasMac(r, 'src_mac') && /^(REJECT|DROP)$/.test(r.target) && r.enabled != '0')[0];
 		const synthetic = c.mac == '00:00:00:00:00:00';
 		/* a VPN client's rules use this device's reserved address */
 		const vpnClient = uci.sections('network', 'interface').find((s) => s.cortex_vpn === s['.name'] &&

@@ -127,6 +127,8 @@ function lanSwitchBridge(io) {
 }
 
 async function routeWritable(path) {
+	if (typeof set?.canWrite == 'function')
+		return set.canWrite(path);
 	if (typeof L != 'undefined' && typeof L.hasViewPermission == 'function' && L.hasViewPermission() === false)
 		return false;
 	if (typeof ui == 'undefined' || !ui.menu || typeof ui.menu.load != 'function')
@@ -181,7 +183,7 @@ return view.extend({
 		this.leases = leases.dhcp_leases || [];
 		this.root = E('div', { 'class': 'u-set' });
 		this.list();
-		if (location.hash == '#new') this.edit(null);
+		if (this.writable && location.hash == '#new') this.edit(null);
 
 		return this.root;
 	},
@@ -350,13 +352,15 @@ return view.extend({
 			const name = tr.querySelector('td.u-nwc-n')?.textContent?.trim();
 			tr.setAttribute('role', 'button');
 			tr.setAttribute('aria-label', _('Edit %s').format(name || _('network')));
+			if (this.writable === false) tr.setAttribute('aria-label', _('View %s').format(name || _('network')));
 			tr.addEventListener('keydown', (ev) => {
 				if (ev.key == ' ' || ev.key == 'Spacebar') { ev.preventDefault(); tr.click(); }
 			});
 		});
 
 		dom.content(this.root, [
-			set.box(null, null, table, [ [ _('Create New'), () => this.edit(null) ], [ _('Manage'), L.url('admin/network/network') ] ]),
+			this.writable ? '' : (typeof set.readOnlyNote == 'function' ? set.readOnlyNote() : ''),
+			set.box(null, null, table, [ this.writable !== false ? [ _('Create New'), () => this.edit(null) ] : null, [ _('Manage'), L.url('admin/network/network') ] ].filter(Boolean)),
 			vm && !vm.filtering && vids ? set.info(_('VLAN filtering is off on the LAN bridge, so every port carries every VLAN. The first change in a port profile turns it on.')) : '',
 			this.bridgeSaving ? this.root.querySelector('.u-nw-glob') : this.globals(),
 			set.links([
@@ -596,12 +600,39 @@ return view.extend({
 			row(_('Spanning Tree Protocol'), stpCtl),
 			jumboRow,
 			actionRow,
-			row(_('Port Profiles'), E('a', { 'href': L.url('admin/ports') + '#tab=settings', 'aria-label': _('Create New port profile') }, [ _('Create New') ]))
+			canWrite ? row(_('Port Profiles'), E('a', { 'href': L.url('admin/ports') + '#tab=settings', 'aria-label': _('Create New port profile') }, [ _('Create New') ])) : null
 		].filter(Boolean));
 	},
 
 	edit(s) {
 		const n = s ? s['.name'] : null;
+		if (!this.writable) {
+			if (!n) return;
+			const d = set.dhcpOf(n);
+			const sb = this.sub(s);
+			const dns = optOf(d, 6, ' ');
+			const rdns = L.toArray(s.dns).join(' ');
+			const dhcp = d && d.ignore != '1';
+			const pool = sb && d ? set.dhcpPool(sb.net, d) : null;
+			const rows = [
+				[ _('Router'), uci.get('system', '@system[0]', 'hostname') || _('This router') ],
+				[ _('Gateway IP/Subnet'), sb ? `${sb.ip}/${sb.bits}` : '-' ],
+				[ _('DHCP Mode'), dhcp ? _('DHCP Server') : _('None') ],
+				[ _('DHCP Range Start'), dhcp && pool ? set.n2ip(pool.first) : '-' ],
+				[ _('DHCP Range End'), dhcp && pool ? set.n2ip(pool.last) : '-' ],
+				[ _('DHCP DNS servers'), dhcp ? (dns || _('Automatic')) : '-' ],
+				[ _('Lease Time'), dhcp ? (d.leasetime || set.DHCP_DEFAULTS.leasetime) : '-' ],
+				[ _('DNS servers'), rdns || _('Automatic') ],
+				[ _('Router Advertisement'), !d || d.ra == 'server' ? _('On') : (d.ra == 'disabled' ? _('Off') : d.ra) ],
+				[ _('DHCPv6 Server'), d?.dhcpv6 == 'server' ? _('On') : _('Off') ]
+			];
+			const panel = cui.drawer(label(n), () => set.table([
+				[ _('Setting'), (r) => r[0] ],
+				[ _('Value'), (r) => r[1] ]
+			], rows));
+			this.setupDrawer(panel);
+			return;
+		}
 		const d = n ? set.dhcpOf(n) : null;
 		const sb = s ? this.sub(s) : null;
 		const f = new set.Form();
@@ -864,6 +895,7 @@ return view.extend({
 	},
 
 	save(n, v, bwBefore) {
+		if (!this.writable) return;
 		const name = n || v.name;
 		const m = /^([\d.]+)\/(\d+)$/.exec(v.cidr);
 		const bits = +m[2], net = data.netOf(m[1], bits);
@@ -1006,6 +1038,7 @@ return view.extend({
 	},
 
 	remove(n) {
+		if (!this.writable) return;
 		const vm = vlan.model(vui.io);
 		const vid = vm?.nets.filter((x) => x.name == n && !x.def)[0]?.vid;
 		const network = uci.get('network', n);

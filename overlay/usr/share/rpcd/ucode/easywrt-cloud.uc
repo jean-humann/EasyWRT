@@ -28,6 +28,20 @@ function usage() {
 		usage_cache = { at: time(), value: usage_extra() };
 	return usage_cache.value;
 }
+function summary() {
+	const info = storage('cloudStatus');
+	if (!info || info.error) return info && info.error ? { error: info.error } : {
+		configured: false, provider: 'cloudflare', interval: 30, active: false, lastUpload: null, lastError: false
+	};
+	return {
+		configured: !!info.configured,
+		provider: info.provider == 'turso' || info.provider == 'easywrt' ? info.provider : 'cloudflare',
+		interval: info.interval,
+		active: !!info.active,
+		lastUpload: +info.lastUpload || null,
+		lastError: !!info.lastError
+	};
+}
 function pairPoll() {
 	let result = cloud('pair_poll');
 	if (result.ok && result.status == 'ok') {
@@ -42,6 +56,7 @@ function pairPoll() {
 }
 return { 'easywrt.cloud': {
 	status: { call: () => storage('cloudStatus') },
+	summary: { call: summary },
 	connect: { args: { provider: 'cloudflare', origin: '', url: '', token: '', interval: 30, scope: '' }, call: req => select('connect', req.args) },
 	disconnect: { call: () => select('cloudDisconnect') },
 	scope: { args: { scope: '' }, call: req => storage('cloudScope', req.args.scope) },

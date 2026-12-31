@@ -61,6 +61,7 @@ function setup(text) {
 	};
 	globalThis.location = { href: '' };
 	globalThis.fs = { exec_direct: async () => text };
+	cui.logRead = async () => text;
 	const env = {
 		view: { extend: x => x }, dom: { content }, fs: globalThis.fs, ui, data, cui, E, _: x => x,
 		L: { url: p => '/luci/' + p, resolveDefault: (p, f) => Promise.resolve(p).catch(() => f) },

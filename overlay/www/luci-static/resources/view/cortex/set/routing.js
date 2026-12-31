@@ -51,11 +51,15 @@ return view.extend({
 	load() {
 		const ip = (f) => L.resolveDefault(fs.exec('/sbin/ip', [ f, 'route', 'show', 'table', 'all' ]), null).then((r) => r?.code === 0 && r.stdout ? r.stdout : null);
 
-		return Promise.all([ set.useStyles(), uci.load('network'), set.ifaces(), ip('-4'), ip('-6') ]);
+		return Promise.all([
+			set.useStyles(), uci.load('network'), set.ifaces(), ip('-4'), ip('-6'),
+			typeof set.canWrite == 'function' ? set.canWrite([ 'admin', 'settings', 'policy', 'routing' ]) : true
+		]);
 	},
 
-	render([ , , ifaces, r4, r6 ]) {
+	render([ , , ifaces, r4, r6, writable ]) {
 		this.ifaces = ifaces || [];
+		this.writable = writable !== false;
 		this.live = r4 != null || r6 != null ? this.parse(r4 || '', false).concat(this.parse(r6 || '', true)) : this.fromDump();
 		this.type = 'all';
 		this.sel = { fam: new Set(), iface: new Set(), state: new Set() };
@@ -66,7 +70,7 @@ return view.extend({
 		const h = location.hash;
 		const sid = /^#route=(.+)$/.exec(h);
 
-		if (h == '#new' || sid) {
+		if (this.writable && (h == '#new' || sid)) {
 			history.replaceState(null, '', location.pathname);
 			this.edit(sid ? uci.get('network', decodeURIComponent(sid[1])) : null);
 		}
@@ -158,7 +162,7 @@ return view.extend({
 
 		dom.content(this.root, [
 			E('div', { 'class': 'u-pt-side' }, [
-				E('button', { 'type': 'button', 'class': 'btn u-pt-new', 'click': () => this.edit(null) }, [ _('Create New Route') ]),
+				this.writable ? E('button', { 'type': 'button', 'class': 'btn u-pt-new', 'click': () => this.edit(null) }, [ _('Create New Route') ]) : '',
 				E('div', { 'class': 'u-pt-types', 'role': 'radiogroup', 'aria-label': _('Route Type') }, TYPES.filter(([k]) => k === 'all' || k === this.type || n(k)).map(([ k, t ]) => E('label', { class: 'u-check' }, [
 					E('input', { type: 'radio', name: 'u-rtype', checked: this.type === k ? '' : null,
 						'change': () => { this.type = k; redraw(); } }), E('span', {}, [ `${t} (${n(k)})` ]) ]))),
@@ -169,8 +173,9 @@ return view.extend({
 					'click': () => { this.type = 'all'; Object.values(this.sel).forEach((s) => s.clear()); redraw(); } }, [ _('Clear Filters') ])
 			]),
 			E('div', { 'class': 'u-pt-main' }, [
+				this.writable ? '' : (typeof set.readOnlyNote == 'function' ? set.readOnlyNote() : ''),
 				set.table([
-					[ _('Destination'), (r) => E('span', { 'class': r.installed ? null : 'u-muted' }, [ r.s ? E('button', { type: 'button', class: 'u-link', click: () => this.edit(r.s) }, [r.dest]) : r.dest ]) ],
+					[ _('Destination'), (r) => E('span', { 'class': r.installed ? null : 'u-muted' }, [ r.s && this.writable ? E('button', { type: 'button', class: 'u-link', click: () => this.edit(r.s) }, [r.dest]) : r.dest ]) ],
 					[ _('Gateway'), (r) => r.via || '-' ],
 					[ _('Interface'), (r) => r.iface || '-' ],
 					[ _('Table'), r => r.table ],
@@ -186,6 +191,7 @@ return view.extend({
 
 	/* a static route (network route / route6) in the drawer */
 	edit(s) {
+		if (!this.writable) return;
 		const f = new set.Form();
 		const ifs = uci.sections('network', 'interface').map((i) => i['.name']).filter((n) => n != 'loopback');
 		const old = s ? target(s) : null;

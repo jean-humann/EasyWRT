@@ -27,11 +27,17 @@ const kindOf = (s) => (/(mac|net|ip)$/.exec(L.toArray(s.match)[0] || '') || [ , 
 
 return view.extend({
 	load() {
-		return Promise.all([ set.useStyles(), uci.load([ 'firewall', 'network' ]), set.leases() ]);
+		return Promise.all([
+			set.useStyles(),
+			uci.load([ 'firewall', 'network' ]),
+			set.leases(),
+			typeof set.canWrite == 'function' ? set.canWrite([ 'admin', 'settings', 'policy', 'objects' ]) : true
+		]);
 	},
 
-	render([ , , leases ]) {
+	render([ , , leases, writable ]) {
 		this.leases = (leases?.dhcp_leases || []).filter((l) => l.macaddr);
+		this.writable = writable !== false;
 		this.root = E('div', { 'class': 'u-set' });
 		this.list();
 
@@ -48,6 +54,7 @@ return view.extend({
 		const host = (mac) => this.leases.filter((l) => l.macaddr.toLowerCase() == mac.toLowerCase())[0]?.hostname;
 
 		dom.content(this.root, [
+			this.writable ? '' : (typeof set.readOnlyNote == 'function' ? set.readOnlyNote() : ''),
 			set.box(null, null, [
 				set.info(_('An object names a group of devices, addresses or networks once, so a firewall policy can match the group as its source or destination. Pick it under Zones or Policy Table › Create New Policy.')),
 				set.table([
@@ -55,20 +62,21 @@ return view.extend({
 					[ _('Type'), (s) => KNAME[kindOf(s)] ],
 					[ _('Members'), (s) => {
 						const e = list(s.entry);
-						const t = e.slice(0, 3).map((x) => kindOf(s) == 'mac' && host(x) ? `${host(x)} (${x})` : x);
+						const t = (this.writable ? e.slice(0, 3) : e).map((x) => kindOf(s) == 'mac' && host(x) ? `${host(x)} (${x})` : x);
 
-						return s.loadfile ? _('From file %s').format(s.loadfile) : e.length > 3 ? `${t.join(', ')} +${e.length - 3}` : t.join(', ') || '-';
+						return s.loadfile ? _('From file %s').format(s.loadfile) : this.writable && e.length > 3 ? `${t.join(', ')} +${e.length - 3}` : t.join(', ') || '-';
 					} ],
 					[ _('Used By'), (s) => { const u = this.users(s.name); return u.length ? u.map((r) => r.name || r['.name']).join(', ') : '-'; } ],
 					[ _('Status'), (s) => set.status(s.enabled != '0') ]
-				], sets, (s) => this.edit(s), _('No objects yet.')),
-				set.links([ [ _('Create New Object'), () => this.edit(null) ], [ _('Policy Table'), L.url('admin/settings/policy/table') ] ])
+				], sets, this.writable ? (s) => this.edit(s) : null, _('No objects yet.')),
+				set.links([ this.writable ? [ _('Create New Object'), () => this.edit(null) ] : null, [ _('Policy Table'), L.url('admin/settings/policy/table') ] ])
 			]),
 			set.info(_('Create a policy in the Policy Table to use an object as a source or destination.'))
 		]);
 	},
 
 	edit(s) {
+		if (!this.writable) return;
 		const f = new set.Form();
 		const kind = s ? kindOf(s) : 'mac';
 		const ent = list(s?.entry);

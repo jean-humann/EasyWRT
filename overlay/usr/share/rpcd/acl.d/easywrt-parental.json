@@ -6,6 +6,9 @@
 				"easywrt.parental": [
 					"status",
 					"review"
+				],
+				"luci-rpc": [
+					"getDHCPLeases"
 				]
 			}
 		},

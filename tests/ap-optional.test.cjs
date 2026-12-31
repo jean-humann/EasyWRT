@@ -642,7 +642,7 @@ function profilesEnv(copy, modules, permission, overrides = {}) {
     bandLabel: b => b || '', icon: () => E('span'), signalLevel: () => ({ tone: 'ok', word: 'Good' })
   };
   const set = {
-    useStyles: async () => {}, loadOpt: async () => [],
+    useStyles: async () => {}, canWrite: async () => true, loadOpt: async () => [],
     status: (live, text) => E('span', {}, [text]),
     box: (title, icon, body) => {
       const el = E('section', { 'class': 'u-sbox' }, [E('div', { 'class': 'u-sbox-h' }, [E('span', {}, [title])]), ...body]);
@@ -777,7 +777,7 @@ function devicesEnv(copy, modules, permission) {
   const chart = { card: () => E('div'), rrd: async () => null };
   const uci = { load: async () => {}, sections: () => [], get: () => ({}) };
   const set = {
-    useStyles: async () => {}, radios: async () => [], MTU_MIN: 576, MTU_MAX: 9000,
+    useStyles: async () => {}, canWrite: async () => true, radios: async () => [], MTU_MIN: 576, MTU_MAX: 9000,
     Form: function () { this.node = E('div'); }, editor: () => E('div'), put() {}, delete() {}, has() {}, add() {}, cidr: () => ''
   };
   const radio = { devices: () => [], load: async () => ({}), rows: () => {} };

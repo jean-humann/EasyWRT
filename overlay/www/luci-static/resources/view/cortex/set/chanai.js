@@ -139,6 +139,7 @@ return view.extend({
 		this.apRoute = await routeAllowed([ 'admin', 'settings', 'accesspoints' ]);
 		this.wifiRoute = await routeAllowed([ 'admin', 'settings', 'wifi' ]);
 		this.steeringRoute = await routeAllowed([ 'admin', 'settings', 'profiles' ]);
+		this.writable = typeof set.canWrite == 'function' ? (await set.canWrite([ 'admin', 'settings', 'wifi', 'chanai' ])) !== false : true;
 		this.aps = await paired(this.apRoute);
 		const target = new URLSearchParams(location.search).get('ap');
 		this.ap = this.apRoute ? this.aps.find(a => a.id === target && a.chanai) : null;
@@ -200,8 +201,10 @@ return view.extend({
 		this.mode = E('span');
 		const settings = panel(_('Scan settings'), this.mode, [this.summary, cfg ? this.settingsBox() : '']);
 		dom.content(this.root, [
-			chanai.tabs('chanai', true, this.steeringRoute), this.chooser, this.alerts,
-			E('div', { class: 'ew-ai-line' }, [this.current, E('div', { class: 'ew-ai-actions' }, [radio, this.scan])]),
+			chanai.tabs('chanai', true, this.steeringRoute),
+			this.writable !== false ? '' : (typeof set.readOnlyNote == 'function' ? set.readOnlyNote() : ''),
+			this.chooser, this.alerts,
+			E('div', { class: 'ew-ai-line' }, [this.current, E('div', { class: 'ew-ai-actions' }, [radio, this.writable !== false ? this.scan : ''])]),
 			this.map, this.live, E('div', { class: 'ew-ai-grid' }, [this.env, settings]), this.histNode
 		]);
 		this.drawLive();
@@ -229,12 +232,12 @@ return view.extend({
 			E('p', {}, [_('Scans run one at a time on this router and participating APs. Devices may pause briefly. No changes are applied. Keep this page open until the scans finish.')])
 		], _('Scan network'), () => this.scanNetwork(scan, picker)) }, [_('Scan network')]);
 		return E('div', { class: 'ew-ai-line' }, [E('label', {}, [_('Access point'), ' ', picker]),
-			this.aps.some(a => a.chanai) ? scan : '', this.progress,
+			this.writable !== false && this.aps.some(a => a.chanai) ? scan : '', this.progress,
 			this.apRoute === true ? E('a', { class: 'u-link', href: L.url('admin/settings/accesspoints') }, [_('Manage access points')]) : '']);
 	},
 
 	async scanNetwork(button, picker) {
-		if (this.scanning) return;
+		if (this.writable === false || this.scanning) return;
 		this.scanning = button.disabled = picker.disabled = true;
 		this.drawLive();
 		let count = 0;
@@ -473,7 +476,7 @@ return view.extend({
 	/* the last request failed: say why; busy devices may be overridden */
 	noteNode(r) {
 		const n = this.note;
-		const again = !this.ap && chanai.FORCEABLE[n.error] && (n.cmd == 'optimize' || (n.cmd == 'apply' && r?.plan?.id == n.plan_id));
+		const again = this.writable !== false && !this.ap && chanai.FORCEABLE[n.error] && (n.cmd == 'optimize' || (n.cmd == 'apply' && r?.plan?.id == n.plan_id));
 
 		return E('div', { 'class': 'u-sinfo warn' }, [ data.icon('triangle-alert'), E('span', {}, [
 			n.cmd == 'apply' ? _('The channel was not changed. %s').format(chanai.error(n.error, n.message, this.st)) :
@@ -494,6 +497,7 @@ return view.extend({
 
 	/* queue a request; the daemon's answer arrives in status (last_request) */
 	send(radio, cmd, local, plan_id) {
+		if (this.writable === false) return Promise.resolve(null);
 		this.note = null;
 		const remoteAllowed = this.apRoute !== false;
 		const p = this.ap
@@ -513,6 +517,7 @@ return view.extend({
 	},
 
 	confirmOptimize(r, force) {
+		if (this.writable === false) return;
 		const band = [this.ap?.name, chanai.BAND[r.band] || r.name].filter(Boolean).join(' · ');
 
 		this.modal(_('Scan %s now?').format(band), [
@@ -525,6 +530,7 @@ return view.extend({
 	},
 
 	confirmApply(r, force) {
+		if (this.writable === false) return;
 		const p = r.plan;
 
 		if (!p) return;
@@ -556,12 +562,12 @@ return view.extend({
 			E('div', { class: 'ew-ai-line' }, [E('div', {}, [
 				E('div', { class: 'ew-ai-title' }, [cui.dot('warn'), p.forced ? _('New channel recommended for %s').format(band) : _('A better channel was found for %s').format(band)]),
 				E('small', {}, [[scanned && _('Scanned %s').format(scanned), p.expires && _('Expires %s').format(when(p.expires))].filter(Boolean).join(' · ')])
-			]), E('div', { class: 'ew-ai-actions' }, [
+			]), this.writable !== false ? E('div', { class: 'ew-ai-actions' }, [
 				E('button', { type: 'button', class: 'btn', disabled: working ? '' : null,
 					click: () => this.send(r.name, 'dismiss', () => chanai.dismiss(r.name, p.id), p.id) }, [_('Keep current')]),
 				E('button', { type: 'button', class: 'btn cbi-button-action important', disabled: working ? '' : null,
 					click: () => this.confirmApply(r, false) }, [_('Apply channel %d').format(b.channel)])
-			])]),
+			]) : '']),
 			E('div', { class: 'ew-ai-grid' }, [
 				panel(_('Current and proposed'), [band, width(r.width)].join(' · '), [comparison(r),
 					E('div', { class: 'ew-ai-line' }, [_('Channel width stays the same.'), _('The score estimates channel cost.')])]),
@@ -697,6 +703,7 @@ return view.extend({
 		let init = f.values();
 
 		btn.addEventListener('click', () => {
+			if (this.writable === false) return;
 			msg.className = 'u-ebar-msg';
 
 			if (!f.validate()) return;
@@ -737,10 +744,12 @@ return view.extend({
 			}).finally(() => { btn.disabled = false; });
 		});
 		f.refresh();
+		if (this.writable === false)
+			f.node.querySelectorAll('input, select, textarea, button:not(.u-fold)').forEach((el) => { el.disabled = true; });
 
 		return E('details', { class: 'ew-ai-settings', id: 'chanai-settings', open: c.enabled ? null : '' }, [
 			E('summary', {}, [_('Configure scan settings')]), f.node,
-			E('div', { 'class': 'u-frow' }, [ E('div', { 'class': 'u-flabel' }), E('div', { 'class': 'u-sacts' }, [ btn, msg ]) ])
+			this.writable !== false ? E('div', { 'class': 'u-frow' }, [ E('div', { 'class': 'u-flabel' }), E('div', { 'class': 'u-sacts' }, [ btn, msg ]) ]) : ''
 		]);
 	},
 

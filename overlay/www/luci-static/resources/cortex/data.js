@@ -77,7 +77,10 @@ const callDevices = rpc.declare({ object: 'luci-rpc', method: 'getNetworkDevices
  * interface is asked only for running interfaces.
  */
 const callWireless = rpc.declare({ object: 'luci-rpc', method: 'getWirelessDevices', expect: { '': {} } });
-const callWirelessNetifd = rpc.declare({ object: 'network.wireless', method: 'status', expect: { '': {} } });
+const callWirelessSafe = rpc.declare({ object: 'easywrt.wireless', method: 'status', expect: { '': {} } });
+function readWireless() {
+	return quiet(shared('wireless', callWireless), {}).then((w) => Object.keys(w || {}).length ? w : quiet(shared('wireless-safe', callWirelessSafe), {}));
+}
 const callIwinfo = rpc.declare({ object: 'iwinfo', method: 'info', params: [ 'device' ], expect: { '': {} } });
 const callHints = rpc.declare({ object: 'luci-rpc', method: 'getHostHints', expect: { '': {} } });
 const callLeases = rpc.declare({ object: 'luci-rpc', method: 'getDHCPLeases', expect: { '': {} } });
@@ -887,7 +890,7 @@ return baseclass.extend({
 
 	ifaces: () => quiet(shared('ifaces', callIfaces), []),
 	ports: () => quiet(shared('ports', callPorts), []),
-	radios: () => quiet(shared('wireless', callWireless), {}),
+	radios: () => readWireless(),
 	info: () => quiet(shared('info', callInfo), {}),
 	devStatus(name) { return quiet(callDevStatus(name), null); },
 	/* luci-rpc network devices and DHCP leases, file.exec (raw: the caller handles errors) */
@@ -1021,7 +1024,7 @@ return baseclass.extend({
 
 	/* Radio and association data, also used by Settings without client details. */
 	wireless(polling = false, devicesP = null) {
-		const read = () => quiet(shared('wireless', callWireless), {});
+		const read = () => readWireless();
 		const upP = devicesP ? Promise.resolve(devicesP).then((devices) => Object.keys(devices || {})
 			.filter((d) => devices[d]?.wireless && devices[d]?.up).sort().join(',')) : Promise.resolve(null);
 
@@ -1040,7 +1043,7 @@ return baseclass.extend({
 			upP.then((up) => { if (up !== null) wirelessUp = up; });
 		}
 
-		return quiet(raw, {}).then((w) => Object.keys(w || {}).length ? w : quiet(callWirelessNetifd(), {})).then((wireless) => {
+		return quiet(raw, {}).then((w) => Object.keys(w || {}).length ? w : quiet(callWirelessSafe(), {})).then((wireless) => {
 			const radios = [];
 			const wifaces = [];
 			const iwinfo = [];
