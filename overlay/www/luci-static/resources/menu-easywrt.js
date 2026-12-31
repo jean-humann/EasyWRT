@@ -333,8 +333,9 @@ return baseclass.extend({
 			errEl.hidden = !msg;
 		};
 
+		let active = true;
 		const saveBtn = E('button', { 'type': 'submit', 'class': 'btn cbi-button-action' }, [ _('Save') ]);
-		const cancelBtn = E('button', { 'type': 'button', 'class': 'btn', 'click': () => ui.hideModal?.() }, [ _('Cancel') ]);
+		const cancelBtn = E('button', { 'type': 'button', 'class': 'btn', 'click': () => { active = false; ui.hideModal?.(); } }, [ _('Cancel') ]);
 
 		const errMessages = {
 			invalid_password: _('Current password is incorrect.'),
@@ -353,10 +354,11 @@ return baseclass.extend({
 				const cfm = cfmInput.value;
 				if (!cur)
 					return setErr(_('Enter your current password.'));
-				if (next.length < 8)
-					return setErr(_('New password must be at least 8 characters.'));
-				if (next.length > 128)
-					return setErr(_('New password must be 128 characters or fewer.'));
+				const nextBytes = new TextEncoder().encode(next).length;
+				if (nextBytes < 8)
+					return setErr(_('New password must be at least 8 bytes.'));
+				if (nextBytes > 128)
+					return setErr(_('New password must be 128 bytes or fewer.'));
 				if (next != cfm)
 					return setErr(_('New passwords do not match.'));
 
@@ -364,14 +366,21 @@ return baseclass.extend({
 				saveBtn.disabled = true;
 				Promise.resolve().then(() => callChangeMyPassword(cur, next)).then((res) => {
 					if (res?.ok) {
-						ui.hideModal?.();
-						if (typeof ui.addNotification == 'function')
-							ui.addNotification(null, E('p', {}, [ _('Password updated.') ]), 'info');
+						if (active) {
+							active = false;
+							ui.hideModal?.();
+							if (typeof ui.addNotification == 'function')
+								ui.addNotification(null, E('p', {}, [ _('Password updated.') ]), 'info');
+						}
 						return;
 					}
+					if (!active)
+						return;
 					saveBtn.disabled = false;
 					setErr(errMessages[res?.error] || _('Could not update password.'));
 				}).catch(() => {
+					if (!active)
+						return;
 					saveBtn.disabled = false;
 					setErr(_('Could not update password.'));
 				});
