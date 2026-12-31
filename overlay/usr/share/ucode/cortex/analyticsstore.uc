@@ -65,7 +65,7 @@ function encode(obj, max) {
 	return data;
 }
 
-function atomicWrite(base, name, data, max) {
+function atomicWrite(base, name, data, max, before) {
 	max = max || MAX_BYTES;
 	let target = base + '/' + name;
 	let st = fs.lstat(target);
@@ -88,11 +88,30 @@ function atomicWrite(base, name, data, max) {
 			fs.unlink(tmp);
 			return false;
 		}
-		if (fs.rename(tmp, target)) return true;
+		if ((!before || before()) && fs.rename(tmp, target)) return true;
 		fs.unlink(tmp);
 		return false;
 	}
 	return false;
+}
+
+// Router copy of history the approved drive has not received yet.
+function unsavedPath(key) {
+	return FLASH_DIR + '/unsaved-' + key + '.json';
+}
+
+// The copy also names its drive, so leave room beside full-size history.
+function unsavedMax(key) {
+	return keyMax(key, 'flash') + 512;
+}
+
+// Runs just before the drive's file is replaced. Adding the copy again after a
+// reboot would count traffic twice.
+function dropUnsaved(key) {
+	if (!fs.lstat(unsavedPath(key))) return true;
+	if (!fs.unlink(unsavedPath(key))) return false;
+	system([ 'sync' ]); // A power cut must not bring the copy back.
+	return true;
 }
 
 export function read(key) {
@@ -116,11 +135,7 @@ export function stamp(key) {
 	return st.size + ':' + st.mtime + ':' + st.inode;
 };
 
-export function write(key, obj) {
-	if (!validKey(key)) return false;
-	let max = ramMax(key);
-	let data = encode(obj, max);
-	if (data == null) return false;
+function ramWrite(name, data, max) {
 	let st = fs.lstat(RAM_DIR);
 	if (!st) {
 		fs.mkdir(RAM_DIR, 0o700);
@@ -136,10 +151,77 @@ export function write(key, obj) {
 		if (private(cur) && cur.inode == st.inode &&
 		    cur.dev.major + ':' + cur.dev.minor == st.dev.major + ':' + st.dev.minor &&
 		    hasSpace(RAM_DIR, length(data)))
-			ok = atomicWrite(RAM_DIR, key + '.json', data, max);
+			ok = atomicWrite(RAM_DIR, name, data, max);
 	} catch (e) { ok = false; }
 	lock.close();
 	return ok;
+}
+
+export function write(key, obj) {
+	if (!validKey(key)) return false;
+	let max = ramMax(key);
+	let data = encode(obj, max);
+	if (data == null) return false;
+	return ramWrite(key + '.json', data, max);
+};
+
+const PENDING_MAX = 4096;
+
+function pendingRead() {
+	let path = RAM_DIR + '/pending.json';
+	let st = fs.lstat(path);
+	if (!st) return { ok: true, entries: {} };
+	if (!private(fs.lstat(RAM_DIR)) || !privateFile(st, PENDING_MAX)) return { ok: false };
+	try {
+		let raw = fs.readfile(path, PENDING_MAX + 1);
+		if (type(raw) != 'string' || length(raw) > PENDING_MAX) return { ok: false };
+		let v = json(raw);
+		if (type(v) != 'object' || !v || type(v) == 'array') return { ok: false };
+		let entries = {};
+		for (let k, val in v) {
+			if (!validKey(k)) return { ok: false };
+			if (val == null) { entries[k] = ''; continue; }
+			if (type(val) != 'string' || length(val) > 256) return { ok: false };
+			entries[k] = val;
+		}
+		return { ok: true, entries };
+	} catch (e) { return { ok: false }; }
+}
+
+function pendingWrite(entries) {
+	let data = encode(entries, PENDING_MAX);
+	if (data == null) return false;
+	return ramWrite('pending.json', data, PENDING_MAX);
+}
+
+// A recorded stamp means a merge was interrupted. If the RAM file changed since,
+// the merged write landed; otherwise it must run again. Settle this before any
+// capture, which would change the stamp too.
+function settle(entries) {
+	let landed = false, changed = false;
+	for (let key in keys(entries)) {
+		if (entries[key] == '') continue;
+		let cur = stamp(key);
+		if (cur != null && cur != entries[key]) { delete entries[key]; landed = true; }
+		else entries[key] = '';
+		changed = true;
+	}
+	return { ok: !changed || pendingWrite(entries), landed };
+}
+
+// Record keys whose RAM data lacks the target's saved history before capture.
+export function markPending() {
+	let p = pendingRead();
+	if (!p.ok || !settle(p.entries).ok) return false;
+	let changed = false;
+	for (let key in KEYS) {
+		if (read(key) != null) continue;
+		if (exists(p.entries, key)) continue;
+		p.entries[key] = '';
+		changed = true;
+	}
+	if (!changed) return true;
+	return pendingWrite(p.entries);
 };
 
 // Keep the parts of a scan identity that survive a reboot or re-enumeration.
@@ -213,6 +295,27 @@ export function usbReady() {
 	return t.mode == 'usb';
 };
 
+// Everything the status RPC shows, from one drive scan.
+export function usbInfo() {
+	let t = usbTarget(true);
+	let out = { ready: t.mode == 'usb', pending: true };
+	try {
+		let p = pendingRead();
+		out.pending = !p.ok || length(keys(p.entries)) > 0;
+		if (t.mode == 'usb') {
+			let saved = null;
+			for (let key in KEYS) {
+				let st = fs.lstat(t.path + '/' + key + '.json');
+				if (!st || !privateFile(st, keyMax(key, 'usb'))) continue;
+				if (saved == null || st.mtime > saved) saved = st.mtime;
+			}
+			if (saved != null) out.saved = saved;
+		}
+	} catch (e) {}
+	if (t.fd) t.fd.close();
+	return out;
+};
+
 // Sampler processes pin their storage mode at startup so a marker change
 // during an asynchronous stop cannot redirect an in-flight checkpoint.
 export function pin() {
@@ -268,6 +371,8 @@ function target() {
 
 export function checkpoint(force) {
 	if (changed()) return { error: 'changed' };
+	let pending = pendingRead();
+	if (!pending.ok || length(keys(pending.entries))) return { error: 'pending' };
 	let t = target();
 	if (t.skipped) return { ok: true, skipped: t.skipped };
 	if (t.error) return { error: t.error };
@@ -275,7 +380,7 @@ export function checkpoint(force) {
 	try {
 		if (changed()) result = { error: 'changed' };
 		else {
-			let now = time(), items = [], total = 0, due = false;
+			let now = time(), items = [], due = false;
 			for (let key in KEYS) {
 				let max = keyMax(key, t.mode);
 				let st = fs.lstat(t.path + '/' + key + '.json');
@@ -287,17 +392,21 @@ export function checkpoint(force) {
 				let data = encode(val, max);
 				if (data == null) { result = { error: 'data' }; break; }
 				push(items, { key, data, max });
-				total += length(data);
 			}
 			if (!result.error && !due && !force) result = { ok: true, skipped: 'interval' };
 			if (!result.error && !result.skipped && length(items)) {
 				if (changed()) result = { error: 'changed' };
-				else if (!hasSpace(t.path, total)) result = { error: 'space' };
-				else for (let item in items)
-					if (!atomicWrite(t.path, item.key + '.json', item.data, item.max)) {
+				else for (let item in items) {
+					if (!hasSpace(t.path, length(item.data))) {
+						result = { error: 'space' };
+						break;
+					}
+					if (!atomicWrite(t.path, item.key + '.json', item.data, item.max,
+						() => t.mode != 'usb' || dropUnsaved(item.key))) {
 						result = { error: 'write' };
 						break;
 					}
+				}
 			}
 		}
 	} catch (e) { result = { error: 'storage' }; }
@@ -311,7 +420,7 @@ export function switchCheck() {
 	let t = target();
 	if (t.skipped) return { ok: true };
 	if (t.error) return { error: t.error };
-	let result = { ok: true };
+	let result = { ok: true }, pending = pendingRead();
 	try {
 		for (let key in KEYS) {
 			let max = keyMax(key, t.mode);
@@ -327,6 +436,9 @@ export function switchCheck() {
 			let saved = encode(val, max);
 			if (saved == null) { result = { error: 'data' }; break; }
 			let ram = read(key);
+			// Restore merges pending keys, so different saved history is not a conflict.
+			// An interrupted merge may already have landed, so that still counts as one.
+			if (pending.ok && pending.entries[key] === '') continue;
 			if (ram != null && saved != encode(ram, max)) { result = { error: 'conflict' }; break; }
 		}
 	} catch (e) { result = { error: 'storage' }; }
@@ -334,7 +446,25 @@ export function switchCheck() {
 	return result;
 };
 
-export function restore() {
+// Without an RTC the clock can start behind the saved history until NTP syncs,
+// and collectors drop buckets that look like the future.
+function clockUnset(st) {
+	let up = fs.readfile('/proc/uptime', 32);
+	return !!up && +split(up, ' ')[0] < 600 && st.mtime > time() + 60;
+}
+
+function loadSaved(path, st, max) {
+	if (!privateFile(st, max)) return null;
+	let raw = fs.readfile(path, max + 1);
+	if (type(raw) != 'string' || length(raw) > max) return null;
+	let val;
+	try { val = json(raw); } catch (e) { val = null; }
+	if (type(val) != 'object' && type(val) != 'array') return null;
+	if (encode(val, max) == null) return null;
+	return val;
+}
+
+export function restore(mergers) {
 	if (changed()) return { error: 'changed' };
 	let t = target();
 	if (t.skipped) return { ok: true, skipped: t.skipped };
@@ -343,28 +473,117 @@ export function restore() {
 	try {
 		if (changed()) result = { error: 'changed' };
 		else {
-			let items = [];
-			for (let key in KEYS) {
-				if (read(key) != null) continue;
-				let max = keyMax(key, t.mode);
-				let path = t.path + '/' + key + '.json';
-				let st = fs.lstat(path);
-				if (!st) continue;
-				if (!privateFile(st, max)) { result = { error: 'data' }; break; }
-				let raw = fs.readfile(path, max + 1);
-				if (type(raw) != 'string' || length(raw) > max) { result = { error: 'data' }; break; }
-				let val;
-				try { val = json(raw); } catch (e) { val = null; }
-				if (type(val) != 'object' && type(val) != 'array') { result = { error: 'data' }; break; }
-				if (encode(val, max) == null) { result = { error: 'data' }; break; }
-				push(items, { key, val });
+			let p = pendingRead();
+			let settled = p.ok ? settle(p.entries) : null;
+			if (!settled?.ok) result = { error: 'pending' };
+			else {
+				let plan = [], merged = settled.landed;
+				for (let key in KEYS) {
+					let ram = read(key);
+					let isPending = exists(p.entries, key);
+					let max = keyMax(key, t.mode);
+					let path = t.path + '/' + key + '.json';
+					let st = fs.lstat(path);
+					if (!isPending && (ram != null || !st)) continue;
+					if (st && clockUnset(st)) { result = { error: 'clock' }; break; }
+					if (!isPending) {
+						let saved = loadSaved(path, st, max);
+						if (saved == null) { result = { error: 'data' }; break; }
+						push(plan, { key, action: 'load', val: saved });
+						continue;
+					}
+					if (!st) { push(plan, { key, action: 'clear' }); continue; }
+					let saved = loadSaved(path, st, max);
+					if (saved == null) { result = { error: 'data' }; break; }
+					// Regional samples can exist without a RAM file when every write failed.
+					if (ram == null && key != 'regions') {
+						push(plan, { key, action: 'load', val: saved });
+						continue;
+					}
+					let fn = type(mergers) == 'object' && mergers ? mergers[key] : null;
+					if (type(fn) != 'function') { result = { error: 'merge' }; break; }
+					let val = fn(saved, ram);
+					if (val == null) { result = { error: 'merge' }; break; }
+					push(plan, { key, action: 'merge', val });
+				}
+				if (!result.error) {
+					for (let item in plan) {
+						let key = item.key;
+						if (item.action == 'clear') {
+							delete p.entries[key];
+							if (!pendingWrite(p.entries)) { result = { error: 'pending' }; break; }
+							continue;
+						}
+						let isPending = exists(p.entries, key);
+						if (isPending) {
+							let cur = stamp(key);
+							p.entries[key] = cur == null ? 'none' : cur;
+							if (!pendingWrite(p.entries)) { result = { error: 'pending' }; break; }
+						}
+						if (!write(key, item.val)) { result = { error: 'write' }; break; }
+						if (isPending) {
+							delete p.entries[key];
+							if (!pendingWrite(p.entries)) { result = { error: 'pending' }; break; }
+							if (item.action == 'merge') merged = true;
+						}
+					}
+				}
+				if (!result.error && changed()) result = { error: 'changed' };
+				if (!result.error && merged) {
+					if (t.fd) { t.fd.close(); t.fd = null; }
+					let cp = checkpoint(true);
+					if (cp && cp.error) result = { error: cp.error };
+					else if (cp && cp.skipped) result = { ok: true, skipped: cp.skipped };
+				}
 			}
-			if (!result.error && changed()) result = { error: 'changed' };
-			if (!result.error)
-				for (let item in items)
-					if (!write(item.key, item.val)) { result = { error: 'write' }; break; }
 		}
 	} catch (e) { result = { error: 'storage' }; }
 	if (t.fd) t.fd.close();
+	return result;
+};
+
+// While the drive cannot be saved to, copy RAM history to the router once a day
+// and on stop, so a reboot does not lose it. It belongs to the approved drive.
+export function keepUnsaved(force) {
+	if (pin() != 'usb' || !pinnedDrive || changed()) return true;
+	if (!private(fs.lstat(FLASH_DIR))) return false;
+	let p = pendingRead();
+	if (!p.ok) return false;
+	let ok = true;
+	for (let key in KEYS) {
+		let max = unsavedMax(key), path = unsavedPath(key);
+		let st = fs.lstat(path), now = time();
+		if (st && !force && st.mtime <= now && now - st.mtime < 86400) continue;
+		let val = read(key);
+		if (val == null) continue;
+		let entry = p.entries[key];
+		let data = encode({ drive: pinnedDrive,
+			pending: entry != null && (entry == '' || entry == stamp(key)), data: val }, max);
+		if (data == null || !hasSpace(FLASH_DIR, length(data)) ||
+		    !atomicWrite(FLASH_DIR, 'unsaved-' + key + '.json', data, max)) ok = false;
+	}
+	return ok;
+};
+
+// After a reboot, put the router copy back in RAM before anything is captured.
+export function loadUnsaved() {
+	if (pin() != 'usb' || !pinnedDrive) return { ok: true };
+	if (!private(fs.lstat(FLASH_DIR))) return { error: 'directory' };
+	let p = pendingRead();
+	if (!p.ok) return { error: 'pending' };
+	let result = { ok: true };
+	for (let key in KEYS) {
+		let path = unsavedPath(key), st = fs.lstat(path);
+		if (!st || read(key) != null) continue;
+		if (clockUnset(st)) return { error: 'clock' };
+		let copy = loadSaved(path, st, unsavedMax(key));
+		if (copy == null) { result = { error: 'data' }; continue; }
+		if (copy.drive != pinnedDrive) continue;
+		if (copy.pending) {
+			p.entries[key] = '';
+			if (!pendingWrite(p.entries)) return { error: 'pending' };
+		}
+		if (!write(key, copy.data)) return { error: 'write' };
+	}
 	return result;
 };

@@ -19,17 +19,20 @@
 
 return view.extend({
 	load() {
-		return Promise.all([ set.useStyles(), uci.load([ 'network', 'firewall' ]), wg.missing(), wg.instances(), set.ifaces() ]);
+		return Promise.all([ set.useStyles(), uci.load([ 'network', 'firewall', 'dhcp' ]), wg.missing(), wg.instances(), set.ifaces(),
+			data.knownClients ? data.knownClients().catch(() => []) : [], wg.needsRestart ? wg.needsRestart() : false, wg.loadTables ? wg.loadTables() : null ]);
 	},
 
-	render([ , , missing, live, ifaces ]) {
+	render([ , , missing, live, ifaces, known, restart ]) {
 		const names = set.wans().map((s) => s['.name']);
 		const wan = ifaces.filter((i) => i.up && names.indexOf(i.interface) >= 0 && i['ipv4-address']?.length)[0];
 		const ip = wan?.['ipv4-address'][0].address || '';
 
 		this.missing = missing;
+		this.restart = !!restart;
 		this.live = live || {};
 		this.ifaces = ifaces || [];
+		this.known = known || [];
 		/* a private WAN address cannot be an endpoint */
 		this.privateIp = data.isPrivate4(ip) ? ip : '';
 		this.wanIp = this.privateIp ? '' : ip;
@@ -49,6 +52,7 @@ return view.extend({
 				_('VPN needs %s. Install the missing packages, then restart the router.').format(this.missing.join(', ')), ' ',
 				E('a', { 'class': 'u-link', 'href': L.url('admin/settings/management') }, [ _('Open Management') ])
 			])),
+			ready && this.restart ? set.info(_('WireGuard is installed but not running yet. VPN tunnels stay down until you restart the router.')) : '',
 			this.privateIp ? set.info(this.reachText()) : '',
 			set.box(_('VPN Server'), 'lock', [
 				set.table([
@@ -66,7 +70,17 @@ return view.extend({
 					[ _('Address'), (r) => L.toArray(r.p.allowed_ips).join(', ') || '-' ],
 					[ _('Last Handshake'), (r) => this.handshake(r.srv, r.p.public_key) ]
 				], clients, (r) => this.editPeer(r.p), _('No clients yet.'))
-			], [ ready ? [ _('Create New'), () => this.createPeer(servers) ] : null ]) : ''
+			], [ ready ? [ _('Create New'), () => this.createPeer(servers) ] : null ]) : '',
+			typeof wg.clientIfaces == 'function' ? set.box(_('VPN Clients'), 'globe', [
+				set.table([
+					[ _('Name'), (s) => s.cortex_name || s['.name'] ],
+					[ _('Status'), (s) => this.clientStatus(s) ],
+					[ _('Networks'), (s) => L.toArray(s.cortex_networks).map((n) => data.netLabel(n)).join(', ') || '-' ],
+					[ _('Devices'), (s) => String(L.toArray(s.cortex_devices).length) ],
+					[ _('Endpoint'), (s) => this.clientEndpoint(s), 'hide-sm' ],
+					[ _('Last Handshake'), (s) => this.clientHandshake(s), 'hide-sm' ]
+				], wg.clientIfaces(), (s) => this.editClient(s), _('No VPN clients yet.'))
+			], [ ready ? [ _('Import VPN'), () => this.editClient(null) ] : null ]) : ''
 		]);
 	},
 
@@ -215,6 +229,125 @@ return view.extend({
 				remove: () => uci.remove('network', p['.name']),
 				removeLabel: _('Remove Client'),
 				removeText: _('Remove this client? Its device can no longer connect.')
+			});
+		});
+	},
+
+	clientPeer(s) { return wg.peersOf(s['.name'])[0]; },
+
+	clientEndpoint(s) {
+		const p = this.clientPeer(s);
+
+		if (!p) return '-';
+		const h = String(p.endpoint_host || '');
+
+		return `${h.indexOf(':') >= 0 ? `[${h}]` : h}:${p.endpoint_port}`;
+	},
+
+	clientUp(s) {
+		return !!this.live[s['.name']] || this.ifaces.some((i) => i.interface == s['.name'] && i.up);
+	},
+
+	clientStatus(s) {
+		if (s.disabled == '1') return set.status(false, _('Off'));
+		const up = this.clientUp(s);
+		const live = this.clientLive(s);
+		if (up && live && !+(live.latest_handshake || 0)) return set.status(false, _('No handshake yet'));
+		return set.status(up, up ? _('Up') : _('Down'));
+	},
+
+	clientLive(s) {
+		const p = this.clientPeer(s);
+
+		return (this.live[s['.name']]?.peers || []).filter((x) => x.public_key == p?.public_key)[0];
+	},
+
+	clientHandshake(s) {
+		return wg.handshake(this.clientLive(s)?.latest_handshake);
+	},
+
+	clientDevices() {
+		const map = new Map();
+		for (const h of uci.sections('dhcp', 'host')) {
+			const mac = L.toArray(h.mac).map((m) => String(m).toUpperCase())[0];
+			if (!mac) continue;
+			map.set(mac, { mac, name: h.name || mac, ip: h.ip || '', reserved: true });
+		}
+		for (const c of this.known) {
+			const mac = String(c.mac || '').toUpperCase();
+			if (!mac) continue;
+			const ip = (c.ipaddrs || []).filter((a) => data.IP4.test(a))[0] || '';
+			const cur = map.get(mac);
+			map.set(mac, { mac, name: cur?.name || c.display || c.name || mac,
+				ip: cur?.ip || ip, reserved: !!cur?.reserved });
+		}
+		return [ ...map.values() ].filter((d) => data.IP4.test(d.ip)).sort((a, b) => a.name.localeCompare(b.name));
+	},
+
+	editClient(s) {
+		const f = new set.Form();
+		const title = s ? (s.cortex_name || s['.name']) : _('Import VPN Client');
+		const devices = this.clientDevices();
+		const deviceByMac = new Map(devices.map((d) => [ d.mac, d ]));
+		const nets = wg.clientNetworks().filter((n) => n.subnets.length);
+		const selectedNets = L.toArray(s?.cortex_networks);
+		const selectedMacs = L.toArray(s?.cortex_devices).map((m) => String(m).toUpperCase());
+		for (const n of selectedNets)
+			if (!nets.some((x) => x.name == n))
+				nets.push({ name: n, subnets: wg.v4Subnets(uci.get('network', n)), zone: set.zoneOf(n) });
+		for (const mac of selectedMacs)
+			if (!deviceByMac.has(mac))
+				deviceByMac.set(mac, { mac, name: mac, ip: '', reserved: true });
+
+		f.input('name', _('Name'), s?.cortex_name || '', { validate: (v) => v.trim() ? null : _('Enter a name.') });
+		if (!s) {
+			const ta = E('textarea', { 'class': 'cbi-input-textarea', 'aria-label': _('WireGuard configuration'), 'rows': '10', 'spellcheck': 'false', 'autocomplete': 'off',
+				'placeholder': _('Paste the provider\'s WireGuard configuration here') });
+			const file = E('input', { 'type': 'file', 'accept': '.conf,.txt', 'change': (ev) => {
+				const picked = ev.target.files?.[0];
+				if (!picked) return;
+				picked.text().then((t) => { ta.value = t; f.changed(); });
+			} });
+			f.add({ key: 'config', ctl: E('div', {}, [ ta, E('label', { 'class': 'u-frow' }, [ _('Or choose a .conf file'), ' ', file ]) ]),
+				get: () => ta.value,
+				validate: (v) => {
+					try { wg.parseConfig(v); return null; }
+					catch (e) { return e.message; }
+				} }, _('WireGuard configuration'));
+		}
+		else
+			f.text(_('Endpoint'), this.clientEndpoint(s));
+		f.multi('networks', _('Local networks'), selectedNets, nets.map((n) => [ n.name, `${data.netLabel(n.name)} — ${n.subnets.join(', ')}` ]),
+			{ help: _('All devices in the selected networks use the VPN.') });
+		f.multi('devices', _('Known devices'), selectedMacs, [ ...deviceByMac.values() ].map((d) => [ d.mac,
+			`${d.name} — ${d.ip || _('no IPv4 address')}${d.reserved ? '' : ' ' + _('(reservation will be created)')}` ]),
+			{ help: _('Only devices with a known IPv4 address or an existing DHCP reservation can be selected. A missing reservation is created with that address.') });
+		f.check('enabled', '', s ? s.disabled != '1' : true, _('Enabled'));
+		f.check('killswitch', '', s ? s.cortex_killswitch != '0' : true, _('Kill switch'), {
+			help: _('Blocks selected clients from using the WAN when the tunnel is down or disabled, and blocks their IPv6 Internet traffic.') });
+		f.text(_('DNS'), wg.dnsNote);
+		f.text(_('Port forwards'), _('Port forwards from the WAN to devices using this VPN may stop working, because their replies leave through the tunnel.'));
+		if (s)
+			f.text(_('Keys'), _('Private and preshared keys are not shown. Remove this VPN client and import the configuration again to change them.'));
+
+		cui.drawer(title, (close) => {
+			const done = () => { close(); this.draw(); };
+
+			return set.editor({
+				title, form: f, creating: !s,
+				applyLabel: s ? null : _('Create'),
+				back: done, saved: done,
+				save: (v) => {
+					const chosen = v.devices.map((mac) => {
+						const d = deviceByMac.get(mac);
+						return { mac, ip: d?.ip || '', name: d?.name || '' };
+					});
+					wg.saveClient({ id: s?.['.name'], name: v.name, text: v.config, networks: v.networks,
+						devices: chosen, enabled: v.enabled, killswitch: v.killswitch });
+				},
+				remove: s ? () => wg.removeClient(s['.name']) : null,
+				removeLabel: _('Remove VPN Client'),
+				removeText: _('Remove this VPN client? Its devices and networks will use the WAN again.')
 			});
 		});
 	},

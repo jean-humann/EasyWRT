@@ -81,6 +81,14 @@ class Block(unittest.TestCase):
             with self.subTest(change):
                 self.assertEqual(self.run_init('end_open', rules=[{**RULE, **change}]), '')
 
+    def test_vpn_rule_ends_only_ipv6(self):
+        vpn = {**RULE, 'src': 'lan', 'dest': 'wan', 'family': 'ipv6', 'cortex_vpn': 'ewvpn_1'}
+        chain = ACTIVE.replace('handle_reject', 'reject_to_wan')
+        self.assertEqual(self.run_init('end_open', rules=[vpn], chain=chain), '\n?2001:db8::10')
+        for change in ({'family': 'ipv4'}, {'enabled': '0'}, {'cortex_vpn': ''}, {'src_mac': ''}):
+            with self.subTest(change):
+                self.assertEqual(self.run_init('end_open', rules=[{**vpn, **change}], chain=chain), '')
+
     def test_malformed_macs_are_not_looked_up(self):
         for src_mac in ('*', '?' * 17, '[0]' + MAC[1:], 'a', ':', MAC[:-1], MAC + ':', MAC + ':00'):
             with self.subTest(src_mac=src_mac):

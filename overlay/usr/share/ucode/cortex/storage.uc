@@ -195,7 +195,7 @@ function locked(action, mode) {
 	if (connect && !cloud) return { error: 'unavailable' };
 	if (connect && (remote || cloud('status').configured)) return { error: 'already_connected' };
 	if (remote && action == 'clear') return { ok: true };
-	if (remote && (action == 'checkpoint' || action == 'restore')) return {};
+	if (remote && (action == 'checkpoint' || action == 'restore' || action == 'reattach')) return {};
 	if (action == 'usbApply') {
 		let id = mode?.id, token = mode?.token;
 		if (type(id) != 'string' || !match(id, /^[a-fA-F0-9-]{36}$/) || type(token) != 'string') return { error: 'disk' };
@@ -211,9 +211,11 @@ function locked(action, mode) {
 		return result;
 	}
 	let inventory = action == 'status' || action == 'save' || (cfg.mode != 'ram' && cfg.mode != 'online' && cfg.mode != 'flash') ? scan() : {};
+	let remount = action == 'reattach' || (action == 'restore' && collecting);
+	if (remount && inventory.managed && change('release', inventory.managed).ok) inventory = scan();
 	let media = inventory.media || {};
 	let old = target(cfg, media);
-	if (action == 'restore' && collecting && !old && match(cfg.mode || '', /^[a-fA-F0-9-]{36}$/)) {
+	if (remount && !old && match(cfg.mode || '', /^[a-fA-F0-9-]{36}$/)) {
 		let identity = approved(cfg.mode);
 		if (identity) {
 			let token = reattachToken(inventory, cfg.mode, identity);
@@ -223,6 +225,7 @@ function locked(action, mode) {
 			old = target(cfg, scan().media);
 		}
 	}
+	if (action == 'reattach') return old && cfg.mode != 'flash' ? { ok: true } : {};
 	if (action == 'status') {
 		return { mode: cfg.mode, collecting, choices: choices(media), ...detectUSB(), volumes: inventory.volumes, managed: inventory.managed, blockMissing: !fs.access('/sbin/block', 'x'), first, saved: old ? fs.lstat(old.path)?.mtime : null };
 	}
@@ -294,7 +297,8 @@ function once(action, mode) {
 export function storage(action, mode) {
 	let result = once(action, mode);
 	// A late USB drive must not block disconnects or settings changes.
-	for (let i = 0; action == 'restore' && result.retry && i < 5; i++) {
+	// A hotplug event comes once, so do not drop it because the lock is busy.
+	for (let i = 0; i < 5 && ((action == 'restore' && result.retry) || (action == 'reattach' && result.error == 'lock')); i++) {
 		sleep(1000);
 		result = once(action, mode);
 	}

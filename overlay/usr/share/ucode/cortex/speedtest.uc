@@ -24,6 +24,9 @@ export const REQ_BYTES = 25000000;	/* one DOWNLOAD / UPLOAD request */
 export const CHUNK = 32768;		/* upload send size */
 export const PHASE_MAX_MS = 60000;	/* hard cap per phase */
 export const SAMPLE_MS = 250;
+export const PROBE_MS = 250;		/* probe interval during a load phase */
+export const PROBE_MIN = 3;		/* fewer good probes means not measured */
+export const PROBE_TMO = 2000;		/* a probe that waits longer is failed */
 
 /* monotonic milliseconds (float) */
 export function now() {
@@ -65,6 +68,13 @@ export function latency_stats(rtts) {
 		jitter: n > 1 ? round1(j / (n - 1.0)) : 0,
 		min: round1(min(...rtts))
 	};
+};
+
+/* loaded-line latency: median probe round trip. null when too few probes
+ * answered or probing failed: the fast early answers alone would look good.
+ * Call before probe_close(). */
+export function load_latency(p) {
+	return p && !p.dead && length(p.rtts) >= PROBE_MIN ? latency_stats(p.rtts).latency : null;
 };
 
 /* bytes at time t on a cumulative [[ms, bytes], ...] curve (linear) */
@@ -354,13 +364,79 @@ export function ping(s, tmo) {
 	return r && substr(r, 0, 5) == 'PONG ' ? now() - t : null;
 };
 
+/* ---------------------------------------------------------------------
+ * probes while the line is loaded: non-blocking, one PING outstanding
+ * ------------------------------------------------------------------ */
+
+export function probe_open(hostport, tmo) {
+	const s = open(hostport, tmo);
+
+	return s ? { sock: s, buf: '', sent: 0, next: 0, rtts: [], dead: false } : null;
+};
+
+export function probe_tick(p) {
+	if (!p || !p.sock || p.dead) return;
+
+	const t = now();
+
+	if (p.sent) {
+		if (t - p.sent >= PROBE_TMO) p.dead = true;
+		return;
+	}
+	if (t < p.next) return;
+
+	if (p.sock.send(`PING ${int(t)}\n`, socket.MSG_NOSIGNAL) == null) {
+		p.dead = true;
+		return;
+	}
+
+	p.sent = t;
+	p.next = t + PROBE_MS;
+};
+
+export function probe_ready(p) {
+	if (!p || !p.sock) return;
+
+	/* bounded, so a server that keeps sending cannot hold up cancel or the deadline */
+	for (let k = 0; k < 16; k++) {
+		const d = p.sock.recv(4096, NB);
+
+		if (d == null) break;
+		if (d == '') { p.dead = true; break; }
+		p.buf += d;
+	}
+
+	let i;
+
+	while ((i = index(p.buf, '\n')) >= 0) {
+		const line = trim(substr(p.buf, 0, i));
+
+		p.buf = substr(p.buf, i + 1);
+
+		if (p.sent && substr(line, 0, 5) == 'PONG ') {
+			const rtt = now() - p.sent;
+
+			if (rtt >= PROBE_TMO) { p.dead = true; break; }
+			push(p.rtts, rtt);
+			p.sent = 0;
+		}
+	}
+
+	if (length(p.buf) > 1024) p.buf = '';
+};
+
+export function probe_close(p) {
+	if (p?.sock) p.sock.close();
+	if (p) { p.sock = null; p.dead = true; }
+};
+
 /*
  * One timed transfer phase over `conns` (open sockets): kind 'down' or
  * 'up', for dur ms (capped at PHASE_MAX_MS). tick(samples) is called every
  * SAMPLE_MS with the cumulative [[ms, bytes]] curve; returning false stops
  * the phase (cancel). Returns { samples, bytes, ms, streams, error }.
  */
-export function transfer(kind, conns, dur, tick, payload) {
+export function transfer(kind, conns, dur, tick, payload, probe) {
 	const st = map(conns, (s) => ({ s: s, rem: 0, cur: null, left: 0, dead: false }));
 	const t0 = now();
 	const stop = t0 + min(dur, PHASE_MAX_MS);
@@ -412,10 +488,15 @@ export function transfer(kind, conns, dur, tick, payload) {
 
 		if (!length(live)) break;
 
-		const ev = socket.poll(max(1, int(min(next, stop) - t)),
-			...map(live, (c) => [ c.s, kind == 'down' ? socket.POLLIN : (socket.POLLIN | socket.POLLOUT), c ]));
+		const events = map(live, (c) => [ c.s, kind == 'down' ? socket.POLLIN : (socket.POLLIN | socket.POLLOUT), c ]);
+
+		if (probe && probe.sock && !probe.dead) push(events, [ probe.sock, socket.POLLIN, null ]);
+
+		const ev = socket.poll(max(1, int(min(next, stop) - t)), ...events);
 
 		for (let e in ev ?? []) {
+			if (e[2] == null) { probe_ready(probe); continue; }
+
 			const c = e[2], f = e[1];
 
 			if (!f) continue;

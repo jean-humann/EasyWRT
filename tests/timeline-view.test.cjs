@@ -88,9 +88,19 @@ async function setup(opts = {}) {
 
 	const stateCalls = [];
 	const changeCalls = [];
+	const analyticsCalls = [];
 	let changes = opts.changes;
+	let analytics = opts.analytics;
 	const rpc = {
 		declare: (spec) => {
+			if (spec.object === 'easywrt.analytics' && spec.method === 'status') return async () => {
+				analyticsCalls.push(true);
+				if (analytics === 'throw') throw new Error('denied');
+				if (analytics === 'hang') return new Promise(() => {});
+				return analytics === undefined
+					? { events: true, regions: false, usb: false, geoip: true, running: true }
+					: analytics;
+			};
 			assert.equal(spec.object, 'easywrt.timeline');
 			if (spec.method === 'state') return async (time) => {
 				stateCalls.push(time);
@@ -106,7 +116,7 @@ async function setup(opts = {}) {
 			return async (...args) => {
 				calls.push(args);
 				if (fail) throw new Error('raw log line secret');
-				return typeof eventsReply === 'function' ? eventsReply() : eventsReply;
+				return typeof eventsReply === 'function' ? eventsReply(...args) : eventsReply;
 			};
 		}
 	};
@@ -132,7 +142,8 @@ async function setup(opts = {}) {
 	const root = view.render(loaded);
 	window.document.body.appendChild(root);
 	return {
-		window, root, view, polls, calls, stateCalls, changeCalls,
+		window, root, view, polls, calls, stateCalls, changeCalls, analyticsCalls,
+		setAnalytics: (v) => { analytics = v; },
 		setChanges: (v) => { changes = v; },
 		setEvents: (v) => { eventsReply = v; },
 		setFail: (v) => { fail = v; },
@@ -370,6 +381,64 @@ test('ip device selection follows the client once a refreshed snapshot resolves 
 	await ctx.polls[0].fn();
 	assert.equal(view.deviceKey, 'mac:AA:BB:CC:DD:EE:99');
 	assert.equal(rows(root).length, 1);
+});
+
+test('missing USB drive notice follows analytics status and stays hidden on errors', async () => {
+	const missing = { events: true, regions: false, usb: true, geoip: true, running: true, usbReady: false, pending: true };
+	const note = (root) => Array.from(root.querySelectorAll('.ew-tl-nohistory')).find((p) => /drive/.test(p.textContent));
+
+	const ctx = await setup({ analytics: missing });
+	await new Promise((r) => setTimeout(r, 0));
+	const el = note(ctx.root);
+	assert.ok(el);
+	assert.equal(el.hidden, false);
+	assert.match(el.textContent, /approved drive is missing/);
+	assert.match(el.textContent, /kept on the router/);
+	assert.match(el.textContent, /saved to the drive when it returns/);
+	assert.match(el.textContent, /power cut before then can lose a day or more/);
+
+	// Existing refresh updates and hides it without a new timer.
+	ctx.setAnalytics({ ...missing, usbReady: true, pending: false });
+	await ctx.polls[0].fn();
+	await new Promise((r) => setTimeout(r, 0));
+	assert.equal(note(ctx.root).hidden, true);
+	ctx.setAnalytics(missing);
+	await ctx.polls[0].fn();
+	await new Promise((r) => setTimeout(r, 0));
+	assert.equal(note(ctx.root).hidden, false);
+
+	// Normal, stopped, events off, empty object and RPC errors show nothing.
+	for (const value of [
+		{ ...missing, usbReady: true },
+		{ ...missing, running: false },
+		{ ...missing, events: false },
+		{ ...missing, pending: undefined },
+		{},
+		'throw',
+	]) {
+		const other = await setup({ analytics: value });
+		await new Promise((r) => setTimeout(r, 0));
+		assert.equal(note(other.root).hidden, true);
+		assert.equal(rows(other.root).length, 6);
+	}
+
+	// A hanging analytics call does not delay or break the page or its refresh.
+	const slow = await setup({ analytics: 'hang' });
+	assert.equal(rows(slow.root).length, 6);
+	await slow.polls[0].fn();
+	assert.equal(rows(slow.root).length, 6);
+	assert.equal(note(slow.root).hidden, true);
+	assert.equal(slow.analyticsCalls.length, 1);
+
+	// Never ask to turn on recording that is already on.
+	const fresh = await setup({ analytics: missing });
+	await new Promise((r) => setTimeout(r, 0));
+	const shown = () => Array.from(fresh.root.querySelectorAll('.ew-tl-nohistory')).filter((p) => !p.hidden);
+	assert.equal(shown().length, 1);
+	assert.match(shown()[0].textContent, /approved drive/);
+	await fresh.polls[0].fn();
+	assert.equal(shown().length, 1);
+	assert.match(shown()[0].textContent, /approved drive/);
 });
 
 test('empty port filter, equivalent IPv6 addresses and failed client refresh', async () => {
@@ -1090,6 +1159,7 @@ test('day requests stop at the next local midnight across clock changes', async 
 		end.setDate(end.getDate() + 1);
 		await ctx.view.loadDay(day);
 		assert.deepEqual(ctx.changeCalls.at(-1), [ start / 1000, end / 1000 - 1 ]);
+		assert.deepEqual(ctx.calls.at(-1), [ start / 1000, end / 1000 - 1 ]);
 	}
 });
 
@@ -1187,4 +1257,150 @@ test('WAN DHCP lease, IPv6-PD, and PPPoE events render cleanly under Internet fi
 	assert.equal(devCtx.root.querySelector('.ew-tl-title h1').textContent, 'wan');
 	assert.equal(rows(devCtx.root).length, 2);
 	assert.equal(devCtx.root.querySelector('.ew-tl-state').hidden, true);
+});
+
+test('a truncated snapshot loads the rest of the day and pages by oldest - 1', async () => {
+	const base = Math.floor(Date.now() / 1000);
+	const newest = { time: base - 5, category: 'system', device: 'router', action: 'Restarted', detail: '', signal: '', source: 'Main' };
+	const middle = { time: base - 10, category: 'system', device: 'router', action: 'Service started', detail: '', signal: '', source: 'Main' };
+	const oldest = { time: base - 15, category: 'system', device: 'router', action: 'Service stopped', detail: '', signal: '', source: 'Main' };
+	const rangeCalls = [];
+	let page = 0;
+	const ctx = await setup({ truncated: true, events: (...args) => {
+		if (args.length === 0) return { events: [ newest ], persistent: true, truncated: true };
+		rangeCalls.push(args);
+		if (page++ === 0) return { events: [ middle ], persistent: true, truncated: true, oldest: middle.time };
+		return { events: [ oldest ], persistent: true, truncated: false, oldest: oldest.time };
+	} });
+	// Initial snapshot from sample events plus the truncated flag triggers today's fill.
+	for (let i = 0; i < 6; i++) await new Promise((r) => setTimeout(r, 0));
+	assert.equal(rangeCalls.length, 2);
+	assert.equal(rangeCalls[1][1], middle.time - 1);
+	assert.ok(ctx.view.events.some((e) => e.action === 'Restarted'));
+	assert.ok(ctx.view.events.some((e) => e.action === 'Service started'));
+	assert.ok(ctx.view.events.some((e) => e.action === 'Service stopped'));
+	assert.equal(ctx.view.eventDays.has(ctx.view.date), true);
+	assert.equal(ctx.root.querySelector('.ew-tl-note'), null);
+});
+
+test('foldRows collapses flaps and mass disconnects while keeping distinct devices honest', async () => {
+	const ctx = await setup();
+	const { view } = ctx;
+	const row = (time, device, action, category = 'wifi') => ({
+		time, category, device, action, detail: '', signal: '', source: 'Main'
+	});
+	const flap = view.foldRows([
+		row(at(10, 0), 'AA:BB:CC:DD:EE:01', 'Connected'),
+		row(at(10, 5), 'AA:BB:CC:DD:EE:01', 'Disconnected'),
+		row(at(10, 10), 'AA:BB:CC:DD:EE:01', 'Reconnected')
+	]);
+	assert.equal(flap.length, 1);
+	assert.equal(flap[0].action, 'Frequent reconnects');
+	assert.equal(flap[0].meta, '3 connection changes');
+	assert.equal(flap[0].steps.length, 3);
+	assert.equal(flap[0].folded, 'flap');
+
+	// A long gap or another day does not merge.
+	const spaced = view.foldRows([
+		row(at(10, 0), 'AA:BB:CC:DD:EE:01', 'Connected'),
+		row(at(10, 5), 'AA:BB:CC:DD:EE:01', 'Disconnected'),
+		row(at(11, 0), 'AA:BB:CC:DD:EE:01', 'Reconnected')
+	]);
+	assert.equal(spaced.length, 3);
+
+	const mass = [];
+	for (let i = 0; i < 5; i++)
+		mass.push(row(at(10, 0) + i, 'AA:BB:CC:DD:EE:0' + i, 'Disconnected'));
+	mass.push(row(at(10, 0) + 30, 'AA:BB:CC:DD:EE:99', 'Connected'));
+	const folded = view.foldRows(mass);
+	const summary = folded.find((r) => r.folded === 'mass');
+	assert.ok(summary);
+	assert.equal(summary.action, 'Many devices disconnected');
+	assert.equal(summary.meta, '5 devices');
+	assert.equal(summary.steps.length, 5);
+	assert.equal(folded.filter((r) => r.action === 'Connected').length, 1);
+
+	// Repeated events for only four distinct devices do not count as a mass fold.
+	const repeated = [];
+	for (let i = 0; i < 6; i++)
+		repeated.push(row(at(10, 0) + i, 'AA:BB:CC:DD:EE:0' + (i % 4), 'Disconnected'));
+	assert.equal(view.foldRows(repeated).length, 6);
+
+	// A minute boundary and a day boundary stop the window.
+	const across = [];
+	for (let i = 0; i < 5; i++)
+		across.push(row(at(10, 0) + 30 + i * 20, 'AA:BB:CC:DD:EE:1' + i, 'Disconnected'));
+	assert.equal(view.foldRows(across).length, 5);
+
+	// Three changes spread over more than 30 minutes are not one burst.
+	const chained = [
+		row(at(10, 0), 'AA:BB:CC:DD:EE:01', 'Connected'),
+		row(at(10, 25), 'AA:BB:CC:DD:EE:01', 'Disconnected'),
+		row(at(10, 50), 'AA:BB:CC:DD:EE:01', 'Reconnected')
+	];
+	assert.equal(view.foldRows(chained).length, 3);
+
+	// Nested connection steps are kept when a folded row is expanded.
+	const nested = [ 0, 5, 10 ].map((min) => ({
+		...row(at(10, min), 'AA:BB:CC:DD:EE:01', 'Reconnected'),
+		steps: [ row(at(10, min), 'AA:BB:CC:DD:EE:01', 'Disconnected'),
+			row(at(10, min), 'AA:BB:CC:DD:EE:01', 'Connected') ]
+	}));
+	const foldedNested = view.foldRows(nested);
+	assert.equal(foldedNested.length, 1);
+	assert.equal(foldedNested[0].steps.length, 6);
+});
+
+test('mass disconnect details name each device', async () => {
+	const base = Math.floor(Date.now() / 1000);
+	const events = [];
+	for (let i = 0; i < 5; i++)
+		events.push({ time: base - 10 + i, category: 'wifi', device: `AA:BB:CC:DD:FF:0${i}`, action: 'Disconnected', detail: '', signal: '', source: 'hostapd' });
+	const ctx = await setup({ events: { events, persistent: true, truncated: false } });
+	const summary = rows(ctx.root).find((r) => r.textContent.includes('Many devices disconnected'));
+	assert.ok(summary);
+	summary.querySelector('.ew-tl-toggle').click();
+	const text = summary.querySelector('.ew-tl-steps').textContent;
+	for (let i = 0; i < 5; i++) assert.match(text, new RegExp(`AA:BB:CC:DD:FF:0${i}`));
+});
+
+test('refresh asks only for the recent overlap and merges it with the current day', async () => {
+	const ctx = await setup();
+	const old = sampleEvents()[0];
+	const fresh = { time: at(18, 43), category: 'wifi', device: 'AA:BB:CC:DD:EE:02', action: 'Connected', detail: 'Main · 5 GHz', signal: '-50', source: 'Main' };
+	const serverTime = Math.floor(Date.now() / 1000) + 3600;
+	let args = null;
+	ctx.setEvents((...a) => {
+		args = a;
+		return { events: [ fresh ], persistent: true, truncated: false, time: serverTime };
+	});
+	await ctx.polls[0].fn();
+	assert.equal(args.length, 2);
+	assert.equal(args[1], 0);
+	assert.ok(args[0] <= Math.floor(Date.now() / 1000));
+	assert.equal(ctx.view.lastEventsAt, serverTime);
+	assert.ok(ctx.view.events.some((e) => e.action === 'Connected' && e.time === fresh.time));
+	assert.ok(ctx.view.events.some((e) => e.action === 'Connected' && e.time === old.time));
+});
+
+test('refresh pages through a truncated range and keeps the server cursor', async () => {
+	const base = Math.floor(Date.now() / 1000);
+	const newest = { time: base - 5, category: 'system', device: 'router', action: 'Restarted', detail: '', signal: '', source: 'Main' };
+	const older = { time: base - 30, category: 'system', device: 'router', action: 'Service started', detail: '', signal: '', source: 'Main' };
+	const calls = [];
+	const serverTime = base + 120;
+	let page = 0;
+	const ctx = await setup();
+	ctx.setEvents((...args) => {
+		calls.push(args);
+		if (page++ === 0) return { events: [ newest ], persistent: true, truncated: true, oldest: newest.time, time: serverTime };
+		return { events: [ older ], persistent: true, truncated: false, oldest: older.time, time: serverTime };
+	});
+	await ctx.polls[0].fn();
+	assert.equal(calls.length, 2);
+	assert.equal(calls[0][1], 0);
+	assert.equal(calls[1][1], newest.time - 1);
+	assert.equal(ctx.view.lastEventsAt, serverTime);
+	assert.ok(ctx.view.events.some((e) => e.action === 'Service started'));
+	assert.ok(ctx.view.events.some((e) => e.action === 'Restarted'));
 });

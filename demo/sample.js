@@ -7,11 +7,25 @@ const config = {
   network: [
     section('device', 'bridge', { type: 'bridge', name: 'br-lan', ports: ['lan1', 'lan2', 'lan3'] }),
     section('interface', 'lan', { device: 'br-lan', proto: 'static', ipaddr: '192.168.1.1', netmask: '255.255.255.0' }),
-    section('interface', 'wan', { device: 'wan', proto: 'dhcp', metric: '10' })
+    section('interface', 'wan', { device: 'wan', proto: 'dhcp', metric: '10' }),
+    section('interface', 'ewvpn_1', { proto: 'wireguard', private_key: 'A'.repeat(43) + '=', addresses: ['10.7.0.2/32'],
+      peerdns: '0', defaultroute: '0', cortex_vpn: 'ewvpn_1', cortex_name: 'Work VPN', cortex_networks: ['lan'],
+      cortex_devices: [snap.clients[2].mac], cortex_dns: ['1.1.1.1'], cortex_table: '300', cortex_prio: '31000', cortex_killswitch: '1' }),
+    section('wireguard_ewvpn_1', 'peer1', { description: 'Work VPN', public_key: 'A'.repeat(43) + '=',
+      endpoint_host: 'vpn.example.com', endpoint_port: '51820', allowed_ips: ['0.0.0.0/0'], route_allowed_ips: '0',
+      persistent_keepalive: '25', cortex_vpn: 'ewvpn_1' }),
+    section('route', 'vpn_route', { target: '0.0.0.0', netmask: '0.0.0.0', interface: 'ewvpn_1', table: '300', cortex_vpn: 'ewvpn_1' }),
+    section('rule', 'vpn_local', { in: 'lan', lookup: 'main', suppress_prefixlength: '0', priority: '31000', cortex_vpn: 'ewvpn_1' }),
+    section('rule', 'vpn_rule', { in: 'lan', lookup: '300', priority: '31001', cortex_vpn: 'ewvpn_1' }),
+    section('rule', 'vpn_block', { in: 'lan', action: 'unreachable', priority: '31002', cortex_vpn: 'ewvpn_1' }),
+    section('rule6', 'vpn_local6', { in: 'lan', lookup: 'main', suppress_prefixlength: '0', priority: '31000', cortex_vpn: 'ewvpn_1' }),
+    section('rule6', 'vpn_block6', { in: 'lan', action: 'unreachable', priority: '31002', cortex_vpn: 'ewvpn_1' })
   ],
   dhcp: [section('dnsmasq', 'dns', { domain: 'lan' }),
     section('dhcp', 'lan', { interface: 'lan', start: '20', limit: '150', leasetime: '12h' }),
-    section('host', 'media', { name: 'media', mac: snap.clients[1].mac, ip: snap.clients[1].ip })],
+    section('host', 'media', { name: 'media', mac: snap.clients[1].mac, ip: snap.clients[1].ip }),
+    section('host', 'vpn_laptop', { name: snap.clients[2].name, mac: snap.clients[2].mac, ip: snap.clients[2].ip,
+      dhcp_option: ['6,1.1.1.1'], cortex_vpn: 'ewvpn_1' })],
   wireless: snap.radios.flatMap((radio, i) => [
     section('wifi-device', radio.name, { type: 'mac80211', band: i ? '2g' : '5g', country: 'US', htmode: radio.htmode, channel: String(radio.channel) }),
     section('wifi-iface', radio.ifaces[0].section, { device: radio.name, network: 'lan', mode: 'ap', ssid: 'Home', encryption: 'sae-mixed' })
@@ -23,7 +37,11 @@ const config = {
     section('forwarding', 'outbound', { src: 'lan', dest: 'wan' }),
     section('rule', 'renew', { name: 'Allow DHCP renewal', src: 'wan', proto: 'udp', dest_port: '68', target: 'ACCEPT', family: 'ipv4' }),
     section('rule', 'ping', { name: 'Allow ping', src: 'wan', proto: 'icmp', icmp_type: 'echo-request', target: 'ACCEPT', family: 'ipv4' }),
-    section('ipset', 'servers', { name: 'Home servers', match: ['src_ip'], entry: ['192.168.1.21'] })
+    section('ipset', 'servers', { name: 'Home servers', match: ['src_ip'], entry: ['192.168.1.21'] }),
+    section('zone', 'vpn_zone', { name: 'vpn_1', network: ['ewvpn_1'], input: 'REJECT', output: 'ACCEPT', forward: 'REJECT', masq: '1', mtu_fix: '1', cortex_vpn: 'ewvpn_1' }),
+    section('forwarding', 'vpn_fwd', { src: 'lan', dest: 'vpn_1', cortex_vpn: 'ewvpn_1' }),
+    section('rule', 'vpn_reject4', { name: 'ewvpn_1_v4_1', src: 'lan', dest: 'wan', family: 'ipv4', proto: 'all', src_ip: '192.168.1.0/24', target: 'REJECT', cortex_vpn: 'ewvpn_1' }),
+    section('rule', 'vpn_reject6', { name: 'ewvpn_1_v6_2', src: 'lan', dest: 'wan', family: 'ipv6', proto: 'all', target: 'REJECT', cortex_vpn: 'ewvpn_1' })
   ],
   adguardhome: [section('adguardhome', 'config', { enabled: '1' })],
   dropbear: [section('dropbear', 'ssh', { Port: '22', Interface: 'lan' })]
@@ -61,7 +79,8 @@ const protection = {
     reason: 'Blocked by filter', rule: `||${label}.example.org^`, filter: 'AdGuard DNS filter' }))
 };
 const speedTests = [318, 296, 311].map((down, i) => ({ time: now - 3600 - 86400 * i, down, up: 87 + i,
-  latency: 9 + i, server: { name: 'Metro', sponsor: 'Example Fiber' } }));
+  latency: 9 + i, downLatency: 9 + i + (i ? 3 : 7), upLatency: 9 + i + (i ? 5 : 58),
+  server: { name: 'Metro', sponsor: 'Example Fiber' } }));
 let testStart = null;
 function speedStatus(time) {
   if (testStart == null) return { state: 'idle' };
@@ -71,7 +90,8 @@ function speedStatus(time) {
   const down = 298 + Math.round(noise(testStart + 1) * 27);
   const up = 82 + Math.round(noise(testStart + 2) * 11);
   const server = { name: 'Simulation' };
-  if (elapsed >= 9200) return { state: 'done', time: Math.floor(time / 1000), server, latency, down, up };
+  if (elapsed >= 9200) return { state: 'done', time: Math.floor(time / 1000), server, latency, down, up,
+    downLatency: latency + 7, upLatency: latency + 43 };
   const upload = elapsed >= 5200, phase = upload ? 'upload' : 'download';
   const progress = (elapsed - (upload ? 5200 : 1200)) / 4000;
   const mbps = (upload ? up : down) * (1 - .65 * Math.exp(-8 * progress) + .04 * (noise(Math.floor(time / 400)) - .5));
