@@ -763,10 +763,14 @@ export function whoami(args, overrides) {
 
 let step_up_failures = {};
 
-function private_step_up_file(st, max) {
-	return !!st && st.type == 'file' && st.nlink == 1 && st.size <= max &&
-		!st.perm.group_read && !st.perm.group_write &&
-		!st.perm.other_read && !st.perm.other_write;
+function private_step_up_file(st, max, path) {
+	if (!st || st.type != 'file' || st.nlink != 1 || st.size > max ||
+	    st.perm.group_read || st.perm.group_write ||
+	    st.perm.other_read || st.perm.other_write)
+		return false;
+	if (path == STEP_UP_STATE_PATH && st.uid != 0)
+		return false;
+	return true;
 }
 
 function valid_step_up_entry(e) {
@@ -780,7 +784,7 @@ function load_step_up_state(d) {
 	let path = d.step_up_path;
 	try {
 		let st = fs.lstat(path);
-		if (!st || !private_step_up_file(st, STEP_UP_STATE_MAX))
+		if (!st || !private_step_up_file(st, STEP_UP_STATE_MAX, path))
 			return null;
 		let raw = fs.readfile(path, STEP_UP_STATE_MAX + 1);
 		if (type(raw) != 'string' || !length(raw) || length(raw) > STEP_UP_STATE_MAX)
@@ -818,12 +822,12 @@ function save_step_up_state(state, d) {
 			f.close();
 			if (ok) fs.chmod(tmp, 0o600);
 			let tst = fs.lstat(tmp);
-			if (!ok || !private_step_up_file(tst, STEP_UP_STATE_MAX) || tst.size != length(data)) {
+			if (!ok || !private_step_up_file(tst, STEP_UP_STATE_MAX, path) || tst.size != length(data)) {
 				fs.unlink(tmp);
 				return false;
 			}
 			let cur = fs.lstat(path);
-			if (cur && !private_step_up_file(cur, STEP_UP_STATE_MAX)) {
+			if (cur && !private_step_up_file(cur, STEP_UP_STATE_MAX, path)) {
 				fs.unlink(tmp);
 				return false;
 			}
