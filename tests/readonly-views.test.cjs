@@ -508,7 +508,7 @@ test('networks.js enforces read-only UI, opens a read-only details drawer, and b
 			if (cfg === 'network' && type === 'interface')
 				return [ { '.name': 'lan', proto: 'static', ipaddr: '192.168.1.1', netmask: '255.255.255.0', dns: [ '9.9.9.9' ] } ];
 			if (cfg === 'dhcp' && type === 'dhcp')
-				return [ { '.name': 'lan', interface: 'lan', leasetime: '12h', dhcp_option: [ '6,1.1.1.1 8.8.8.8' ], ra: 'disabled', dhcpv6: 'server' } ];
+				return [ { '.name': 'lan', interface: 'lan', leasetime: '12h', start: '50', limit: '100', dhcp_option: [ '6,1.1.1.1 8.8.8.8' ], ra: 'disabled', dhcpv6: 'server' } ];
 			return [];
 		},
 		data: {
@@ -549,6 +549,8 @@ test('networks.js enforces read-only UI, opens a read-only details drawer, and b
 	assert.match(panel.textContent, /9\.9\.9\.9/);
 	assert.match(panel.textContent, /1\.1\.1\.1 8\.8\.8\.8/);
 	assert.match(panel.textContent, /12h/);
+	assert.match(panel.textContent, /192\.168\.1\.50/);
+	assert.match(panel.textContent, /192\.168\.1\.149/);
 	assert.match(panel.textContent, /Router Advertisement/);
 	assert.match(panel.textContent, /DHCPv6 Server/);
 	assert.match(panel.textContent, /Off/);
