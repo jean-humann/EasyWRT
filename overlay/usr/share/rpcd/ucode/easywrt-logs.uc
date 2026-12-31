@@ -10,17 +10,25 @@ const MAX_LINE = 2048;
 
 function read_log() {
 	let p = null;
-	let text = '';
+	const lines = [];
+	let bytes = 0;
 	try {
-		p = popen('/sbin/logread', 'r');
+		p = popen('/sbin/logread -l ' + MAX_LINES, 'r');
 		if (!p) return { ok: false, text: '' };
-		text = p.read(MAX_BYTES) ?? '';
+		let line;
+		while ((line = p.read('line')) != null) {
+			push(lines, line);
+			bytes += length(line);
+			while (length(lines) > 1 && bytes > MAX_BYTES) {
+				bytes -= length(shift(lines));
+			}
+		}
 		p.close();
 	} catch (e) {
 		try { if (p) p.close(); } catch (e2) {}
 		return { ok: false, text: '' };
 	}
-	return { ok: true, text: substr(text, 0, MAX_BYTES) };
+	return { ok: true, text: join('', lines) };
 }
 
 function redact(line) {
@@ -28,7 +36,8 @@ function redact(line) {
 	/* keep only scheme and host from URLs: paths and queries can carry tokens */
 	s = replace(s, /([a-zA-Z][a-zA-Z0-9+.-]*:\/\/)([^\/ \t?#]*@)?([^\/ \t?#]+)[^ \t]*/g, '$1$3/…');
 	s = replace(s, /(Bearer|Basic)[ \t]+[A-Za-z0-9._~+=-]+/gi, '$1 [redacted]');
-	s = replace(s, /(password|passwd|pwd|secret|token|apikey|api_key|authorization|key|psk|sae_password|auth_secret|wpa_psk_file)[ \t]*[=:][ \t]*("[^"]*"|'[^']*'|[^ \t]+)/gi, '$1=[redacted]');
+	s = replace(s, /(^|[^A-Za-z0-9_])(password|passwd|pwd|secret|token|apikey|api_key|authorization|key|psk|sae_password|auth_secret|wpa_psk_file)[ \t"']*[=:][ \t]*("[^"]*"|'[^']*'|[^ \t,;]+)/gi, '$1$2=[redacted]');
+	s = replace(s, /(^|[^A-Za-z0-9_])(password|passwd|pwd|secret|token|psk)[ \t]+("[^"]*"|'[^']*'|[^ \t,;]+)/gi, '$1$2 [redacted]');
 	s = replace(s, /[A-Za-z0-9+_-]{32,}={0,2}/g, '[redacted]');
 	return substr(s, 0, MAX_LINE);
 }

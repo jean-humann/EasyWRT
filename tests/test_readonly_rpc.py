@@ -27,7 +27,7 @@ class ReadonlyRpcTest(unittest.TestCase):
             "\nlet l = api['easywrt.logs'];\n"
             "let raw = l.read.call();\n"
             "let ev = l.events.call();\n"
-            "print(sprintf('%J', { raw_ok: raw.ok, raw_has_token: index(raw.text, 'hunter2') >= 0,"
+            "print(sprintf('%J', { raw_ok: raw.ok, raw_text: raw.text, raw_has_token: index(raw.text, 'hunter2') >= 0,"
             " ev_ok: ev.ok, ev: ev.text }));\n")
         script = base / 'logs-test.uc'
         script.write_text(src)
@@ -45,19 +45,30 @@ class ReadonlyRpcTest(unittest.TestCase):
                     'Mon Jan 1 daemon.info app[3]: Authorization: Bearer eyJhbGciOiJIUzI1NiJ9.abcdefghijklmnop',
                     'Mon Jan 1 daemon.info app[4]: client aa:bb:cc:dd:ee:ff connected',
                     'Mon Jan 1 daemon.info app[5]: blob ' + 'A' * 64,
+                    'Mon Jan 1 daemon.info app[6]: {"password":"S3CRET1","token": "S3CRET2"}',
+                    "Mon Jan 1 daemon.info app[7]: 'psk': 'S3CRET3'",
+                    'Mon Jan 1 daemon.info app[8]: password S3CRET4',
+                    'Mon Jan 1 daemon.info app[9]: WPA: pairwise key handshake completed (RSN)',
+                    'Mon Jan 1 daemon.info app[10]: monkey: banana',
+                    'Mon Jan 1 daemon.info dnsmasq[11]: DHCPACK(eth0) 192.168.1.20 aa:bb:cc:dd:ee:ff host',
+                    'Mon Jan 1 daemon.info hostapd[12]: wlan0: STA aa:bb:cc:dd:ee:ff IEEE 802.11: associated',
                 ]
                 got = self.run_logs(binary, base, lines)
-                self.assertEqual((base / 'args').read_text().strip(), 'args:')
+                self.assertEqual((base / 'args').read_text().strip(), 'args:-l 5000')
                 self.assertTrue(got['raw_ok'])
                 self.assertTrue(got['raw_has_token'], 'administrators keep the full log')
                 self.assertTrue(got['ev_ok'])
                 ev = got['ev']
                 for secret in ('abc123secret', 'hunter2', 'user:pw', 'SUPERSECRET', 'token=xyz',
-                               'eyJhbGciOiJIUzI1NiJ9', 'A' * 64):
+                               'eyJhbGciOiJIUzI1NiJ9', 'A' * 64, 'S3CRET1', 'S3CRET2', 'S3CRET3', 'S3CRET4'):
                     self.assertNotIn(secret, ev)
                 self.assertIn('aa:bb:cc:dd:ee:ff', ev)
                 self.assertIn('example.com', ev)
                 self.assertIn('[redacted]', ev)
+                self.assertIn('WPA: pairwise key handshake completed (RSN)', ev)
+                self.assertIn('monkey: banana', ev)
+                self.assertIn('DHCPACK(eth0) 192.168.1.20 aa:bb:cc:dd:ee:ff host', ev)
+                self.assertIn('wlan0: STA aa:bb:cc:dd:ee:ff IEEE 802.11: associated', ev)
 
     def test_log_rpc_caps_output(self):
         for binary in BUILDS:
@@ -68,6 +79,22 @@ class ReadonlyRpcTest(unittest.TestCase):
                 self.assertTrue(got['ev_ok'])
                 self.assertLessEqual(len(got['ev']), 262144)
                 self.assertNotIn('abcdefghijklmnopqrstuvwxyz0123456789', got['ev'])
+
+    def test_log_rpc_keeps_newest_lines_within_cap(self):
+        for binary in BUILDS:
+            with self.subTest(binary=binary), tempfile.TemporaryDirectory() as tmp:
+                base = Path(tmp)
+                lines = [f'Mon Jan 1 daemon.info app[{i}]: line {i} ' + 'x' * 100 for i in range(3000)]
+                lines.append('Mon Jan 1 daemon.info app[9999]: NEWEST-LINE-SURVIVES')
+                got = self.run_logs(binary, base, lines)
+                self.assertTrue(got['ev_ok'])
+                self.assertIn('NEWEST-LINE-SURVIVES', got['ev'])
+                self.assertLessEqual(len(got['ev'].encode()), 262144)
+                self.assertIn('NEWEST-LINE-SURVIVES', got['raw_text'])
+                self.assertLessEqual(len(got['raw_text'].encode()), 262144)
+                self.assertTrue(got['raw_text'].startswith('Mon Jan 1 daemon.info app['))
+                self.assertNotIn('line 0 ', got['raw_text'])
+                self.assertTrue(got['raw_text'].endswith('\n'))
 
     def test_wireless_filter_allows_only_non_secret_fields(self):
         raw = {
