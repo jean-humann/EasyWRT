@@ -31,7 +31,7 @@ const callSshKeyAdd = rpc.declare({ object: 'easywrt.admins', method: 'ssh_key_a
 const callSshKeyDelete = rpc.declare({ object: 'easywrt.admins', method: 'ssh_key_delete', reject: true,
 	params: [ 'fingerprint', 'current_password' ] });
 const callSshSettingsSet = rpc.declare({ object: 'easywrt.admins', method: 'ssh_settings_set', reject: true,
-	params: [ 'enable', 'password_auth', 'root_password_auth', 'lan_only', 'current_password' ] });
+	params: [ 'enable', 'password_auth', 'root_password_auth', 'lan_only', 'current_password', 'replace_interface' ] });
 
 const MIN_PASSWORD_LEN = 8;
 const MAX_PASSWORD_LEN = 128;
@@ -76,8 +76,11 @@ const ROLES = [
 	}
 ];
 
+const ROLE_RANK = { viewer: 1, network_admin: 2, admin: 3 };
+
 const ERRORS = {
 	invalid_password: _('Current password is incorrect.'),
+	rate_limited: _('Too many wrong password attempts. Wait 30 seconds and try again.'),
 	invalid_username: _('Use 2–32 lowercase letters, digits, hyphens, or underscores, starting with a letter.'),
 	reserved_username: _('That username is reserved by the system.'),
 	user_exists: _('An account with that username already exists.'),
@@ -101,7 +104,19 @@ const ERRORS = {
 	ssh_lockout_no_keys: _('Add at least one SSH public key before disabling password authentication.'),
 	ssh_lockout_last_key: _('Re-enable password authentication or add another key before removing the last SSH key.'),
 	write_failed: _('Could not write authorized keys.'),
+	unsafe_authorized_keys: _('The router refused to use /etc/dropbear/authorized_keys. It must be a regular file owned by root that no other user can write to.'),
+	lan_interface_missing: _('No LAN network interface was found. Restricting SSH to LAN is not available.'),
+	custom_interface_conflict: _('SSH is restricted to a custom interface. Confirm replacing it with LAN only.'),
+	reload_failed_restored: _('Dropbear failed to reload. The previous settings were restored and Dropbear reloaded successfully.'),
+	reload_failed_not_running: _('Dropbear failed to reload. The previous settings were restored on disk, but Dropbear still did not reload. Check SSH access before closing this session.'),
+	reload_failed_rollback_failed: _('Dropbear failed to reload and the previous settings could not be saved back. Check /etc/config/dropbear and restart Dropbear immediately.'),
 	commit_failed: _('Could not save configuration.'),
+	ssh_busy: _('Another SSH change is still finishing. Wait a moment and try again.'),
+	ssh_disabled: _('Enable SSH access before changing password or LAN settings.'),
+	unsupported_ssh_key: _('This SSH key type is not supported by the installed Dropbear server.'),
+	session_list_failed: _('The change was saved, but the router could not check active sessions. Some sessions may still be signed in.'),
+	session_destroy_failed: _('The change was saved, but some sessions could not be signed out and may still be signed in.'),
+	request_failed: _('The router did not answer. Try again.'),
 	unauthenticated: _('Session expired. Sign in again.'),
 	forbidden: _('Administrator access is required.')
 };
@@ -180,8 +195,68 @@ function fmtRemaining(sec) {
 	return _('%dh %02dm').format(h, m);
 }
 
+function sshPasswordLoginAvailable(s) {
+	const sections = Array.isArray(s?.sections) ? s.sections : [];
+	if (!sections.length)
+		return !!(s?.enable && s?.password_auth && s?.root_password_auth && s?.root_login !== false);
+	return sections.some((sec) => sec.enable && sec.password_auth && sec.root_password_auth && sec.root_login !== false);
+}
+
+function sshKeyUsable(k) {
+	return k?.usable !== false && !k?.restricted;
+}
+
+// The backend refuses to delete the last key that can still open a root login.
+function sshDeleteLocked(keys, key, s) {
+	if (!s?.enable || s.root_login === false || sshPasswordLoginAvailable(s))
+		return false;
+	const isLast = (list) => list.length > 0 && list.every((k) => k.fingerprint == key.fingerprint);
+	return isLast(keys.filter(sshKeyUsable)) || isLast(keys.filter((k) => k.usable !== false));
+}
+
 function activeAdminCount(accounts) {
 	return (accounts || []).filter((a) => a.role == 'admin' && !a.disabled).length;
+}
+
+function readErrorText(res, fallback) {
+	if (res && (res.error == 'session_list_failed' || res.error == 'session_destroy_failed'))
+		return fallback;
+	return errorText(res, fallback);
+}
+
+function isPartialSessionError(res) {
+	return !!(res && (res.error == 'session_list_failed' || res.error == 'session_destroy_failed'));
+}
+
+function stepUpErrorText(res, fallback, isRoot) {
+	let text = errorText(res, fallback);
+	if (isRoot && res?.error == 'invalid_password')
+		text += ' ' + _('If root has no password yet, set one first under System.');
+	return text;
+}
+
+function clearPasswordFields(scope, currentOnly) {
+	if (!scope || typeof scope.querySelectorAll != 'function')
+		return;
+	const selector = currentOnly ? 'input[name="current_password"]' : 'input[type="password"]';
+	scope.querySelectorAll(selector).forEach((el) => { el.value = ''; });
+}
+
+function applyStepUpError(setErr, res, fallback, isRoot, form) {
+	if (res?.error == 'invalid_password')
+		clearPasswordFields(form, true);
+	setErr(stepUpErrorText(res, fallback, isRoot));
+}
+
+function sessionErrorText(res, signOut) {
+	if (signOut) {
+		if (res?.error == 'session_destroy_failed')
+			return _('Some sessions could not be signed out.');
+		return _('The router could not check active sessions, so some sessions may not have been signed out.');
+	}
+	if (res?.saved === true)
+		return errorText(res);
+	return _('The router could not check active sessions. Nothing was changed.');
 }
 
 function readTabHash() {
@@ -189,15 +264,82 @@ function readTabHash() {
 	return TABS.some((t) => t.id == raw) ? raw : TABS[0].id;
 }
 
+function encodeURIComponentBytes(s) {
+	return encodeURIComponent(s).replace(/%[0-9A-F]{2}|./g, 'x').length;
+}
+
+function passwordBytes(s) {
+	return typeof TextEncoder == 'function'
+		? new TextEncoder().encode(s).length
+		: encodeURIComponentBytes(s);
+}
+
+function readFailure() {
+	return { ok: false, error: 'request_failed' };
+}
+
+function loadErrorBox(message, onRetry) {
+	return E('div', { 'class': 'u-sinfo warn', 'role': 'alert' }, [
+		E('span', {}, [ message ]),
+		E('button', { 'type': 'button', 'class': 'u-link', 'data-action': 'retry', 'click': onRetry }, [ _('Retry') ])
+	]);
+}
+
+let fieldSeq = 0;
+function fieldId(prefix) {
+	return `ew-adm-${prefix}-${++fieldSeq}`;
+}
+
+let dialogSeq = 0;
+function showOwnedModal(title, content) {
+	const seq = ++dialogSeq;
+	const nodes = Array.isArray(content) ? content : [ content ];
+	const form = nodes.find((n) => n && n.tagName == 'FORM') || nodes[0] || null;
+	ui.showModal(title, content);
+	const current = () => seq === dialogSeq && !!form && form.isConnected === true;
+	return {
+		current: current,
+		close: () => {
+			if (!current())
+				return;
+			dialogSeq++;
+			clearPasswordFields(form);
+			ui.hideModal?.();
+		}
+	};
+}
+
 return view.extend({
 	load() {
-		return Promise.all([
-			set.useStyles(),
-			callList().catch(() => null),
-			callSessions().catch(() => null),
-			callSshGet().catch(() => null),
-			typeof set.canWrite == 'function' ? set.canWrite([ 'admin', 'admins' ]) : true
-		]);
+		const list = Promise.resolve().then(() => callList()).catch(() => readFailure());
+		const sessions = Promise.resolve().then(() => callSessions()).catch(() => readFailure());
+		const ssh = Promise.resolve().then(() => callSshGet()).catch(() => readFailure());
+		const writable = typeof set.canWrite == 'function'
+			? Promise.resolve().then(() => set.canWrite([ 'admin', 'admins' ])).then((v) => v === true).catch(() => false)
+			: Promise.resolve(false);
+		return Promise.all([ set.useStyles(), list, sessions, ssh, writable ]);
+	},
+
+	applyReads(listRes, sessionsRes) {
+		if (listRes?.ok === true) {
+			this.accounts = Array.isArray(listRes.accounts) ? listRes.accounts : [];
+			this.accountsError = null;
+			this.currentUser = typeof listRes.current_user == 'string' ? listRes.current_user : '';
+			if (Number(listRes.session_timeout))
+				this.sessionTimeout = Number(listRes.session_timeout);
+		} else {
+			this.accounts = null;
+			this.accountsError = readErrorText(listRes, _('Could not load administrator accounts.'));
+		}
+		if (sessionsRes?.ok === true) {
+			this.sessions = Array.isArray(sessionsRes.sessions) ? sessionsRes.sessions : [];
+			this.sessionsError = null;
+			if (Number(sessionsRes.session_timeout))
+				this.sessionTimeout = Number(sessionsRes.session_timeout);
+		} else {
+			this.sessions = null;
+			this.sessionsError = readErrorText(sessionsRes, _('Could not load active sessions.'));
+		}
 	},
 
 	applySshState(sshRes) {
@@ -205,48 +347,42 @@ return view.extend({
 			this.sshInstalled = sshRes.installed !== false && sshRes.available !== false;
 			this.sshKeys = Array.isArray(sshRes.keys) ? sshRes.keys : [];
 			this.sshSettings = sshRes.settings && typeof sshRes.settings == 'object' ? sshRes.settings : null;
+			this.sshError = null;
 		} else {
 			this.sshInstalled = false;
 			this.sshKeys = [];
 			this.sshSettings = null;
+			this.sshError = readErrorText(sshRes, _('Could not load SSH settings.'));
 		}
 	},
 
 	render([ , listRes, sessionsRes, sshRes, writable ]) {
 		injectStyles();
-		this.writable = writable !== false;
+		this.writable = writable === true;
 		this.tab = readTabHash();
-		this.accounts = Array.isArray(listRes?.accounts) ? listRes.accounts : [];
-		this.sessions = Array.isArray(sessionsRes?.sessions) ? sessionsRes.sessions : [];
+		this.sessionTimeout = 3600;
+		this.refreshSeq = 0;
+		this.applyReads(listRes, sessionsRes);
 		this.applySshState(sshRes);
-		this.currentUser = typeof listRes?.current_user == 'string' ? listRes.current_user : '';
-		this.sessionTimeout = Number(listRes?.session_timeout || sessionsRes?.session_timeout) || 3600;
-		this.available = !!(listRes && listRes.ok);
-		this.loadError = listRes && listRes.ok === false ? errorText(listRes) : null;
 
 		this.root = E('div', { 'class': 'u-set ew-adm' });
-		this.headAction = E('div', { 'class': 'ew-adm-head-act' });
+		this.headAction = E('div', {});
 		this.tabBar = E('div', { 'class': 'u-cap u-stabs ew-adm-tabs', 'role': 'tablist', 'aria-label': _('Admin sections') });
 		this.banner = E('div', { 'class': 'ew-adm-status', 'role': 'alert' });
-		this.panel = E('div', { 'class': 'ew-adm-panel' });
+		this.panel = E('div', {});
 
 		this.root.appendChild(E('div', { 'class': 'ew-adm-head' }, [
 			E('h1', {}, [ _('Admins') ]),
 			this.headAction
 		]));
 
-		if (!this.available) {
-			this.root.appendChild(set.box(_('Admins'), null, [
-				E('p', {}, [ this.loadError || _('Administrator management is not available.') ])
-			]));
-			return this.root;
-		}
-
 		if (!this.writable && typeof set.readOnlyNote == 'function')
 			this.root.appendChild(set.readOnlyNote());
 
+		this.pageStatus = E('span', { 'class': 'ew-adm-timeout-msg', 'role': 'status', 'data-page-status': '1' });
 		this.root.appendChild(this.tabBar);
 		this.root.appendChild(this.banner);
+		this.root.appendChild(this.pageStatus);
 		this.root.appendChild(this.panel);
 
 		this.draw();
@@ -263,27 +399,24 @@ return view.extend({
 				window.history.replaceState(null, '', `${window.location.pathname}${window.location.search}#${id}`);
 		} catch (e) {}
 		this.draw();
+		const selected = this.tabBar.querySelector(`[data-tab="${id}"]`);
+		if (selected && typeof selected.focus == 'function')
+			selected.focus();
 	},
 
 	async refresh() {
+		const seq = this.refreshSeq = (this.refreshSeq || 0) + 1;
+		if (this.pageStatus) this.pageStatus.textContent = _('Loading…');
 		const [ listRes, sessionsRes, sshRes ] = await Promise.all([
-			callList().catch(() => null),
-			callSessions().catch(() => null),
-			callSshGet().catch(() => null)
+			Promise.resolve().then(() => callList()).catch(() => readFailure()),
+			Promise.resolve().then(() => callSessions()).catch(() => readFailure()),
+			Promise.resolve().then(() => callSshGet()).catch(() => readFailure())
 		]);
-		if (listRes?.ok) {
-			this.accounts = Array.isArray(listRes.accounts) ? listRes.accounts : [];
-			this.currentUser = typeof listRes.current_user == 'string' ? listRes.current_user : this.currentUser;
-			if (Number(listRes.session_timeout))
-				this.sessionTimeout = Number(listRes.session_timeout);
-		}
-		if (sessionsRes?.ok) {
-			this.sessions = Array.isArray(sessionsRes.sessions) ? sessionsRes.sessions : [];
-			if (Number(sessionsRes.session_timeout))
-				this.sessionTimeout = Number(sessionsRes.session_timeout);
-		}
-		if (sshRes?.ok)
-			this.applySshState(sshRes);
+		if (seq !== this.refreshSeq)
+			return;
+		if (this.pageStatus) this.pageStatus.textContent = '';
+		this.applyReads(listRes, sessionsRes);
+		this.applySshState(sshRes);
 		this.draw();
 	},
 
@@ -307,6 +440,10 @@ return view.extend({
 			return;
 		}
 		if (this.tab == 'accounts') {
+			if (this.accountsError) {
+				dom.content(this.headAction, '');
+				return;
+			}
 			dom.content(this.headAction, E('button', {
 				'type': 'button',
 				'class': 'btn cbi-button-positive important',
@@ -316,7 +453,11 @@ return view.extend({
 			return;
 		}
 		if (this.tab == 'sessions') {
-			const otherCount = this.sessions.filter((s) => !s.is_current).length;
+			if (this.sessionsError) {
+				dom.content(this.headAction, '');
+				return;
+			}
+			const otherCount = (this.sessions || []).filter((s) => !s.is_current).length;
 			const btn = E('button', {
 				'type': 'button',
 				'class': 'btn',
@@ -352,8 +493,7 @@ return view.extend({
 	},
 
 	guardReasons(acc) {
-		const adminCount = activeAdminCount(this.accounts);
-		const isLastActiveAdmin = acc.role == 'admin' && !acc.disabled && adminCount <= 1;
+		const isLastActiveAdmin = acc.last_admin === true;
 
 		const roleLock = acc.is_root
 			? _('The root account always has the Administrator role.')
@@ -387,6 +527,8 @@ return view.extend({
 	},
 
 	renderAccountsTab() {
+		if (this.accountsError)
+			return set.box(null, null, [ loadErrorBox(this.accountsError, () => this.refresh()) ]);
 		const cols = [
 			[ _('Account'), (a) => E('div', { 'class': 'u-two' }, [
 				E('span', { 'class': 'ew-adm-user' }, [
@@ -434,6 +576,8 @@ return view.extend({
 	},
 
 	renderSessionsTab() {
+		if (this.sessionsError)
+			return set.box(null, null, [ loadErrorBox(this.sessionsError, () => this.refresh()) ]);
 		const cols = [
 			[ _('Account'), (s) => E('span', { 'class': 'ew-adm-user' }, [
 				E('strong', {}, [ s.username ]),
@@ -459,7 +603,7 @@ return view.extend({
 		}
 
 		const sessionsBox = set.box(null, null, [
-			set.table(cols, this.sessions, null, _('No active sessions.'))
+			set.table(cols, this.sessions || [], null, _('No active sessions.'))
 		]);
 
 		const mins = Math.max(MIN_TIMEOUT_MIN, Math.min(MAX_TIMEOUT_MIN, Math.round(this.sessionTimeout / 60)));
@@ -484,7 +628,7 @@ return view.extend({
 			'class': 'ew-adm-timeout',
 			'submit': (ev) => {
 				ev.preventDefault();
-				if (!this.writable) return;
+				if (!this.writable || saveBtn.disabled) return;
 				const raw = String(timeoutInput.value || '').trim();
 				if (!/^\d+$/.test(raw)) {
 					timeoutMsg.className = 'ew-adm-timeout-msg u-bad';
@@ -529,9 +673,11 @@ return view.extend({
 	},
 
 	renderSshTab() {
+		if (this.sshError)
+			return set.box(_('SSH Access'), null, [ loadErrorBox(this.sshError, () => this.refresh()) ]);
 		if (!this.sshInstalled) {
 			return set.box(_('SSH Access'), null, [
-				E('p', { 'class': 'ew-adm-confirm', 'data-ssh-unavailable': '1' }, [
+				E('p', { 'class': 'ew-adm-confirm', 'data-ssh-unavailable': '1', 'role': 'alert' }, [
 					_('Dropbear SSH server is not installed on this router.')
 				])
 			]);
@@ -546,32 +692,56 @@ return view.extend({
 			port: 22
 		};
 		const keys = this.sshKeys || [];
-		const noKeys = keys.length === 0;
-		const lastKeyLocked = keys.length <= 1 && !!s.enable && (!s.password_auth || !s.root_password_auth);
+		const usableCount = keys.filter(sshKeyUsable).length;
+		const noKeys = usableCount === 0;
+		const sshOff = !s.enable;
+		const rootKeyLogin = s.root_login !== false;
+		const deleteLocked = (k) => sshDeleteLocked(keys, k, s);
+		const anyDeleteLocked = keys.some(deleteLocked);
+		const sections = Array.isArray(s.sections) ? s.sections : [];
+		const loaded = {
+			enable: !!s.enable,
+			password_auth: !!s.password_auth,
+			root_password_auth: !!s.root_password_auth,
+			lan_only: !!s.lan_only
+		};
+		const sectionsDiffer = sections.length > 1 && sections.some((sec) =>
+			!!sec.enable !== !!sections[0].enable ||
+			!!sec.password_auth !== !!sections[0].password_auth ||
+			!!sec.root_password_auth !== !!sections[0].root_password_auth ||
+			!!sec.lan_only !== !!sections[0].lan_only ||
+			(sec.interface || '') !== (sections[0].interface || ''));
 
 		const cols = [
 			[ _('Key Type'), (k) => E('span', { 'class': 'ew-adm-static' }, [ k.type ]) ],
-			[ _('Comment'), (k) => k.comment || '—' ],
+			[ _('Comment'), (k) => k.restricted
+				? E('span', { 'class': 'ew-adm-static', 'data-ssh-key-restricted': '1' }, [
+					(k.comment ? k.comment + ' ' : '') + _('(restricted)')
+				])
+				: (k.comment || '—') ],
 			[ _('Fingerprint'), (k) => E('code', { 'class': 'ew-adm-fp' }, [ k.fingerprint ]) ]
 		];
 
 		if (this.writable) {
-			cols.push([ _('Actions'), (k) => E('div', { 'class': 'u-slinks' }, [
-				E('button', {
-					'type': 'button',
-					'class': 'u-link u-bad',
-					'data-action': 'delete-ssh-key',
-					'data-fp': k.fingerprint,
-					'disabled': lastKeyLocked ? '' : null,
-					'title': lastKeyLocked ? ERRORS.ssh_lockout_last_key : null,
-					'click': () => this.openDeleteSshKeyModal(k)
-				}, [ _('Remove') ])
-			]), 'ew-adm-act' ]);
+			cols.push([ _('Actions'), (k) => {
+				const locked = deleteLocked(k);
+				return E('div', { 'class': 'u-slinks' }, [
+					E('button', {
+						'type': 'button',
+						'class': 'u-link u-bad',
+						'data-action': 'delete-ssh-key',
+						'data-fp': k.fingerprint,
+						'disabled': locked ? '' : null,
+						'title': locked ? ERRORS.ssh_lockout_last_key : null,
+						'click': () => this.openDeleteSshKeyModal(k)
+					}, [ _('Remove') ])
+				]);
+			}, 'ew-adm-act' ]);
 		}
 
 		const keysBox = set.box(_('Authorized SSH Keys'), null, [
 			set.table(cols, keys, null, _('No authorized SSH keys.')),
-			(this.writable && lastKeyLocked) ? E('p', { 'class': 'ew-adm-note', 'data-lockout-note': 'last-key' }, [
+			(this.writable && anyDeleteLocked) ? E('p', { 'class': 'ew-adm-note', 'data-lockout-note': 'last-key' }, [
 				ERRORS.ssh_lockout_last_key
 			]) : ''
 		]);
@@ -582,25 +752,45 @@ return view.extend({
 			'checked': s.enable ? '' : null,
 			'disabled': this.writable ? null : ''
 		});
-		const pwDisabled = !this.writable || (noKeys && !!s.password_auth);
+		const pwDisabled = !this.writable || sshOff || (noKeys && !!s.password_auth);
 		const pwCb = E('input', {
 			'type': 'checkbox',
 			'name': 'password_auth',
 			'checked': s.password_auth ? '' : null,
 			'disabled': pwDisabled ? '' : null
 		});
-		const rootPwDisabled = !this.writable || (noKeys && !!s.root_password_auth);
+		const rootPwDisabled = !this.writable || sshOff || (noKeys && !!s.root_password_auth);
 		const rootPwCb = E('input', {
 			'type': 'checkbox',
 			'name': 'root_password_auth',
 			'checked': s.root_password_auth ? '' : null,
 			'disabled': rootPwDisabled ? '' : null
 		});
+		const customSection = sections.find((sec) => sec.interface && !sec.lan_only);
+		const customRestriction = !!customSection || !!(s.interface && !s.lan_only);
+		const customInterface = customSection ? customSection.interface : s.interface;
 		const lanOnlyCb = E('input', {
 			'type': 'checkbox',
 			'name': 'lan_only',
 			'checked': s.lan_only ? '' : null,
-			'disabled': this.writable ? null : ''
+			'disabled': (this.writable && !sshOff) ? null : ''
+		});
+		const replaceCb = E('input', {
+			'type': 'checkbox',
+			'name': 'replace_interface',
+			'checked': null,
+			'disabled': (this.writable && !sshOff) ? null : ''
+		});
+		const replaceWrap = E('label', {
+			'class': `ew-adm-check${!this.writable ? ' dis' : ''}`,
+			'data-replace-interface': '1',
+			'hidden': ''
+		}, [ replaceCb, E('span', {}, [ _('Replace custom restriction with LAN only') ]) ]);
+		lanOnlyCb.addEventListener('change', () => {
+			const show = customRestriction && !!lanOnlyCb.checked;
+			replaceWrap.hidden = !show;
+			if (!show)
+				replaceCb.checked = false;
 		});
 
 		const curPwIn = E('input', {
@@ -628,8 +818,26 @@ return view.extend({
 				const nextPw = !!pwCb.checked;
 				const nextRootPw = !!rootPwCb.checked;
 				const nextLanOnly = !!lanOnlyCb.checked;
-
-				if (noKeys && (!nextPw || !nextRootPw)) {
+				const enableChanged = nextEnable !== loaded.enable;
+				const pwChanged = nextPw !== loaded.password_auth;
+				const rootPwChanged = nextRootPw !== loaded.root_password_auth;
+				const lanChanged = nextLanOnly !== loaded.lan_only;
+				if (!enableChanged && !pwChanged && !rootPwChanged && !lanChanged) {
+					msgEl.className = 'ew-adm-timeout-msg';
+					msgEl.textContent = _('Nothing to save.');
+					return;
+				}
+				const replaceInterface = customRestriction && lanChanged && nextLanOnly && !!replaceCb.checked;
+				if (customRestriction && lanChanged && nextLanOnly && !replaceInterface) {
+					msgEl.className = 'ew-adm-timeout-msg u-bad';
+					msgEl.textContent = ERRORS.custom_interface_conflict;
+					return;
+				}
+				const leavesEnabled = enableChanged ? nextEnable : loaded.enable;
+				const turnsPwOff = (pwChanged && !nextPw) || (rootPwChanged && !nextRootPw);
+				const turnsSshOn = enableChanged && nextEnable;
+				const enableWithoutLogin = turnsSshOn && (!nextPw || !nextRootPw);
+				if (leavesEnabled && rootKeyLogin && noKeys && (turnsPwOff || enableWithoutLogin)) {
 					msgEl.className = 'ew-adm-timeout-msg u-bad';
 					msgEl.textContent = ERRORS.ssh_lockout_no_keys;
 					return;
@@ -641,23 +849,57 @@ return view.extend({
 					return;
 				}
 
-				msgEl.className = 'ew-adm-timeout-msg';
-				msgEl.textContent = _('Saving…');
-				saveBtn.disabled = true;
-				Promise.resolve().then(() => callSshSettingsSet(nextEnable, nextPw, nextRootPw, nextLanOnly, currentPw)).then((res) => {
-					saveBtn.disabled = false;
-					if (res?.ok) {
-						curPwIn.value = '';
-						this.notify(_('SSH settings updated.'));
-						return this.refresh();
-					}
-					msgEl.className = 'ew-adm-timeout-msg u-bad';
-					msgEl.textContent = errorText(res, _('Could not update SSH settings.'));
-				}).catch(() => {
-					saveBtn.disabled = false;
-					msgEl.className = 'ew-adm-timeout-msg u-bad';
-					msgEl.textContent = _('Could not update SSH settings.');
-				});
+				const sendEnable = enableChanged ? nextEnable : undefined;
+				const sendPw = pwChanged ? nextPw : undefined;
+				const sendRootPw = rootPwChanged ? nextRootPw : undefined;
+				const sendLanOnly = lanChanged ? nextLanOnly : undefined;
+				const sendReplace = (lanChanged && nextLanOnly) ? replaceInterface : undefined;
+				const proceed = () => {
+					msgEl.className = 'ew-adm-timeout-msg';
+					msgEl.textContent = _('Saving…');
+					saveBtn.disabled = true;
+					Promise.resolve().then(() => callSshSettingsSet(sendEnable, sendPw, sendRootPw, sendLanOnly, currentPw, sendReplace)).then((res) => {
+						saveBtn.disabled = false;
+						if (res?.ok) {
+							curPwIn.value = '';
+							this.notify(_('SSH settings updated.'));
+							return this.refresh();
+						}
+						msgEl.className = 'ew-adm-timeout-msg u-bad';
+						if (res?.error == 'invalid_password')
+							curPwIn.value = '';
+						msgEl.textContent = stepUpErrorText(res, _('Could not update SSH settings.'), this.currentUser == 'root');
+					}).catch(() => {
+						saveBtn.disabled = false;
+						msgEl.className = 'ew-adm-timeout-msg u-bad';
+						msgEl.textContent = _('Could not update SSH settings.');
+					});
+				};
+				const turningOffSsh = enableChanged && !nextEnable;
+				const turningOffPw = (pwChanged && !nextPw) || (rootPwChanged && !nextRootPw);
+				const restrictingLan = lanChanged && nextLanOnly;
+				if ((turningOffSsh || turningOffPw || restrictingLan) && typeof ui.showModal == 'function') {
+					let dlg = null;
+					const cancel = E('button', { 'type': 'button', 'class': 'btn', 'click': () => dlg?.close() }, [ _('Cancel') ]);
+					const ok = E('button', { 'type': 'button', 'class': 'btn cbi-button-action important', 'click': () => {
+						if (dlg?.current())
+							dlg.close();
+						proceed();
+					} }, [ _('Continue') ]);
+					const parts = [];
+					if (turningOffSsh)
+						parts.push(_('This turns SSH access off.'));
+					if (turningOffPw)
+						parts.push(_('This turns password login off.'));
+					if (restrictingLan)
+						parts.push(_('This restricts SSH to the LAN.'));
+					dlg = showOwnedModal(_('Confirm SSH change'), [
+						E('p', { 'class': 'ew-adm-confirm' }, [ parts.join(' ') ]),
+						E('div', { 'class': 'right' }, [ cancel, ' ', ok ])
+					]);
+					return;
+				}
+				proceed();
 			}
 		}, [
 			E('label', { 'class': `ew-adm-check${!this.writable ? ' dis' : ''}` }, [
@@ -669,14 +911,33 @@ return view.extend({
 			E('label', { 'class': `ew-adm-check${rootPwDisabled ? ' dis' : ''}` }, [
 				rootPwCb, E('span', {}, [ _('Allow root password authentication') ])
 			]),
+			sshOff ? E('p', { 'class': 'ew-adm-note', 'data-ssh-disabled-controls': '1' }, [
+				_('Enable SSH access before changing password or LAN settings.')
+			]) : '',
 			noKeys ? E('p', { 'class': 'ew-adm-note', 'data-lockout-note': 'no-keys' }, [
 				ERRORS.ssh_lockout_no_keys
 			]) : '',
 			E('label', { 'class': `ew-adm-check${!this.writable ? ' dis' : ''}` }, [
 				lanOnlyCb, E('span', {}, [ _('Restrict SSH to LAN only') ])
 			]),
-			(s.interface && s.interface != 'lan') ? E('p', { 'class': 'ew-adm-note' }, [
-				_('Currently bound to interface “%s”.').format(s.interface)
+			replaceWrap,
+			customRestriction ? E('p', { 'class': 'ew-adm-note', 'data-custom-restriction': '1' }, [
+				_('Custom restriction: SSH is bound to interface “%s”. Saving other settings keeps it.').format(customInterface)
+			]) : (s.lan_only && s.interface && s.interface != 'lan') ? E('p', { 'class': 'ew-adm-note' }, [
+				_('Restricted to LAN interface “%s”.').format(s.interface)
+			]) : '',
+			sections.length > 1 ? E('div', { 'class': 'ew-adm-note', 'data-ssh-sections': '1' }, [
+				sectionsDiffer ? E('p', { 'data-ssh-sections-combined': '1' }, [
+					_('The switches show the combined state; each section has its own state below.')
+				]) : '',
+				...sections.map((sec) => E('p', {}, [
+					_('Section %s: %s, %s, %s.').format(
+						sec.name || '?',
+						sec.enable ? _('enabled') : _('disabled'),
+						sec.interface ? _('interface %s').format(sec.interface) : _('all interfaces'),
+						(sec.password_auth && sec.root_password_auth && sec.root_login !== false) ? _('password login on') : _('password login off')
+					)
+				]))
 			]) : '',
 			E('p', { 'class': 'ew-adm-note' }, [
 				_('Listening on port %d.').format(Number(s.port) || 22)
@@ -693,7 +954,13 @@ return view.extend({
 		if (!this.writable || !this.sshInstalled || typeof ui.showModal != 'function')
 			return;
 
+		const ids = {
+			key: fieldId('ssh-key'),
+			comment: fieldId('ssh-key-comment'),
+			current: fieldId('ssh-key-pw')
+		};
 		const keyIn = E('textarea', {
+			'id': ids.key,
 			'name': 'key',
 			'rows': '4',
 			'class': 'ew-adm-key-input',
@@ -701,6 +968,7 @@ return view.extend({
 			'required': ''
 		});
 		const commentIn = E('input', {
+			'id': ids.comment,
 			'type': 'text',
 			'name': 'comment',
 			'maxlength': '128',
@@ -708,10 +976,11 @@ return view.extend({
 			'placeholder': _('Optional comment')
 		});
 		const previewEl = E('p', { 'class': 'ew-adm-note', 'hidden': '' });
-		const curIn = E('input', { 'type': 'password', 'name': 'current_password', 'autocomplete': 'current-password', 'required': '' });
+		const curIn = E('input', { 'id': ids.current, 'type': 'password', 'name': 'current_password', 'autocomplete': 'current-password', 'required': '' });
 		const errEl = E('p', { 'class': 'u-pw-err', 'role': 'alert', 'hidden': '' });
 		const saveBtn = E('button', { 'type': 'submit', 'class': 'btn cbi-button-positive important' }, [ _('Add SSH key') ]);
-		const cancelBtn = E('button', { 'type': 'button', 'class': 'btn', 'click': () => ui.hideModal?.() }, [ _('Cancel') ]);
+		let dlg = null;
+		const cancelBtn = E('button', { 'type': 'button', 'class': 'btn', 'click': () => dlg?.close() }, [ _('Cancel') ]);
 		const setErr = (msg) => { errEl.textContent = msg || ''; errEl.hidden = !msg; };
 
 		keyIn.addEventListener('input', () => {
@@ -730,6 +999,7 @@ return view.extend({
 			'class': 'u-pw-form',
 			'submit': (ev) => {
 				ev.preventDefault();
+				if (saveBtn.disabled) return;
 				const rawKey = String(keyIn.value || '').replace(/[\r\n]+$/, '').trim();
 				const comment = String(commentIn.value || '').trim();
 				const currentPw = curIn.value;
@@ -746,47 +1016,50 @@ return view.extend({
 				saveBtn.disabled = true;
 				Promise.resolve().then(() => callSshKeyAdd(rawKey, comment, currentPw)).then((res) => {
 					if (res?.ok) {
-						ui.hideModal?.();
+						clearPasswordFields(form);
+						if (dlg?.current())
+							dlg.close();
 						this.notify(_('SSH key added.'));
 						return this.refresh();
 					}
 					saveBtn.disabled = false;
-					setErr(errorText(res, _('Could not add SSH key.')));
+					applyStepUpError(setErr, res, _('Could not add SSH key.'), this.currentUser == 'root', form);
 				}).catch(() => {
 					saveBtn.disabled = false;
 					setErr(_('Could not add SSH key.'));
 				});
 			}
 		}, [
-			E('div', { 'class': 'u-pw-field' }, [ E('label', {}, [ _('SSH public key') ]), keyIn, previewEl ]),
-			E('div', { 'class': 'u-pw-field' }, [ E('label', {}, [ _('Comment (optional)') ]), commentIn ]),
-			E('div', { 'class': 'u-pw-field' }, [ E('label', {}, [ _('Your current password') ]), curIn ]),
+			E('div', { 'class': 'u-pw-field' }, [ E('label', { 'for': ids.key }, [ _('SSH public key') ]), keyIn, previewEl ]),
+			E('div', { 'class': 'u-pw-field' }, [ E('label', { 'for': ids.comment }, [ _('Comment (optional)') ]), commentIn ]),
+			E('div', { 'class': 'u-pw-field' }, [ E('label', { 'for': ids.current }, [ _('Your current password') ]), curIn ]),
 			errEl,
 			E('div', { 'class': 'right' }, [ cancelBtn, ' ', saveBtn ])
 		]);
 
-		ui.showModal(_('Add SSH key'), [ form ]);
+		dlg = showOwnedModal(_('Add SSH key'), [ form ]);
 		keyIn.focus?.();
 	},
 
 	openDeleteSshKeyModal(keyObj) {
 		if (!this.writable || !this.sshInstalled || !keyObj || typeof ui.showModal != 'function')
 			return;
-		const keys = this.sshKeys || [];
-		const s = this.sshSettings || {};
-		if (keys.length <= 1 && s.enable && (!s.password_auth || !s.root_password_auth))
+		if (sshDeleteLocked(this.sshKeys || [], keyObj, this.sshSettings))
 			return;
 
-		const curIn = E('input', { 'type': 'password', 'name': 'current_password', 'autocomplete': 'current-password', 'required': '' });
+		const curId = fieldId('ssh-delete-pw');
+		const curIn = E('input', { 'id': curId, 'type': 'password', 'name': 'current_password', 'autocomplete': 'current-password', 'required': '' });
 		const errEl = E('p', { 'class': 'u-pw-err', 'role': 'alert', 'hidden': '' });
 		const delBtn = E('button', { 'type': 'submit', 'class': 'btn cbi-button-negative important' }, [ _('Remove SSH key') ]);
-		const cancelBtn = E('button', { 'type': 'button', 'class': 'btn', 'click': () => ui.hideModal?.() }, [ _('Cancel') ]);
+		let dlg = null;
+		const cancelBtn = E('button', { 'type': 'button', 'class': 'btn', 'click': () => dlg?.close() }, [ _('Cancel') ]);
 		const setErr = (msg) => { errEl.textContent = msg || ''; errEl.hidden = !msg; };
 
 		const form = E('form', {
 			'class': 'u-pw-form',
 			'submit': (ev) => {
 				ev.preventDefault();
+				if (delBtn.disabled) return;
 				const currentPw = curIn.value;
 				if (!currentPw)
 					return setErr(_('Enter your current password to confirm.'));
@@ -795,12 +1068,14 @@ return view.extend({
 				delBtn.disabled = true;
 				Promise.resolve().then(() => callSshKeyDelete(keyObj.fingerprint, currentPw)).then((res) => {
 					if (res?.ok) {
-						ui.hideModal?.();
+						clearPasswordFields(form);
+						if (dlg?.current())
+							dlg.close();
 						this.notify(_('SSH key removed.'));
 						return this.refresh();
 					}
 					delBtn.disabled = false;
-					setErr(errorText(res, _('Could not remove SSH key.')));
+					applyStepUpError(setErr, res, _('Could not remove SSH key.'), this.currentUser == 'root', form);
 				}).catch(() => {
 					delBtn.disabled = false;
 					setErr(_('Could not remove SSH key.'));
@@ -813,12 +1088,12 @@ return view.extend({
 					: _('Remove %s key?').format(keyObj.type)
 			]),
 			E('p', { 'class': 'ew-adm-note' }, [ E('code', { 'class': 'ew-adm-fp' }, [ keyObj.fingerprint ]) ]),
-			E('div', { 'class': 'u-pw-field' }, [ E('label', {}, [ _('Your current password') ]), curIn ]),
+			E('div', { 'class': 'u-pw-field' }, [ E('label', { 'for': curId }, [ _('Your current password') ]), curIn ]),
 			errEl,
 			E('div', { 'class': 'right' }, [ cancelBtn, ' ', delBtn ])
 		]);
 
-		ui.showModal(_('Remove SSH key'), [ form ]);
+		dlg = showOwnedModal(_('Remove SSH key'), [ form ]);
 		curIn.focus?.();
 	},
 
@@ -826,15 +1101,22 @@ return view.extend({
 		if (!this.writable || !sess || sess.is_current)
 			return;
 		dom.content(this.banner, '');
+		if (this.pageStatus) this.pageStatus.textContent = _('Saving…');
 		if (btn) btn.disabled = true;
 		return Promise.resolve().then(() => callRevokeSession(sess.session_ref, false)).then((res) => {
+			if (this.pageStatus) this.pageStatus.textContent = '';
 			if (res?.ok) {
 				this.notify(_('Session signed out.'));
 				return this.refresh();
 			}
+			if (isPartialSessionError(res)) {
+				this.showBanner(sessionErrorText(res, true));
+				return this.refresh();
+			}
 			if (btn) btn.disabled = false;
-			dom.content(this.banner, errorText(res));
+			this.showBanner(errorText(res));
 		}).catch(() => {
+			if (this.pageStatus) this.pageStatus.textContent = '';
 			if (btn) btn.disabled = false;
 			dom.content(this.banner, _('Could not sign out session.'));
 		});
@@ -844,16 +1126,23 @@ return view.extend({
 		if (!this.writable)
 			return;
 		dom.content(this.banner, '');
+		if (this.pageStatus) this.pageStatus.textContent = _('Saving…');
 		if (btn) btn.disabled = true;
 		return Promise.resolve().then(() => callRevokeOther()).then((res) => {
+			if (this.pageStatus) this.pageStatus.textContent = '';
 			if (res?.ok) {
 				const n = Number(res.revoked) || 0;
 				this.notify(n == 1 ? _('Signed out 1 other session.') : _('Signed out %d other sessions.').format(n));
 				return this.refresh();
 			}
+			if (isPartialSessionError(res)) {
+				this.showBanner(sessionErrorText(res, true));
+				return this.refresh();
+			}
 			if (btn) btn.disabled = false;
-			dom.content(this.banner, errorText(res));
+			this.showBanner(errorText(res));
 		}).catch(() => {
+			if (this.pageStatus) this.pageStatus.textContent = '';
 			if (btn) btn.disabled = false;
 			dom.content(this.banner, _('Could not sign out other sessions.'));
 		});
@@ -864,9 +1153,15 @@ return view.extend({
 			ui.addNotification(null, E('p', {}, [ text ]), 'info');
 	},
 
-	roleSelect(selected, disabled) {
+	showBanner(text) {
+		if (this.banner)
+			dom.content(this.banner, text || '');
+	},
+
+	roleSelect(selected, disabled, id) {
 		const desc = E('p', { 'class': 'ew-adm-role-desc' }, [ roleInfo(selected).desc ]);
 		const sel = E('select', {
+			'id': id || null,
 			'name': 'role',
 			'class': 'cbi-input-select',
 			'disabled': disabled ? '' : null,
@@ -879,15 +1174,25 @@ return view.extend({
 		if (!this.writable || typeof ui.showModal != 'function')
 			return;
 
-		const userIn = E('input', { 'type': 'text', 'name': 'username', 'autocomplete': 'off', 'required': '' });
-		const nameIn = E('input', { 'type': 'text', 'name': 'display_name', 'maxlength': '64', 'autocomplete': 'off' });
-		const { sel: roleSel, desc: roleDesc } = this.roleSelect('network_admin', false);
-		const pwIn = E('input', { 'type': 'password', 'name': 'password', 'autocomplete': 'new-password', 'minlength': String(MIN_PASSWORD_LEN), 'maxlength': String(MAX_PASSWORD_LEN), 'required': '' });
-		const cfmIn = E('input', { 'type': 'password', 'name': 'confirm_password', 'autocomplete': 'new-password', 'minlength': String(MIN_PASSWORD_LEN), 'maxlength': String(MAX_PASSWORD_LEN), 'required': '' });
-		const curIn = E('input', { 'type': 'password', 'name': 'current_password', 'autocomplete': 'current-password', 'required': '' });
+		const ids = {
+			username: fieldId('create-username'),
+			display: fieldId('create-display'),
+			role: fieldId('create-role'),
+			password: fieldId('create-password'),
+			confirm: fieldId('create-confirm'),
+			current: fieldId('create-current')
+		};
+		const userIn = E('input', { 'id': ids.username, 'type': 'text', 'name': 'username', 'autocomplete': 'off', 'required': '' });
+		const nameIn = E('input', { 'id': ids.display, 'type': 'text', 'name': 'display_name', 'maxlength': '64', 'autocomplete': 'off' });
+		const { sel: roleSel, desc: roleDesc } = this.roleSelect('network_admin', false, ids.role);
+		const pwIn = E('input', { 'id': ids.password, 'type': 'password', 'name': 'password', 'autocomplete': 'new-password', 'maxlength': String(MAX_PASSWORD_LEN), 'required': '' });
+		const cfmIn = E('input', { 'id': ids.confirm, 'type': 'password', 'name': 'confirm_password', 'autocomplete': 'new-password', 'maxlength': String(MAX_PASSWORD_LEN), 'required': '' });
+		const curIn = E('input', { 'id': ids.current, 'type': 'password', 'name': 'current_password', 'autocomplete': 'current-password', 'required': '' });
 		const errEl = E('p', { 'class': 'u-pw-err', 'role': 'alert', 'hidden': '' });
+		const statusEl = E('span', { 'class': 'ew-adm-timeout-msg', 'role': 'status', 'data-dialog-status': '1' });
 		const saveBtn = E('button', { 'type': 'submit', 'class': 'btn cbi-button-positive important' }, [ _('Create administrator') ]);
-		const cancelBtn = E('button', { 'type': 'button', 'class': 'btn', 'click': () => ui.hideModal?.() }, [ _('Cancel') ]);
+		let dlg = null;
+		const cancelBtn = E('button', { 'type': 'button', 'class': 'btn', 'click': () => dlg?.close() }, [ _('Cancel') ]);
 
 		const setErr = (msg) => { errEl.textContent = msg || ''; errEl.hidden = !msg; };
 
@@ -895,6 +1200,7 @@ return view.extend({
 			'class': 'u-pw-form',
 			'submit': (ev) => {
 				ev.preventDefault();
+				if (saveBtn.disabled) return;
 				const username = String(userIn.value || '').trim();
 				const displayName = String(nameIn.value || '').trim();
 				const role = roleSel.value;
@@ -906,9 +1212,9 @@ return view.extend({
 					return setErr(ERRORS.reserved_username);
 				if (!USERNAME_RE.test(username))
 					return setErr(ERRORS.invalid_username);
-				if (password.length < MIN_PASSWORD_LEN)
+				if (passwordBytes(password) < MIN_PASSWORD_LEN)
 					return setErr(ERRORS.password_too_short);
-				if (password.length > MAX_PASSWORD_LEN)
+				if (passwordBytes(password) > MAX_PASSWORD_LEN)
 					return setErr(ERRORS.password_too_long);
 				if (password != confirm)
 					return setErr(_('Passwords do not match.'));
@@ -916,32 +1222,53 @@ return view.extend({
 					return setErr(_('Enter your current password to confirm.'));
 
 				setErr('');
+				statusEl.textContent = _('Saving…');
 				saveBtn.disabled = true;
 				Promise.resolve().then(() => callCreate(username, password, role, displayName, currentPw)).then((res) => {
 					if (res?.ok) {
-						ui.hideModal?.();
+						statusEl.textContent = '';
+						clearPasswordFields(form);
+						if (dlg?.current())
+							dlg.close();
 						this.notify(_('Account created.'));
 						return this.refresh();
 					}
+					if (isPartialSessionError(res)) {
+						if (res.saved === true) {
+							statusEl.textContent = '';
+							clearPasswordFields(form);
+							if (dlg?.current())
+								dlg.close();
+							this.showBanner(errorText(res));
+							return this.refresh();
+						}
+						saveBtn.disabled = false;
+						statusEl.textContent = '';
+						setErr(sessionErrorText(res, false));
+						return;
+					}
 					saveBtn.disabled = false;
-					setErr(errorText(res, _('Could not create account.')));
+					statusEl.textContent = '';
+					applyStepUpError(setErr, res, _('Could not create account.'), this.currentUser == 'root', form);
 				}).catch(() => {
 					saveBtn.disabled = false;
+					statusEl.textContent = '';
 					setErr(_('Could not create account.'));
 				});
 			}
 		}, [
-			E('div', { 'class': 'u-pw-field' }, [ E('label', {}, [ _('Username') ]), userIn ]),
-			E('div', { 'class': 'u-pw-field' }, [ E('label', {}, [ _('Display name (optional)') ]), nameIn ]),
-			E('div', { 'class': 'u-pw-field' }, [ E('label', {}, [ _('Role') ]), roleSel, roleDesc ]),
-			E('div', { 'class': 'u-pw-field' }, [ E('label', {}, [ _('Password') ]), pwIn ]),
-			E('div', { 'class': 'u-pw-field' }, [ E('label', {}, [ _('Confirm password') ]), cfmIn ]),
-			E('div', { 'class': 'u-pw-field' }, [ E('label', {}, [ _('Your current password') ]), curIn ]),
+			E('div', { 'class': 'u-pw-field' }, [ E('label', { 'for': ids.username }, [ _('Username') ]), userIn ]),
+			E('div', { 'class': 'u-pw-field' }, [ E('label', { 'for': ids.display }, [ _('Display name (optional)') ]), nameIn ]),
+			E('div', { 'class': 'u-pw-field' }, [ E('label', { 'for': ids.role }, [ _('Role') ]), roleSel, roleDesc ]),
+			E('div', { 'class': 'u-pw-field' }, [ E('label', { 'for': ids.password }, [ _('Password') ]), pwIn ]),
+			E('div', { 'class': 'u-pw-field' }, [ E('label', { 'for': ids.confirm }, [ _('Confirm password') ]), cfmIn ]),
+			E('div', { 'class': 'u-pw-field' }, [ E('label', { 'for': ids.current }, [ _('Your current password') ]), curIn ]),
+			statusEl,
 			errEl,
 			E('div', { 'class': 'right' }, [ cancelBtn, ' ', saveBtn ])
 		]);
 
-		ui.showModal(_('Add administrator'), [ form ]);
+		dlg = showOwnedModal(_('Add administrator'), [ form ]);
 		userIn.focus?.();
 	},
 
@@ -950,19 +1277,41 @@ return view.extend({
 			return;
 
 		const g = this.guardReasons(acc);
-		const nameIn = E('input', { 'type': 'text', 'name': 'display_name', 'maxlength': '64', 'value': acc.display_name || '', 'autocomplete': 'off' });
-		const { sel: roleSel, desc: roleDesc } = this.roleSelect(acc.role, !!g.roleLock);
+		const ids = {
+			display: fieldId('edit-display'),
+			role: fieldId('edit-role'),
+			enabled: fieldId('edit-enabled'),
+			current: fieldId('edit-current')
+		};
+		const nameIn = E('input', { 'id': ids.display, 'type': 'text', 'name': 'display_name', 'maxlength': '64', 'value': acc.display_name || '', 'autocomplete': 'off' });
+		const { sel: roleSel, desc: roleDesc } = this.roleSelect(acc.role, !!g.roleLock, ids.role);
 		const enabledDisabled = !acc.disabled && !!g.disableLock;
 		const enabledCb = E('input', {
+			'id': ids.enabled,
 			'type': 'checkbox',
 			'name': 'enabled',
 			'checked': acc.disabled ? null : '',
 			'disabled': enabledDisabled ? '' : null
 		});
-		const curIn = E('input', { 'type': 'password', 'name': 'current_password', 'autocomplete': 'current-password', 'required': '' });
+		const curIn = E('input', { 'id': ids.current, 'type': 'password', 'name': 'current_password', 'autocomplete': 'current-password', 'required': '' });
+		const sessionNote = E('p', { 'class': 'ew-adm-note', 'data-session-warning': '1', 'hidden': '' }, [
+			_('Active sessions for this account will be signed out.')
+		]);
+		const updateSessionNote = () => {
+			const nextRole = g.roleLock ? acc.role : roleSel.value;
+			const nextDisabled = enabledDisabled ? acc.disabled : !enabledCb.checked;
+			const lowers = (ROLE_RANK[nextRole] || 0) < (ROLE_RANK[acc.role] || 0);
+			const disables = !acc.disabled && nextDisabled;
+			sessionNote.hidden = !(lowers || disables);
+		};
+		roleSel.addEventListener('change', updateSessionNote);
+		enabledCb.addEventListener('change', updateSessionNote);
+		updateSessionNote();
 		const errEl = E('p', { 'class': 'u-pw-err', 'role': 'alert', 'hidden': '' });
+		const statusEl = E('span', { 'class': 'ew-adm-timeout-msg', 'role': 'status', 'data-dialog-status': '1' });
 		const saveBtn = E('button', { 'type': 'submit', 'class': 'btn cbi-button-positive important' }, [ _('Save changes') ]);
-		const cancelBtn = E('button', { 'type': 'button', 'class': 'btn', 'click': () => ui.hideModal?.() }, [ _('Cancel') ]);
+		let dlg = null;
+		const cancelBtn = E('button', { 'type': 'button', 'class': 'btn', 'click': () => dlg?.close() }, [ _('Cancel') ]);
 
 		const setErr = (msg) => { errEl.textContent = msg || ''; errEl.hidden = !msg; };
 
@@ -970,48 +1319,73 @@ return view.extend({
 			'class': 'u-pw-form',
 			'submit': (ev) => {
 				ev.preventDefault();
+				if (saveBtn.disabled) return;
+				const nextDisplay = String(nameIn.value || '').trim();
+				const roleArg = (!g.roleLock && roleSel.value !== acc.role) ? roleSel.value : undefined;
+				const disabledArg = (!enabledDisabled && (!enabledCb.checked) !== !!acc.disabled) ? !enabledCb.checked : undefined;
+				const displayArg = nextDisplay !== (acc.display_name || '') ? nextDisplay : undefined;
+				if (roleArg === undefined && disabledArg === undefined && displayArg === undefined)
+					return setErr(_('Nothing to save.'));
 				const currentPw = curIn.value;
 				if (!currentPw)
 					return setErr(_('Enter your current password to confirm.'));
 
-				const nextRole = g.roleLock ? acc.role : roleSel.value;
-				const nextDisabled = enabledDisabled ? acc.disabled : !enabledCb.checked;
-				const nextDisplay = String(nameIn.value || '').trim();
-
 				setErr('');
+				statusEl.textContent = _('Saving…');
 				saveBtn.disabled = true;
-				Promise.resolve().then(() => callUpdate(acc.username, nextRole, nextDisplay, nextDisabled, currentPw)).then((res) => {
+				Promise.resolve().then(() => callUpdate(acc.username, roleArg, displayArg, disabledArg, currentPw)).then((res) => {
 					if (res?.ok) {
-						ui.hideModal?.();
+						statusEl.textContent = '';
+						clearPasswordFields(form);
+						if (dlg?.current())
+							dlg.close();
 						this.notify(_('Account updated.'));
 						return this.refresh();
 					}
+					if (isPartialSessionError(res)) {
+						if (res.saved === true) {
+							statusEl.textContent = '';
+							clearPasswordFields(form);
+							if (dlg?.current())
+								dlg.close();
+							this.showBanner(errorText(res));
+							return this.refresh();
+						}
+						saveBtn.disabled = false;
+						statusEl.textContent = '';
+						setErr(sessionErrorText(res, false));
+						return;
+					}
 					saveBtn.disabled = false;
-					setErr(errorText(res, _('Could not update account.')));
+					statusEl.textContent = '';
+					applyStepUpError(setErr, res, _('Could not update account.'), this.currentUser == 'root', form);
 				}).catch(() => {
 					saveBtn.disabled = false;
+					statusEl.textContent = '';
 					setErr(_('Could not update account.'));
 				});
 			}
 		}, [
 			E('div', { 'class': 'u-pw-field' }, [ E('label', {}, [ _('Account') ]), E('span', { 'class': 'ew-adm-static' }, [ acc.username ]) ]),
-			E('div', { 'class': 'u-pw-field' }, [ E('label', {}, [ _('Display name (optional)') ]), nameIn ]),
+			E('div', { 'class': 'u-pw-field' }, [ E('label', { 'for': ids.display }, [ _('Display name (optional)') ]), nameIn ]),
 			E('div', { 'class': 'u-pw-field' }, [
-				E('label', {}, [ _('Role') ]),
+				E('label', { 'for': ids.role }, [ _('Role') ]),
 				roleSel,
 				roleDesc,
 				g.roleLock ? E('p', { 'class': 'ew-adm-note' }, [ g.roleLock ]) : ''
 			]),
 			E('div', { 'class': 'u-pw-field' }, [
-				E('label', { 'class': `ew-adm-check${enabledDisabled ? ' dis' : ''}` }, [ enabledCb, E('span', {}, [ _('Account enabled') ]) ]),
+				E('label', { 'for': ids.enabled, 'class': `ew-adm-check${enabledDisabled ? ' dis' : ''}` }, [ enabledCb, E('span', {}, [ _('Account enabled') ]) ]),
 				enabledDisabled ? E('p', { 'class': 'ew-adm-note' }, [ g.disableLock ]) : ''
 			]),
-			E('div', { 'class': 'u-pw-field' }, [ E('label', {}, [ _('Your current password') ]), curIn ]),
+			sessionNote,
+			E('div', { 'class': 'u-pw-field' }, [ E('label', { 'for': ids.current }, [ _('Your current password') ]), curIn ]),
+			statusEl,
 			errEl,
 			E('div', { 'class': 'right' }, [ cancelBtn, ' ', saveBtn ])
 		]);
 
-		ui.showModal(`${_('Edit account')} — ${acc.username}`, [ form ]);
+		dlg = showOwnedModal(`${_('Edit account')} — ${acc.username}`, [ form ]);
 		nameIn.focus?.();
 	},
 
@@ -1023,34 +1397,58 @@ return view.extend({
 		if (disabling && g.disableLock)
 			return;
 
-		const curIn = E('input', { 'type': 'password', 'name': 'current_password', 'autocomplete': 'current-password', 'required': '' });
+		const currentId = fieldId('toggle-current');
+		const curIn = E('input', { 'id': currentId, 'type': 'password', 'name': 'current_password', 'autocomplete': 'current-password', 'required': '' });
 		const errEl = E('p', { 'class': 'u-pw-err', 'role': 'alert', 'hidden': '' });
+		const statusEl = E('span', { 'class': 'ew-adm-timeout-msg', 'role': 'status', 'data-dialog-status': '1' });
 		const actionBtn = E('button', {
 			'type': 'submit',
 			'class': disabling ? 'btn cbi-button-negative important' : 'btn cbi-button-positive important'
 		}, [ disabling ? _('Disable account') : _('Enable account') ]);
-		const cancelBtn = E('button', { 'type': 'button', 'class': 'btn', 'click': () => ui.hideModal?.() }, [ _('Cancel') ]);
+		let dlg = null;
+		const cancelBtn = E('button', { 'type': 'button', 'class': 'btn', 'click': () => dlg?.close() }, [ _('Cancel') ]);
 		const setErr = (msg) => { errEl.textContent = msg || ''; errEl.hidden = !msg; };
 
 		const form = E('form', {
 			'class': 'u-pw-form',
 			'submit': (ev) => {
 				ev.preventDefault();
+				if (actionBtn.disabled) return;
 				const currentPw = curIn.value;
 				if (!currentPw)
 					return setErr(_('Enter your current password to confirm.'));
 				setErr('');
+				statusEl.textContent = _('Saving…');
 				actionBtn.disabled = true;
-				Promise.resolve().then(() => callUpdate(acc.username, acc.role, acc.display_name || '', disabling, currentPw)).then((res) => {
+				Promise.resolve().then(() => callUpdate(acc.username, undefined, undefined, disabling, currentPw)).then((res) => {
 					if (res?.ok) {
-						ui.hideModal?.();
+						statusEl.textContent = '';
+						clearPasswordFields(form);
+						if (dlg?.current())
+							dlg.close();
 						this.notify(disabling ? _('Account disabled.') : _('Account enabled.'));
 						return this.refresh();
 					}
+					if (isPartialSessionError(res)) {
+						if (res.saved === true) {
+							statusEl.textContent = '';
+							clearPasswordFields(form);
+							if (dlg?.current())
+								dlg.close();
+							this.showBanner(errorText(res));
+							return this.refresh();
+						}
+						actionBtn.disabled = false;
+						statusEl.textContent = '';
+						setErr(sessionErrorText(res, false));
+						return;
+					}
 					actionBtn.disabled = false;
-					setErr(errorText(res, _('Could not update account.')));
+					statusEl.textContent = '';
+					applyStepUpError(setErr, res, _('Could not update account.'), this.currentUser == 'root', form);
 				}).catch(() => {
 					actionBtn.disabled = false;
+					statusEl.textContent = '';
 					setErr(_('Could not update account.'));
 				});
 			}
@@ -1060,12 +1458,13 @@ return view.extend({
 					? _('Disable %s? Active sessions for this account will be signed out immediately.').format(acc.username)
 					: _('Enable %s so this account can sign in again?').format(acc.username)
 			]),
-			E('div', { 'class': 'u-pw-field' }, [ E('label', {}, [ _('Your current password') ]), curIn ]),
+			E('div', { 'class': 'u-pw-field' }, [ E('label', { 'for': currentId }, [ _('Your current password') ]), curIn ]),
+			statusEl,
 			errEl,
 			E('div', { 'class': 'right' }, [ cancelBtn, ' ', actionBtn ])
 		]);
 
-		ui.showModal(`${disabling ? _('Disable account') : _('Enable account')} — ${acc.username}`, [ form ]);
+		dlg = showOwnedModal(`${disabling ? _('Disable account') : _('Enable account')} — ${acc.username}`, [ form ]);
 		curIn.focus?.();
 	},
 
@@ -1076,25 +1475,38 @@ return view.extend({
 		if (g.resetLock)
 			return;
 
-		const newIn = E('input', { 'type': 'password', 'name': 'new_password', 'autocomplete': 'new-password', 'minlength': String(MIN_PASSWORD_LEN), 'maxlength': String(MAX_PASSWORD_LEN), 'required': '' });
-		const cfmIn = E('input', { 'type': 'password', 'name': 'confirm_password', 'autocomplete': 'new-password', 'minlength': String(MIN_PASSWORD_LEN), 'maxlength': String(MAX_PASSWORD_LEN), 'required': '' });
-		const curIn = E('input', { 'type': 'password', 'name': 'current_password', 'autocomplete': 'current-password', 'required': '' });
+		const ids = {
+			newPassword: fieldId('reset-new'),
+			confirm: fieldId('reset-confirm'),
+			current: fieldId('reset-current')
+		};
+		const newIn = E('input', { 'id': ids.newPassword, 'type': 'password', 'name': 'new_password', 'autocomplete': 'new-password', 'maxlength': String(MAX_PASSWORD_LEN), 'required': '' });
+		const cfmIn = E('input', { 'id': ids.confirm, 'type': 'password', 'name': 'confirm_password', 'autocomplete': 'new-password', 'maxlength': String(MAX_PASSWORD_LEN), 'required': '' });
+		const curIn = E('input', { 'id': ids.current, 'type': 'password', 'name': 'current_password', 'autocomplete': 'current-password', 'required': '' });
+		const sessionNote = E('p', { 'class': 'ew-adm-note', 'data-session-warning': '1' }, [
+			acc.is_current
+				? _('Active sessions for this account will be signed out, except your current session.')
+				: _('Active sessions for this account will be signed out.')
+		]);
 		const errEl = E('p', { 'class': 'u-pw-err', 'role': 'alert', 'hidden': '' });
+		const statusEl = E('span', { 'class': 'ew-adm-timeout-msg', 'role': 'status', 'data-dialog-status': '1' });
 		const saveBtn = E('button', { 'type': 'submit', 'class': 'btn cbi-button-positive important' }, [ _('Reset password') ]);
-		const cancelBtn = E('button', { 'type': 'button', 'class': 'btn', 'click': () => ui.hideModal?.() }, [ _('Cancel') ]);
+		let dlg = null;
+		const cancelBtn = E('button', { 'type': 'button', 'class': 'btn', 'click': () => dlg?.close() }, [ _('Cancel') ]);
 		const setErr = (msg) => { errEl.textContent = msg || ''; errEl.hidden = !msg; };
 
 		const form = E('form', {
 			'class': 'u-pw-form',
 			'submit': (ev) => {
 				ev.preventDefault();
+				if (saveBtn.disabled) return;
 				const next = newIn.value;
 				const confirm = cfmIn.value;
 				const currentPw = curIn.value;
 
-				if (next.length < MIN_PASSWORD_LEN)
+				if (passwordBytes(next) < MIN_PASSWORD_LEN)
 					return setErr(ERRORS.password_too_short);
-				if (next.length > MAX_PASSWORD_LEN)
+				if (passwordBytes(next) > MAX_PASSWORD_LEN)
 					return setErr(ERRORS.password_too_long);
 				if (next != confirm)
 					return setErr(_('Passwords do not match.'));
@@ -1102,29 +1514,51 @@ return view.extend({
 					return setErr(_('Enter your current password to confirm.'));
 
 				setErr('');
+				statusEl.textContent = _('Saving…');
 				saveBtn.disabled = true;
 				Promise.resolve().then(() => callResetPassword(acc.username, next, currentPw)).then((res) => {
 					if (res?.ok) {
-						ui.hideModal?.();
+						statusEl.textContent = '';
+						clearPasswordFields(form);
+						if (dlg?.current())
+							dlg.close();
 						this.notify(_('Password updated.'));
 						return this.refresh();
 					}
+					if (isPartialSessionError(res)) {
+						if (res.saved === true) {
+							statusEl.textContent = '';
+							clearPasswordFields(form);
+							if (dlg?.current())
+								dlg.close();
+							this.showBanner(errorText(res));
+							return this.refresh();
+						}
+						saveBtn.disabled = false;
+						statusEl.textContent = '';
+						setErr(sessionErrorText(res, false));
+						return;
+					}
 					saveBtn.disabled = false;
-					setErr(errorText(res, _('Could not reset password.')));
+					statusEl.textContent = '';
+					applyStepUpError(setErr, res, _('Could not reset password.'), this.currentUser == 'root', form);
 				}).catch(() => {
 					saveBtn.disabled = false;
+					statusEl.textContent = '';
 					setErr(_('Could not reset password.'));
 				});
 			}
 		}, [
-			E('div', { 'class': 'u-pw-field' }, [ E('label', {}, [ _('New password') ]), newIn ]),
-			E('div', { 'class': 'u-pw-field' }, [ E('label', {}, [ _('Confirm new password') ]), cfmIn ]),
-			E('div', { 'class': 'u-pw-field' }, [ E('label', {}, [ _('Your current password') ]), curIn ]),
+			E('div', { 'class': 'u-pw-field' }, [ E('label', { 'for': ids.newPassword }, [ _('New password') ]), newIn ]),
+			E('div', { 'class': 'u-pw-field' }, [ E('label', { 'for': ids.confirm }, [ _('Confirm new password') ]), cfmIn ]),
+			E('div', { 'class': 'u-pw-field' }, [ E('label', { 'for': ids.current }, [ _('Your current password') ]), curIn ]),
+			sessionNote,
+			statusEl,
 			errEl,
 			E('div', { 'class': 'right' }, [ cancelBtn, ' ', saveBtn ])
 		]);
 
-		ui.showModal(`${_('Reset password')} — ${acc.username}`, [ form ]);
+		dlg = showOwnedModal(`${_('Reset password')} — ${acc.username}`, [ form ]);
 		newIn.focus?.();
 	},
 
@@ -1135,32 +1569,56 @@ return view.extend({
 		if (g.deleteLock)
 			return;
 
-		const curIn = E('input', { 'type': 'password', 'name': 'current_password', 'autocomplete': 'current-password', 'required': '' });
+		const currentId = fieldId('delete-current');
+		const curIn = E('input', { 'id': currentId, 'type': 'password', 'name': 'current_password', 'autocomplete': 'current-password', 'required': '' });
 		const errEl = E('p', { 'class': 'u-pw-err', 'role': 'alert', 'hidden': '' });
+		const statusEl = E('span', { 'class': 'ew-adm-timeout-msg', 'role': 'status', 'data-dialog-status': '1' });
 		const delBtn = E('button', { 'type': 'submit', 'class': 'btn cbi-button-negative important' }, [ _('Delete account') ]);
-		const cancelBtn = E('button', { 'type': 'button', 'class': 'btn', 'click': () => ui.hideModal?.() }, [ _('Cancel') ]);
+		let dlg = null;
+		const cancelBtn = E('button', { 'type': 'button', 'class': 'btn', 'click': () => dlg?.close() }, [ _('Cancel') ]);
 		const setErr = (msg) => { errEl.textContent = msg || ''; errEl.hidden = !msg; };
 
 		const form = E('form', {
 			'class': 'u-pw-form',
 			'submit': (ev) => {
 				ev.preventDefault();
+				if (delBtn.disabled) return;
 				const currentPw = curIn.value;
 				if (!currentPw)
 					return setErr(_('Enter your current password to confirm.'));
 
 				setErr('');
+				statusEl.textContent = _('Saving…');
 				delBtn.disabled = true;
 				Promise.resolve().then(() => callDelete(acc.username, currentPw)).then((res) => {
 					if (res?.ok) {
-						ui.hideModal?.();
+						statusEl.textContent = '';
+						clearPasswordFields(form);
+						if (dlg?.current())
+							dlg.close();
 						this.notify(_('Account deleted.'));
 						return this.refresh();
 					}
+					if (isPartialSessionError(res)) {
+						if (res.saved === true) {
+							statusEl.textContent = '';
+							clearPasswordFields(form);
+							if (dlg?.current())
+								dlg.close();
+							this.showBanner(errorText(res));
+							return this.refresh();
+						}
+						delBtn.disabled = false;
+						statusEl.textContent = '';
+						setErr(sessionErrorText(res, false));
+						return;
+					}
 					delBtn.disabled = false;
-					setErr(errorText(res, _('Could not delete account.')));
+					statusEl.textContent = '';
+					applyStepUpError(setErr, res, _('Could not delete account.'), this.currentUser == 'root', form);
 				}).catch(() => {
 					delBtn.disabled = false;
+					statusEl.textContent = '';
 					setErr(_('Could not delete account.'));
 				});
 			}
@@ -1168,12 +1626,13 @@ return view.extend({
 			E('p', { 'class': 'ew-adm-confirm' }, [
 				_('Delete account “%s”? This removes the account and signs out its active sessions.').format(acc.username)
 			]),
-			E('div', { 'class': 'u-pw-field' }, [ E('label', {}, [ _('Your current password') ]), curIn ]),
+			E('div', { 'class': 'u-pw-field' }, [ E('label', { 'for': currentId }, [ _('Your current password') ]), curIn ]),
+			statusEl,
 			errEl,
 			E('div', { 'class': 'right' }, [ cancelBtn, ' ', delBtn ])
 		]);
 
-		ui.showModal(`${_('Delete account')} — ${acc.username}`, [ form ]);
+		dlg = showOwnedModal(`${_('Delete account')} — ${acc.username}`, [ form ]);
 		curIn.focus?.();
 	},
 

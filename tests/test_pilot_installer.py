@@ -38,11 +38,11 @@ PACKAGES = (
     ('easywrt-addon-cloud', 'luci-theme-easywrt, easywrt-addon-storage'),
     ('easywrt-addon-storage', 'luci-theme-easywrt'),
     ('easywrt-addon-sqm', 'luci-theme-easywrt'),
+    ('easywrt-addon-parental', 'luci-theme-easywrt'),
     ('easywrt-addon-vpn', 'luci-theme-easywrt'),
     ('easywrt-addon-multiwan', 'luci-theme-easywrt'),
     ('easywrt-addon-notify', 'luci-theme-easywrt'),
     ('easywrt-addon-admins', 'luci-theme-easywrt'),
-    ('easywrt-addon-members', 'luci-theme-easywrt'),
     ('easywrt-pilot-catalog', 'luci-theme-easywrt'),
 )
 NOOP = b'#!/bin/sh\nexit 0\n'
@@ -172,11 +172,11 @@ def make_fixture(base, version, *, missing_dep=False):
         'cloud': ('easywrt-addon-cloud', ['luci-theme-easywrt', 'easywrt-addon-storage']),
         'storage': ('easywrt-addon-storage', ['luci-theme-easywrt']),
         'sqm': ('easywrt-addon-sqm', ['luci-theme-easywrt']),
+        'parental': ('easywrt-addon-parental', ['luci-theme-easywrt']),
         'vpn': ('easywrt-addon-vpn', ['luci-theme-easywrt']),
         'multiwan': ('easywrt-addon-multiwan', ['luci-theme-easywrt']),
         'notify': ('easywrt-addon-notify', ['luci-theme-easywrt']),
         'admins': ('easywrt-addon-admins', ['luci-theme-easywrt']),
-        'members': ('easywrt-addon-members', ['luci-theme-easywrt']),
     }
     catalog = {
         'schema': 1,

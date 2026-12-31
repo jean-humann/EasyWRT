@@ -30,10 +30,12 @@ def bundle(name):
 
 
 # Optional modules replaced by the demo stubs; views load them through L.require.
-for name in ('cortex.activity', 'cortex.accesspoints', 'cortex.nlbw', 'cortex.history', 'cortex.hardware', 'cortex.regions'):
+for name in ('cortex.activity', 'cortex.accesspoints', 'cortex.nlbw', 'cortex.history', 'cortex.hardware', 'cortex.regions', 'cortex.speedtest', 'cortex.latency'):
     bundle(name)
 
-menu = json.loads((here.parent / 'overlay/usr/share/luci/menu.d/easywrt.json').read_text())
+menu = {}
+for path in sorted((here.parent / 'overlay/usr/share/luci/menu.d').glob('*.json')):
+    menu.update(json.loads(path.read_text()))
 
 
 def menu_order(route):
@@ -48,7 +50,10 @@ for route in sorted(menu, key=menu_order):
         continue
     module = 'view.' + item['action']['path'].replace('/', '.')
     bundle(module)
-    pages[route.removeprefix('admin/')] = [item.get('title', 'Channel AI'), module]
+    title = item.get('title') or ('Guided setup' if route == 'admin/settings/onboarding' else 'Channel AI')
+    pages[route.removeprefix('admin/')] = [title, module]
+for route, title in (('status/logs/syslog', 'System Log'), ('status/logs/dmesg', 'Kernel Log')):
+    pages[route] = [title, 'demo.logs']
 
 (out / 'demo.js').write_text((here / 'demo.js').read_text() + '\nconst pages = ' + json.dumps(pages) + ';\n'
                               + (here / 'sample.js').read_text() + '\n' + ''.join(modules.values()) + '\nstart();\n')

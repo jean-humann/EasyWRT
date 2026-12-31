@@ -82,11 +82,11 @@ class PilotCatalogTest(unittest.TestCase):
             'cloud': ('easywrt-addon-cloud', ['luci-theme-easywrt', 'easywrt-addon-storage']),
             'storage': ('easywrt-addon-storage', ['luci-theme-easywrt']),
             'sqm': ('easywrt-addon-sqm', ['luci-theme-easywrt']),
+            'parental': ('easywrt-addon-parental', ['luci-theme-easywrt']),
             'vpn': ('easywrt-addon-vpn', ['luci-theme-easywrt']),
             'multiwan': ('easywrt-addon-multiwan', ['luci-theme-easywrt']),
             'notify': ('easywrt-addon-notify', ['luci-theme-easywrt']),
             'admins': ('easywrt-addon-admins', ['luci-theme-easywrt']),
-            'members': ('easywrt-addon-members', ['luci-theme-easywrt']),
         }
         self.assertEqual(set(doc['packages']), set(expected))
         for key, (pkg, depends) in expected.items():
@@ -139,7 +139,7 @@ class PilotCatalogTest(unittest.TestCase):
             self.assertIsNotNone(match, name)
             return set(re.findall(r"'([^']+)'", match.group(1)))
         new_ids = {'traffic', 'latency', 'clientid', 'chanai', 'dns-activity',
-                   'history', 'analytics', 'cloud', 'storage', 'sqm', 'vpn', 'multiwan', 'notify', 'admins', 'members'}
+                   'history', 'analytics', 'cloud', 'storage', 'sqm', 'vpn', 'multiwan', 'notify', 'parental', 'admins'}
         existing_optional = {'speedtest', 'adguard', 'usteer'}
         onboarding = {'wifi', 'multiap'}
         catalog_ids = values('CATALOG_IDS')

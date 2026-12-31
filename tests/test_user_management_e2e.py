@@ -1,28 +1,19 @@
-"""End-to-end verification for User Management add-ons (#91).
+"""End-to-end verification for merged administrator management (#97, #98, #99).
 
-Covers:
-  1. Cross-module packaging, zero file overlap, and strict-optional guarantee
-     for easywrt-addon-admins and easywrt-addon-members.
-  2. Co-installation, upgrade-recovery, and clean removal lifecycle of both
-     packaging/pilot/admins-hook.sh and packaging/pilot/members-hook.sh.
-  3. End-to-end cross-module RBAC matrix (Administrator vs Network Admin vs
-     Viewer) evaluated from real cortex/admins.uc ROLE_ACLS + real rpcd ACLs.
-  4. Combined timeline audit parsing for interleaved easywrt-admins and
-     easywrt-members syslog entries with zero secret leakage.
+Covers only behaviour that ships in core on current main:
+  1. Role x ACL x menu matrix read from the real overlay files.
+  2. Account -> session -> revoke flow through the real rpcd plugin and the
+     audit messages parsed by the real timeline code.
+  3. Upgrade from r29-style administrator logins, preserving accounts and roles.
+  4. Account and SSH audit events hidden from non-admin callers through the real
+     timeline plugin.
 """
 import calendar
-import gzip
-import hashlib
-import importlib.util
-from io import BytesIO
 import json
 import os
 from pathlib import Path
 import shutil
-import stat
 import subprocess
-import sys
-import tarfile
 import tempfile
 import unittest
 
@@ -31,10 +22,9 @@ OVERLAY = ROOT / 'overlay'
 ACL_DIR = OVERLAY / 'usr/share/rpcd/acl.d'
 MENU_DIR = OVERLAY / 'usr/share/luci/menu.d'
 CORTEX_DIR = OVERLAY / 'usr/share/ucode/cortex'
-PILOT_DIR = ROOT / 'packaging/pilot'
-ADMINS_HOOK = PILOT_DIR / 'admins-hook.sh'
-MEMBERS_HOOK = PILOT_DIR / 'members-hook.sh'
-HOOK_LIB = PILOT_DIR / 'hook-lib.sh'
+RPCD_PLUGIN = OVERLAY / 'usr/share/rpcd/ucode/easywrt-admins.uc'
+TIMELINE_PLUGIN = OVERLAY / 'usr/share/rpcd/ucode/easywrt-timeline.uc'
+MENU_MIGRATION = OVERLAY / 'etc/uci-defaults/97-easywrt-menu-acl'
 
 
 def discover_ucode_builds():
@@ -46,14 +36,14 @@ def discover_ucode_builds():
         if p.is_file() and (p.parent / 'fs.so').exists():
             rp = p.resolve()
             seen.add(rp)
-            found.append(p)
+            found.append(rp)
     for pattern in ('.work/ctest*/ucode', '.work/ucode-src/build/ucode'):
         for p in sorted(ROOT.glob(pattern)):
             if p.is_file() and (p.parent / 'fs.so').exists():
                 rp = p.resolve()
                 if rp not in seen:
                     seen.add(rp)
-                    found.append(p)
+                    found.append(rp)
     sys_ucode = shutil.which('ucode')
     if sys_ucode:
         p = Path(sys_ucode)
@@ -61,52 +51,18 @@ def discover_ucode_builds():
             rp = p.resolve()
             if rp not in seen:
                 seen.add(rp)
-                found.append(p)
+                found.append(rp)
     return found
 
 
 BUILDS = discover_ucode_builds()
 
 
-def load_py_module(path, name):
-    spec = importlib.util.spec_from_file_location(name, str(path))
-    mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
-    return mod
-
-
-def tar_member_files(tar_path):
-    with tarfile.open(tar_path, 'r:gz') as tar:
-        return {
-            m.name.lstrip('./')
-            for m in tar.getmembers()
-            if m.isfile()
-        }
-
-
-def read_ipk_contents(ipk_path):
-    """Extract control metadata, conffiles, scripts, and data file list from an IPK."""
-    with tarfile.open(ipk_path, 'r:gz') as outer:
-        control_bytes = outer.extractfile('./control.tar.gz').read()
-        data_bytes = outer.extractfile('./data.tar.gz').read()
-
-    meta = {}
-    with tarfile.open(fileobj=BytesIO(control_bytes), mode='r:gz') as ctl:
-        for m in ctl.getmembers():
-            if m.isfile():
-                meta[m.name.lstrip('./')] = ctl.extractfile(m).read()
-
-    data_files = set()
-    with tarfile.open(fileobj=BytesIO(data_bytes), mode='r:gz') as dat:
-        for m in dat.getmembers():
-            if m.isfile():
-                data_files.add(m.name.lstrip('./'))
-
-    return meta, data_files
+def ts(y, mo, d, h=0, mi=0, s=0):
+    return calendar.timegm((y, mo, d, h, mi, s))
 
 
 def run_ucode_script(binary, script_text, lib_dirs, env=None):
-    """Run a temporary ucode script, always passing '--' before the script path."""
     with tempfile.NamedTemporaryFile('w', suffix='.uc', delete=False) as tf:
         tf.write(script_text)
         script_path = Path(tf.name)
@@ -115,13 +71,7 @@ def run_ucode_script(binary, script_text, lib_dirs, env=None):
         for d in lib_dirs:
             cmd.extend(['-L', str(d)])
         cmd.extend(['--', str(script_path)])
-        proc = subprocess.run(
-            cmd,
-            env=env,
-            capture_output=True,
-            text=True,
-            timeout=10,
-        )
+        proc = subprocess.run(cmd, env=env, capture_output=True, text=True, timeout=15)
         if proc.returncode != 0:
             raise AssertionError(
                 f'ucode exited {proc.returncode}\nSTDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}'
@@ -131,760 +81,718 @@ def run_ucode_script(binary, script_text, lib_dirs, env=None):
         script_path.unlink(missing_ok=True)
 
 
-def ts(y, mo, d, h=0, mi=0, s=0):
-    return calendar.timegm((y, mo, d, h, mi, s))
+FAKE_UCI_EXPORT = r"""
+'use strict';
+import * as fs from 'fs';
+let path = getenv('UCI_STATE');
+let data = json(fs.readfile(path));
+if (type(data) != 'object' || data == null) data = {};
+let seq = 1000;
+function secs(cfg) {
+    if (!data[cfg]) data[cfg] = [];
+    return data[cfg];
+}
+function find(cfg, name) {
+    for (let s in secs(cfg))
+        if (s['.name'] == name) return s;
+    return null;
+}
+export function cursor() {
+    return {
+        foreach: (cfg, stype, cb) => {
+            for (let s in secs(cfg))
+                if (!stype || s['.type'] == stype) cb({ ...s });
+        },
+        get: (cfg, name, opt) => {
+            let s = find(cfg, name);
+            if (!s) return null;
+            return opt != null ? s[opt] : s['.type'];
+        },
+        get_all: (cfg, name) => {
+            let s = find(cfg, name);
+            return s ? { ...s } : null;
+        },
+        add: (cfg, stype) => {
+            let name = 'cfg' + (seq++);
+            push(secs(cfg), { '.name': name, '.type': stype });
+            return name;
+        },
+        set: (cfg, name, opt, val) => {
+            let s = find(cfg, name);
+            if (val == null) {
+                if (!s) {
+                    s = { '.name': name, '.type': opt };
+                    push(secs(cfg), s);
+                } else {
+                    s['.type'] = opt;
+                }
+                return true;
+            }
+            if (!s) return false;
+            s[opt] = type(val) == 'array' ? [ ...val ] : val;
+            return true;
+        },
+        delete: (cfg, name, opt) => {
+            let arr = secs(cfg);
+            for (let i = 0; i < length(arr); i++) {
+                if (arr[i]['.name'] != name) continue;
+                if (opt != null) delete arr[i][opt];
+                else splice(arr, i, 1);
+                return true;
+            }
+            return false;
+        },
+        commit: (cfg) => {
+            fs.writefile(path, sprintf('%J', data));
+            return true;
+        },
+        changes: (cfg) => ({}),
+        revert: (cfg) => true
+    };
+};
+"""
+
+FAKE_UCI_REQUIRE = FAKE_UCI_EXPORT.replace(
+    'export function cursor() {', 'function cursor() {'
+).replace('    };\n};', '    };\n};\nreturn { cursor: cursor };')
+
+FAKE_LUCI = r'''
+'use strict';
+function crypt(pw, salt) {
+    if (type(pw) != 'string' || type(salt) != 'string') return null;
+    let m = match(salt, /^(\$6\$[^$]+\$)/);
+    let prefix = m ? m[1] : salt;
+    let out = prefix + pw;
+    while (length(out) < 70) out += 'x';
+    return out;
+}
+function getspnam(user) {
+    if (user == 'root') return { pwdp: crypt('RootPass123!', '$6$rootsalt00000001$') };
+    return null;
+}
+return { crypt: crypt, getspnam: getspnam };
+'''
+
+FAKE_UBUS = r'''
+'use strict';
+let sessions = {};
+let destroyed = [];
+function connect() {
+    return {
+        defer: (obj, method, params, cb, data_cb) => {
+            if (obj == 'session' && method == 'get') {
+                let s = sessions[params?.ubus_rpc_session];
+                cb(s ? 0 : 4, s ? { values: { username: s.data?.username } } : null);
+                return true;
+            }
+            if (obj == 'session' && method == 'list') {
+                for (let id, s in sessions)
+                    if (data_cb) data_cb({ ubus_rpc_session: id, ...s });
+                cb(0, null);
+                return true;
+            }
+            if (obj == 'session' && method == 'destroy') {
+                let id = params?.ubus_rpc_session;
+                if (id in sessions) {
+                    delete sessions[id];
+                    push(destroyed, id);
+                    cb(0, {});
+                } else {
+                    cb(4, null);
+                }
+                return true;
+            }
+            if (obj == 'network.interface' && method == 'dump') {
+                cb(0, {});
+                return true;
+            }
+            cb(1, null);
+            return false;
+        },
+        call: (obj, method, params) => null,
+        disconnect: () => {}
+    };
+}
+return { connect: connect, sessions: sessions, destroyed: destroyed };
+'''
 
 
-class CrossModulePackagingTest(unittest.TestCase):
-    """Area 1: Cross-module packaging, zero overlap, and strict-optional guarantees."""
+def write_module_files(directory, files):
+    directory.mkdir(parents=True, exist_ok=True)
+    for rel, content in files.items():
+        target = directory / rel
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(content)
 
-    @classmethod
-    def setUpClass(cls):
-        cls._tmp = tempfile.TemporaryDirectory()
-        cls.out = Path(cls._tmp.name)
-        cls.version = subprocess.check_output(
-            ['sh', str(ROOT / 'install.sh'), '--version'],
-            text=True,
-        ).strip()
-        proc = subprocess.run(
-            [sys.executable, str(ROOT / 'packaging/build-pilot.py'), '--output', str(cls.out)],
-            capture_output=True,
-            text=True,
-            timeout=120,
+
+def load_role_acls(binary):
+    script = (
+        'import { ROLE_ACLS, ROLE_LABELS } from "cortex.admins";\n'
+        'print(sprintf("%J", { acls: ROLE_ACLS, labels: ROLE_LABELS }));\n'
+    )
+    return json.loads(run_ucode_script(binary, script, [OVERLAY / 'usr/share/ucode/*.uc']))
+
+
+def load_acls():
+    acls = {}
+    for path in sorted(ACL_DIR.glob('*.json')):
+        acls.update(json.loads(path.read_text()))
+    return acls
+
+
+def load_menu():
+    menu = {}
+    for path in sorted(MENU_DIR.glob('*.json')):
+        menu.update(json.loads(path.read_text()))
+    return menu
+
+
+def role_grants(role_acl, all_acls):
+    grants = {
+        'read': {'ubus': {}, 'uci': set(), 'cgi-io': set()},
+        'write': {'ubus': {}, 'uci': set(), 'cgi-io': set()},
+    }
+    for scope in ('read', 'write'):
+        groups = role_acl[scope]
+        selected = list(all_acls.keys()) if '*' in groups else groups
+        for grp in selected:
+            entry = all_acls.get(grp)
+            if not entry:
+                continue
+            block = entry.get(scope, {})
+            for obj, methods in block.get('ubus', {}).items():
+                grants[scope]['ubus'].setdefault(obj, set()).update(methods)
+            for cfg in block.get('uci', []):
+                grants[scope]['uci'].add(cfg)
+            for cgi in block.get('cgi-io', []):
+                grants[scope]['cgi-io'].add(cgi)
+    return grants
+
+
+def can_ubus(grants, scope, obj, method):
+    methods = grants[scope]['ubus'].get(obj, set())
+    return '*' in methods or method in methods
+
+
+def visible_routes(menu, groups):
+    return {
+        route for route, node in menu.items()
+        if node.get('action', {}).get('type') != 'firstchild'
+        and ('*' in groups or set(node.get('depends', {}).get('acl', [])).issubset(groups))
+    }
+
+
+def run_timeline(binary, lines, tz='UTC'):
+    with tempfile.TemporaryDirectory() as tmp:
+        base = Path(tmp)
+        mod_dir = base / 'cortex'
+        mod_dir.mkdir()
+        logfile = base / 'logread'
+        fixture = base / 'fixture'
+        fixture.write_text('\n'.join(lines) + '\n')
+        logfile.write_text(f'#!/bin/sh\ncat "{fixture}"\n')
+        logfile.chmod(0o700)
+        src = (CORTEX_DIR / 'timeline.uc').read_text()
+        src = (
+            src.replace("const LOGREAD = '/sbin/logread';", f"const LOGREAD = '{logfile}';")
+            .replace("const HISTORY = '/usr/share/ucode/cortex/eventhistory.uc';",
+                     f"const HISTORY = '{mod_dir / 'eventhistory.uc'}';")
+            .replace("const MARKER = '/etc/easywrt-analytics/events.enabled';",
+                     f"const MARKER = '{base / 'events.enabled'}';")
         )
-        if proc.returncode != 0:
-            cls._tmp.cleanup()
-            raise AssertionError(f'build-pilot.py failed:\n{proc.stdout}\n{proc.stderr}')
-
-    @classmethod
-    def tearDownClass(cls):
-        cls._tmp.cleanup()
-
-    def test_both_addons_registered_across_all_packaging_and_updater_manifests(self):
-        build_pilot = load_py_module(ROOT / 'packaging/build-pilot.py', 'build_pilot_e2e')
-        self.assertEqual(build_pilot.ADMINS_NAME, 'easywrt-addon-admins')
-        self.assertEqual(build_pilot.MEMBERS_NAME, 'easywrt-addon-members')
-        self.assertTrue(build_pilot.ADMINS)
-        self.assertTrue(build_pilot.MEMBERS)
-        self.assertTrue(build_pilot.ADMINS_HOOK.is_file())
-        self.assertTrue(build_pilot.MEMBERS_HOOK.is_file())
-
-        release_update = load_py_module(ROOT / 'packaging/release-update.py', 'release_update_e2e')
-        self.assertEqual(
-            release_update.SPLIT_MODULES['admins'],
-            ('easywrt-addon-admins', ['luci-theme-easywrt']),
-        )
-        self.assertEqual(
-            release_update.SPLIT_MODULES['members'],
-            ('easywrt-addon-members', ['luci-theme-easywrt']),
-        )
-        self.assertIn('admins', release_update.R28_MODULES)
-        self.assertIn('members', release_update.R28_MODULES)
-
-        addons_uc = (OVERLAY / 'usr/share/rpcd/ucode/easywrt-addons.uc').read_text()
-        for token in ("'admins'", "'easywrt-addon-admins'", "'members'", "'easywrt-addon-members'"):
-            self.assertIn(token, addons_uc, f'Missing {token} in easywrt-addons.uc')
-
-        update_uc = (CORTEX_DIR / 'update.uc').read_text()
-        self.assertIn("{ id: 'admins', pkg: 'easywrt-addon-admins', depends: [] }", update_uc)
-        self.assertIn("{ id: 'members', pkg: 'easywrt-addon-members', depends: [] }", update_uc)
-
-        stage_sh = (PILOT_DIR / 'stage-install.sh').read_text()
-        for token in (
-            'easywrt-addon-admins',
-            'easywrt-addon-members',
-            'admins) echo easywrt-addon-admins ;;',
-            'members) echo easywrt-addon-members ;;',
-        ):
-            self.assertIn(token, stage_sh, f'Missing {token} in stage-install.sh')
-
-    def test_zero_overlapping_files_between_core_admins_and_members_packages(self):
-        core_tar = self.out / 'easywrt-core-files.tar.gz'
-        admins_tar = self.out / 'easywrt-addon-admins-files.tar.gz'
-        members_tar = self.out / 'easywrt-addon-members-files.tar.gz'
-        for p in (core_tar, admins_tar, members_tar):
-            self.assertTrue(p.is_file(), f'Expected pilot tarball missing: {p.name}')
-
-        core_files = tar_member_files(core_tar)
-        admins_files = tar_member_files(admins_tar)
-        members_files = tar_member_files(members_tar)
-
-        self.assertEqual(core_files & admins_files, set(), 'Core and Admins packages overlap')
-        self.assertEqual(core_files & members_files, set(), 'Core and Members packages overlap')
-        self.assertEqual(admins_files & members_files, set(), 'Admins and Members packages overlap')
-
-        # Verify built IPK archives match tarballs, preserve conffiles, and ship lifecycle scripts.
-        v = self.version
-        core_ipk = self.out / f'luci-theme-easywrt_{v}_all.ipk'
-        admins_ipk = self.out / f'easywrt-addon-admins_{v}_all.ipk'
-        members_ipk = self.out / f'easywrt-addon-members_{v}_all.ipk'
-        for p in (core_ipk, admins_ipk, members_ipk):
-            self.assertTrue(p.is_file(), f'Expected IPK missing: {p.name}')
-
-        _, core_ipk_files = read_ipk_contents(core_ipk)
-        admins_meta, admins_ipk_files = read_ipk_contents(admins_ipk)
-        members_meta, members_ipk_files = read_ipk_contents(members_ipk)
-
-        self.assertEqual(core_ipk_files, core_files)
-        self.assertEqual(admins_ipk_files, admins_files)
-        self.assertEqual(members_ipk_files, members_files)
-        self.assertEqual(core_ipk_files & admins_ipk_files, set())
-        self.assertEqual(core_ipk_files & members_ipk_files, set())
-        self.assertEqual(admins_ipk_files & members_ipk_files, set())
-
-        # Both add-ons must declare their UCI configs in conffiles for upgrade recovery.
-        self.assertEqual(admins_meta['conffiles'].decode().strip(), '/etc/config/easywrt-admins')
-        self.assertEqual(members_meta['conffiles'].decode().strip(), '/etc/config/easywrt-members')
-        for script_name in ('postinst', 'prerm', 'postrm'):
-            self.assertIn(script_name, admins_meta)
-            self.assertIn(script_name, members_meta)
-
-        # Signed catalog (when built) must list both add-ons with matching SHA-256 digests.
-        catalog_tar = self.out / 'easywrt-pilot-catalog-files.tar.gz'
-        if catalog_tar.is_file():
-            with tarfile.open(catalog_tar, 'r:gz') as tar:
-                catalog = json.loads(tar.extractfile('etc/easywrt/addons-catalog.json').read())
-            for key, pkg_name, ipk_path in (
-                ('admins', 'easywrt-addon-admins', admins_ipk),
-                ('members', 'easywrt-addon-members', members_ipk),
-            ):
-                entry = catalog['packages'][key]
-                self.assertEqual(entry['package'], pkg_name)
-                self.assertEqual(entry['depends'], ['luci-theme-easywrt'])
-                self.assertEqual(
-                    entry['ipk']['sha256'],
-                    hashlib.sha256(ipk_path.read_bytes()).hexdigest(),
-                )
-
-    def test_both_addons_are_strictly_optional_not_in_default_install(self):
-        core_files = tar_member_files(self.out / 'easywrt-core-files.tar.gz')
-        for forbidden in (
-            'etc/config/easywrt-admins',
-            'usr/share/luci/menu.d/easywrt-admins.json',
-            'usr/share/rpcd/acl.d/easywrt-admins.json',
-            'usr/share/rpcd/ucode/easywrt-admins.uc',
-            'usr/share/ucode/cortex/admins.uc',
-            'www/luci-static/resources/view/cortex/admins.js',
-            'etc/config/easywrt-members',
-            'etc/init.d/easywrt-members',
-            'usr/sbin/easywrt-members',
-            'usr/share/nftables.d/table-post/20-easywrt-members.nft',
-            'usr/share/rpcd/acl.d/easywrt-members.json',
-            'usr/share/rpcd/ucode/easywrt-members.uc',
-            'usr/share/ucode/cortex/members.uc',
-            'usr/share/ucode/cortex/members_adguard.uc',
-            'www/luci-static/resources/cortex/members.js',
-        ):
-            self.assertNotIn(forbidden, core_files)
-
-        # install.sh default plugin_ids must not auto-install admins or members.
-        install_sh = (ROOT / 'install.sh').read_text()
-        plugin_line = next(
-            line for line in install_sh.splitlines() if line.startswith("plugin_ids='")
-        )
-        default_plugins = plugin_line.split("'", 2)[1].split()
-        self.assertNotIn('admins', default_plugins)
-        self.assertNotIn('members', default_plugins)
-
-        # Core menu must not register admin/admins or members routes.
-        for core_menu_name in ('easywrt.json', 'easywrt-manage.json'):
-            core_menu = json.loads((MENU_DIR / core_menu_name).read_text())
-            self.assertNotIn('admin/admins', core_menu)
-            self.assertNotIn('admin/members', core_menu)
-
-    def test_all_acl_and_menu_json_files_are_valid(self):
-        acl_files = sorted(ACL_DIR.glob('*.json'))
-        self.assertTrue(acl_files)
-        for path in acl_files:
-            with self.subTest(acl=path.name):
-                data = json.loads(path.read_text())
-                self.assertIsInstance(data, dict)
-                self.assertEqual(list(data.keys()), [path.stem])
-                desc = data[path.stem].get('description', '')
-                self.assertIsInstance(desc, str)
-                self.assertTrue(desc.strip())
-
-        menu_files = sorted(MENU_DIR.glob('*.json'))
-        self.assertTrue(menu_files)
-        for path in menu_files:
-            with self.subTest(menu=path.name):
-                data = json.loads(path.read_text())
-                self.assertIsInstance(data, dict)
-                self.assertTrue(data)
-
-
-class CoinstallLifecycleRecoveryTest(unittest.TestCase):
-    """Area 2: Co-installation, upgrade-recovery, and clean removal lifecycle."""
-
-    def make_coinstalled_root(self):
-        tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(tmp.cleanup)
-        base = Path(tmp.name)
-        root = base / 'root'
-        log = base / 'log'
-        root.mkdir()
-        log.mkdir()
-
-        for d in (
-            'etc/config',
-            'etc/crontabs',
-            'etc/init.d',
-            'etc/rc.d',
-            'tmp/luci-modulecache',
-            'usr/sbin',
-            'var/lock',
-            'var/run/easywrt-members',
-        ):
-            (root / d).mkdir(parents=True, exist_ok=True)
-
-        rpcd = root / 'etc/init.d/rpcd'
-        rpcd.write_text('#!/bin/sh\necho "rpcd $*" >> "$E2E_LOG/rpcd.log"\n')
-        rpcd.chmod(0o755)
-
-        members_init = root / 'etc/init.d/easywrt-members'
-        members_init.write_text('#!/bin/sh\necho "easywrt-members $*" >> "$E2E_LOG/init.log"\n')
-        members_init.chmod(0o755)
-
-        members_cli = root / 'usr/sbin/easywrt-members'
-        members_cli.write_text('#!/bin/sh\necho "cli $*" >> "$E2E_LOG/cli.log"\n')
-        members_cli.chmod(0o755)
-
-        nft_stub = base / 'fake-nft'
-        nft_stub.write_text('#!/bin/sh\necho "nft $*" >> "$E2E_LOG/nft.log"\n')
-        nft_stub.chmod(0o755)
-
-        admins_cfg = root / 'etc/config/easywrt-admins'
-        admins_data = (
-            b"config settings 'settings'\n"
-            b"\toption session_timeout '1800'\n\n"
-            b"config account 'alice'\n"
-            b"\toption role 'network_admin'\n"
-            b"\toption display_name 'Alice'\n"
-            b"\toption disabled '0'\n"
-        )
-        admins_cfg.write_bytes(admins_data)
-        admins_cfg.chmod(0o600)
-
-        members_cfg = root / 'etc/config/easywrt-members'
-        members_data = (
-            b"config settings 'settings'\n"
-            b"\toption enabled '1'\n\n"
-            b"config member 'kids'\n"
-            b"\toption name 'Kids'\n"
-            b"\tlist mac 'aa:bb:cc:dd:ee:01'\n"
-            b"\toption pause_mode 'none'\n"
-        )
-        members_cfg.write_bytes(members_data)
-        members_cfg.chmod(0o600)
-
-        crontab = root / 'etc/crontabs/root'
-        crontab.write_text(
-            '0 3 * * * /usr/sbin/user-backup # keep-me\n'
-            '* * * * * /usr/sbin/easywrt-members tick >/dev/null 2>&1 # easywrt-members\n'
-            '15 4 * * * /usr/sbin/other-task\n'
-        )
-        (root / 'var/run/easywrt-members/state.json').write_text('{"paused":[]}\n')
-
-        env = os.environ.copy()
-        env.update({
-            'EASYWRT_ROOT': str(root),
-            'EASYWRT_PILOT_LIB': str(HOOK_LIB),
-            'EASYWRT_MEMBERS_NFT': str(nft_stub),
-            'E2E_LOG': str(log),
-        })
-        env.pop('IPKG_INSTROOT', None)
-        env.pop('EASYWRT_RPCD_DEFER', None)
-        env.pop('EASYWRT_PILOT_ACTION', None)
-        return root, log, env, admins_data, members_data
-
-    def run_hook(self, hook_path, action, env):
-        run_env = env.copy()
-        run_env['EASYWRT_PILOT_ACTION'] = action
-        return subprocess.run(
-            ['/bin/sh', str(hook_path)],
-            env=run_env,
-            capture_output=True,
-            text=True,
-        )
-
-    def read_log(self, log, name):
-        p = log / name
-        return p.read_text() if p.exists() else ''
-
-    def test_full_coinstall_upgrade_remove_recovery_and_reinstall_lifecycle(self):
-        root, log, env, admins_data, members_data = self.make_coinstalled_root()
-        admins_cfg = root / 'etc/config/easywrt-admins'
-        members_cfg = root / 'etc/config/easywrt-members'
-        admins_bak = root / 'var/run/easywrt/.easywrt-admins-config'
-        members_bak = root / 'var/run/easywrt/.easywrt-members-config'
-        crontab = root / 'etc/crontabs/root'
-
-        # 1. Co-install both add-ons.
-        res_a = self.run_hook(ADMINS_HOOK, 'install', env)
-        self.assertEqual(res_a.returncode, 0, res_a.stderr)
-        res_m = self.run_hook(MEMBERS_HOOK, 'install', env)
-        self.assertEqual(res_m.returncode, 0, res_m.stderr)
-
-        self.assertEqual(admins_cfg.read_bytes(), admins_data)
-        self.assertEqual(stat.S_IMODE(admins_cfg.stat().st_mode), 0o600)
-        self.assertEqual(members_cfg.read_bytes(), members_data)
-        self.assertEqual(stat.S_IMODE(members_cfg.stat().st_mode), 0o600)
-        self.assertIn('easywrt-members enable', self.read_log(log, 'init.log'))
-        self.assertIn('easywrt-members restart', self.read_log(log, 'init.log'))
-        self.assertGreaterEqual(self.read_log(log, 'rpcd.log').count('rpcd reload'), 2)
-
-        # 2. Upgrade both add-ons (pre-upgrade + upgrade) and confirm config + 0600 preserved.
-        for hook in (ADMINS_HOOK, MEMBERS_HOOK):
-            r_pre = self.run_hook(hook, 'pre-upgrade', env)
-            self.assertEqual(r_pre.returncode, 0, r_pre.stderr)
-            r_up = self.run_hook(hook, 'upgrade', env)
-            self.assertEqual(r_up.returncode, 0, r_up.stderr)
-            self.assertIn('updated', r_up.stderr)
-
-        self.assertEqual(admins_cfg.read_bytes(), admins_data)
-        self.assertEqual(stat.S_IMODE(admins_cfg.stat().st_mode), 0o600)
-        self.assertEqual(members_cfg.read_bytes(), members_data)
-        self.assertEqual(stat.S_IMODE(members_cfg.stat().st_mode), 0o600)
-        self.assertIn('# keep-me', crontab.read_text())
-        self.assertIn('# easywrt-members', crontab.read_text())
-
-        # 3. Remove both add-ons (prerm/pre-deinstall), simulate opkg/apk deleting conffiles,
-        #    then run post-remove recovery.
-        res_a = self.run_hook(ADMINS_HOOK, 'remove', env)
-        self.assertEqual(res_a.returncode, 0, res_a.stderr)
-        res_m = self.run_hook(MEMBERS_HOOK, 'remove', env)
-        self.assertEqual(res_m.returncode, 0, res_m.stderr)
-
-        # Backups must exist with root-only 0600 permissions.
-        self.assertTrue(admins_bak.is_file())
-        self.assertEqual(admins_bak.read_bytes(), admins_data)
-        self.assertEqual(stat.S_IMODE(admins_bak.stat().st_mode) & 0o077, 0)
-
-        self.assertTrue(members_bak.is_file())
-        self.assertEqual(members_bak.read_bytes(), members_data)
-        self.assertEqual(stat.S_IMODE(members_bak.stat().st_mode) & 0o077, 0)
-
-        # Members removal must clean up AdGuard, service, tagged cron, nftables, and runtime dir.
-        self.assertIn('cli adguard-cleanup', self.read_log(log, 'cli.log'))
-        self.assertIn('easywrt-members stop', self.read_log(log, 'init.log'))
-        self.assertIn('easywrt-members disable', self.read_log(log, 'init.log'))
-        nft_log = self.read_log(log, 'nft.log')
-        self.assertIn('nft flush set inet fw4 paused_macs', nft_log)
-        self.assertIn('nft delete chain inet fw4 easywrt_members_forward', nft_log)
-        self.assertIn('nft delete set inet fw4 paused_macs', nft_log)
-        self.assertFalse((root / 'var/run/easywrt-members').exists())
-
-        # Unrelated cron lines stay intact; # easywrt-members line is stripped.
-        cron_after = crontab.read_text()
-        self.assertNotIn('# easywrt-members', cron_after)
-        self.assertIn('0 3 * * * /usr/sbin/user-backup # keep-me', cron_after)
-        self.assertIn('15 4 * * * /usr/sbin/other-task', cron_after)
-
-        # Simulate package manager removing conffiles during removal/upgrade.
-        admins_cfg.unlink()
-        members_cfg.unlink()
-
-        res_a = self.run_hook(ADMINS_HOOK, 'post-remove', env)
-        self.assertEqual(res_a.returncode, 0, res_a.stderr)
-        res_m = self.run_hook(MEMBERS_HOOK, 'post-remove', env)
-        self.assertEqual(res_m.returncode, 0, res_m.stderr)
-
-        # Both configs restored intact with 0600 permissions and backups cleaned up.
-        self.assertTrue(admins_cfg.is_file())
-        self.assertEqual(admins_cfg.read_bytes(), admins_data)
-        self.assertEqual(stat.S_IMODE(admins_cfg.stat().st_mode), 0o600)
-        self.assertFalse(admins_bak.exists())
-
-        self.assertTrue(members_cfg.is_file())
-        self.assertEqual(members_cfg.read_bytes(), members_data)
-        self.assertEqual(stat.S_IMODE(members_cfg.stat().st_mode), 0o600)
-        self.assertFalse(members_bak.exists())
-
-        # 4. Reinstall both add-ons cleanly with preserved configs.
-        res_a = self.run_hook(ADMINS_HOOK, 'install', env)
-        self.assertEqual(res_a.returncode, 0, res_a.stderr)
-        res_m = self.run_hook(MEMBERS_HOOK, 'install', env)
-        self.assertEqual(res_m.returncode, 0, res_m.stderr)
-
-        self.assertEqual(admins_cfg.read_bytes(), admins_data)
-        self.assertEqual(stat.S_IMODE(admins_cfg.stat().st_mode), 0o600)
-        self.assertEqual(members_cfg.read_bytes(), members_data)
-        self.assertEqual(stat.S_IMODE(members_cfg.stat().st_mode), 0o600)
-
-    def test_removing_one_addon_does_not_affect_the_other(self):
-        root, _, env, admins_data, members_data = self.make_coinstalled_root()
-        admins_cfg = root / 'etc/config/easywrt-admins'
-        members_cfg = root / 'etc/config/easywrt-members'
-
-        # Remove only members; admins config must remain untouched.
-        self.assertEqual(self.run_hook(MEMBERS_HOOK, 'remove', env).returncode, 0)
-        members_cfg.unlink()
-        self.assertEqual(self.run_hook(MEMBERS_HOOK, 'post-remove', env).returncode, 0)
-
-        self.assertEqual(admins_cfg.read_bytes(), admins_data)
-        self.assertEqual(stat.S_IMODE(admins_cfg.stat().st_mode), 0o600)
-        self.assertEqual(members_cfg.read_bytes(), members_data)
-        self.assertEqual(stat.S_IMODE(members_cfg.stat().st_mode), 0o600)
-
-        # Remove only admins; members config must remain untouched.
-        self.assertEqual(self.run_hook(ADMINS_HOOK, 'remove', env).returncode, 0)
-        admins_cfg.unlink()
-        self.assertEqual(self.run_hook(ADMINS_HOOK, 'post-remove', env).returncode, 0)
-
-        self.assertEqual(admins_cfg.read_bytes(), admins_data)
-        self.assertEqual(stat.S_IMODE(admins_cfg.stat().st_mode), 0o600)
-        self.assertEqual(members_cfg.read_bytes(), members_data)
-        self.assertEqual(stat.S_IMODE(members_cfg.stat().st_mode), 0o600)
-
-
-@unittest.skipUnless(BUILDS, 'requires local ucode with fs.so')
-class CrossModuleRbacMatrixTest(unittest.TestCase):
-    """Area 3: End-to-end cross-module RBAC matrix across core, admins, and members."""
-
-    def load_all_acls(self):
-        acls = {}
-        for path in sorted(ACL_DIR.glob('*.json')):
-            data = json.loads(path.read_text())
-            acls.update(data)
-        return acls
-
-    def evaluate_role_acls_from_ucode(self, binary):
-        """Load ROLE_ACLS directly from real cortex/admins.uc via ucode."""
-        script = (
-            'import { ROLE_ACLS, ROLE_LABELS } from "cortex.admins";\n'
-            'print(sprintf("%J", { acls: ROLE_ACLS, labels: ROLE_LABELS }));\n'
-        )
-        out = run_ucode_script(binary, script, [OVERLAY / 'usr/share/ucode/*.uc'])
+        (mod_dir / 'timeline.uc').write_text(src)
+        script = 'import { snapshot } from "cortex.timeline";\nprint(sprintf("%J", snapshot({ include_admins: true })));\n'
+        out = run_ucode_script(binary, script, [base / '*.uc'], env=dict(os.environ, TZ=tz))
         return json.loads(out)
 
-    def role_grants(self, role_acl, all_acls):
-        """Resolve effective (ubus, uci, cgi_io) grants under OpenWrt rpcd semantics."""
-        grants = {
-            'read': {'ubus': {}, 'uci': set(), 'cgi-io': set()},
-            'write': {'ubus': {}, 'uci': set(), 'cgi-io': set()},
-        }
-        for scope in ('read', 'write'):
-            groups = role_acl[scope]
-            selected = list(all_acls.keys()) if '*' in groups else groups
-            for grp in selected:
-                entry = all_acls.get(grp)
-                if not entry:
-                    continue
-                block = entry.get(scope, {})
-                for obj, methods in block.get('ubus', {}).items():
-                    grants[scope]['ubus'].setdefault(obj, set()).update(methods)
-                for cfg in block.get('uci', []):
-                    grants[scope]['uci'].add(cfg)
-                for cgi in block.get('cgi-io', []):
-                    grants[scope]['cgi-io'].add(cgi)
-        return grants
 
-    def can_ubus(self, grants, scope, obj, method):
-        methods = grants[scope]['ubus'].get(obj, set())
-        return '*' in methods or method in methods
-
-    def test_cross_module_rbac_matrix_from_real_admins_uc_and_acls(self):
-        all_acls = self.load_all_acls()
+class RoleAclMenuMatrixTest(unittest.TestCase):
+    def test_role_acl_matrix_from_real_overlay_files(self):
+        all_acls = load_acls()
+        menu = load_menu()
         for required in (
-            'easywrt-monitoring',
-            'easywrt-network',
-            'easywrt-system',
-            'easywrt-self',
-            'easywrt-admins',
-            'easywrt-members',
+            'easywrt-monitoring', 'easywrt-network', 'easywrt-system',
+            'easywrt-self', 'easywrt-admins', 'easywrt-timeline',
         ):
             self.assertIn(required, all_acls)
 
         for binary in BUILDS:
             with self.subTest(binary=str(binary)):
-                runtime = self.evaluate_role_acls_from_ucode(binary)
+                runtime = load_role_acls(binary)
                 role_acls = runtime['acls']
-                self.assertEqual(set(role_acls.keys()), {'admin', 'network_admin', 'viewer'})
+                self.assertEqual(set(role_acls), {'admin', 'network_admin', 'viewer'})
                 self.assertEqual(runtime['labels'], {
                     'admin': 'Administrator',
                     'network_admin': 'Network Admin',
                     'viewer': 'Viewer',
                 })
-
-                # Verify explicit ACL profile alignment for admins & members.
                 self.assertEqual(role_acls['admin'], {'read': ['*'], 'write': ['*']})
-                self.assertIn('easywrt-members', role_acls['network_admin']['read'])
-                self.assertIn('easywrt-members', role_acls['network_admin']['write'])
-                self.assertNotIn('easywrt-admins', role_acls['network_admin']['read'])
-                self.assertNotIn('easywrt-admins', role_acls['network_admin']['write'])
-                self.assertNotIn('easywrt-system', role_acls['network_admin']['read'])
-                self.assertNotIn('easywrt-system', role_acls['network_admin']['write'])
 
-                self.assertIn('easywrt-members', role_acls['viewer']['read'])
-                self.assertNotIn('easywrt-members', role_acls['viewer']['write'])
-                self.assertEqual(role_acls['viewer']['write'], ['easywrt-self'])
-                self.assertNotIn('easywrt-admins', role_acls['viewer']['read'])
-                self.assertNotIn('easywrt-network', role_acls['viewer']['read'])
-                self.assertNotIn('easywrt-system', role_acls['viewer']['read'])
+                g = {role: role_grants(role_acls[role], all_acls) for role in role_acls}
 
-                g = {
-                    role: self.role_grants(role_acls[role], all_acls)
-                    for role in ('admin', 'network_admin', 'viewer')
-                }
+                for role in ('admin', 'network_admin', 'viewer'):
+                    self.assertTrue(can_ubus(g[role], 'read', 'easywrt.admins', 'whoami'))
+                    self.assertTrue(can_ubus(g[role], 'write', 'easywrt.admins', 'change_my_password'))
+                    self.assertTrue(can_ubus(g[role], 'read', 'easywrt.timeline', 'events'))
 
-                # 1. Core monitoring RPCs: read allowed for all 3 roles; monitoring ACL has no write.
-                self.assertNotIn('write', all_acls['easywrt-monitoring'])
                 for obj, method in (
-                    ('system', 'board'),
-                    ('system', 'info'),
-                    ('network.interface', 'dump'),
-                    ('cortex.live', 'sample'),
-                    ('easywrt', 'health'),
-                    ('easywrt', 'dependencies'),
+                    ('system', 'board'), ('network.interface', 'dump'),
+                    ('easywrt', 'health'), ('easywrt', 'dependencies'),
                 ):
                     for role in ('admin', 'network_admin', 'viewer'):
-                        self.assertTrue(
-                            self.can_ubus(g[role], 'read', obj, method),
-                            f'{role} should read {obj}.{method}',
-                        )
+                        self.assertTrue(can_ubus(g[role], 'read', obj, method), f'{role} {obj}.{method}')
 
-                # 2. Core network/DHCP/firewall RPCs & UCI: Admin + Network Admin write; Viewer denied.
-                for cfg in ('network', 'dhcp', 'firewall', 'upnpd', 'ddns'):
-                    self.assertIn(cfg, g['admin']['write']['uci'])
+                for cfg in ('network', 'dhcp', 'firewall'):
                     self.assertIn(cfg, g['network_admin']['write']['uci'])
                     self.assertNotIn(cfg, g['viewer']['write']['uci'])
                     self.assertNotIn(cfg, g['viewer']['read']['uci'])
-                self.assertTrue(self.can_ubus(g['admin'], 'write', 'cortex.wan', 'mtu_probe'))
-                self.assertTrue(self.can_ubus(g['network_admin'], 'write', 'cortex.wan', 'mtu_probe'))
-                self.assertFalse(self.can_ubus(g['viewer'], 'write', 'cortex.wan', 'mtu_probe'))
+                self.assertTrue(can_ubus(g['network_admin'], 'write', 'cortex.wan', 'mtu_probe'))
+                self.assertFalse(can_ubus(g['viewer'], 'write', 'cortex.wan', 'mtu_probe'))
 
-                # 3. Core system/backup/update/addons RPCs & UCI: Admin ONLY; Network Admin & Viewer denied.
                 for obj, method in (
-                    ('easywrt.update', 'check'),
-                    ('easywrt.update', 'install'),
-                    ('easywrt.update', 'set_auto'),
-                    ('easywrt.addons', 'mode_apply'),
-                    ('easywrt.addons', 'feature_apply'),
-                    ('easywrt.backup', 'create'),
-                    ('easywrt.backup', 'download'),
-                    ('easywrt.backup', 'delete'),
-                    ('cortex.isp', 'set_settings'),
+                    ('easywrt.update', 'install'), ('easywrt.addons', 'feature_apply'),
+                    ('easywrt.backup', 'create'), ('cortex.isp', 'set_settings'),
                 ):
-                    self.assertTrue(self.can_ubus(g['admin'], 'write', obj, method))
-                    self.assertFalse(
-                        self.can_ubus(g['network_admin'], 'write', obj, method),
-                        f'network_admin must not write {obj}.{method}',
-                    )
-                    self.assertFalse(
-                        self.can_ubus(g['viewer'], 'write', obj, method),
-                        f'viewer must not write {obj}.{method}',
-                    )
-                for cfg in ('system', 'luci'):
-                    self.assertIn(cfg, g['admin']['write']['uci'])
-                    self.assertNotIn(cfg, g['network_admin']['write']['uci'])
-                    self.assertNotIn(cfg, g['viewer']['write']['uci'])
-                self.assertIn('exec', g['admin']['read']['cgi-io'])
-                self.assertNotIn('exec', g['network_admin']['read']['cgi-io'])
-                self.assertNotIn('exec', g['viewer']['read']['cgi-io'])
+                    self.assertTrue(can_ubus(g['admin'], 'write', obj, method))
+                    self.assertFalse(can_ubus(g['network_admin'], 'write', obj, method))
+                    self.assertFalse(can_ubus(g['viewer'], 'write', obj, method))
+                self.assertIn('system', g['admin']['read']['uci'])
+                self.assertNotIn('system', g['network_admin']['read']['uci'])
+                self.assertNotIn('system', g['viewer']['read']['uci'])
 
-                # 4. Self-service easywrt.admins (whoami, change_my_password): allowed for ALL 3 roles.
-                for role in ('admin', 'network_admin', 'viewer'):
-                    self.assertTrue(
-                        self.can_ubus(g[role], 'read', 'easywrt.admins', 'whoami'),
-                        f'{role} must read easywrt.admins.whoami',
-                    )
-                    self.assertTrue(
-                        self.can_ubus(g[role], 'write', 'easywrt.admins', 'change_my_password'),
-                        f'{role} must call easywrt.admins.change_my_password',
-                    )
-
-                # 5. Admin management & SSH RPCs: Admin ONLY; Network Admin & Viewer denied.
                 for method in ('list', 'sessions', 'ssh_get'):
-                    self.assertTrue(self.can_ubus(g['admin'], 'read', 'easywrt.admins', method))
-                    self.assertFalse(self.can_ubus(g['network_admin'], 'read', 'easywrt.admins', method))
-                    self.assertFalse(self.can_ubus(g['viewer'], 'read', 'easywrt.admins', method))
+                    self.assertTrue(can_ubus(g['admin'], 'read', 'easywrt.admins', method))
+                    self.assertFalse(can_ubus(g['network_admin'], 'read', 'easywrt.admins', method))
+                    self.assertFalse(can_ubus(g['viewer'], 'read', 'easywrt.admins', method))
                 for method in (
-                    'create',
-                    'update',
-                    'reset_password',
-                    'delete',
-                    'revoke_session',
-                    'revoke_other_sessions',
-                    'set_timeout',
-                    'ssh_key_add',
-                    'ssh_key_delete',
-                    'ssh_settings_set',
+                    'create', 'update', 'reset_password', 'delete',
+                    'revoke_session', 'revoke_other_sessions', 'set_timeout',
+                    'ssh_key_add', 'ssh_key_delete', 'ssh_settings_set',
                 ):
-                    self.assertTrue(self.can_ubus(g['admin'], 'write', 'easywrt.admins', method))
-                    self.assertFalse(self.can_ubus(g['network_admin'], 'write', 'easywrt.admins', method))
-                    self.assertFalse(self.can_ubus(g['viewer'], 'write', 'easywrt.admins', method))
-                self.assertIn('easywrt-admins', g['admin']['read']['uci'])
-                self.assertIn('easywrt-admins', g['admin']['write']['uci'])
-                self.assertNotIn('easywrt-admins', g['network_admin']['read']['uci'])
-                self.assertNotIn('easywrt-admins', g['network_admin']['write']['uci'])
-                self.assertNotIn('easywrt-admins', g['viewer']['read']['uci'])
-                self.assertNotIn('easywrt-admins', g['viewer']['write']['uci'])
+                    self.assertTrue(can_ubus(g['admin'], 'write', 'easywrt.admins', method))
+                    self.assertFalse(can_ubus(g['network_admin'], 'write', 'easywrt.admins', method))
+                    self.assertFalse(can_ubus(g['viewer'], 'write', 'easywrt.admins', method))
 
-                # 6. Household People (easywrt.members) RPCs:
-                #    read (list, status) for all 3; write (save, delete, pause, resume, apply)
-                #    for Admin + Network Admin; write denied for Viewer.
-                for method in ('list', 'status'):
-                    for role in ('admin', 'network_admin', 'viewer'):
-                        self.assertTrue(
-                            self.can_ubus(g[role], 'read', 'easywrt.members', method),
-                            f'{role} must read easywrt.members.{method}',
-                        )
-                for method in ('save', 'delete', 'pause', 'resume', 'apply'):
-                    self.assertTrue(self.can_ubus(g['admin'], 'write', 'easywrt.members', method))
-                    self.assertTrue(self.can_ubus(g['network_admin'], 'write', 'easywrt.members', method))
-                    self.assertFalse(
-                        self.can_ubus(g['viewer'], 'write', 'easywrt.members', method),
-                        f'viewer must not write easywrt.members.{method}',
-                    )
+                admin_menu = json.loads((MENU_DIR / 'easywrt-admins.json').read_text())
+                self.assertEqual(admin_menu['admin/admins']['depends']['acl'], ['easywrt-admins'])
+                self.assertEqual(admin_menu['admin/admins']['action'], {'type': 'view', 'path': 'cortex/admins'})
+                for route, node in menu.items():
+                    if node.get('action', {}).get('type') == 'firstchild':
+                        continue
+                    self.assertNotIn('luci-app-cortex', node.get('depends', {}).get('acl', []), route)
 
+                admin_routes = visible_routes(menu, {'*'})
+                network_routes = visible_routes(menu, set(role_acls['network_admin']['read']))
+                viewer_routes = visible_routes(menu, set(role_acls['viewer']['read']))
+                self.assertIn('admin/admins', admin_routes)
+                self.assertNotIn('admin/admins', network_routes)
+                self.assertNotIn('admin/admins', viewer_routes)
+                self.assertIn('admin/status/logs/events', admin_routes)
+                self.assertIn('admin/status/logs/events', network_routes)
+                self.assertIn('admin/status/logs/events', viewer_routes)
+                self.assertNotIn('admin/settings/system', viewer_routes)
+                self.assertIn('admin/settings/networks', network_routes)
 
-    def test_rpcd_plugin_methods_match_acl_declarations_exactly(self):
-        all_acls = self.load_all_acls()
-        admins_acl_methods = (
+    def test_plugin_methods_match_acl_declarations(self):
+        all_acls = load_acls()
+        declared = (
             set(all_acls['easywrt-self']['read']['ubus']['easywrt.admins'])
             | set(all_acls['easywrt-self']['write']['ubus']['easywrt.admins'])
             | set(all_acls['easywrt-admins']['read']['ubus']['easywrt.admins'])
             | set(all_acls['easywrt-admins']['write']['ubus']['easywrt.admins'])
         )
-        members_acl_methods = (
-            set(all_acls['easywrt-members']['read']['ubus']['easywrt.members'])
-            | set(all_acls['easywrt-members']['write']['ubus']['easywrt.members'])
-        )
-
-        # Load the real RPCD plugin exports via ucode (with stub uci for members).
         for binary in BUILDS:
             with self.subTest(binary=str(binary)):
-                admins_script = (
-                    f'const plugin = loadfile("{OVERLAY / "usr/share/rpcd/ucode/easywrt-admins.uc"}", {{ raw_mode: true }})();\n'
+                script = (
+                    f'let plugin = loadfile({json.dumps(str(RPCD_PLUGIN))}, {{ raw_mode: true }})();\n'
                     'print(sprintf("%J", keys(plugin["easywrt.admins"])));\n'
                 )
-                admins_out = run_ucode_script(binary, admins_script, [OVERLAY / 'usr/share/ucode/*.uc'])
-                self.assertEqual(set(json.loads(admins_out)), admins_acl_methods)
-
-                with tempfile.TemporaryDirectory() as tmp:
-                    stub_dir = Path(tmp)
-                    (stub_dir / 'uci.uc').write_text('export function cursor() { return {}; };\n')
-                    members_script = (
-                        f'const plugin = loadfile("{OVERLAY / "usr/share/rpcd/ucode/easywrt-members.uc"}", {{ raw_mode: true }})();\n'
-                        'print(sprintf("%J", keys(plugin["easywrt.members"])));\n'
-                    )
-                    members_out = run_ucode_script(
-                        binary,
-                        members_script,
-                        [stub_dir / '*.uc', OVERLAY / 'usr/share/ucode/*.uc'],
-                    )
-                    self.assertEqual(set(json.loads(members_out)), members_acl_methods)
+                actual = set(json.loads(run_ucode_script(
+                    binary, script, [OVERLAY / 'usr/share/ucode/*.uc']
+                )))
+                self.assertEqual(actual, declared)
+                self.assertIn('ssh_get', actual)
+                self.assertIn('ssh_settings_set', actual)
 
 
-@unittest.skipUnless(BUILDS, 'requires local ucode with fs.so')
-class CombinedTimelineAuditTest(unittest.TestCase):
-    """Area 4: Interleaved easywrt-admins & easywrt-members timeline audit parsing."""
-
-    def run_timeline(self, binary, lines, tz='UTC'):
-        with tempfile.TemporaryDirectory() as tmp:
-            base = Path(tmp)
-            mod_dir = base / 'cortex'
-            mod_dir.mkdir()
-            logfile = base / 'logread'
-            fixture = base / 'fixture'
-            fixture.write_text('\n'.join(lines) + '\n')
-            logfile.write_text(f'#!/bin/sh\ncat "{fixture}"\n')
-            logfile.chmod(0o700)
-
-            src = (CORTEX_DIR / 'timeline.uc').read_text()
-            src = (
-                src.replace("const LOGREAD = '/sbin/logread';", f"const LOGREAD = '{logfile}';")
-                .replace(
-                    "const HISTORY = '/usr/share/ucode/cortex/eventhistory.uc';",
-                    f"const HISTORY = '{mod_dir / 'eventhistory.uc'}';",
-                )
-                .replace(
-                    "const MARKER = '/etc/easywrt-analytics/events.enabled';",
-                    f"const MARKER = '{base / 'events.enabled'}';",
-                )
-            )
-            (mod_dir / 'timeline.uc').write_text(src)
-
-            script = 'import { snapshot } from "cortex.timeline";\nprint(sprintf("%J", snapshot()));\n'
-            env = dict(os.environ, TZ=tz)
-            out = run_ucode_script(binary, script, [base / '*.uc'], env=env)
-            return json.loads(out)
-
-    def test_interleaved_admins_and_members_audit_events_parse_cleanly_without_leaks(self):
-        fp = 'SHA256:0123456789abcdefghijklmnopqrstuvwxyzABCDEFG'
-        timed_until = ts(2026, 1, 1, 11, 30, 0)
-        lines = [
-            'Mon Jan  1 10:00:00 2026 auth.notice easywrt-admins: account_created actor=root target=alice role=network_admin',
-            'Mon Jan  1 10:00:01 2026 daemon.notice easywrt-members: paused manual member=kids name=Kids',
-            f'Mon Jan  1 10:00:02 2026 auth.notice easywrt-admins: ssh_key_added actor=root type=ssh-ed25519 fp={fp}',
-            f'Mon Jan  1 10:00:03 2026 daemon.notice easywrt-members: paused timed member=alex until={timed_until} name=Alex',
-            'Mon Jan  1 10:00:04 2026 auth.notice easywrt-admins: session_revoked actor=root target=alice',
-            'Mon Jan  1 10:00:05 2026 daemon.notice easywrt-members: resumed manual member=kids name=Kids',
-            'Mon Jan  1 10:00:06 2026 auth.notice easywrt-admins: ssh_settings_updated actor=root enable=1 password_auth=0 root_password_auth=0 lan_only=1',
-            'Mon Jan  1 10:00:07 2026 daemon.notice easywrt-members: paused schedule member=kids name=Kids',
-            'Mon Jan  1 10:00:08 2026 auth.notice easywrt-admins: password_changed actor=alice target=alice mode=self revoked=1',
-            'Mon Jan  1 10:00:09 2026 daemon.notice easywrt-members: resumed schedule member=kids name=Kids',
-            'Mon Jan  1 10:00:10 2026 daemon.notice easywrt-members: resumed expired member=alex name=Alex',
-            'Mon Jan  1 10:00:11 2026 auth.notice easywrt-admins: account_deleted actor=root target=alice revoked=1',
-            # Adversarial / secret-bearing lines must be completely dropped.
-            'Mon Jan  1 10:00:12 2026 auth.notice easywrt-admins: account_created actor=root target=mallory role=admin password=SuperSecretPw99!',
-            f'Mon Jan  1 10:00:13 2026 auth.notice easywrt-admins: ssh_key_added actor=root type=ssh-ed25519 fp={fp} blob=AAAAB3SecretKeyMaterial',
-            'Mon Jan  1 10:00:14 2026 auth.notice easywrt-admins: session_revoked actor=root target=alice ref=s_deadbeefcafebabe',
-            'Mon Jan  1 10:00:15 2026 daemon.notice easywrt-members: paused manual member=bad;id name=Exploit',
-        ]
-
+class AccountSessionRevokeTimelineTest(unittest.TestCase):
+    def test_account_session_revoke_through_real_plugin(self):
         for binary in BUILDS:
             with self.subTest(binary=str(binary)):
-                doc = self.run_timeline(binary, lines, tz='UTC')
-                events = doc['events']
-                admin_events = [e for e in events if e['source'] == 'easywrt-admins']
-                member_events = [e for e in events if e['source'] == 'members']
+                with tempfile.TemporaryDirectory() as tmp:
+                    base = Path(tmp)
+                    state = {
+                        'rpcd': [
+                            {'.name': 'root_login', '.type': 'login', 'username': 'root',
+                             'password': '$p$root', 'read': ['*'], 'write': ['*']}
+                        ],
+                        'easywrt-admins': [],
+                    }
+                    state_path = base / 'uci.json'
+                    state_path.write_text(json.dumps(state))
+                    mods = base / 'mods'
+                    write_module_files(mods, {
+                        'uci.uc': FAKE_UCI_REQUIRE,
+                        'ubus.uc': FAKE_UBUS,
+                        'luci/core.uc': FAKE_LUCI,
+                    })
+                    script = f'''
+import * as fs from 'fs';
+let ubus = require('ubus');
+let plugin = loadfile({json.dumps(str(RPCD_PLUGIN))}, {{ raw_mode: true }})();
+let obj = plugin['easywrt.admins'];
+function call(name, args) {{
+    let reply = null;
+    obj[name].call({{ args: args, reply: (r) => {{ reply = r; }} }});
+    return reply;
+}}
+ubus.sessions.sid_root = {{ timeout: 3600, expires: 3400, data: {{ username: 'root' }} }};
+let created = call('create', {{
+    ubus_rpc_session: 'sid_root', current_password: 'RootPass123!',
+    username: 'alice', password: 'AlicePass123!', role: 'network_admin', display_name: 'Alice'
+}});
+ubus.sessions.sid_alice = {{ timeout: 3600, expires: 3000, data: {{ username: 'alice' }} }};
+let listed = call('list', {{ ubus_rpc_session: 'sid_root' }});
+let who = call('whoami', {{ ubus_rpc_session: 'sid_alice' }});
+let sessions = call('sessions', {{ ubus_rpc_session: 'sid_root' }});
+let ref = null;
+for (let s in sessions.sessions)
+    if (s.username == 'alice') ref = s.session_ref;
+let revoked = call('revoke_session', {{ ubus_rpc_session: 'sid_root', session_ref: ref }});
+let after = call('sessions', {{ ubus_rpc_session: 'sid_root' }});
+let saved = json(fs.readfile(getenv('UCI_STATE')));
+let alice_login = null;
+for (let s in saved.rpcd)
+    if (s.username == 'alice') alice_login = {{ read: s.read, write: s.write, prefix: substr(s.password, 0, 3) }};
+let alice_meta = null;
+for (let s in saved['easywrt-admins'])
+    if (s.username == 'alice') alice_meta = {{ role: s.role, display_name: s.display_name }};
+print(sprintf('%J', {{
+    created, listed, who, sessions, ref, revoked, after,
+    destroyed: ubus.destroyed, alice_login, alice_meta
+}}));
+'''
+                    env = dict(os.environ, UCI_STATE=str(state_path))
+                    out = json.loads(run_ucode_script(
+                        binary, script, [mods / '*.uc', OVERLAY_GLOB := str(OVERLAY / 'usr/share/ucode/*.uc')], env=env
+                    ))
+                    self.assertTrue(out['created']['ok'], out['created'])
+                    alice = [a for a in out['listed']['accounts'] if a['username'] == 'alice']
+                    self.assertEqual(len(alice), 1)
+                    self.assertEqual(alice[0]['role'], 'network_admin')
+                    self.assertEqual(alice[0]['active_sessions'], 1)
+                    self.assertEqual(out['who']['username'], 'alice')
+                    self.assertEqual(out['who']['role'], 'network_admin')
+                    self.assertFalse(out['who']['can_manage_admins'])
+                    self.assertRegex(out['ref'], r'^s_[0-9a-f]{16}$')
+                    self.assertEqual(out['revoked'], {'ok': True, 'revoked': 1})
+                    self.assertEqual([s for s in out['after']['sessions'] if s['username'] == 'alice'], [])
+                    self.assertEqual(out['destroyed'], ['sid_alice'])
+                    self.assertEqual(out['alice_login']['read'], load_role_acls(binary)['acls']['network_admin']['read'])
+                    self.assertEqual(out['alice_login']['write'], load_role_acls(binary)['acls']['network_admin']['write'])
+                    self.assertEqual(out['alice_login']['prefix'], '$6$')
+                    self.assertEqual(out['alice_meta'], {'role': 'network_admin', 'display_name': 'Alice'})
 
-                self.assertEqual(len(admin_events), 6)
-                self.assertEqual(len(member_events), 6)
-                self.assertEqual(len(events), 12)
+    def test_account_and_revoke_audit_lines_from_real_library_parse_in_timeline(self):
+        for binary in BUILDS:
+            with self.subTest(binary=str(binary)):
+                with tempfile.TemporaryDirectory() as tmp:
+                    base = Path(tmp)
+                    state = {
+                        'rpcd': [
+                            {'.name': 'root_login', '.type': 'login', 'username': 'root',
+                             'password': '$p$root', 'read': ['*'], 'write': ['*']}
+                        ],
+                        'easywrt-admins': [],
+                    }
+                    state_path = base / 'uci.json'
+                    state_path.write_text(json.dumps(state))
+                    mods = base / 'mods'
+                    write_module_files(mods, {
+                        'uci.uc': FAKE_UCI_REQUIRE,
+                        'ubus.uc': FAKE_UBUS,
+                        'luci/core.uc': FAKE_LUCI,
+                    })
+                    script = '''
+import * as admins from 'cortex.admins';
+let ubus = require('ubus');
+let uci = require('uci');
+let core = require('luci.core');
+let logs = [];
+ubus.sessions.sid_root = { timeout: 3600, expires: 3400, data: { username: 'root' } };
+function ubus_call(obj, method, params) {
+    if (obj == 'session' && method == 'get') {
+        let s = ubus.sessions[params?.ubus_rpc_session];
+        return s ? { values: { username: s.data?.username } } : null;
+    }
+    if (obj == 'session' && method == 'list') {
+        let out = {};
+        for (let id, s in ubus.sessions) out[id] = s;
+        return out;
+    }
+    if (obj == 'session' && method == 'destroy') {
+        let id = params?.ubus_rpc_session;
+        if (!(id in ubus.sessions)) return null;
+        delete ubus.sessions[id];
+        push(ubus.destroyed, id);
+        return {};
+    }
+    return null;
+}
+let deps = {
+    cursor: () => uci.cursor(),
+    crypt: core.crypt,
+    getspnam: core.getspnam,
+    urandom: (n) => 'abcdefghijklmnop',
+    ubus_call: ubus_call,
+    set_system_password: () => true,
+    reload_rpcd: () => {},
+    chmod_config: () => {},
+    audit_log: (msg) => push(logs, msg),
+    now: () => 1700000000,
+    step_up_path: '/nonexistent/easywrt-admins-stepup.json'
+};
+let created = admins.create({
+    ubus_rpc_session: 'sid_root', current_password: 'RootPass123!',
+    username: 'alice', password: 'AlicePass123!', role: 'viewer', display_name: 'Alice'
+}, deps);
+ubus.sessions.sid_alice = { timeout: 3600, expires: 3000, data: { username: 'alice' } };
+let ref = admins.make_session_ref('sid_alice');
+let revoked = admins.revoke_session({ ubus_rpc_session: 'sid_root', session_ref: ref }, deps);
+print(sprintf('%J', { created, revoked, logs }));
+'''
+                    env = dict(os.environ, UCI_STATE=str(state_path))
+                    out = json.loads(run_ucode_script(
+                        binary, script, [mods / '*.uc', str(OVERLAY / 'usr/share/ucode/*.uc')], env=env
+                    ))
+                    self.assertTrue(out['created']['ok'], out['created'])
+                    self.assertEqual(out['revoked'], {'ok': True, 'revoked': 1})
+                    self.assertEqual(out['logs'], [
+                        'account_created actor=root target=alice role=viewer',
+                        'session_revoked actor=root target=alice',
+                    ])
+                    lines = [
+                        f'Mon Jan  1 10:00:0{i} 2026 auth.notice easywrt-admins: {msg}'
+                        for i, msg in enumerate(out['logs'])
+                    ]
+                    doc = run_timeline(binary, lines)
+                    events = [e for e in doc['events'] if e['source'] == 'easywrt-admins']
+                    self.assertEqual([(e['action'], e['detail']) for e in events], [
+                        ('Admin session signed out', 'alice by root'),
+                        ('Admin account created', 'alice (Viewer) by root'),
+                    ])
 
-                # Events must be returned in descending chronological order.
-                times = [e['time'] for e in events]
-                self.assertEqual(times, sorted(times, reverse=True))
 
-                by_time = {e['time']: e for e in events}
-                self.assertEqual(by_time[ts(2026, 1, 1, 10, 0, 0)]['action'], 'Admin account created')
-                self.assertEqual(by_time[ts(2026, 1, 1, 10, 0, 0)]['detail'], 'alice (Network Admin) by root')
+class R29UpgradeMigrationTest(unittest.TestCase):
+    def test_menu_acl_upgrade_preserves_r29_role_logins_and_plugin_reads_them(self):
+        for binary in BUILDS:
+            with self.subTest(binary=str(binary)):
+                roles = load_role_acls(binary)['acls']
+                state = {
+                    'rpcd': [
+                        {'.name': 'root_login', '.type': 'login', 'username': 'root',
+                         'password': '$p$root', 'read': ['*'], 'write': ['*']},
+                        {'.name': 'ops_login', '.type': 'login', 'username': 'ops',
+                         'password': '$6$opsalt$ops', 'read': ['*'], 'write': ['*']},
+                        {'.name': 'netops_login', '.type': 'login', 'username': 'netops',
+                         'password': '$6$netsalt$netops',
+                         'read': roles['network_admin']['read'], 'write': roles['network_admin']['write']},
+                        {'.name': 'viewer_login', '.type': 'login', 'username': 'viewer',
+                         'password': '$6$viewersalt$viewer',
+                         'read': roles['viewer']['read'], 'write': roles['viewer']['write']},
+                        {'.name': 'legacy_login', '.type': 'login', 'username': 'legacy',
+                         'password': '$6$legacysalt$legacy',
+                         'read': ['luci-app-cortex'], 'write': ['luci-app-cortex']},
+                    ],
+                    'easywrt-admins': [
+                        {'.name': 'main', '.type': 'settings', 'session_timeout': '1800'},
+                        {'.name': 'ops_meta', '.type': 'account', 'username': 'ops',
+                         'role': 'admin', 'display_name': 'Ops', 'disabled': '0'},
+                        {'.name': 'netops_meta', '.type': 'account', 'username': 'netops',
+                         'role': 'network_admin', 'display_name': 'Net Ops', 'disabled': '0'},
+                        {'.name': 'viewer_meta', '.type': 'account', 'username': 'viewer',
+                         'role': 'viewer', 'display_name': 'Viewer', 'disabled': '0'},
+                    ],
+                }
+                with tempfile.TemporaryDirectory() as tmp:
+                    base = Path(tmp)
+                    state_path = base / 'uci.json'
+                    state_path.write_text(json.dumps(state))
+                    mods = base / 'mods'
+                    write_module_files(mods, {
+                        'uci.uc': FAKE_UCI_REQUIRE,
+                        'ubus.uc': FAKE_UBUS,
+                        'luci/core.uc': FAKE_LUCI,
+                    })
+                    mig_mods = base / 'mig_mods'
+                    write_module_files(mig_mods, {'uci.uc': FAKE_UCI_EXPORT})
+                    shim_dir = base / 'bin'
+                    shim_dir.mkdir()
+                    shim = shim_dir / 'ucode'
+                    shim.write_text(
+                        '#!/bin/sh\n'
+                        f'exec "{binary}" -L "{binary.parent}/*.so" -L "{mig_mods}/*.uc" "$@"\n'
+                    )
+                    shim.chmod(0o755)
+                    env = dict(os.environ, UCI_STATE=str(state_path), PATH=f'{shim_dir}:{os.environ["PATH"]}')
+                    cmd = ['/bin/sh', '-c', f'( . "{MENU_MIGRATION}" )']
+                    for _ in range(2):
+                        proc = subprocess.run(cmd, env=env, capture_output=True, text=True, timeout=15)
+                        self.assertEqual(proc.returncode, 0, proc.stderr)
+                    migrated = json.loads(state_path.read_text())
+                    sections = {s['.name']: s for s in migrated['rpcd']}
+                    self.assertEqual(sections['root_login']['read'], ['*'])
+                    self.assertEqual(sections['ops_login']['read'], ['*'])
+                    self.assertEqual(sections['netops_login']['read'], roles['network_admin']['read'])
+                    self.assertEqual(sections['netops_login']['write'], roles['network_admin']['write'])
+                    self.assertEqual(sections['viewer_login']['read'], roles['viewer']['read'])
+                    self.assertEqual(sections['viewer_login']['write'], roles['viewer']['write'])
+                    added = ['easywrt-monitoring', 'easywrt-network', 'easywrt-system']
+                    self.assertEqual(sections['legacy_login']['read'], ['luci-app-cortex'] + added)
+                    self.assertEqual(sections['legacy_login']['write'], ['luci-app-cortex'] + added)
 
-                self.assertEqual(by_time[ts(2026, 1, 1, 10, 0, 1)]['action'], 'Internet paused')
-                self.assertEqual(by_time[ts(2026, 1, 1, 10, 0, 1)]['device'], 'Kids')
-                self.assertEqual(by_time[ts(2026, 1, 1, 10, 0, 1)]['detail'], 'Manual pause')
+                    # Real plugin reads the upgraded r29-style logins and metadata.
+                    script = f'''
+let ubus = require('ubus');
+let uci = require('uci');
+let plugin = loadfile({json.dumps(str(RPCD_PLUGIN))}, {{ raw_mode: true }})();
+let obj = plugin['easywrt.admins'];
+function call(name, args) {{
+    let reply = null;
+    obj[name].call({{ args: args, reply: (r) => {{ reply = r; }} }});
+    return reply;
+}}
+ubus.sessions.sid_root = {{ timeout: 1800, expires: 1700, data: {{ username: 'root' }} }};
+ubus.sessions.sid_netops = {{ timeout: 1800, expires: 1600, data: {{ username: 'netops' }} }};
+ubus.sessions.sid_viewer = {{ timeout: 1800, expires: 1500, data: {{ username: 'viewer' }} }};
+let listed = call('list', {{ ubus_rpc_session: 'sid_root' }});
+let who_netops = call('whoami', {{ ubus_rpc_session: 'sid_netops' }});
+let who_viewer = call('whoami', {{ ubus_rpc_session: 'sid_viewer' }});
+let by_name = {{}};
+for (let a in listed.accounts) by_name[a.username] = a;
+print(sprintf('%J', {{
+    timeout: listed.session_timeout,
+    ops: by_name.ops.role,
+    netops: by_name.netops.role,
+    viewer: by_name.viewer.role,
+    who_netops, who_viewer
+}}));
+'''
+                    env = dict(os.environ, UCI_STATE=str(state_path))
+                    out = json.loads(run_ucode_script(
+                        binary, script, [mods / '*.uc', str(OVERLAY / 'usr/share/ucode/*.uc')], env=env
+                    ))
+                    self.assertEqual(out['timeout'], 1800)
+                    self.assertEqual(out['ops'], 'admin')
+                    self.assertEqual(out['netops'], 'network_admin')
+                    self.assertEqual(out['viewer'], 'viewer')
+                    self.assertEqual(out['who_netops']['role'], 'network_admin')
+                    self.assertFalse(out['who_netops']['can_manage_admins'])
+                    self.assertEqual(out['who_viewer']['role'], 'viewer')
+                    self.assertFalse(out['who_viewer']['can_manage_admins'])
+                    self.assertEqual(json.loads(state_path.read_text()), migrated)
 
-                self.assertEqual(by_time[ts(2026, 1, 1, 10, 0, 2)]['action'], 'SSH key added')
-                self.assertEqual(by_time[ts(2026, 1, 1, 10, 0, 2)]['detail'], f'ssh-ed25519 ({fp}) by root')
 
-                self.assertEqual(by_time[ts(2026, 1, 1, 10, 0, 3)]['action'], 'Internet paused')
-                self.assertEqual(by_time[ts(2026, 1, 1, 10, 0, 3)]['device'], 'Alex')
-                self.assertEqual(by_time[ts(2026, 1, 1, 10, 0, 3)]['detail'], 'Timed until 11:30')
-
-                self.assertEqual(by_time[ts(2026, 1, 1, 10, 0, 4)]['action'], 'Admin session signed out')
-                self.assertEqual(by_time[ts(2026, 1, 1, 10, 0, 5)]['action'], 'Internet resumed')
-                self.assertEqual(by_time[ts(2026, 1, 1, 10, 0, 5)]['detail'], 'Manual resume')
-
-                self.assertEqual(by_time[ts(2026, 1, 1, 10, 0, 6)]['action'], 'SSH settings updated')
-                self.assertEqual(by_time[ts(2026, 1, 1, 10, 0, 7)]['detail'], 'Scheduled pause')
-                self.assertEqual(by_time[ts(2026, 1, 1, 10, 0, 8)]['action'], 'Admin password changed')
-                self.assertEqual(by_time[ts(2026, 1, 1, 10, 0, 9)]['detail'], 'Schedule ended')
-                self.assertEqual(by_time[ts(2026, 1, 1, 10, 0, 10)]['detail'], 'Timed pause ended')
-                self.assertEqual(by_time[ts(2026, 1, 1, 10, 0, 11)]['action'], 'Admin account deleted')
-
-                # Zero secret or malformed line leakage in serialized output.
-                blob = json.dumps(doc)
-                for secret in (
-                    'SuperSecretPw99!',
-                    'AAAAB3SecretKeyMaterial',
-                    'deadbeefcafebabe',
-                    'mallory',
-                    'Exploit',
-                    'bad;id',
-                ):
-                    self.assertNotIn(secret, blob)
+class TimelineAdminVisibilityTest(unittest.TestCase):
+    def test_account_and_ssh_events_hidden_from_non_admins(self):
+        for binary in BUILDS:
+            with self.subTest(binary=str(binary)):
+                fp = 'SHA256:0123456789abcdefghijklmnopqrstuvwxyzABCDEFG'
+                lines = [
+                    'Mon Jan  1 10:00:00 2026 auth.notice easywrt-admins: account_created actor=root target=alice role=network_admin',
+                    'Mon Jan  1 10:00:01 2026 auth.notice easywrt-admins: account_updated actor=root target=alice role=viewer disabled=0 changed=role,display_name revoked=1',
+                    f'Mon Jan  1 10:00:02 2026 auth.notice easywrt-admins: ssh_key_added actor=root type=ssh-ed25519 fp={fp}',
+                    f'Mon Jan  1 10:00:03 2026 auth.notice easywrt-admins: ssh_key_deleted actor=root type=ssh-ed25519 fp={fp}',
+                    'Mon Jan  1 10:00:04 2026 auth.notice easywrt-admins: ssh_settings_updated actor=root enable=1 password_auth=0 root_password_auth=0 lan_only=1 scope=lan',
+                    'Mon Jan  1 10:00:05 2026 auth.notice easywrt-admins: session_revoked actor=root target=alice',
+                    'Mon Jan  1 10:00:06 2026 auth.notice easywrt-admins: account_created actor=root target=mallory role=admin password=SecretPw99!',
+                    f'Mon Jan  1 10:00:07 2026 auth.notice easywrt-admins: ssh_key_added actor=root type=ssh-ed25519 fp={fp} blob=SecretBlob',
+                    "Mon Jan  1 10:00:08 2026 daemon.notice netifd: Interface 'wan' is up",
+                ]
+                fake_ubus = r'''
+'use strict';
+let allow = { sid_admin: true, sid_network_admin: false, sid_viewer: false };
+function connect() {
+    return {
+        defer: (obj, method, params, cb) => {
+            if (obj == 'session' && method == 'access') {
+                let ok = params?.scope == 'ubus' && params?.object == 'easywrt.admins' &&
+                    params?.function == 'list' && allow[params?.ubus_rpc_session] === true;
+                cb(0, { access: ok });
+                return true;
+            }
+            cb(1, null);
+            return false;
+        },
+        disconnect: () => {}
+    };
+}
+return { connect: connect };
+'''
+                plugin_src = TIMELINE_PLUGIN.read_text()
+                from_ts, to_ts = ts(2026, 1, 1, 9, 0, 0), ts(2026, 1, 1, 11, 0, 0)
+                script = (
+                    'let plugin = loadfile(' + json.dumps(str(TIMELINE_PLUGIN)) + ', { raw_mode: true })();\n'
+                    'let obj = plugin["easywrt.timeline"];\n'
+                    'let out = {};\n'
+                    'for (let role in [ "admin", "network_admin", "viewer", "none" ]) {\n'
+                    '    let sid = role == "none" ? "" : "sid_" + role;\n'
+                    '    for (let rangeMode in [ false, true ]) {\n'
+                    '        let reply = null;\n'
+                    '        let args = { ubus_rpc_session: sid };\n'
+                    f'        if (rangeMode) {{ args.from = {from_ts}; args.to = {to_ts}; }}\n'
+                    '        let req = { args: args, reply: (r) => { reply = r; } };\n'
+                    '        let direct = obj.events.call(req);\n'
+                    '        if (reply == null && direct != null) reply = direct;\n'
+                    '        out[role + (rangeMode ? "_range" : "")] = reply;\n'
+                    '    }\n'
+                    '}\n'
+                    'print(sprintf("%J", out));\n'
+                )
+                # Use run_timeline helper with extra modules and custom expression.
+                with tempfile.TemporaryDirectory() as tmp:
+                    base = Path(tmp)
+                    mod_dir = base / 'cortex'
+                    mod_dir.mkdir()
+                    logfile = base / 'logread'
+                    fixture = base / 'fixture'
+                    fixture.write_text('\n'.join(lines) + '\n')
+                    logfile.write_text(f'#!/bin/sh\ncat "{fixture}"\n')
+                    logfile.chmod(0o700)
+                    src = (CORTEX_DIR / 'timeline.uc').read_text()
+                    src = (
+                        src.replace("const LOGREAD = '/sbin/logread';", f"const LOGREAD = '{logfile}';")
+                        .replace("const HISTORY = '/usr/share/ucode/cortex/eventhistory.uc';",
+                                 f"const HISTORY = '{mod_dir / 'eventhistory.uc'}';")
+                        .replace("const MARKER = '/etc/easywrt-analytics/events.enabled';",
+                                 f"const MARKER = '{base / 'events.enabled'}';")
+                    )
+                    (mod_dir / 'timeline.uc').write_text(src)
+                    (base / 'ubus.uc').write_text(fake_ubus)
+                    (base / 'easywrt-timeline.uc').write_text(plugin_src)
+                    script = script.replace(str(TIMELINE_PLUGIN), str(base / 'easywrt-timeline.uc'))
+                    out = json.loads(run_ucode_script(
+                        binary, script, [base / '*.uc', str(OVERLAY / 'usr/share/ucode/*.uc')],
+                        env=dict(os.environ, TZ='UTC')
+                    ))
+                for key in ('admin', 'admin_range'):
+                    events = out[key]['events']
+                    admin_events = [e for e in events if e['source'] == 'easywrt-admins']
+                    self.assertEqual(len(admin_events), 6, key)
+                    self.assertTrue(any(e['action'] == 'Admin account created' for e in admin_events))
+                    self.assertTrue(any(e['action'] == 'SSH key added' for e in admin_events))
+                    self.assertTrue(any(e['action'] == 'SSH settings updated' for e in admin_events))
+                    self.assertTrue(any(e['action'] == 'Admin session signed out' for e in admin_events))
+                    self.assertTrue(any(e['action'] == 'Admin account updated' for e in admin_events))
+                    self.assertTrue(any(e['action'] == 'WAN up' for e in events))
+                    blob = json.dumps(out[key])
+                    self.assertNotIn('SecretPw99!', blob)
+                    self.assertNotIn('SecretBlob', blob)
+                for role in ('network_admin', 'viewer', 'none'):
+                    for key in (role, role + '_range'):
+                        events = out[key]['events']
+                        self.assertEqual([e for e in events if e['source'] == 'easywrt-admins'], [], key)
+                        self.assertTrue(any(e['action'] == 'WAN up' for e in events), key)
 
 
 if __name__ == '__main__':

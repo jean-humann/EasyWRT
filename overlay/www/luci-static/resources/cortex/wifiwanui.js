@@ -195,7 +195,7 @@ return baseclass.extend({
 	 * (wifiwan.clashes(ifaces)), each with the action that moves the
 	 * local network to a free subnet. -> nodes ('' when none)
 	 */
-	clashBoxes(ifaces) {
+	clashBoxes(ifaces, writable = true) {
 		const all = wifiwan.clashes(ifaces);
 		/* every WAN subnet: the new LAN subnet must avoid them all */
 		const wanNets = (ifaces || []).filter((i) => set.wans().some((w) => w['.name'] == i.interface))
@@ -207,7 +207,7 @@ return baseclass.extend({
 
 			return warn([
 				_('%s got addresses in %s, the same addresses as this router\'s network %s (%s), so traffic cannot go through it. Move one of the two networks: this router\'s, or the main router\'s.').format(data.netLabel(c.wan), c.wanNet, lanName, c.lanNet),
-				t ? E('div', { 'class': 'u-slinks' }, [ E('button', { 'type': 'button', 'class': 'btn', 'click': () => this.move(c.lan, t) },
+				writable && t ? E('div', { 'class': 'u-slinks' }, [ E('button', { 'type': 'button', 'class': 'btn', 'click': () => this.move(c.lan, t) },
 					[ _('Move %s to %s').format(lanName, t.cidr) ]) ]) : ''
 			]);
 		});

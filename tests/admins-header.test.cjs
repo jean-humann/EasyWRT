@@ -144,6 +144,8 @@ test('header displays username and role and runs self-service password modal for
   const cur = modal.querySelector('#u-pw-cur');
   const next = modal.querySelector('#u-pw-new');
   const cfm = modal.querySelector('#u-pw-confirm');
+  assert.equal(next.hasAttribute('minlength'), false);
+  assert.equal(cfm.hasAttribute('minlength'), false);
   const err = modal.querySelector('.u-pw-err');
   const form = modal.querySelector('form');
 
@@ -171,6 +173,7 @@ test('header displays username and role and runs self-service password modal for
   assert.equal(calls.length, 1);
   assert.ok(getModal());
   assert.equal(err.textContent, 'Current password is incorrect.');
+  assert.equal(cur.value, '');
 
   // Valid submission updates password, closes modal, and notifies user.
   cur.value = 'OldPass123!';
@@ -179,6 +182,115 @@ test('header displays username and role and runs self-service password modal for
   assert.deepEqual(calls[1], ['OldPass123!', 'NewPass123!']);
   assert.equal(getModal(), null);
   assert.deepEqual(notifications, [{ text: 'Password updated.', kind: 'info' }]);
+});
+
+test('password modal closes and warns when password changed but sessions could not be revoked', async () => {
+  for (const error of ['session_list_failed', 'session_destroy_failed']) {
+    const { document, notifications, getModal } = await mountHeader({
+      whoamiImpl: async () => ({
+        ok: true, username: 'alice', role: 'network_admin', role_label: 'Network Admin',
+        display_name: '', is_root: false, can_manage_admins: false
+      }),
+      changePwImpl: async () => ({ ok: false, error, saved: true })
+    });
+    document.querySelector('#u-usermenu .u-um-pw').click();
+    const modal = getModal();
+    modal.querySelector('#u-pw-cur').value = 'OldPass123!';
+    modal.querySelector('#u-pw-new').value = 'NewPass123!';
+    modal.querySelector('#u-pw-confirm').value = 'NewPass123!';
+    modal.querySelector('form').dispatchEvent(new modal.ownerDocument.defaultView.Event('submit', { cancelable: true }));
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(getModal(), null);
+    assert.equal(modal.querySelector('#u-pw-cur').value, '');
+    assert.equal(modal.querySelector('#u-pw-new').value, '');
+    assert.equal(modal.querySelector('#u-pw-confirm').value, '');
+    assert.deepEqual(notifications, [{ text: 'Password changed, but some sessions may still be signed in.', kind: 'warning' }]);
+  }
+});
+
+test('password modal stays open when a session error was not saved', async () => {
+  const { document, notifications, getModal } = await mountHeader({
+    whoamiImpl: async () => ({
+      ok: true, username: 'alice', role: 'network_admin', role_label: 'Network Admin',
+      display_name: '', is_root: false, can_manage_admins: false
+    }),
+    changePwImpl: async () => ({ ok: false, error: 'session_list_failed' })
+  });
+  document.querySelector('#u-usermenu .u-um-pw').click();
+  const modal = getModal();
+  modal.querySelector('#u-pw-cur').value = 'OldPass123!';
+  modal.querySelector('#u-pw-new').value = 'NewPass123!';
+  modal.querySelector('#u-pw-confirm').value = 'NewPass123!';
+  modal.querySelector('form').dispatchEvent(new modal.ownerDocument.defaultView.Event('submit', { cancelable: true }));
+  await new Promise(resolve => setImmediate(resolve));
+  assert.ok(getModal());
+  assert.equal(notifications.length, 0);
+});
+
+test('password modal clears fields on cancel and success', async () => {
+  const { document, getModal } = await mountHeader({
+    whoamiImpl: async () => ({
+      ok: true, username: 'alice', role: 'network_admin', role_label: 'Network Admin',
+      display_name: '', is_root: false, can_manage_admins: false
+    }),
+    changePwImpl: async () => ({ ok: true })
+  });
+  document.querySelector('#u-usermenu .u-um-pw').click();
+  let modal = getModal();
+  let cur = modal.querySelector('#u-pw-cur');
+  let next = modal.querySelector('#u-pw-new');
+  let cfm = modal.querySelector('#u-pw-confirm');
+  cur.value = 'OldPass123!';
+  next.value = 'NewPass123!';
+  cfm.value = 'NewPass123!';
+  modal.querySelector('button[type="button"]').click();
+  assert.equal(getModal(), null);
+  assert.equal(cur.value, '');
+  assert.equal(next.value, '');
+  assert.equal(cfm.value, '');
+
+  document.querySelector('#u-usermenu .u-um-pw').click();
+  modal = getModal();
+  cur = modal.querySelector('#u-pw-cur');
+  next = modal.querySelector('#u-pw-new');
+  cfm = modal.querySelector('#u-pw-confirm');
+  cur.value = 'OldPass123!';
+  next.value = 'NewPass123!';
+  cfm.value = 'NewPass123!';
+  modal.querySelector('form').dispatchEvent(new modal.ownerDocument.defaultView.Event('submit', { cancelable: true }));
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(getModal(), null);
+  assert.equal(cur.value, '');
+  assert.equal(next.value, '');
+  assert.equal(cfm.value, '');
+});
+
+test('password modal ignores a second submit while the first is pending', async () => {
+  const calls = [];
+  let release;
+  const { document, getModal } = await mountHeader({
+    whoamiImpl: async () => ({
+      ok: true, username: 'alice', role: 'network_admin', role_label: 'Network Admin',
+      display_name: '', is_root: false, can_manage_admins: false
+    }),
+    changePwImpl: (cur, next) => {
+      calls.push([cur, next]);
+      return new Promise((resolve) => { release = resolve; });
+    }
+  });
+  document.querySelector('#u-usermenu .u-um-pw').click();
+  const modal = getModal();
+  modal.querySelector('#u-pw-cur').value = 'OldPass123!';
+  modal.querySelector('#u-pw-new').value = 'NewPass123!';
+  modal.querySelector('#u-pw-confirm').value = 'NewPass123!';
+  const form = modal.querySelector('form');
+  form.dispatchEvent(new modal.ownerDocument.defaultView.Event('submit', { cancelable: true }));
+  await new Promise(resolve => setImmediate(resolve));
+  form.dispatchEvent(new modal.ownerDocument.defaultView.Event('submit', { cancelable: true }));
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(calls.length, 1);
+  release({ ok: true });
+  await new Promise(resolve => setImmediate(resolve));
 });
 
 test('header displays Viewer identity and offers Change password', async () => {
@@ -198,4 +310,38 @@ test('header displays Viewer identity and offers Change password', async () => {
   const userEl = document.querySelector('#u-usermenu .u-um-head .u-um-user');
   assert.equal(userEl.textContent, 'bob · Viewer');
   assert.ok(document.querySelector('#u-usermenu .u-um-pw'));
+});
+
+test('password modal only closes itself after a stale submission', async () => {
+  let finish;
+  const { document, getModal } = await mountHeader({
+    whoamiImpl: async () => ({
+      ok: true,
+      username: 'alice',
+      role: 'network_admin',
+      role_label: 'Network Admin',
+      display_name: '',
+      is_root: false,
+      can_manage_admins: false
+    }),
+    changePwImpl: () => new Promise(resolve => { finish = resolve; })
+  });
+
+  const pwBtn = document.querySelector('#u-usermenu .u-um-pw');
+  pwBtn.click();
+  const first = getModal();
+  const form = first.querySelector('form');
+  first.querySelector('#u-pw-cur').value = 'OldPass123!';
+  first.querySelector('#u-pw-new').value = 'NewPass123!';
+  first.querySelector('#u-pw-confirm').value = 'NewPass123!';
+  form.dispatchEvent(new first.ownerDocument.defaultView.Event('submit', { cancelable: true }));
+  await new Promise(resolve => setImmediate(resolve));
+
+  first.remove();
+  pwBtn.click();
+  const second = getModal();
+  assert.notEqual(second, first);
+  finish({ ok: true });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(getModal(), second);
 });

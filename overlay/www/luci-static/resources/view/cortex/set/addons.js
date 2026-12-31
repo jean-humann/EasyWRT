@@ -22,7 +22,7 @@ const callFeatureApply = rpc.declare({ object: 'easywrt.addons', method: 'featur
 /* the OpenWrt packages an add-on needs (as in guided setup) */
 const FEATURE_BY_ADDON = {
 	traffic: 'activity', history: 'history', latency: 'measurements', clientid: 'clients',
-	chanai: 'channels', speedtest: 'measurements', adguard: 'protection'
+	chanai: 'channels', speedtest: 'measurements', adguard: 'protection', wifi: 'wifi_qr'
 };
 
 const JOB_POLL_MS = 800;

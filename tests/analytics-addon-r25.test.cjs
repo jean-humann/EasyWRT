@@ -127,9 +127,41 @@ test('history revalidates stored events and capture dedups, sorts and bounds', (
 		const many = Array.from({ length: 620 }, (_, i) => event(1000 + i));
 		fs.writeFileSync(env.recent, JSON.stringify(many));
 		out = JSON.parse(run(env.dir, 'import * as h from "cortex.eventhistory"; print(sprintf("%J", h.capture()));'));
-		assert.equal(out.length, 500);
-		assert.equal(out[0].time, 1120);
+		assert.equal(out.length, 620);
+		assert.equal(out[0].time, 1000);
 		assert.equal(out.at(-1).time, 1619);
+
+		// Count cap is 3000, and byte trimming keeps the newest entries under 512 KiB.
+		fs.writeFileSync(env.state, JSON.stringify([]));
+		const over = Array.from({ length: 3100 }, (_, i) => event(1000 + i));
+		fs.writeFileSync(env.recent, JSON.stringify(over));
+		out = JSON.parse(run(env.dir, 'import * as h from "cortex.eventhistory"; print(sprintf("%J", h.capture()));'));
+		assert.equal(out.length, 3000);
+		assert.equal(out[0].time, 1100);
+		assert.equal(out.at(-1).time, 4099);
+
+		fs.writeFileSync(env.state, JSON.stringify([]));
+		const bulky = Array.from({ length: 3000 }, (_, i) => event(1000 + i, { detail: 'd'.repeat(160) }));
+		fs.writeFileSync(env.recent, JSON.stringify(bulky));
+		out = JSON.parse(run(env.dir, 'import * as h from "cortex.eventhistory"; print(sprintf("%J", h.capture()));'));
+		assert.ok(out.length > 0 && out.length < 3000);
+		assert.ok(Buffer.byteLength(JSON.stringify(out)) <= 524288);
+		assert.equal(out.at(-1).time, 3999);
+
+		// Old routine handshake steps are dropped after 24h; connects and disconnects stay.
+		const now = Math.floor(Date.now() / 1000);
+		fs.writeFileSync(env.state, JSON.stringify([]));
+		fs.writeFileSync(env.recent, JSON.stringify([
+			event(now - 90000, { action: 'Authenticated' }),
+			event(now - 90000, { action: 'Associated' }),
+			event(now - 90000, { action: 'Address requested' }),
+			event(now - 90000, { action: 'Address offered' }),
+			event(now - 90000, { action: 'Connected' }),
+			event(now - 90000, { action: 'Disconnected' }),
+			event(now - 100, { action: 'Authenticated' })
+		]));
+		out = JSON.parse(run(env.dir, 'import * as h from "cortex.eventhistory"; print(sprintf("%J", h.capture()));'));
+		assert.deepEqual(out.map(e => e.action), [ 'Connected', 'Disconnected', 'Authenticated' ]);
 	} finally {
 		fs.rmSync(env.dir, { recursive: true, force: true });
 	}
@@ -226,6 +258,39 @@ test('capture surfaces a history write failure', () => {
 		assert.notEqual(r.status, 0);
 		assert.match(r.stderr, /event history write failed/);
 		assert.deepEqual(JSON.parse(fs.readFileSync(env.state, 'utf8')), [ event(10) ]);
+	} finally {
+		fs.rmSync(env.dir, { recursive: true, force: true });
+	}
+});
+
+test('capture skips the write when nothing is new', () => {
+	const env = setup();
+	try {
+		fs.writeFileSync(env.state, JSON.stringify([ event(10) ]));
+		fs.writeFileSync(env.recent, JSON.stringify([]));
+		const expr = 'import * as h from "cortex.eventhistory"; h.capture(); h.capture();';
+		const r = spawnSync(UCODE, [ '-L', SO, '-L', path.join(env.dir, '*.uc'), '-e', expr ], { encoding: 'utf8', timeout: 10000 });
+		assert.equal(r.status, 0, r.stderr);
+		const calls = fs.readFileSync(env.calls, 'utf8');
+		assert.equal((calls.match(/write:events/g) || []).length, 1);
+	} finally {
+		fs.rmSync(env.dir, { recursive: true, force: true });
+	}
+});
+
+test('capture does not rewrite an unchanged store when an old log line is dropped', () => {
+	const env = setup();
+	try {
+		const now = Math.floor(Date.now() / 1000);
+		const old = event(now - 90000, { action: 'Authenticated' });
+		fs.writeFileSync(env.state, JSON.stringify([ old ]));
+		fs.writeFileSync(env.recent, JSON.stringify([ old ]));
+		const expr = 'import * as h from "cortex.eventhistory"; h.capture(); h.capture();';
+		const r = spawnSync(UCODE, [ '-L', SO, '-L', path.join(env.dir, '*.uc'), '-e', expr ], { encoding: 'utf8', timeout: 10000 });
+		assert.equal(r.status, 0, r.stderr);
+		const calls = fs.readFileSync(env.calls, 'utf8');
+		assert.equal((calls.match(/write:events/g) || []).length, 1);
+		assert.deepEqual(JSON.parse(fs.readFileSync(env.state, 'utf8')), []);
 	} finally {
 		fs.rmSync(env.dir, { recursive: true, force: true });
 	}

@@ -1,6 +1,7 @@
 """Exercise lifecycle hooks for the expanded optional pilot modules."""
 from pathlib import Path
 import os
+import runpy
 import shutil
 import subprocess
 import tempfile
@@ -19,11 +20,11 @@ HOOKS = {
     'cloud': PILOT / 'cloud-hook.sh',
     'storage': PILOT / 'storage-hook.sh',
     'sqm': PILOT / 'sqm-hook.sh',
+    'parental': PILOT / 'parental-hook.sh',
     'vpn': PILOT / 'vpn-hook.sh',
     'multiwan': PILOT / 'multiwan-hook.sh',
     'notify': PILOT / 'notify-hook.sh',
     'admins': PILOT / 'admins-hook.sh',
-    'members': PILOT / 'members-hook.sh',
 }
 
 
@@ -333,6 +334,22 @@ class DnsActivityHookTest(ModuleHookBase):
 
 
 class ReloadOnlyHookTest(ModuleHookBase):
+    def test_history_packages_install_the_same_guarded_uplink_hook_as_the_installer(self):
+        build = runpy.run_path(str(ROOT / 'packaging/build-pilot.py'))
+        scripts = (build['ipk_hook']('install', 'upgrade', HOOKS['history']),
+                   build['fixed_hook']('upgrade', HOOKS['history']))
+        expected = (ROOT / 'install.sh').read_text().split("<<'HISTORY' || return 1\n")[1].split('\nHISTORY\n')[0] + '\n'
+        for script in scripts:
+            root, _, env, _ = self.make_root('history')
+            hook = root / 'etc/hotplug.d/iface/95-easywrt-history'
+            subprocess.run(['sh'], input=script, env=dict(env, IPKG_INSTROOT=str(root)), check=True)
+            self.assertFalse(hook.exists())
+            subprocess.run(['sh'], input=script, env=env, check=True)
+            self.assertEqual(hook.read_text(), expected)
+            hook.write_text('# local hook\n')
+            subprocess.run(['sh'], input=script, env=env, check=True)
+            self.assertEqual(hook.read_text(), '# local hook\n')
+
     def test_history_never_takes_over_collectd_or_rrdtool(self):
         root, log, env, _ = self.make_root(
             'history', extra_commands=('collectd', 'rrdtool'))
@@ -366,6 +383,32 @@ class ReloadOnlyHookTest(ModuleHookBase):
             self.assertEqual(self.snapshot(root, names), before)
             self.assertFalse((log / 'init.log').exists())
             self.assertFalse((log / 'mutation.log').exists())
+        self.assertIn('reload', self.read_log(log, 'rpcd.log'))
+
+    def test_parental_only_stops_on_removal_and_retains_profiles(self):
+        root, log, env, _ = self.make_root('parental', init_names=('easywrt-parental',))
+        (root / 'usr/libexec/easywrt-parental').symlink_to(root / 'etc/init.d/easywrt-parental')
+        config = root / 'etc/config/easywrt_parental'
+        config.write_text("config profile 'homework'\n")
+        for action in ('install', 'pre-upgrade', 'upgrade'):
+            self.assertEqual(self.run_hook('parental', action, env).returncode, 0)
+        self.assertNotIn('easywrt-parental enable', self.read_log(log, 'init.log').splitlines())
+        self.assertEqual(self.read_log(log, 'init.log').count('easywrt-parental reload'), 2)
+        self.assertEqual(self.run_hook('parental', 'remove', env).returncode, 0)
+        self.assertIn('easywrt-parental stop', self.read_log(log, 'init.log'))
+        self.assertIn('easywrt-parental disable', self.read_log(log, 'init.log'))
+        self.assertEqual(config.read_text(), "config profile 'homework'\n")
+
+    def test_parental_failed_reload_still_refreshes_luci(self):
+        root, log, env, _ = self.make_root('parental', init_names=('easywrt-parental',))
+        init = root / 'etc/init.d/easywrt-parental'
+        init.write_text('#!/bin/sh\n'
+                        'echo "easywrt-parental $*" >> "$PILOT_TEST_LOG/init.log"\n'
+                        'case "$1" in enabled) exit 0;; reload) exit 1;; esac\n')
+        init.chmod(0o755)
+        result = self.run_hook('parental', 'upgrade', env)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn('easywrt-parental reload', self.read_log(log, 'init.log'))
         self.assertIn('reload', self.read_log(log, 'rpcd.log'))
 
     def test_sqm_has_no_daemon_and_only_reloads_luci(self):
@@ -538,58 +581,6 @@ class NotifyHookTest(ModuleHookBase):
         result = self.run_hook('notify', 'post-remove', env)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(self.snapshot(root, names), before)
-        self.assertFalse(backup.exists())
-
-
-class MembersHookTest(ModuleHookBase):
-    def make_members(self):
-        root, log, env, _ = self.make_root('members', init_names=('easywrt-members',))
-        config = root / 'etc/config/easywrt-members'
-        config.write_text("config member 'alice'\n\toption name 'Alice'\n\tlist mac 'AA:BB:CC:DD:EE:01'\n")
-        config.chmod(0o600)
-        cron_dir = root / 'etc/crontabs'
-        cron_dir.mkdir(parents=True, exist_ok=True)
-        crontab = cron_dir / 'root'
-        crontab.write_text(
-            "0 3 * * * /usr/sbin/other-job\n"
-            "0 21 * * 0-6 /usr/sbin/easywrt-members apply >/dev/null 2>&1 # easywrt-members\n"
-        )
-        return root, log, env, config, crontab
-
-    def test_install_upgrade_and_remove_preserve_config_and_clean_cron(self):
-        root, log, env, config, crontab = self.make_members()
-        before = self.snapshot(root, ('etc/config/easywrt-members',))
-        state = root / 'var/run/easywrt-members'
-        state.mkdir(parents=True)
-        (state / 'state.json').write_text('{}')
-
-        for action in ('install', 'upgrade'):
-            result = self.run_hook('members', action, env)
-            self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(self.read_log(log, 'init.log').count('enable'), 2)
-        self.assertEqual(self.read_log(log, 'init.log').count('restart'), 2)
-        self.assertIn('reload', self.read_log(log, 'rpcd.log'))
-
-        cli = root / 'usr/sbin/easywrt-members'
-        cli.write_text('#!/bin/sh\necho "cli $*" >> "$PILOT_TEST_LOG/cli.log"\nexit 1\n')
-        cli.chmod(0o755)
-
-        result = self.run_hook('members', 'remove', env)
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn('cli adguard-cleanup', self.read_log(log, 'cli.log'))
-        self.assertIn('easywrt-members stop', self.read_log(log, 'init.log'))
-        self.assertIn('easywrt-members disable', self.read_log(log, 'init.log'))
-        self.assertFalse(state.exists())
-        self.assertNotIn('# easywrt-members', crontab.read_text())
-        self.assertIn('/usr/sbin/other-job', crontab.read_text())
-        backup = root / 'var/run/easywrt/.easywrt-members-config'
-        self.assertEqual(backup.stat().st_mode & 0o777, 0o600)
-
-        config.unlink()
-        result = self.run_hook('members', 'post-remove', env)
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(self.snapshot(root, ('etc/config/easywrt-members',)), before)
-        self.assertEqual(config.stat().st_mode & 0o777, 0o600)
         self.assertFalse(backup.exists())
 
 

@@ -8,7 +8,9 @@ import * as fs from 'fs';
 const LOGREAD = '/sbin/logread';
 const HISTORY = '/usr/share/ucode/cortex/eventhistory.uc';
 const MARKER = '/etc/easywrt-analytics/events.enabled';
-const MAX_EVENTS = 400;
+const MAX_EVENTS = 3000;
+const SNAPSHOT_MAX = 400;
+const RANGE_MAX = 1000;
 const MAX_LINE = 4096;
 const MAX_TEXT = 160;
 
@@ -167,7 +169,7 @@ const ADMIN_KEYS = {
 	actor: true, target: true, user: true, role: true, disabled: true,
 	changed: true, mode: true, revoked: true, count: true, timeout: true,
 	type: true, fp: true, enable: true, password_auth: true,
-	root_password_auth: true, lan_only: true
+	root_password_auth: true, lan_only: true, scope: true
 };
 const SSH_KEY_TYPES = {
 	'ssh-ed25519': true,
@@ -203,7 +205,7 @@ function parse_admins(t, msg) {
 	const kv = {};
 	for (let i = 1; i < length(parts); i++) {
 		const m = match(parts[i], /^([a-z_]+)=([A-Za-z0-9_,.:@+\/-]+)$/);
-		if (!m || !ADMIN_KEYS[m[1]]) return null;
+		if (!m || !ADMIN_KEYS[m[1]] || kv[m[1]] != null) return null;
 		kv[m[1]] = m[2];
 	}
 	const actor = admin_user(kv.actor);
@@ -222,10 +224,13 @@ function parse_admins(t, msg) {
 				`${target} by ${actor}`, null, 'easywrt-admins');
 		const bits = [];
 		if (kv.changed && kv.changed != 'none') {
+			let saw_disabled = false;
 			for (let f in split(kv.changed, ',')) {
 				if (!ADMIN_FIELDS[f]) return null;
+				if (f == 'disabled') saw_disabled = true;
 				push(bits, f == 'display_name' ? 'display name' : f == 'disabled' ? (kv.disabled == '1' ? 'disabled' : 'enabled') : f);
 			}
+			if (saw_disabled && kv.disabled != '0' && kv.disabled != '1') return null;
 		}
 		if (!length(bits)) {
 			if (kv.role) {
@@ -280,18 +285,20 @@ function parse_admins(t, msg) {
 		return ev(t, 'system', 'admins', action, `${kv.type} (${fp}) by ${actor}`, null, 'easywrt-admins');
 	}
 	if (kind == 'ssh_settings_updated') {
-		if (!only_keys(kv, { actor: true, enable: true, password_auth: true, root_password_auth: true, lan_only: true }))
+		if (!only_keys(kv, { actor: true, enable: true, password_auth: true, root_password_auth: true, lan_only: true, scope: true }))
 			return null;
 		if (!actor) return null;
 		for (let f in [ 'enable', 'password_auth', 'root_password_auth', 'lan_only' ])
 			if (kv[f] != '0' && kv[f] != '1') return null;
+		if (kv.scope != null && kv.scope != 'lan' && kv.scope != 'custom' && kv.scope != 'all')
+			return null;
 		const summary = kv.enable == '0'
 			? 'SSH disabled'
 			: join(', ', [
 				'SSH enabled',
 				kv.password_auth == '1' ? 'password auth on' : 'password auth off',
 				kv.root_password_auth == '1' ? 'root password on' : 'root password off',
-				kv.lan_only == '1' ? 'LAN only' : 'all interfaces'
+				kv.lan_only == '1' ? 'LAN only' : (kv.scope == 'custom' ? 'custom interface' : 'all interfaces')
 			]);
 		return ev(t, 'system', 'admins', 'SSH settings updated', `${summary} by ${actor}`, null, 'easywrt-admins');
 	}
@@ -423,33 +430,6 @@ function parse(line) {
 			return ev(t, 'wifi', m[1], 'Mesh reconnect requested', 'No stations after boot', null, 'mesh');
 		if ((m = match(msg, /^Reconnect failed on ([A-Za-z0-9_.-]{1,32})$/)))
 			return ev(t, 'wifi', m[1], 'Mesh reconnect failed', '', null, 'mesh');
-	}
-
-	// EasyWRT members pause/resume events (parsed only if logged).
-	if (tag == 'easywrt-members') {
-		if ((m = match(msg, /^(paused|resumed) (manual|timed|schedule|expired) member=([a-z][a-z0-9_]{0,31})( until=([0-9]+))? name=(.+)$/))) {
-			const paused = m[1] == 'paused';
-			const reason = m[2];
-			const name = clean(m[6], 48) || m[3];
-			const action = paused ? 'Internet paused' : 'Internet resumed';
-			let detail = '';
-			if (paused && reason == 'timed' && m[5]) {
-				const ut = +m[5];
-				const lt = ut > 0 ? localtime(ut) : null;
-				detail = lt ? sprintf('Timed until %02d:%02d', lt.hour, lt.min) : 'Timed pause';
-			} else if (paused && reason == 'schedule') {
-				detail = 'Scheduled pause';
-			} else if (paused) {
-				detail = 'Manual pause';
-			} else if (reason == 'expired') {
-				detail = 'Timed pause ended';
-			} else if (reason == 'schedule') {
-				detail = 'Schedule ended';
-			} else {
-				detail = 'Manual resume';
-			}
-			return ev(t, 'device', name, action, detail, null, 'members');
-		}
 	}
 
 	// Service lifecycle and EasyWRT watchdog notices.
@@ -658,23 +638,45 @@ function history_event(item) {
 	};
 };
 
-function read_history() {
-	const out = [];
+let historyCache = null;
+
+function history_stamp() {
+	try {
+		const mod = loadstring("import * as mod from 'cortex.analyticsstore'; return mod;")();
+		if (mod && type(mod.stamp) == 'function') return mod.stamp('events');
+	} catch (e) {}
+	return null;
+};
+
+function read_history(from, to, include_admins) {
+	let out = [];
 	let truncated = false;
 	try {
-		const mod = loadstring("import * as mod from 'cortex.eventhistory'; return mod;")();
-		if (!mod || type(mod.history) != 'function') return { events: out, truncated };
-		const list = mod.history();
-		if (type(list) != 'array') return { events: out, truncated };
-		for (let item in list) {
-			const e = history_event(item);
-			if (!e) continue;
-			if (length(out) < MAX_EVENTS) { push(out, e); continue; }
+		const stamp = history_stamp();
+		let all = null;
+		if (historyCache && stamp != null && historyCache.stamp == stamp)
+			all = historyCache.events;
+		else {
+			const mod = loadstring("import * as mod from 'cortex.eventhistory'; return mod;")();
+			if (!mod || type(mod.history) != 'function') return { events: out, truncated };
+			const list = mod.history();
+			if (type(list) != 'array') return { events: out, truncated };
+			all = [];
+			for (let item in list) {
+				const e = history_event(item);
+				if (e) push(all, e);
+			}
+			historyCache = stamp != null ? { stamp, events: all } : null;
+		}
+		for (let item in all) {
+			if (from != null && (item.time < from || item.time > to)) continue;
+			if (!include_admins && item.source == 'easywrt-admins') continue;
+			push(out, item);
+		}
+		if (length(out) > MAX_EVENTS) {
+			sort(out, (a, b) => a.time - b.time);
+			out = slice(out, -MAX_EVENTS);
 			truncated = true;
-			let oldest = 0;
-			for (let i = 1; i < length(out); i++)
-				if (out[i].time < out[oldest].time) oldest = i;
-			if (e.time >= out[oldest].time) out[oldest] = e;
 		}
 	} catch (e) {}
 	return { events: out, truncated };
@@ -690,46 +692,71 @@ function enrich_events(events) {
 	return events;
 };
 
-function gather() {
+function collect(from, to, include_admins) {
 	const log = read_log();
 	const module = installed();
 	const persistent = module && marker();
 	let all = [];
 	const seen = {};
-	for (let e in log.events) {
+	const add = (e) => {
+		if (from != null && (e.time < from || e.time > to)) return;
+		if (!include_admins && e.source == 'easywrt-admins') return;
 		const k = key(e);
-		if (seen[k]) continue;
+		if (seen[k]) return;
 		seen[k] = true;
 		push(all, e);
-	}
+	};
+	for (let e in log.events) add(e);
 	let history_truncated = false;
 	if (module) {
-		const history = read_history();
+		const history = read_history(from, to, include_admins);
 		history_truncated = history.truncated;
-		for (let e in history.events) {
-			const k = key(e);
-			if (seen[k]) continue;
-			seen[k] = true;
-			push(all, e);
-		}
+		for (let e in history.events) add(e);
 	}
 	sort(all, (a, b) => b.time - a.time ||
 		(a.category < b.category ? -1 : a.category > b.category ? 1 : 0) ||
 		(a.device < b.device ? -1 : a.device > b.device ? 1 : 0) ||
 		(a.action < b.action ? -1 : a.action > b.action ? 1 : 0));
-	let truncated = log.truncated || history_truncated;
-	if (length(all) > MAX_EVENTS) {
-		all = slice(all, 0, MAX_EVENTS);
+	return { all, persistent, truncated: log.truncated || history_truncated };
+};
+
+function gather(include_admins) {
+	const now = time();
+	const g = collect(null, null, include_admins);
+	let all = g.all;
+	let truncated = g.truncated;
+	if (length(all) > SNAPSHOT_MAX) {
+		all = slice(all, 0, SNAPSHOT_MAX);
 		truncated = true;
 	}
 	all = enrich_events(all);
-	return { events: all, persistent, truncated };
+	return { events: all, persistent: g.persistent, truncated, time: now };
+};
+
+export function range(from, to, opts) {
+	from = int(from) || 0;
+	const now = time();
+	to = int(to) || now;
+	const include_admins = opts === true || (type(opts) == 'object' && opts != null && opts.include_admins === true);
+	const g = collect(from, to, include_admins);
+	let all = g.all;
+	let truncated = false;
+	if (length(all) > RANGE_MAX) {
+		const boundary = all[RANGE_MAX - 1].time;
+		let end = RANGE_MAX;
+		while (end < length(all) && all[end].time == boundary) end++;
+		truncated = end < length(all);
+		all = slice(all, 0, end);
+	}
+	all = enrich_events(all);
+	const oldest = length(all) ? all[length(all) - 1].time : null;
+	return { events: all, persistent: g.persistent, truncated, oldest, time: now };
 };
 
 export function recent() {
 	return read_log().events;
 };
 
-export function snapshot() {
-	return gather();
+export function snapshot(opts) {
+	return gather(opts?.include_admins === true);
 };

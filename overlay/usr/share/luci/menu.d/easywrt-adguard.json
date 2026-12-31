@@ -3,6 +3,6 @@
 		"title": "AdGuard Home",
 		"order": 7,
 		"action": { "type": "view", "path": "cortex/set/protection" },
-		"depends": { "acl": [ "luci-app-cortex", "easywrt-protection" ] }
+		"depends": { "acl": [ "easywrt-protection" ] }
 	}
 }

@@ -81,6 +81,22 @@ class Block(unittest.TestCase):
             with self.subTest(change):
                 self.assertEqual(self.run_init('end_open', rules=[{**RULE, **change}]), '')
 
+    def test_vpn_rule_ends_only_ipv6(self):
+        vpn = {**RULE, 'src': 'lan', 'dest': 'wan', 'family': 'ipv6', 'cortex_vpn': 'ewvpn_1'}
+        old = ACTIVE.replace('handle_reject', 'reject_to_wan')
+        chain = f'meta nfproto ipv6 {old} comment "!fw4: ewvpn_1_v6_2"'
+        self.assertEqual(self.run_init('end_open', rules=[vpn], chain=chain), '\n?2001:db8::10')
+        for change in ({'family': 'ipv4'}, {'enabled': '0'}, {'cortex_vpn': ''}, {'src_mac': ''}):
+            with self.subTest(change):
+                self.assertEqual(self.run_init('end_open', rules=[{**vpn, **change}], chain=chain), '')
+
+    def test_vpn_wait_ignores_other_rules_of_the_device(self):
+        vpn = {**RULE, 'src': 'lan', 'dest': 'wan', 'family': 'ipv6', 'cortex_vpn': 'ewvpn_1'}
+        for chain in (ACTIVE, f'meta nfproto ipv4 {ACTIVE} comment "!fw4: ewvpn_1_v4_1"',
+                      f'meta nfproto ipv6 tcp dport 25 {ACTIVE} comment "!fw4: No mail"'):
+            with self.subTest(chain):
+                self.assertEqual(self.run_init('end_open', rules=[vpn], chain=chain), '')
+
     def test_malformed_macs_are_not_looked_up(self):
         for src_mac in ('*', '?' * 17, '[0]' + MAC[1:], 'a', ':', MAC[:-1], MAC + ':', MAC + ':00'):
             with self.subTest(src_mac=src_mac):

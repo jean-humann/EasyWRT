@@ -194,6 +194,8 @@ test('widget tolerates malformed targets, stopped daemon and malformed history',
   assert.equal(w.bar.hidden, false);
   assert.match(w.list.textContent, /Example/);
   assert.match(w.list.textContent, /Periodic latency probes are off/);
+  assert.match(w.bar.textContent, /Latency monitoring is off/);
+  assert.doesNotMatch(w.bar.textContent, /Example/);
 
   w.range = '24h';
   await w.loadHist(true);

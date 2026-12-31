@@ -486,7 +486,6 @@ return baseclass.extend({
 			const bytes = data.fmtBytes(h.bytes);
 
 			return E('span', {
-				'class': 'u-fw-hits',
 				'data-tip': _('%s packets (%s) since the last firewall reload.').format(pkts, bytes)
 			}, [ pkts, ' ', E('span', { 'class': 'u-muted' }, [ `(${bytes})` ]) ]);
 		}
@@ -537,7 +536,7 @@ return baseclass.extend({
 	 */
 	matrix(m, o) {
 		const names = m.order();
-		const all = m.policies().filter((p) => p.kind != 'builtin');
+		const all = m.policies();
 		const count = (s, d) => all.filter((p) => m.hit([ p.src, p.dest ], s, d)).length;
 		const sel = o.sel || [];
 

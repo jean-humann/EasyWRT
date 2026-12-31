@@ -152,6 +152,17 @@ test('installed entries link to Open and Set up routes and keep hash fragments',
 	assert.ok(open.href.includes('/luci/admin/settings/internet#speedtest'));
 });
 
+test('installed Admins add-on Open button reaches admin/admins', async () => {
+	const { root } = await mount({}, fixture([
+		{ id: 'admins', name: 'Admins', summary: 'Manage administrators.', installed: true, available: true,
+			state: 'installed', version: '1.1.0', action: 'open', route: 'admin/admins', can_remove: true }
+	]));
+	const open = root.querySelector('[data-addon="admins"] a[data-action="open"]');
+	assert.ok(open);
+	assert.equal(open.textContent, 'Open');
+	assert.equal(open.getAttribute('href'), '/luci/admin/admins');
+});
+
 test('unavailable entries show the router reason and no fake install action', async () => {
 	const { root } = await mount({}, fixture(packages()));
 	filter(root, 'available').click();

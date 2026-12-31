@@ -183,7 +183,7 @@ const Chart = baseclass.extend({
 
 		this.svg = svgEl('svg', { 'viewBox': `0 0 ${W} ${this.H}`, 'preserveAspectRatio': 'none', 'class': 'u-chart', 'aria-hidden': 'true' });
 		this.yax = E('div', { 'class': 'u-chart-y', 'aria-hidden': 'true' });
-		this.yax2 = E('div', { 'class': 'u-chart-y u-chart-y2', 'aria-hidden': 'true' });
+		this.yax2 = E('div', { 'class': 'u-chart-y', 'aria-hidden': 'true' });
 		this.xax = E('div', { 'class': 'u-chart-x', 'aria-hidden': 'true' });
 		this.cross = E('div', { 'class': 'u-cx-line', 'hidden': '' });
 		this.dots = opts.series.map((s) => E('i', { 'class': `u-cx-dot ${s.cls || ''}`, 'hidden': '' }));

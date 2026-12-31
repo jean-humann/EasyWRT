@@ -1,8 +1,15 @@
 #!/usr/bin/ucode
 'use strict';
 import * as fs from 'fs';
+import { cloud } from 'cortex.cloud';
 import { storage } from 'cortex.storage';
 import { usage_sync } from 'cortex.cloud';
+
+if (ARGV[0] == 'checkin' || ARGV[0] == 'backup') {
+	if (!fs.access('/etc/easywrt-cloud/config.json')) exit(0);
+	let result = cloud(ARGV[0]);
+	exit(result.ok ? 0 : 1);
+}
 
 // Independent of the reader: a slow HTTPS request never stalls log ingestion.
 let stopping = false;

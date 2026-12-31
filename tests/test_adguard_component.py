@@ -37,7 +37,7 @@ class AdGuardComponentTest(unittest.TestCase):
         route = menu['admin/settings/protection']
         self.assertEqual(route['title'], 'AdGuard Home')
         self.assertEqual(route['action'], {'type': 'view', 'path': 'cortex/set/protection'})
-        self.assertEqual(route['depends'], {'acl': ['luci-app-cortex', 'easywrt-protection']})
+        self.assertEqual(route['depends'], {'acl': ['easywrt-protection']})
 
         acl = json.loads(self.read('usr/share/rpcd/acl.d/easywrt-protection.json'))
         self.assertEqual(list(acl), ['easywrt-protection'])

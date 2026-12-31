@@ -660,7 +660,7 @@ test('auth gate trusts service-detected saved accounts and does not offer connec
 test('auth gate keeps sign-in and setup available for an unsaved managed service', async () => {
 	const p = await panel({ error: 'auth', protection: null },
 		{ profile: 'adguardhome', installed: true, running: true, saved: false, managed: false },
-		null, { service: { ok: true, ownership: { mode: 'managed', origin: 'import' }, installed: true, ready: true, setup: false } });
+		null, { service: { ok: true, ownership: { mode: 'managed', origin: 'import' }, installed: true, ready: false, setup: true } });
 	assert.ok(p.nodes().includes('Connect AdGuard Home'));
 	assert.ok(p.nodes().some(n => n.tag === 'button' && n.children[0] === 'Set up EasyWRT access'));
 	assert.ok(p.nodes().includes('Connect only'));
@@ -670,10 +670,20 @@ test('auth gate keeps sign-in and setup available for an unsaved managed service
 	await tick();
 	assert.equal(JSON.stringify(p.reviews()[0].slice(1)), JSON.stringify(['setup', 'managed', {}]));
 
+	const reconnect = await panel({ error: 'auth', protection: null },
+		{ profile: 'adguardhome', installed: true, running: true, saved: false, managed: false },
+		null, { service: { ok: true, ownership: { mode: 'managed', origin: 'import' }, installed: true, ready: true, setup: false } });
+	assert.ok(reconnect.nodes().includes('Reconnect to AdGuard Home'));
+	assert.equal(reconnect.nodes().includes('Connect AdGuard Home'), false);
+	assert.equal(reconnect.nodes().some(n => n.tag === 'button' && n.children[0] === 'Set up EasyWRT access'), false);
+	assert.ok(reconnect.input('Username'));
+	assert.ok(reconnect.input('Password'));
+
 	const readOnly = await panel({ error: 'auth', protection: null },
 		{ profile: 'adguardhome', installed: true, running: true, saved: false, managed: false },
 		null, { readOnly: true, service: { ok: true, ownership: { mode: 'managed', origin: 'import' }, installed: true, ready: true, setup: false } });
 	assert.equal(readOnly.nodes().includes('Connect AdGuard Home'), false);
+	assert.equal(readOnly.nodes().includes('Reconnect to AdGuard Home'), false);
 	assert.equal(readOnly.nodes().some(n => n.tag === 'button' && n.children[0] === 'Set up EasyWRT access'), false);
 	assert.equal(readOnly.input('Password'), undefined);
 });

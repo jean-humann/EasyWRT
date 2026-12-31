@@ -37,11 +37,14 @@ const optional_modules = {
     storage: { marker: '/usr/share/rpcd/ucode/easywrt-storage.uc',
         packages: [] },
     sqm: { marker: '/www/luci-static/resources/cortex/sqm.js',
-        packages: [] },
+        packages: ['sqm-scripts'] },
+    parental: { marker: '/usr/share/rpcd/ucode/easywrt-parental.uc',
+        packages: ['firewall4', 'nftables'] },
     vpn: { marker: '/www/luci-static/resources/cortex/wg.js',
         packages: ['luci-proto-wireguard', 'wireguard-tools'] }
 };
 const PROTECTION = '/usr/share/rpcd/ucode/easywrt-protection.uc';
+const WIFI_VIEW = '/www/luci-static/resources/view/cortex/set/wifi.js';
 function executable(path) {
     try {
         const st = stat(path);
@@ -89,6 +92,9 @@ function package_ok(name) {
     if (name == 'python3-light') return executable('/usr/bin/python3');
     if (name == 'python3-bcrypt') return bcrypt_ok();
     if (name == 'coreutils-stat') return stat_ok();
+    if (name == 'sqm-scripts') return executable('/etc/init.d/sqm') && present('/usr/lib/sqm/piece_of_cake.qos');
+    if (name == 'firewall4') return executable('/sbin/fw4');
+    if (name == 'nftables') return executable('/usr/sbin/nft') || executable('/sbin/nft');
     if (name == 'nlbwmon') return executable('/usr/sbin/nlbwmon');
     if (name == 'luci-app-nlbwmon') return present('/usr/libexec/nlbwmon-action');
     if (name == 'luci-app-statistics') return present('/etc/config/luci_statistics') ||
@@ -97,6 +103,7 @@ function package_ok(name) {
     if (name == 'collectd-mod-interface') return present('/usr/lib/collectd/interface.so');
     if (name == 'collectd-mod-rrdtool') return present('/usr/lib/collectd/rrdtool.so');
     if (name == 'luci-proto-wireguard') return present('/www/luci-static/resources/protocol/wireguard.js');
+    if (name == 'luci-lib-uqr') return present('/www/luci-static/resources/uqr.js');
     if (name == 'wireguard-tools') return executable('/usr/bin/wg');
     return false;
 }
@@ -197,6 +204,8 @@ return { 'easywrt': {
             module_status[id] = { installed, healthy: installed && length(gaps) == 0, missing: gaps };
         }
         if (module_status.vpn.installed) missing.vpn = module_status.vpn.missing;
+        // Only the QR code needs this: Wi-Fi itself works without it.
+        if (present(WIFI_VIEW)) missing.wifi_qr = filter(['luci-lib-uqr'], (name) => !package_checked(name, cache));
         return { missing, modules: module_status };
     } }
 } };

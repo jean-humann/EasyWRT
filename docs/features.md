@@ -8,7 +8,7 @@ AdGuard Home and uSteer follow the same ownership rules. New installations are m
 
 ## Missing readings or controls
 
-- **Dashboard:** light/dark/system appearance, reorderable widgets, live traffic and resource usage. With `ucode-mod-uloop`, the router keeps five minutes of traffic samples in RAM, even with the dashboard closed. Both live graphs refresh every two seconds. After a restart, they show only the samples collected so far. Without the service, the dashboard polls while visible. Historical charts need `rrdtool1`, `luci-app-statistics`, collectd interface and RRD plugins. The History plugin installs the statistics packages when chosen. Only `install.sh` writes `/etc/hotplug.d/iface/95-easywrt-history`, a hotplug hook that adds default-route uplink devices; installing the plugin later from **Settings → Add-ons** does not create it. The installer checks for three recent samples, and the dashboard shows live traffic while the selected range collects them. For manual setup, enable collection under Advanced → Statistics. The chart reads `/tmp/rrd/<router name>/interface-<device>/if_octets.rrd`, so it needs the default collectd `DataDir` and `Hostname`. Allow several samples to accumulate.
+- **Dashboard:** light/dark/system appearance, reorderable widgets, live traffic and resource usage. With `ucode-mod-uloop`, the router keeps five minutes of traffic samples in RAM, even with the dashboard closed. Both live graphs refresh every two seconds. After a restart, they show only the samples collected so far. Without the service, the dashboard polls while visible. Historical charts need `rrdtool1`, `luci-app-statistics`, collectd interface and RRD plugins. The History plugin installs the statistics packages when chosen. Both `install.sh` and the History plugin install `/etc/hotplug.d/iface/95-easywrt-history` to add default-route uplinks, including when you install the plugin later from **Settings → Add-ons**. The installer checks for three recent samples, and the dashboard shows live traffic while the selected range collects them. For manual setup, enable collection under Advanced → Statistics. The chart reads `/tmp/rrd/<router name>/interface-<device>/if_octets.rrd`, so it needs the default collectd `DataDir` and `Hostname`. Allow several samples to accumulate.
 - **Topology, devices, clients and ports:** live OpenWrt network state, filters, client aliases, link and VLAN information where available. Passive client identification needs `ucode-mod-socket`, `ucode-mod-uloop`, `ucode-mod-rtnl` and `ucode-mod-digest`. No bundled IEEE OUI database. Third-party client images are opt-in.
 - **Hardware:** open Settings → Hardware (the existing `admin/ports` URL) for available CPU, temperature, memory, storage, radio, mesh and Ethernet readings. Select **All ports** for the port table, history and VLAN controls. Remote access points are read-only; older reports may lack hardware readings.
 - **Timeline:** filter recent local log events by date, device or event type. Open **Insights → Regions → Collection settings** with the optional [Analytics add-on](analytics.md) to retain events or collect regional traffic. Neither collector runs by default.
@@ -19,6 +19,29 @@ AdGuard Home and uSteer follow the same ownership rules. New installations are m
 
 After manually installing modules, reboot or run `/usr/libexec/easywrt-services start && /etc/init.d/rpcd reload`. Missing hardware or a stopped collector can still prevent readings even if the files are installed.
 
+## Smart Queues (development build)
+
+Install the Smart Queue add-on and OpenWrt’s **sqm-scripts** for your exact firmware. Use **Settings → Internet**, edit an existing connection and choose **Manual**. Apply any pending connection changes first. Enter download and upload in Mbit/s. A zero leaves that direction unshaped; both cannot be zero. A matching speed test can suggest 90% of the measured rates. Start with an unshaped wired test and check latency under load before adjusting.
+
+**Review Smart Queues changes** shows the interface and rates. Confirm separately from saving the connection. EasyWRT uses CAKE with `piece_of_cake.qos`. It checks for the upload queue and the redirected download queue where requested. Seeing queues or counters does not prove that every flow passes through them. Offloading may bypass shaping.
+
+Active external queues and changed EasyWRT queues are read-only. Turn off an owned queue before removing its connection; removing a connection whose queue is managed by cake-autorate leaves that queue as it is. Turning an owned queue off keeps its rates. **Restore previous settings** undoes the last change if the saved configuration still matches. Removing the add-on leaves SQM running as configured. If **cake-autorate** is configured for a WAN interface, EasyWRT detects its service state and min/base/max bounds read-only and blocks fixed-rate edits or recovery overwrites on that interface. While cake-autorate is running on any enabled queue, EasyWRT also blocks changing other queues because reloading SQM would reset its dynamic rates. Stop cake-autorate to change them, then start it again.
+
+A speed test also probes latency while downloading and uploading, on the same path as its idle latency. The history shows idle, download and upload latency and the added delay (the slower loaded direction minus idle): under 10 ms is **Low**, 10 to under 30 ms is **Some**, and 30 ms or more is **High**. High added delay points to Smart Queues with the 90% rate suggestion when the add-on is installed, but never changes settings. It says when Smart Queues is already on for that connection, and warns that firewall offloading may let traffic skip Smart Queues. Router CPU can also add delay on slow devices, so check CPU load as well as the line.
+
+## Parental controls (development build)
+
+Install the Parental controls add-on on the routing gateway. It needs firewall4, nftables and cron. Check the router’s time and time zone. Turn off software and hardware flow offloading before enabling controls. Installing the add-on does not activate any rules.
+
+In **Settings → Parental controls**, add a profile, pick its network and choose a whole network or selected devices. **Client Devices → Parental controls** prefills a device address. Add weekly schedules in router time; an overnight window belongs to its starting day. Review the scope and times, then confirm.
+
+- A whole-network pause blocks IPv4 and IPv6 forwarding **both ways**, including traffic between routed networks. It does not isolate peers on the same bridge or cut off the router’s own services.
+- A device rule matches outgoing traffic by source MAC on that network. It cannot block all incoming traffic. A changed address, a routed access point or another gateway can bypass it. Use a dedicated network for stronger coverage.
+- **Pause** adds a timer. **Resume** clears it without cancelling a schedule. **Allow temporarily** skips the profile’s schedule for the selected time, not other firewall rules. Saving profiles or rebooting clears timers.
+- Rules refresh every minute. If refresh stops, restrictions expire within three minutes. Turning controls off or removing the add-on keeps profiles and schedules. Review retained profiles to reactivate them after reinstallation.
+
+These controls do not change DNS, web filtering or the separate **Block** and **Disconnect** actions.
+
 ## VPN server
 
 Settings → VPN runs WireGuard servers for remote devices. It is the `easywrt-addon-vpn` add-on, added in r28 and installed from **Settings → Add-ons**. It needs `luci-proto-wireguard` and `wireguard-tools`: install them from **Settings → Management → Feature dependencies**, then restart the router so OpenWrt loads the protocol.
@@ -28,6 +51,26 @@ Settings → VPN runs WireGuard servers for remote devices. It is the `easywrt-a
 - Clients send all their traffic through the VPN. The tunnel is IPv4 only, so their IPv6 traffic is blocked rather than sent outside it.
 - If the WAN address is private or behind CGNAT, the page says so and asks for a public address or host name.
 - Removing the add-on hides the page. Existing servers keep running and can be managed in LuCI under Network → Interfaces.
+
+### VPN client and kill switch
+
+**Import VPN** in Settings → VPN accepts a provider's WireGuard `.conf` (paste or file) and sends chosen local networks and known devices through that tunnel. The router and unselected clients keep using the WAN.
+
+- Only one peer is accepted. Provider commands (`PostUp`, `PreDown`, and similar) are rejected and never run. Private and preshared keys are stored only in the tunnel and peer and are never shown again.
+- The tunnel does not become the router's default route. EasyWRT uses its own routing table and rules, marked `cortex_vpn`, and leaves existing policy routes and WAN failover rules alone.
+- The kill switch is on by default. When the tunnel is down, disabled or missing, an unreachable rule and a firewall reject to the WAN keep selected clients off the WAN. IPv6 Internet traffic from selected clients is blocked while the client or its kill switch is on, because the tunnel is IPv4 only.
+- To change the reserved address of a selected device, remove the device from the VPN client first. The Clients page asks for this. If you change the reservation in LuCI instead, remove the device from the VPN client, save, and add it again. If it is the VPN client's only selection, remove the VPN client and import it again, so keep the `.conf` file.
+- Selected devices need a stable IPv4 address. EasyWRT creates a DHCP reservation when one is missing and reuses an existing one without changing it. A device with no known IPv4 address cannot be selected.
+- After the WireGuard packages are installed for the first time, restart the router. Tunnels stay down until then, and the page says so.
+- Selected devices get the VPN's DNS server through DHCP when EasyWRT creates their reservation. A device keeps its old DNS server until it reconnects or renews its address. Whole-network selection and existing reservations do not change the router's DNS, so dnsmasq still forwards DNS over the WAN. Browser DNS-over-HTTPS and AdGuard are separate.
+- Restarting the firewall by hand (`/etc/init.d/firewall restart`) clears its rules for a moment, so IPv6 from individually selected devices can use the WAN until it is back. Selected networks stay blocked, and **Save & Apply** reloads the firewall without this gap.
+- Port forwards from the WAN to devices using the VPN may stop working, because their replies leave through the tunnel.
+- Removing a VPN client deletes only the sections it created and returns its networks and devices to the WAN.
+
+
+## Wi-Fi QR codes
+
+Open a saved network in **Settings → WiFi** and choose **Show QR Code**. Guests scan it to join. Anyone who can see the code can read the password. It needs `luci-lib-uqr`, which is installed with the Wi-Fi add-on from **Settings → Add-ons**. If it's missing, install it from **Settings → Management → Feature dependencies**. Enterprise, WEP and older WPA networks have no code.
 
 ## Access points
 

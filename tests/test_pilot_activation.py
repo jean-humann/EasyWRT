@@ -84,6 +84,36 @@ class PilotActivationTest(unittest.TestCase):
         self.assertFalse((root / 'tmp/luci-indexcache.1').exists())
         self.assertFalse((root / 'tmp/luci-modulecache/a').exists())
 
+    def test_menu_acl_migration_runs_before_defaults_and_is_removed(self):
+        root, log, env = self.make_root()
+        order = log / 'order.log'
+        migration = root / 'etc/uci-defaults/97-easywrt-menu-acl'
+        migration.write_text(
+            '#!/bin/sh\n'
+            'echo "migration" >> "$PILOT_TEST_LOG/order.log"\n')
+        os.chmod(migration, 0o755)
+        defaults = root / 'etc/uci-defaults/99-easywrt'
+        defaults.write_text(defaults.read_text() +
+                            'echo "defaults" >> "$PILOT_TEST_LOG/order.log"\n')
+        result = self.run_script('upgrade', env=env)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(order.read_text().splitlines(), ['migration', 'defaults'])
+        self.assertFalse(migration.exists())
+        self.assert_activated(root, log)
+
+    def test_menu_acl_migration_failure_keeps_caches_and_defaults(self):
+        root, log, env = self.make_root()
+        migration = root / 'etc/uci-defaults/97-easywrt-menu-acl'
+        migration.write_text('#!/bin/sh\nexit 1\n')
+        os.chmod(migration, 0o755)
+        result = self.run_script('upgrade', env=env)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertTrue(migration.exists())
+        self.assertTrue((root / 'etc/uci-defaults/99-easywrt').exists())
+        self.assertTrue((root / 'tmp/luci-indexcache.1').exists())
+        self.assertTrue((root / 'tmp/luci-modulecache/a').exists())
+        self.assertFalse((log / 'rpcd.log').exists())
+
     def test_known_fresh_install_activates_and_writes_pending_once(self):
         config = DEFAULT_CONFIG + "\nconfig custom 'custom'\n\toption keep 'yes'\n"
         root, log, env = self.make_root(config=config)

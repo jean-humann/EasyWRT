@@ -26,7 +26,7 @@ test('profiles ACL grants only uSteer reads, lifecycle RPC and read-only UCI vis
 	const coreMenu = JSON.parse(fs.readFileSync(path.join(root, 'usr/share/luci/menu.d/easywrt.json')));
 	assert.equal(coreMenu['admin/settings/profiles'], undefined);
 	const menu = JSON.parse(fs.readFileSync(path.join(root, 'usr/share/luci/menu.d/easywrt-usteer.json')));
-	assert.deepEqual(menu['admin/settings/profiles'].depends.acl, ['luci-app-cortex', 'easywrt-profiles']);
+	assert.deepEqual(menu['admin/settings/profiles'].depends.acl, ['easywrt-profiles']);
 	assert.equal(menu['admin/settings/profiles'].action.path, 'cortex/set/profiles');
 
 	const aps = acl('easywrt-aps');
@@ -36,7 +36,7 @@ test('profiles ACL grants only uSteer reads, lifecycle RPC and read-only UCI vis
 
 test('steering reads uSteer through the least-privilege profiles ACL', async () => {
 	const allowed = {};
-	for (const group of ['luci-app-cortex', 'easywrt-profiles']) {
+	for (const group of ['easywrt-profiles']) {
 		const grants = acl(group).read.ubus || {};
 		for (const [object, methods] of Object.entries(grants))
 			allowed[object] = new Set([...(allowed[object] || []), ...methods]);

@@ -17,6 +17,16 @@
 const callUpdateStatus = rpc.declare({ object: 'easywrt.update', method: 'status', params: [ 'badge' ] });
 const callOnboarding = rpc.declare({ object: 'easywrt.addons', method: 'onboarding' });
 const callWhoami = rpc.declare({ object: 'easywrt.admins', method: 'whoami' });
+function encodeURIComponentBytes(s) {
+	return encodeURIComponent(s).replace(/%[0-9A-F]{2}|./g, 'x').length;
+}
+function clearPasswordFields(scope, currentOnly) {
+	if (!scope || typeof scope.querySelectorAll != 'function')
+		return;
+	const selector = currentOnly ? 'input[name="current_password"]' : 'input[type="password"]';
+	scope.querySelectorAll(selector).forEach((el) => { el.value = ''; });
+}
+
 const callChangeMyPassword = rpc.declare({ object: 'easywrt.admins', method: 'change_my_password', params: [ 'current_password', 'new_password' ] });
 
 const RAIL = [
@@ -106,7 +116,99 @@ function store(k, v) {
 return baseclass.extend({
 	__init__() {
 		this.bindChrome();
+		this.watchStalledView();
 		return ui.menu.load().then((tree) => this.render(tree));
+	},
+
+	/* A view whose script or RPC never finishes leaves a loading line in
+	   #maincontent forever. After a generous wait, offer GET navigation
+	   only: no writes are replayed and nothing reloads on its own. */
+	watchStalledView() {
+		const main = byId('maincontent');
+		if (!main)
+			return;
+
+		const scanText = _('Starting wireless scan...');
+		const viewText = _('Loading view…');
+		let timer = null;
+		let pending = null;
+		let failed = false;
+
+		const visible = (el) => {
+			for (let n = el; n && n.nodeType === 1; n = n.parentElement) {
+				if (n.hidden || n.getAttribute('aria-hidden') === 'true')
+					return false;
+				const style = typeof window.getComputedStyle == 'function' ? window.getComputedStyle(n) : null;
+				if (style && (style.display == 'none' || style.visibility == 'hidden'))
+					return false;
+			}
+			return true;
+		};
+		const placeholder = () => {
+			for (const el of main.querySelectorAll('.spinning')) {
+				if (!visible(el))
+					continue;
+				const text = (el.textContent || '').trim();
+				if (text === scanText)
+					return { el, kind: 'scan' };
+				if (text === viewText)
+					return { el, kind: 'view' };
+			}
+			return null;
+		};
+		const clear = () => {
+			if (timer != null) {
+				clearTimeout(timer);
+				timer = null;
+			}
+			pending = null;
+		};
+		const fail = (found) => {
+			if (failed)
+				return;
+			failed = true;
+			clear();
+			obs?.disconnect();
+
+			const scan = found.kind == 'scan';
+			const here = location.pathname + (location.search || '') + (location.hash || '');
+			const retry = E('a', { class: 'btn cbi-button cbi-button-action u-stall-btn', href: here }, [ _('Retry') ]);
+			const back = E('a', { class: 'btn cbi-button u-stall-btn', href: scan ? L.url('admin/settings/wifi') : L.url('admin/dashboard') }, [ scan ? _('Back to WiFi') : _('Go to Dashboard') ]);
+
+			const alert = E('div', { class: 'u-stall', role: 'alert' }, [
+				E('strong', {}, [ scan ? _('Wireless scan is taking too long') : _('This page did not finish loading') ]),
+				E('p', {}, [ scan
+					? _('The scan has not finished after 15 seconds. Reload to try again, or go back to WiFi.')
+					: _('The page has not loaded after 15 seconds. Reload to try again, or go to the dashboard.') ]),
+				E('div', { class: 'u-stall-actions' }, [ retry, back ])
+			]);
+			if (found.el.isConnected)
+				found.el.replaceWith(alert);
+			else
+				main.append(alert);
+		};
+		const check = () => {
+			if (failed)
+				return;
+			const found = placeholder();
+			if (!found) {
+				clear();
+				return;
+			}
+			if (timer != null && pending?.el === found.el && pending.kind === found.kind)
+				return;
+			clear();
+			pending = found;
+			timer = setTimeout(() => {
+				timer = null;
+				const stuck = placeholder();
+				if (stuck && stuck.el === found.el && stuck.kind === found.kind)
+					fail(stuck);
+			}, 15000);
+		};
+		const obs = typeof MutationObserver == 'function' ? new MutationObserver(check) : null;
+		obs?.observe(main, { childList: true, subtree: true, characterData: true });
+		check();
 	},
 
 	bindChrome() {
@@ -116,12 +218,15 @@ return baseclass.extend({
 		const scrim = byId('u-scrim');
 		const root = document.documentElement;
 
-		const closeMenu = () => {
+		const closeMenu = (restoreFocus) => {
 			if (!menu || menu.hidden)
-				return;
+				return false;
 
 			menu.hidden = true;
-			user.setAttribute('aria-expanded', 'false');
+			user?.setAttribute('aria-expanded', 'false');
+			if (restoreFocus === true)
+				user?.focus();
+			return true;
 		};
 
 		const syncMode = () => {
@@ -130,6 +235,8 @@ return baseclass.extend({
 			menu?.querySelectorAll('[data-mode]').forEach((b) =>
 				b.setAttribute('aria-pressed', String(b.getAttribute('data-mode') == m)));
 		};
+
+		syncMode();
 
 		user?.addEventListener('click', (ev) => {
 			ev.stopPropagation();
@@ -153,8 +260,8 @@ return baseclass.extend({
 		scrim?.addEventListener('click', () => this.setSideOpen(false));
 		document.addEventListener('keydown', (ev) => {
 			if (ev.key == 'Escape') {
-				closeMenu();
-				this.setSideOpen(false);
+				const hadMenu = closeMenu(true);
+				this.setSideOpen(false, !hadMenu);
 				return;
 			}
 			if (ev.key != 'Tab' || !body.classList.contains('u-side-open'))
@@ -227,8 +334,8 @@ return baseclass.extend({
 			return;
 
 		const curInput = E('input', { 'type': 'password', 'id': 'u-pw-cur', 'name': 'current_password', 'autocomplete': 'current-password', 'required': '' });
-		const newInput = E('input', { 'type': 'password', 'id': 'u-pw-new', 'name': 'new_password', 'autocomplete': 'new-password', 'minlength': '8', 'maxlength': '128', 'required': '' });
-		const cfmInput = E('input', { 'type': 'password', 'id': 'u-pw-confirm', 'name': 'confirm_password', 'autocomplete': 'new-password', 'minlength': '8', 'maxlength': '128', 'required': '' });
+		const newInput = E('input', { 'type': 'password', 'id': 'u-pw-new', 'name': 'new_password', 'autocomplete': 'new-password', 'maxlength': '128', 'required': '' });
+		const cfmInput = E('input', { 'type': 'password', 'id': 'u-pw-confirm', 'name': 'confirm_password', 'autocomplete': 'new-password', 'maxlength': '128', 'required': '' });
 		const errEl = E('p', { 'class': 'u-pw-err', 'role': 'alert', 'hidden': '' });
 
 		const setErr = (msg) => {
@@ -236,11 +343,13 @@ return baseclass.extend({
 			errEl.hidden = !msg;
 		};
 
+		let active = true;
 		const saveBtn = E('button', { 'type': 'submit', 'class': 'btn cbi-button-action' }, [ _('Save') ]);
-		const cancelBtn = E('button', { 'type': 'button', 'class': 'btn', 'click': () => ui.hideModal?.() }, [ _('Cancel') ]);
+		const cancelBtn = E('button', { 'type': 'button', 'class': 'btn', 'click': () => { active = false; clearPasswordFields(form); ui.hideModal?.(); } }, [ _('Cancel') ]);
 
 		const errMessages = {
 			invalid_password: _('Current password is incorrect.'),
+			rate_limited: _('Too many wrong password attempts. Wait 30 seconds and try again.'),
 			password_too_short: _('New password must be at least 8 characters.'),
 			password_too_long: _('New password must be 128 characters or fewer.'),
 			unauthenticated: _('Session expired. Sign in again.')
@@ -250,14 +359,18 @@ return baseclass.extend({
 			'class': 'u-pw-form',
 			'submit': (ev) => {
 				ev.preventDefault();
+				if (saveBtn.disabled) return;
 				const cur = curInput.value;
 				const next = newInput.value;
 				const cfm = cfmInput.value;
 				if (!cur)
 					return setErr(_('Enter your current password.'));
-				if (next.length < 8)
+				const nextBytes = typeof TextEncoder == 'function'
+					? new TextEncoder().encode(next).length
+					: encodeURIComponentBytes(next);
+				if (nextBytes < 8)
 					return setErr(_('New password must be at least 8 characters.'));
-				if (next.length > 128)
+				if (nextBytes > 128)
 					return setErr(_('New password must be 128 characters or fewer.'));
 				if (next != cfm)
 					return setErr(_('New passwords do not match.'));
@@ -266,14 +379,36 @@ return baseclass.extend({
 				saveBtn.disabled = true;
 				Promise.resolve().then(() => callChangeMyPassword(cur, next)).then((res) => {
 					if (res?.ok) {
-						ui.hideModal?.();
-						if (typeof ui.addNotification == 'function')
-							ui.addNotification(null, E('p', {}, [ _('Password updated.') ]), 'info');
+						clearPasswordFields(form);
+						if (active) {
+							active = false;
+							if (form.isConnected)
+								ui.hideModal?.();
+							if (typeof ui.addNotification == 'function')
+								ui.addNotification(null, E('p', {}, [ _('Password updated.') ]), 'info');
+						}
 						return;
 					}
+					if (res?.saved === true && (res.error === 'session_list_failed' || res.error === 'session_destroy_failed')) {
+						clearPasswordFields(form);
+						if (active) {
+							active = false;
+							if (form.isConnected)
+								ui.hideModal?.();
+							if (typeof ui.addNotification == 'function')
+								ui.addNotification(null, E('p', {}, [ _('Password changed, but some sessions may still be signed in.') ]), 'warning');
+						}
+						return;
+					}
+					if (!active)
+						return;
 					saveBtn.disabled = false;
+					if (res?.error === 'invalid_password')
+						clearPasswordFields(form, true);
 					setErr(errMessages[res?.error] || _('Could not update password.'));
 				}).catch(() => {
+					if (!active)
+						return;
 					saveBtn.disabled = false;
 					setErr(_('Could not update password.'));
 				});
