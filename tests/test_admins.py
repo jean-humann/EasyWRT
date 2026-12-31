@@ -3770,7 +3770,7 @@ let after_reply = length(replies) ? replies[0] : null;
 
 // Exception from reload clears busy and reports reload_failed_not_running.
 let e2 = env();
-e2.deps.reload_dropbear_async = () => {{ throw 'boom'; }};
+e2.deps.reload_dropbear_async = () => {{ die('boom'); }};
 let thrown = admins.ssh_settings_set({{ ubus_rpc_session: sid, current_password: pw, enable: false }}, e2.deps);
 let after_thrown = admins.ssh_settings_set({{ ubus_rpc_session: sid, current_password: pw, enable: false }}, e2.deps);
 
