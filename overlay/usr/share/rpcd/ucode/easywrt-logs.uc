@@ -59,7 +59,7 @@ return { 'easywrt.logs': {
 		if (!r.ok) return r;
 		const parts = split(r.text, '\n');
 		if (length(parts) && parts[length(parts) - 1] == '') pop(parts);
-		const lines = slice(map(parts, redact), -MAX_EVENT_LINES);
+		const lines = map(slice(parts, -MAX_EVENT_LINES), redact);
 		let start = length(lines);
 		let bytes = 0;
 		for (let i = length(lines) - 1; i >= 0; i--) {
