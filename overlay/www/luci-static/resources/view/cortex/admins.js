@@ -25,6 +25,13 @@ const callRevokeSession = rpc.declare({ object: 'easywrt.admins', method: 'revok
 const callRevokeOther = rpc.declare({ object: 'easywrt.admins', method: 'revoke_other_sessions', reject: true });
 const callSetTimeout = rpc.declare({ object: 'easywrt.admins', method: 'set_timeout', reject: true,
 	params: [ 'timeout' ] });
+const callSshGet = rpc.declare({ object: 'easywrt.admins', method: 'ssh_get', reject: true });
+const callSshKeyAdd = rpc.declare({ object: 'easywrt.admins', method: 'ssh_key_add', reject: true,
+	params: [ 'key', 'comment', 'current_password' ] });
+const callSshKeyDelete = rpc.declare({ object: 'easywrt.admins', method: 'ssh_key_delete', reject: true,
+	params: [ 'fingerprint', 'current_password' ] });
+const callSshSettingsSet = rpc.declare({ object: 'easywrt.admins', method: 'ssh_settings_set', reject: true,
+	params: [ 'enable', 'password_auth', 'root_password_auth', 'lan_only', 'current_password', 'replace_interface' ] });
 
 const MIN_PASSWORD_LEN = 8;
 const MAX_PASSWORD_LEN = 128;
@@ -32,9 +39,20 @@ const MIN_TIMEOUT_MIN = 5;
 const MAX_TIMEOUT_MIN = 1440;
 const USERNAME_RE = /^[a-z][a-z0-9_-]{1,31}$/;
 
+const SSH_KEY_TYPES = [
+	'ssh-ed25519',
+	'ssh-rsa',
+	'ecdsa-sha2-nistp256',
+	'ecdsa-sha2-nistp384',
+	'ecdsa-sha2-nistp521',
+	'sk-ssh-ed25519@openssh.com',
+	'sk-ecdsa-sha2-nistp256@openssh.com'
+];
+
 const TABS = [
 	{ id: 'accounts', label: _('Accounts') },
-	{ id: 'sessions', label: _('Sessions') }
+	{ id: 'sessions', label: _('Sessions') },
+	{ id: 'ssh', label: _('SSH Access') }
 ];
 
 const ROLES = [
@@ -79,6 +97,23 @@ const ERRORS = {
 	not_found: _('The account or session was not found.'),
 	cannot_revoke_current: _('Use Log out in the user menu to end your current session.'),
 	invalid_timeout: _('Enter a timeout between 5 and 1440 minutes.'),
+	dropbear_not_installed: _('Dropbear SSH server is not installed on this router.'),
+	invalid_ssh_key: _('Enter a valid single-line OpenSSH public key (ed25519, RSA, ECDSA, or security key).'),
+	duplicate_key: _('This SSH public key is already authorized.'),
+	invalid_fingerprint: _('The SSH key fingerprint is invalid.'),
+	ssh_lockout_no_keys: _('Add at least one SSH public key before disabling password authentication.'),
+	ssh_lockout_last_key: _('Re-enable password authentication or add another key before removing the last SSH key.'),
+	write_failed: _('Could not write authorized keys.'),
+	unsafe_authorized_keys: _('The router refused to use /etc/dropbear/authorized_keys. It must be a regular file owned by root that no other user can write to.'),
+	lan_interface_missing: _('No LAN network interface was found. Restricting SSH to LAN is not available.'),
+	custom_interface_conflict: _('SSH is restricted to a custom interface. Confirm replacing it with LAN only.'),
+	reload_failed_restored: _('Dropbear failed to reload. The previous settings were restored and Dropbear reloaded successfully.'),
+	reload_failed_not_running: _('Dropbear failed to reload. The previous settings were restored on disk, but Dropbear still did not reload. Check SSH access before closing this session.'),
+	reload_failed_rollback_failed: _('Dropbear failed to reload and the previous settings could not be saved back. Check /etc/config/dropbear and restart Dropbear immediately.'),
+	commit_failed: _('Could not save configuration.'),
+	ssh_busy: _('Another SSH change is still finishing. Wait a moment and try again.'),
+	ssh_disabled: _('Enable SSH access before changing password or LAN settings.'),
+	unsupported_ssh_key: _('This SSH key type is not supported by the installed Dropbear server.'),
 	session_list_failed: _('The change was saved, but the router could not check active sessions. Some sessions may still be signed in.'),
 	session_destroy_failed: _('The change was saved, but some sessions could not be signed out and may still be signed in.'),
 	request_failed: _('The router did not answer. Try again.'),
@@ -112,6 +147,11 @@ const SCOPED_CSS = `
 .ew-adm-confirm { margin: 0; color: var(--u-t2); font-size: 13px; line-height: 20px; }
 .ew-adm-status { margin-bottom: 12px; font-size: 13px; color: var(--u-red); }
 .ew-adm-status:empty { display: none; }
+.ew-adm-fp { font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; font-size: 12px; color: var(--u-t2); word-break: break-all; }
+.ew-adm-key-input { width: 100%; font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; font-size: 12px; resize: vertical; }
+.ew-adm-ssh-form { display: flex; flex-direction: column; gap: 10px; }
+.ew-adm-ssh-stepup { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; padding-top: 8px; border-top: 1px solid var(--u-border, rgba(128,128,128,.2)); }
+.ew-adm-ssh-stepup input[type="password"] { min-width: 200px; height: 32px; }
 `;
 
 function injectStyles() {
@@ -153,6 +193,29 @@ function fmtRemaining(sec) {
 	const h = Math.floor(total / 3600);
 	const m = Math.floor((total % 3600) / 60);
 	return _('%dh %02dm').format(h, m);
+}
+
+function sshPasswordLoginAvailable(s) {
+	const sections = Array.isArray(s?.sections) ? s.sections : [];
+	if (!sections.length)
+		return !!(s?.enable && s?.password_auth && s?.root_password_auth && s?.root_login !== false);
+	return sections.some((sec) => sec.enable && sec.password_auth && sec.root_password_auth && sec.root_login !== false);
+}
+
+function sshKeyUsable(k) {
+	return k?.usable !== false && !k?.restricted;
+}
+
+// The backend refuses to delete the last key that can still open a root login.
+function sshDeleteLocked(keys, key, s) {
+	if (!s?.enable || s.root_login === false || sshPasswordLoginAvailable(s))
+		return false;
+	const isLast = (list) => list.length > 0 && list.every((k) => k.fingerprint == key.fingerprint);
+	return isLast(keys.filter(sshKeyUsable)) || isLast(keys.filter((k) => k.usable !== false));
+}
+
+function activeAdminCount(accounts) {
+	return (accounts || []).filter((a) => a.role == 'admin' && !a.disabled).length;
 }
 
 function readErrorText(res, fallback) {
@@ -250,10 +313,11 @@ return view.extend({
 	load() {
 		const list = Promise.resolve().then(() => callList()).catch(() => readFailure());
 		const sessions = Promise.resolve().then(() => callSessions()).catch(() => readFailure());
+		const ssh = Promise.resolve().then(() => callSshGet()).catch(() => readFailure());
 		const writable = typeof set.canWrite == 'function'
 			? Promise.resolve().then(() => set.canWrite([ 'admin', 'admins' ])).then((v) => v === true).catch(() => false)
 			: Promise.resolve(false);
-		return Promise.all([ set.useStyles(), list, sessions, writable ]);
+		return Promise.all([ set.useStyles(), list, sessions, ssh, writable ]);
 	},
 
 	applyReads(listRes, sessionsRes) {
@@ -278,13 +342,28 @@ return view.extend({
 		}
 	},
 
-	render([ , listRes, sessionsRes, writable ]) {
+	applySshState(sshRes) {
+		if (sshRes && sshRes.ok) {
+			this.sshInstalled = sshRes.installed !== false && sshRes.available !== false;
+			this.sshKeys = Array.isArray(sshRes.keys) ? sshRes.keys : [];
+			this.sshSettings = sshRes.settings && typeof sshRes.settings == 'object' ? sshRes.settings : null;
+			this.sshError = null;
+		} else {
+			this.sshInstalled = false;
+			this.sshKeys = [];
+			this.sshSettings = null;
+			this.sshError = readErrorText(sshRes, _('Could not load SSH settings.'));
+		}
+	},
+
+	render([ , listRes, sessionsRes, sshRes, writable ]) {
 		injectStyles();
 		this.writable = writable === true;
 		this.tab = readTabHash();
 		this.sessionTimeout = 3600;
 		this.refreshSeq = 0;
 		this.applyReads(listRes, sessionsRes);
+		this.applySshState(sshRes);
 
 		this.root = E('div', { 'class': 'u-set ew-adm' });
 		this.headAction = E('div', {});
@@ -328,14 +407,16 @@ return view.extend({
 	async refresh() {
 		const seq = this.refreshSeq = (this.refreshSeq || 0) + 1;
 		if (this.pageStatus) this.pageStatus.textContent = _('Loading…');
-		const [ listRes, sessionsRes ] = await Promise.all([
+		const [ listRes, sessionsRes, sshRes ] = await Promise.all([
 			Promise.resolve().then(() => callList()).catch(() => readFailure()),
-			Promise.resolve().then(() => callSessions()).catch(() => readFailure())
+			Promise.resolve().then(() => callSessions()).catch(() => readFailure()),
+			Promise.resolve().then(() => callSshGet()).catch(() => readFailure())
 		]);
 		if (seq !== this.refreshSeq)
 			return;
 		if (this.pageStatus) this.pageStatus.textContent = '';
 		this.applyReads(listRes, sessionsRes);
+		this.applySshState(sshRes);
 		this.draw();
 	},
 
@@ -387,12 +468,27 @@ return view.extend({
 			dom.content(this.headAction, btn);
 			return;
 		}
+		if (this.tab == 'ssh') {
+			if (!this.sshInstalled) {
+				dom.content(this.headAction, '');
+				return;
+			}
+			dom.content(this.headAction, E('button', {
+				'type': 'button',
+				'class': 'btn cbi-button-positive important',
+				'data-action': 'add-ssh-key',
+				'click': () => this.openAddSshKeyModal()
+			}, [ _('Add SSH key') ]));
+			return;
+		}
 		dom.content(this.headAction, '');
 	},
 
 	renderTab(tabId) {
 		if (tabId == 'sessions')
 			return this.renderSessionsTab();
+		if (tabId == 'ssh')
+			return this.renderSshTab();
 		return this.renderAccountsTab();
 	},
 
@@ -574,6 +670,431 @@ return view.extend({
 		const timeoutBox = set.box(_('Session timeout'), null, [ timeoutForm ]);
 
 		return E('div', {}, [ sessionsBox, timeoutBox ]);
+	},
+
+	renderSshTab() {
+		if (this.sshError)
+			return set.box(_('SSH Access'), null, [ loadErrorBox(this.sshError, () => this.refresh()) ]);
+		if (!this.sshInstalled) {
+			return set.box(_('SSH Access'), null, [
+				E('p', { 'class': 'ew-adm-confirm', 'data-ssh-unavailable': '1', 'role': 'alert' }, [
+					_('Dropbear SSH server is not installed on this router.')
+				])
+			]);
+		}
+
+		const s = this.sshSettings || {
+			enable: true,
+			password_auth: true,
+			root_password_auth: true,
+			lan_only: false,
+			interface: '',
+			port: 22
+		};
+		const keys = this.sshKeys || [];
+		const usableCount = keys.filter(sshKeyUsable).length;
+		const noKeys = usableCount === 0;
+		const sshOff = !s.enable;
+		const rootKeyLogin = s.root_login !== false;
+		const deleteLocked = (k) => sshDeleteLocked(keys, k, s);
+		const anyDeleteLocked = keys.some(deleteLocked);
+		const sections = Array.isArray(s.sections) ? s.sections : [];
+		const loaded = {
+			enable: !!s.enable,
+			password_auth: !!s.password_auth,
+			root_password_auth: !!s.root_password_auth,
+			lan_only: !!s.lan_only
+		};
+		const sectionsDiffer = sections.length > 1 && sections.some((sec) =>
+			!!sec.enable !== !!sections[0].enable ||
+			!!sec.password_auth !== !!sections[0].password_auth ||
+			!!sec.root_password_auth !== !!sections[0].root_password_auth ||
+			!!sec.lan_only !== !!sections[0].lan_only ||
+			(sec.interface || '') !== (sections[0].interface || ''));
+
+		const cols = [
+			[ _('Key Type'), (k) => E('span', { 'class': 'ew-adm-static' }, [ k.type ]) ],
+			[ _('Comment'), (k) => k.restricted
+				? E('span', { 'class': 'ew-adm-static', 'data-ssh-key-restricted': '1' }, [
+					(k.comment ? k.comment + ' ' : '') + _('(restricted)')
+				])
+				: (k.comment || '—') ],
+			[ _('Fingerprint'), (k) => E('code', { 'class': 'ew-adm-fp' }, [ k.fingerprint ]) ]
+		];
+
+		if (this.writable) {
+			cols.push([ _('Actions'), (k) => {
+				const locked = deleteLocked(k);
+				return E('div', { 'class': 'u-slinks' }, [
+					E('button', {
+						'type': 'button',
+						'class': 'u-link u-bad',
+						'data-action': 'delete-ssh-key',
+						'data-fp': k.fingerprint,
+						'disabled': locked ? '' : null,
+						'title': locked ? ERRORS.ssh_lockout_last_key : null,
+						'click': () => this.openDeleteSshKeyModal(k)
+					}, [ _('Remove') ])
+				]);
+			}, 'ew-adm-act' ]);
+		}
+
+		const keysBox = set.box(_('Authorized SSH Keys'), null, [
+			set.table(cols, keys, null, _('No authorized SSH keys.')),
+			(this.writable && anyDeleteLocked) ? E('p', { 'class': 'ew-adm-note', 'data-lockout-note': 'last-key' }, [
+				ERRORS.ssh_lockout_last_key
+			]) : ''
+		]);
+
+		const enableCb = E('input', {
+			'type': 'checkbox',
+			'name': 'enable',
+			'checked': s.enable ? '' : null,
+			'disabled': this.writable ? null : ''
+		});
+		const pwDisabled = !this.writable || sshOff || (noKeys && !!s.password_auth);
+		const pwCb = E('input', {
+			'type': 'checkbox',
+			'name': 'password_auth',
+			'checked': s.password_auth ? '' : null,
+			'disabled': pwDisabled ? '' : null
+		});
+		const rootPwDisabled = !this.writable || sshOff || (noKeys && !!s.root_password_auth);
+		const rootPwCb = E('input', {
+			'type': 'checkbox',
+			'name': 'root_password_auth',
+			'checked': s.root_password_auth ? '' : null,
+			'disabled': rootPwDisabled ? '' : null
+		});
+		const customSection = sections.find((sec) => sec.interface && !sec.lan_only);
+		const customRestriction = !!customSection || !!(s.interface && !s.lan_only);
+		const customInterface = customSection ? customSection.interface : s.interface;
+		const lanOnlyCb = E('input', {
+			'type': 'checkbox',
+			'name': 'lan_only',
+			'checked': s.lan_only ? '' : null,
+			'disabled': (this.writable && !sshOff) ? null : ''
+		});
+		const replaceCb = E('input', {
+			'type': 'checkbox',
+			'name': 'replace_interface',
+			'checked': null,
+			'disabled': (this.writable && !sshOff) ? null : ''
+		});
+		const replaceWrap = E('label', {
+			'class': `ew-adm-check${!this.writable ? ' dis' : ''}`,
+			'data-replace-interface': '1',
+			'hidden': ''
+		}, [ replaceCb, E('span', {}, [ _('Replace custom restriction with LAN only') ]) ]);
+		lanOnlyCb.addEventListener('change', () => {
+			const show = customRestriction && !!lanOnlyCb.checked;
+			replaceWrap.hidden = !show;
+			if (!show)
+				replaceCb.checked = false;
+		});
+
+		const curPwIn = E('input', {
+			'type': 'password',
+			'name': 'current_password',
+			'autocomplete': 'current-password',
+			'placeholder': _('Your current password'),
+			'aria-label': _('Your current password')
+		});
+		const saveBtn = E('button', {
+			'type': 'submit',
+			'class': 'btn cbi-button-action',
+			'data-action': 'save-ssh-settings'
+		}, [ _('Save SSH settings') ]);
+		const msgEl = E('span', { 'class': 'ew-adm-timeout-msg', 'role': 'status' });
+
+		const hardeningForm = E('form', {
+			'class': 'ew-adm-ssh-form',
+			'data-form': 'ssh-settings',
+			'submit': (ev) => {
+				ev.preventDefault();
+				if (!this.writable)
+					return;
+				const nextEnable = !!enableCb.checked;
+				const nextPw = !!pwCb.checked;
+				const nextRootPw = !!rootPwCb.checked;
+				const nextLanOnly = !!lanOnlyCb.checked;
+				const enableChanged = nextEnable !== loaded.enable;
+				const pwChanged = nextPw !== loaded.password_auth;
+				const rootPwChanged = nextRootPw !== loaded.root_password_auth;
+				const lanChanged = nextLanOnly !== loaded.lan_only;
+				if (!enableChanged && !pwChanged && !rootPwChanged && !lanChanged) {
+					msgEl.className = 'ew-adm-timeout-msg';
+					msgEl.textContent = _('Nothing to save.');
+					return;
+				}
+				const replaceInterface = customRestriction && lanChanged && nextLanOnly && !!replaceCb.checked;
+				if (customRestriction && lanChanged && nextLanOnly && !replaceInterface) {
+					msgEl.className = 'ew-adm-timeout-msg u-bad';
+					msgEl.textContent = ERRORS.custom_interface_conflict;
+					return;
+				}
+				const leavesEnabled = enableChanged ? nextEnable : loaded.enable;
+				const turnsPwOff = (pwChanged && !nextPw) || (rootPwChanged && !nextRootPw);
+				const turnsSshOn = enableChanged && nextEnable;
+				const enableWithoutLogin = turnsSshOn && (!nextPw || !nextRootPw);
+				if (leavesEnabled && rootKeyLogin && noKeys && (turnsPwOff || enableWithoutLogin)) {
+					msgEl.className = 'ew-adm-timeout-msg u-bad';
+					msgEl.textContent = ERRORS.ssh_lockout_no_keys;
+					return;
+				}
+				const currentPw = curPwIn.value;
+				if (!currentPw) {
+					msgEl.className = 'ew-adm-timeout-msg u-bad';
+					msgEl.textContent = _('Enter your current password to confirm.');
+					return;
+				}
+
+				const sendEnable = enableChanged ? nextEnable : undefined;
+				const sendPw = pwChanged ? nextPw : undefined;
+				const sendRootPw = rootPwChanged ? nextRootPw : undefined;
+				const sendLanOnly = lanChanged ? nextLanOnly : undefined;
+				const sendReplace = (lanChanged && nextLanOnly) ? replaceInterface : undefined;
+				const proceed = () => {
+					msgEl.className = 'ew-adm-timeout-msg';
+					msgEl.textContent = _('Saving…');
+					saveBtn.disabled = true;
+					Promise.resolve().then(() => callSshSettingsSet(sendEnable, sendPw, sendRootPw, sendLanOnly, currentPw, sendReplace)).then((res) => {
+						saveBtn.disabled = false;
+						if (res?.ok) {
+							curPwIn.value = '';
+							this.notify(_('SSH settings updated.'));
+							return this.refresh();
+						}
+						msgEl.className = 'ew-adm-timeout-msg u-bad';
+						if (res?.error == 'invalid_password')
+							curPwIn.value = '';
+						msgEl.textContent = stepUpErrorText(res, _('Could not update SSH settings.'), this.currentUser == 'root');
+					}).catch(() => {
+						saveBtn.disabled = false;
+						msgEl.className = 'ew-adm-timeout-msg u-bad';
+						msgEl.textContent = _('Could not update SSH settings.');
+					});
+				};
+				const turningOffSsh = enableChanged && !nextEnable;
+				const turningOffPw = (pwChanged && !nextPw) || (rootPwChanged && !nextRootPw);
+				const restrictingLan = lanChanged && nextLanOnly;
+				if ((turningOffSsh || turningOffPw || restrictingLan) && typeof ui.showModal == 'function') {
+					let dlg = null;
+					const cancel = E('button', { 'type': 'button', 'class': 'btn', 'click': () => dlg?.close() }, [ _('Cancel') ]);
+					const ok = E('button', { 'type': 'button', 'class': 'btn cbi-button-action important', 'click': () => {
+						if (dlg?.current())
+							dlg.close();
+						proceed();
+					} }, [ _('Continue') ]);
+					const parts = [];
+					if (turningOffSsh)
+						parts.push(_('This turns SSH access off.'));
+					if (turningOffPw)
+						parts.push(_('This turns password login off.'));
+					if (restrictingLan)
+						parts.push(_('This restricts SSH to the LAN.'));
+					dlg = showOwnedModal(_('Confirm SSH change'), [
+						E('p', { 'class': 'ew-adm-confirm' }, [ parts.join(' ') ]),
+						E('div', { 'class': 'right' }, [ cancel, ' ', ok ])
+					]);
+					return;
+				}
+				proceed();
+			}
+		}, [
+			E('label', { 'class': `ew-adm-check${!this.writable ? ' dis' : ''}` }, [
+				enableCb, E('span', {}, [ _('Enable SSH access') ])
+			]),
+			E('label', { 'class': `ew-adm-check${pwDisabled ? ' dis' : ''}` }, [
+				pwCb, E('span', {}, [ _('Allow password authentication') ])
+			]),
+			E('label', { 'class': `ew-adm-check${rootPwDisabled ? ' dis' : ''}` }, [
+				rootPwCb, E('span', {}, [ _('Allow root password authentication') ])
+			]),
+			sshOff ? E('p', { 'class': 'ew-adm-note', 'data-ssh-disabled-controls': '1' }, [
+				_('Enable SSH access before changing password or LAN settings.')
+			]) : '',
+			noKeys ? E('p', { 'class': 'ew-adm-note', 'data-lockout-note': 'no-keys' }, [
+				ERRORS.ssh_lockout_no_keys
+			]) : '',
+			E('label', { 'class': `ew-adm-check${!this.writable ? ' dis' : ''}` }, [
+				lanOnlyCb, E('span', {}, [ _('Restrict SSH to LAN only') ])
+			]),
+			replaceWrap,
+			customRestriction ? E('p', { 'class': 'ew-adm-note', 'data-custom-restriction': '1' }, [
+				_('Custom restriction: SSH is bound to interface “%s”. Saving other settings keeps it.').format(customInterface)
+			]) : (s.lan_only && s.interface && s.interface != 'lan') ? E('p', { 'class': 'ew-adm-note' }, [
+				_('Restricted to LAN interface “%s”.').format(s.interface)
+			]) : '',
+			sections.length > 1 ? E('div', { 'class': 'ew-adm-note', 'data-ssh-sections': '1' }, [
+				sectionsDiffer ? E('p', { 'data-ssh-sections-combined': '1' }, [
+					_('The switches show the combined state; each section has its own state below.')
+				]) : '',
+				...sections.map((sec) => E('p', {}, [
+					_('Section %s: %s, %s, %s.').format(
+						sec.name || '?',
+						sec.enable ? _('enabled') : _('disabled'),
+						sec.interface ? _('interface %s').format(sec.interface) : _('all interfaces'),
+						(sec.password_auth && sec.root_password_auth && sec.root_login !== false) ? _('password login on') : _('password login off')
+					)
+				]))
+			]) : '',
+			E('p', { 'class': 'ew-adm-note' }, [
+				_('Listening on port %d.').format(Number(s.port) || 22)
+			]),
+			this.writable ? E('div', { 'class': 'ew-adm-ssh-stepup' }, [ curPwIn, saveBtn, msgEl ]) : ''
+		]);
+
+		const hardeningBox = set.box(_('SSH Hardening'), null, [ hardeningForm ]);
+
+		return E('div', {}, [ keysBox, hardeningBox ]);
+	},
+
+	openAddSshKeyModal() {
+		if (!this.writable || !this.sshInstalled || typeof ui.showModal != 'function')
+			return;
+
+		const ids = {
+			key: fieldId('ssh-key'),
+			comment: fieldId('ssh-key-comment'),
+			current: fieldId('ssh-key-pw')
+		};
+		const keyIn = E('textarea', {
+			'id': ids.key,
+			'name': 'key',
+			'rows': '4',
+			'class': 'ew-adm-key-input',
+			'placeholder': 'ssh-ed25519 AAAA... user@host',
+			'required': ''
+		});
+		const commentIn = E('input', {
+			'id': ids.comment,
+			'type': 'text',
+			'name': 'comment',
+			'maxlength': '128',
+			'autocomplete': 'off',
+			'placeholder': _('Optional comment')
+		});
+		const previewEl = E('p', { 'class': 'ew-adm-note', 'hidden': '' });
+		const curIn = E('input', { 'id': ids.current, 'type': 'password', 'name': 'current_password', 'autocomplete': 'current-password', 'required': '' });
+		const errEl = E('p', { 'class': 'u-pw-err', 'role': 'alert', 'hidden': '' });
+		const saveBtn = E('button', { 'type': 'submit', 'class': 'btn cbi-button-positive important' }, [ _('Add SSH key') ]);
+		let dlg = null;
+		const cancelBtn = E('button', { 'type': 'button', 'class': 'btn', 'click': () => dlg?.close() }, [ _('Cancel') ]);
+		const setErr = (msg) => { errEl.textContent = msg || ''; errEl.hidden = !msg; };
+
+		keyIn.addEventListener('input', () => {
+			const cleaned = String(keyIn.value || '').replace(/[\r\n]+$/, '').trim();
+			const first = cleaned.split(/ +/)[0];
+			if (cleaned && !/[\r\n]/.test(cleaned) && SSH_KEY_TYPES.includes(first)) {
+				previewEl.textContent = _('Detected key type: %s').format(first);
+				previewEl.hidden = false;
+			} else {
+				previewEl.textContent = '';
+				previewEl.hidden = true;
+			}
+		});
+
+		const form = E('form', {
+			'class': 'u-pw-form',
+			'submit': (ev) => {
+				ev.preventDefault();
+				if (saveBtn.disabled) return;
+				const rawKey = String(keyIn.value || '').replace(/[\r\n]+$/, '').trim();
+				const comment = String(commentIn.value || '').trim();
+				const currentPw = curIn.value;
+
+				if (!rawKey || /[\r\n\x00-\x1f\x7f]/.test(rawKey))
+					return setErr(ERRORS.invalid_ssh_key);
+				const firstToken = rawKey.split(/ +/)[0];
+				if (!SSH_KEY_TYPES.includes(firstToken))
+					return setErr(ERRORS.invalid_ssh_key);
+				if (!currentPw)
+					return setErr(_('Enter your current password to confirm.'));
+
+				setErr('');
+				saveBtn.disabled = true;
+				Promise.resolve().then(() => callSshKeyAdd(rawKey, comment, currentPw)).then((res) => {
+					if (res?.ok) {
+						clearPasswordFields(form);
+						if (dlg?.current())
+							dlg.close();
+						this.notify(_('SSH key added.'));
+						return this.refresh();
+					}
+					saveBtn.disabled = false;
+					applyStepUpError(setErr, res, _('Could not add SSH key.'), this.currentUser == 'root', form);
+				}).catch(() => {
+					saveBtn.disabled = false;
+					setErr(_('Could not add SSH key.'));
+				});
+			}
+		}, [
+			E('div', { 'class': 'u-pw-field' }, [ E('label', { 'for': ids.key }, [ _('SSH public key') ]), keyIn, previewEl ]),
+			E('div', { 'class': 'u-pw-field' }, [ E('label', { 'for': ids.comment }, [ _('Comment (optional)') ]), commentIn ]),
+			E('div', { 'class': 'u-pw-field' }, [ E('label', { 'for': ids.current }, [ _('Your current password') ]), curIn ]),
+			errEl,
+			E('div', { 'class': 'right' }, [ cancelBtn, ' ', saveBtn ])
+		]);
+
+		dlg = showOwnedModal(_('Add SSH key'), [ form ]);
+		keyIn.focus?.();
+	},
+
+	openDeleteSshKeyModal(keyObj) {
+		if (!this.writable || !this.sshInstalled || !keyObj || typeof ui.showModal != 'function')
+			return;
+		if (sshDeleteLocked(this.sshKeys || [], keyObj, this.sshSettings))
+			return;
+
+		const curId = fieldId('ssh-delete-pw');
+		const curIn = E('input', { 'id': curId, 'type': 'password', 'name': 'current_password', 'autocomplete': 'current-password', 'required': '' });
+		const errEl = E('p', { 'class': 'u-pw-err', 'role': 'alert', 'hidden': '' });
+		const delBtn = E('button', { 'type': 'submit', 'class': 'btn cbi-button-negative important' }, [ _('Remove SSH key') ]);
+		let dlg = null;
+		const cancelBtn = E('button', { 'type': 'button', 'class': 'btn', 'click': () => dlg?.close() }, [ _('Cancel') ]);
+		const setErr = (msg) => { errEl.textContent = msg || ''; errEl.hidden = !msg; };
+
+		const form = E('form', {
+			'class': 'u-pw-form',
+			'submit': (ev) => {
+				ev.preventDefault();
+				if (delBtn.disabled) return;
+				const currentPw = curIn.value;
+				if (!currentPw)
+					return setErr(_('Enter your current password to confirm.'));
+
+				setErr('');
+				delBtn.disabled = true;
+				Promise.resolve().then(() => callSshKeyDelete(keyObj.fingerprint, currentPw)).then((res) => {
+					if (res?.ok) {
+						clearPasswordFields(form);
+						if (dlg?.current())
+							dlg.close();
+						this.notify(_('SSH key removed.'));
+						return this.refresh();
+					}
+					delBtn.disabled = false;
+					applyStepUpError(setErr, res, _('Could not remove SSH key.'), this.currentUser == 'root', form);
+				}).catch(() => {
+					delBtn.disabled = false;
+					setErr(_('Could not remove SSH key.'));
+				});
+			}
+		}, [
+			E('p', { 'class': 'ew-adm-confirm' }, [
+				keyObj.comment
+					? _('Remove %s key “%s”?').format(keyObj.type, keyObj.comment)
+					: _('Remove %s key?').format(keyObj.type)
+			]),
+			E('p', { 'class': 'ew-adm-note' }, [ E('code', { 'class': 'ew-adm-fp' }, [ keyObj.fingerprint ]) ]),
+			E('div', { 'class': 'u-pw-field' }, [ E('label', { 'for': curId }, [ _('Your current password') ]), curIn ]),
+			errEl,
+			E('div', { 'class': 'right' }, [ cancelBtn, ' ', delBtn ])
+		]);
+
+		dlg = showOwnedModal(_('Remove SSH key'), [ form ]);
+		curIn.focus?.();
 	},
 
 	revokeSingleSession(sess, btn) {

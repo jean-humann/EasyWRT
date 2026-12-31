@@ -14,6 +14,14 @@ const MENU_SRC = fs.readFileSync(path.join(OVERLAY, 'www/luci-static/resources/m
 const HEADER_SRC = fs.readFileSync(path.join(OVERLAY, 'usr/share/ucode/luci/template/themes/easywrt/header.ut'), 'utf8');
 
 const flush = async (n = 6) => { for (let i = 0; i < n; i++) await new Promise(setImmediate); };
+const confirmSshChange = async (h) => {
+	const modal = h.getModal();
+	assert.ok(modal, 'expected SSH confirmation modal');
+	const btn = [...modal.querySelectorAll('button')].find((b) => b.textContent === 'Continue');
+	assert.ok(btn, 'expected Continue button');
+	btn.click();
+	await flush();
+};
 
 function makeE(document, window) {
 	return function E(tag, attrs, children = []) {
@@ -64,6 +72,7 @@ async function mountAdminsView({
 	readonly = false,
 	accounts,
 	sessions,
+	ssh,
 	currentUser = 'root',
 	sessionTimeout = 3600,
 	handlers = {},
@@ -93,6 +102,19 @@ async function mountAdminsView({
 			{ session_ref: 's_0123456789abcdef', username: currentUser, role: 'admin', role_label: 'Administrator', timeout: sessionTimeout, expires: 3540, is_current: true },
 			{ session_ref: 's_fedcba9876543210', username: 'alice', role: 'network_admin', role_label: 'Network Admin', timeout: sessionTimeout, expires: 725, is_current: false }
 		],
+		ssh: ssh || {
+			installed: true,
+			available: true,
+			keys: [],
+			settings: {
+				enable: true,
+				password_auth: true,
+				root_password_auth: true,
+				lan_only: false,
+				interface: '',
+				port: 22
+			}
+		},
 		currentUser,
 		sessionTimeout
 	};
@@ -170,6 +192,9 @@ async function mountAdminsView({
 					session_timeout: state.sessionTimeout,
 					sessions: state.sessions
 				};
+			}
+			if (method === 'ssh_get') {
+				return Object.assign({ ok: true }, state.ssh);
 			}
 			return { ok: true };
 		}
@@ -571,8 +596,470 @@ test('Sessions tab shows only truthful fields, never leaks session_ref, revokes 
 	assert.equal(timeoutMsg.textContent, 'Saved.');
 });
 
-test('Read-only ACL mode shows read-only notice and hides all mutators across Accounts and Sessions tabs', async () => {
-	const h = await mountAdminsView({ readonly: true });
+test('SSH Access tab renders unavailable notice with zero broken buttons when Dropbear is not installed', async () => {
+	const h = await mountAdminsView({
+		url: 'https://router.test/cgi-bin/luci/admin/admins#ssh',
+		ssh: { installed: false, available: false, keys: [], settings: null }
+	});
+	const notice = h.root.querySelector('[data-ssh-unavailable="1"]');
+	assert.ok(notice);
+	assert.match(notice.textContent, /Dropbear SSH server is not installed on this router\./);
+	assert.equal(h.root.querySelector('[data-action="add-ssh-key"]'), null);
+	assert.equal(h.root.querySelector('[data-action="save-ssh-settings"]'), null);
+	assert.equal(h.root.querySelector('[data-action="delete-ssh-key"]'), null);
+});
+
+test('SSH Access tab manages keys, enforces 0-key and last-key anti-lockout guards, and saves hardening settings with step-up', async () => {
+	const fp1 = 'SHA256:0123456789abcdefghijklmnopqrstuvwxyzABCDEFG';
+	const fp2 = 'SHA256:AbCdEfGhIjKlMnOpQrStUvWxYz0123456789+/ABCDE';
+	const sampleKey1 = 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8= work@laptop';
+	const sampleKey2 = 'ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAAAgQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA backup@host';
+
+	const h = await mountAdminsView({
+		url: 'https://router.test/cgi-bin/luci/admin/admins#ssh',
+		handlers: {
+			ssh_key_add: (args, state) => {
+				if (args[2] !== 'RootPass123!') return { ok: false, error: 'invalid_password' };
+				const isFirst = args[0].startsWith('ssh-ed25519');
+				const entry = isFirst
+					? { type: 'ssh-ed25519', comment: args[1] || 'work@laptop', fingerprint: fp1 }
+					: { type: 'ssh-rsa', comment: args[1] || '', fingerprint: fp2 };
+				state.ssh.keys.push(entry);
+				return { ok: true, key: entry, count: state.ssh.keys.length };
+			},
+			ssh_key_delete: (args, state) => {
+				if (args[1] !== 'RootPass123!') return { ok: false, error: 'invalid_password' };
+				state.ssh.keys = state.ssh.keys.filter((k) => k.fingerprint !== args[0]);
+				return { ok: true, deleted: args[0], count: state.ssh.keys.length };
+			},
+			ssh_settings_set: (args, state) => {
+				if (args[4] !== 'RootPass123!') return { ok: false, error: 'invalid_password' };
+				const cur = state.ssh.settings || {};
+				const lanOnly = args[3] !== undefined ? args[3] : cur.lan_only;
+				state.ssh.settings = {
+					enable: args[0] !== undefined ? args[0] : cur.enable,
+					password_auth: args[1] !== undefined ? args[1] : cur.password_auth,
+					root_password_auth: args[2] !== undefined ? args[2] : cur.root_password_auth,
+					lan_only: lanOnly,
+					interface: lanOnly ? 'lan' : '',
+					port: cur.port || 22
+				};
+				return { ok: true, settings: state.ssh.settings };
+			}
+		}
+	});
+
+	const submit = (form) => form.dispatchEvent(new h.window.Event('submit', { cancelable: true }));
+
+	// With 0 keys: password_auth and root_password_auth cannot be unchecked and inline notice is shown.
+	assert.match(h.root.textContent, /No authorized SSH keys/);
+	const noKeysNote = h.root.querySelector('[data-lockout-note="no-keys"]');
+	assert.ok(noKeysNote);
+	assert.match(noKeysNote.textContent, /Add at least one SSH public key before disabling password authentication/);
+	assert.equal(h.root.querySelector('input[name="password_auth"]').disabled, true);
+	assert.equal(h.root.querySelector('input[name="root_password_auth"]').disabled, true);
+	assert.equal(h.root.querySelector('input[name="enable"]').disabled, false);
+	assert.equal(h.root.querySelector('input[name="lan_only"]').disabled, false);
+
+	// Add SSH key modal: reject invalid key client-side, then wrong password, then succeed.
+	h.root.querySelector('[data-action="add-ssh-key"]').click();
+	let modal = h.getModal();
+	assert.ok(modal);
+	modal.querySelector('textarea[name="key"]').value = 'command="/bin/sh" ' + sampleKey1;
+	modal.querySelector('input[name="current_password"]').value = 'RootPass123!';
+	submit(modal.querySelector('form'));
+	assert.equal(modal.querySelector('.u-pw-err').hidden, false);
+	assert.equal(h.rpcCalls.filter((c) => c.method === 'ssh_key_add').length, 0);
+
+	modal.querySelector('textarea[name="key"]').value = sampleKey1;
+	modal.querySelector('input[name="current_password"]').value = 'WrongPass!';
+	submit(modal.querySelector('form'));
+	await flush();
+	assert.ok(h.getModal());
+	assert.match(modal.querySelector('.u-pw-err').textContent, /Current password is incorrect/);
+
+	modal.querySelector('input[name="current_password"]').value = 'RootPass123!';
+	submit(modal.querySelector('form'));
+	await flush();
+	assert.equal(h.getModal(), null);
+	assert.ok(h.root.textContent.includes('ssh-ed25519'));
+	assert.ok(h.root.textContent.includes('work@laptop'));
+	assert.ok(h.root.textContent.includes(fp1));
+	assert.equal(h.root.querySelector('[data-lockout-note="no-keys"]'), null);
+
+	// With 1 key: password auth checkboxes are enabled -> disable both + enable LAN only and save.
+	const sshForm = h.root.querySelector('form[data-form="ssh-settings"]');
+	assert.equal(sshForm.querySelector('input[name="password_auth"]').disabled, false);
+	assert.equal(sshForm.querySelector('input[name="root_password_auth"]').disabled, false);
+	sshForm.querySelector('input[name="password_auth"]').checked = false;
+	sshForm.querySelector('input[name="root_password_auth"]').checked = false;
+	sshForm.querySelector('input[name="lan_only"]').checked = true;
+	sshForm.querySelector('input[name="current_password"]').value = 'RootPass123!';
+	submit(sshForm);
+	await confirmSshChange(h);
+	const setCall = h.rpcCalls.find((c) => c.method === 'ssh_settings_set');
+	assert.deepEqual(setCall.args, [undefined, false, false, true, 'RootPass123!', false]);
+
+	// Now with 1 key + password auth off: Remove button is disabled with anti-lockout note!
+	const delBtnLocked = h.root.querySelector(`[data-action="delete-ssh-key"][data-fp="${fp1}"]`);
+	assert.equal(delBtnLocked.disabled, true);
+	assert.ok(h.root.querySelector('[data-lockout-note="last-key"]'));
+
+	// Add a 2nd key (with empty comment -> shows '—') -> Remove becomes enabled!
+	h.root.querySelector('[data-action="add-ssh-key"]').click();
+	modal = h.getModal();
+	modal.querySelector('textarea[name="key"]').value = sampleKey2;
+	modal.querySelector('input[name="current_password"]').value = 'RootPass123!';
+	submit(modal.querySelector('form'));
+	await flush();
+	assert.ok(h.root.textContent.includes(fp2));
+	assert.ok(h.root.textContent.includes('—'));
+
+	const delBtn1 = h.root.querySelector(`[data-action="delete-ssh-key"][data-fp="${fp1}"]`);
+	assert.equal(delBtn1.disabled, false);
+	delBtn1.click();
+	modal = h.getModal();
+	assert.ok(modal);
+	assert.ok(modal.textContent.includes(fp1));
+	modal.querySelector('input[name="current_password"]').value = 'RootPass123!';
+	submit(modal.querySelector('form'));
+	await flush();
+	assert.equal(h.getModal(), null);
+	assert.deepEqual(h.rpcCalls.find((c) => c.method === 'ssh_key_delete').args, [fp1, 'RootPass123!']);
+	assert.equal(h.root.textContent.includes(fp1), false);
+});
+
+test('SSH Access tab sends only changed settings and skips the backend when nothing changed', async () => {
+	const fp1 = 'SHA256:0123456789abcdefghijklmnopqrstuvwxyzABCDEFG';
+	const h = await mountAdminsView({
+		url: 'https://router.test/cgi-bin/luci/admin/admins#ssh',
+		handlers: {
+			ssh_get: () => ({
+				ok: true, installed: true, available: true,
+				keys: [ { type: 'ssh-ed25519', comment: 'work@laptop', fingerprint: fp1 } ],
+				settings: { enable: true, password_auth: true, root_password_auth: true, lan_only: false, interface: '', port: 22 }
+			}),
+			ssh_settings_set: (args, state) => {
+				const cur = state.ssh.settings || {};
+				state.ssh.settings = Object.assign({}, cur, {
+					enable: args[0] !== undefined ? args[0] : cur.enable
+				});
+				return { ok: true, settings: state.ssh.settings };
+			}
+		}
+	});
+	const form = h.root.querySelector('form[data-form="ssh-settings"]');
+	form.querySelector('input[name="current_password"]').value = 'RootPass123!';
+	form.dispatchEvent(new h.window.Event('submit', { cancelable: true }));
+	await flush();
+	assert.equal(h.rpcCalls.filter((c) => c.method === 'ssh_settings_set').length, 0);
+	assert.match(form.querySelector('.ew-adm-timeout-msg').textContent, /Nothing to save/);
+
+	form.querySelector('input[name="enable"]').checked = false;
+	form.dispatchEvent(new h.window.Event('submit', { cancelable: true }));
+	await confirmSshChange(h);
+	const call = h.rpcCalls.find((c) => c.method === 'ssh_settings_set');
+	assert.deepEqual(call.args, [false, undefined, undefined, undefined, 'RootPass123!', undefined]);
+});
+
+test('SSH Access tab does not send aggregate password or LAN values for mixed sections', async () => {
+	const fp1 = 'SHA256:0123456789abcdefghijklmnopqrstuvwxyzABCDEFG';
+	const h = await mountAdminsView({
+		url: 'https://router.test/cgi-bin/luci/admin/admins#ssh',
+		handlers: {
+			ssh_get: () => ({
+				ok: true, installed: true, available: true,
+				keys: [ { type: 'ssh-ed25519', comment: 'work@laptop', fingerprint: fp1 } ],
+				settings: {
+					enable: true, password_auth: true, root_password_auth: true,
+					lan_only: true, interface: 'lan', port: 22,
+					sections: [
+						{ name: 'db0', enable: true, password_auth: false, root_password_auth: false, lan_only: true, interface: 'lan', port: 22 },
+						{ name: 'db1', enable: true, password_auth: true, root_password_auth: true, lan_only: false, interface: '', port: 22 }
+					]
+				}
+			}),
+			ssh_settings_set: (args) => {
+				if (args[1] === true) return { ok: false, error: 'password_auth_not_allowed' };
+				if (args[3] === true) return { ok: false, error: 'lan_interface_missing' };
+				return { ok: true };
+			}
+		}
+	});
+	const note = h.root.querySelector('[data-ssh-sections="1"]');
+	assert.ok(note.querySelector('[data-ssh-sections-combined="1"]'));
+	assert.match(note.textContent, /db0/);
+	assert.match(note.textContent, /db1/);
+	assert.match(note.textContent, /password login off/);
+	assert.match(note.textContent, /password login on/);
+	const form = h.root.querySelector('form[data-form="ssh-settings"]');
+	form.querySelector('input[name="enable"]').checked = false;
+	form.querySelector('input[name="current_password"]').value = 'RootPass123!';
+	form.dispatchEvent(new h.window.Event('submit', { cancelable: true }));
+	await confirmSshChange(h);
+	const call = h.rpcCalls.find((c) => c.method === 'ssh_settings_set');
+	assert.deepEqual(call.args, [false, undefined, undefined, undefined, 'RootPass123!', undefined]);
+	assert.doesNotMatch(form.querySelector('.ew-adm-timeout-msg').textContent, /Could not update/);
+});
+
+test('SSH Access tab allows enabling SSH without keys when password login stays on', async () => {
+	const h = await mountAdminsView({
+		url: 'https://router.test/cgi-bin/luci/admin/admins#ssh',
+		ssh: {
+			installed: true, available: true, keys: [],
+			settings: { enable: false, password_auth: true, root_password_auth: true, lan_only: false, interface: '', port: 22 }
+		}
+	});
+	const form = h.root.querySelector('form[data-form="ssh-settings"]');
+	form.querySelector('input[name="enable"]').checked = true;
+	form.querySelector('input[name="current_password"]').value = 'RootPass123!';
+	form.dispatchEvent(new h.window.Event('submit', { cancelable: true }));
+	await flush();
+	const call = h.rpcCalls.find((c) => c.method === 'ssh_settings_set');
+	assert.ok(call);
+	assert.deepEqual(call.args, [true, undefined, undefined, undefined, 'RootPass123!', undefined]);
+
+	const blocked = await mountAdminsView({
+		url: 'https://router.test/cgi-bin/luci/admin/admins#ssh',
+		ssh: {
+			installed: true, available: true, keys: [],
+			settings: { enable: false, password_auth: false, root_password_auth: true, lan_only: false, interface: '', port: 22 }
+		}
+	});
+	const blockedForm = blocked.root.querySelector('form[data-form="ssh-settings"]');
+	blockedForm.querySelector('input[name="enable"]').checked = true;
+	blockedForm.querySelector('input[name="current_password"]').value = 'RootPass123!';
+	blockedForm.dispatchEvent(new blocked.window.Event('submit', { cancelable: true }));
+	await flush();
+	assert.equal(blocked.rpcCalls.filter((c) => c.method === 'ssh_settings_set').length, 0);
+	assert.match(blockedForm.querySelector('.ew-adm-timeout-msg').textContent, /Add at least one SSH public key/);
+
+	for (const field of ['password_auth', 'root_password_auth']) {
+		const pwOff = await mountAdminsView({
+			url: 'https://router.test/cgi-bin/luci/admin/admins#ssh',
+			ssh: {
+				installed: true, available: true, keys: [],
+				settings: { enable: true, password_auth: true, root_password_auth: true, lan_only: false, interface: '', port: 22 }
+			}
+		});
+		const pwForm = pwOff.root.querySelector('form[data-form="ssh-settings"]');
+		pwForm.querySelector(`input[name="${field}"]`).checked = false;
+		pwForm.querySelector('input[name="current_password"]').value = 'RootPass123!';
+		pwForm.dispatchEvent(new pwOff.window.Event('submit', { cancelable: true }));
+		await flush();
+		assert.equal(pwOff.rpcCalls.filter((c) => c.method === 'ssh_settings_set').length, 0);
+		assert.match(pwForm.querySelector('.ew-adm-timeout-msg').textContent, /Add at least one SSH public key/);
+	}
+
+	const mixed = await mountAdminsView({
+		url: 'https://router.test/cgi-bin/luci/admin/admins#ssh',
+		ssh: {
+			installed: true, available: true, keys: [],
+			settings: {
+				enable: false, password_auth: true, root_password_auth: true,
+				lan_only: false, interface: '', port: 22,
+				sections: [
+					{ name: 'db0', enable: false, password_auth: true, root_password_auth: false, lan_only: false, interface: '', port: 22 },
+					{ name: 'db1', enable: false, password_auth: false, root_password_auth: true, lan_only: false, interface: '', port: 22 }
+				]
+			}
+		},
+		handlers: { ssh_settings_set: () => ({ ok: false, error: 'ssh_lockout_no_keys' }) }
+	});
+	const mixedForm = mixed.root.querySelector('form[data-form="ssh-settings"]');
+	mixedForm.querySelector('input[name="enable"]').checked = true;
+	mixedForm.querySelector('input[name="current_password"]').value = 'RootPass123!';
+	mixedForm.dispatchEvent(new mixed.window.Event('submit', { cancelable: true }));
+	await flush();
+	assert.ok(mixed.rpcCalls.find((c) => c.method === 'ssh_settings_set'));
+	assert.match(mixedForm.querySelector('.ew-adm-timeout-msg').textContent, /Add at least one SSH public key/);
+});
+
+test('SSH Access tab does not offer to delete the only key when it has options and passwords are off', async () => {
+	const h = await mountAdminsView({
+		url: 'https://router.test/cgi-bin/luci/admin/admins#ssh',
+		ssh: {
+			installed: true, available: true,
+			keys: [ { type: 'ssh-ed25519', comment: 'only', fingerprint: 'SHA256:only', restricted: true, usable: true } ],
+			settings: { enable: true, password_auth: false, root_password_auth: false, root_login: true, lan_only: false, interface: '', port: 22 }
+		}
+	});
+	assert.equal(h.root.querySelector('[data-action="delete-ssh-key"]').disabled, true);
+	assert.ok(h.root.querySelector('[data-lockout-note="last-key"]'));
+});
+
+test('SSH Access tab reports unsafe authorized keys and missing LAN interface errors honestly', async () => {
+	const unsafe = await mountAdminsView({
+		url: 'https://router.test/cgi-bin/luci/admin/admins#ssh',
+		handlers: { ssh_get: () => ({ ok: false, error: 'unsafe_authorized_keys' }) }
+	});
+	const notice = unsafe.root.querySelector('.u-sinfo.warn');
+	assert.ok(notice);
+	assert.match(notice.textContent, /regular file owned by root/);
+	assert.equal(unsafe.root.querySelector('[data-ssh-unavailable="1"]'), null);
+	const reads = unsafe.rpcCalls.filter((c) => c.method === 'ssh_get').length;
+	notice.querySelector('[data-action="retry"]').click();
+	await flush();
+	assert.equal(unsafe.rpcCalls.filter((c) => c.method === 'ssh_get').length, reads + 1);
+
+	const h = await mountAdminsView({
+		url: 'https://router.test/cgi-bin/luci/admin/admins#ssh',
+		handlers: {
+			ssh_get: () => ({
+				ok: true, installed: true, available: true,
+				keys: [ { type: 'ssh-ed25519', comment: 'work@laptop', fingerprint: 'SHA256:0123456789abcdefghijklmnopqrstuvwxyzABCDEFG' } ],
+				settings: { enable: true, password_auth: true, root_password_auth: true, lan_only: false, interface: '', port: 22 }
+			}),
+			ssh_settings_set: () => ({ ok: false, error: 'lan_interface_missing' })
+		}
+	});
+	const form = h.root.querySelector('form[data-form="ssh-settings"]');
+	form.querySelector('input[name="lan_only"]').checked = true;
+	form.querySelector('input[name="current_password"]').value = 'RootPass123!';
+	form.dispatchEvent(new h.window.Event('submit', { cancelable: true }));
+	await confirmSshChange(h);
+	assert.match(form.querySelector('.ew-adm-timeout-msg').textContent, /No LAN network interface was found/);
+});
+
+test('SSH Access tab shows custom restrictions, requires explicit replacement, and reports reload recovery states', async () => {
+	const fp1 = 'SHA256:0123456789abcdefghijklmnopqrstuvwxyzABCDEFG';
+	const h = await mountAdminsView({
+		url: 'https://router.test/cgi-bin/luci/admin/admins#ssh',
+		ssh: {
+			installed: true,
+			available: true,
+			keys: [ { type: 'ssh-ed25519', comment: 'work@laptop', fingerprint: fp1 } ],
+			settings: { enable: true, password_auth: true, root_password_auth: true, lan_only: false, interface: 'wan', port: 22 }
+		},
+		handlers: {
+			ssh_settings_set: (args) => ({ ok: false, error: args[5] ? 'reload_failed_not_running' : 'custom_interface_conflict' })
+		}
+	});
+	const note = h.root.querySelector('[data-custom-restriction="1"]');
+	assert.ok(note);
+	assert.match(note.textContent, /Custom restriction.*wan/);
+	const form = h.root.querySelector('form[data-form="ssh-settings"]');
+	const lanCb = form.querySelector('input[name="lan_only"]');
+	const replaceWrap = form.querySelector('[data-replace-interface="1"]');
+	const replaceCb = form.querySelector('input[name="replace_interface"]');
+	assert.equal(lanCb.checked, false);
+	assert.equal(replaceWrap.hidden, true);
+	lanCb.checked = true;
+	lanCb.dispatchEvent(new h.window.Event('change'));
+	assert.equal(replaceWrap.hidden, false);
+	form.querySelector('input[name="current_password"]').value = 'RootPass123!';
+	form.dispatchEvent(new h.window.Event('submit', { cancelable: true }));
+	await flush();
+	assert.equal(h.rpcCalls.filter((c) => c.method === 'ssh_settings_set').length, 0);
+	assert.match(form.querySelector('.ew-adm-timeout-msg').textContent, /custom interface/i);
+	replaceCb.checked = true;
+	form.dispatchEvent(new h.window.Event('submit', { cancelable: true }));
+	await confirmSshChange(h);
+	const call = h.rpcCalls.find((c) => c.method === 'ssh_settings_set');
+	assert.deepEqual(call.args, [undefined, undefined, undefined, true, 'RootPass123!', true]);
+	const msg = form.querySelector('.ew-adm-timeout-msg').textContent;
+	assert.match(msg, /restored on disk/);
+	assert.match(msg, /still did not reload/);
+	assert.doesNotMatch(msg, /reloaded successfully/);
+});
+
+test('SSH Access tab clears stale keys and settings when a refresh read fails', async () => {
+	const fp1 = 'SHA256:0123456789abcdefghijklmnopqrstuvwxyzABCDEFG';
+	const fp2 = 'SHA256:AbCdEfGhIjKlMnOpQrStUvWxYz0123456789+/ABCDE';
+	const sampleKey2 = 'ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAAAgQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA backup@host';
+	let reads = 0;
+	const h = await mountAdminsView({
+		url: 'https://router.test/cgi-bin/luci/admin/admins#ssh',
+		handlers: {
+			ssh_get: () => {
+				reads++;
+				if (reads > 1) return { ok: false, error: 'unsafe_authorized_keys' };
+				return {
+					ok: true, installed: true, available: true,
+					keys: [ { type: 'ssh-ed25519', comment: 'work@laptop', fingerprint: fp1 } ],
+					settings: { enable: true, password_auth: true, root_password_auth: true, lan_only: false, interface: '', port: 22 }
+				};
+			},
+			ssh_key_add: (args, state) => {
+				const entry = { type: 'ssh-rsa', comment: args[1] || '', fingerprint: fp2 };
+				state.ssh.keys.push(entry);
+				return { ok: true, key: entry, count: state.ssh.keys.length };
+			}
+		}
+	});
+	const submit = (form) => form.dispatchEvent(new h.window.Event('submit', { cancelable: true }));
+	assert.ok(h.root.textContent.includes(fp1));
+	h.root.querySelector('[data-action="add-ssh-key"]').click();
+	const modal = h.getModal();
+	modal.querySelector('textarea[name="key"]').value = sampleKey2;
+	modal.querySelector('input[name="current_password"]').value = 'RootPass123!';
+	submit(modal.querySelector('form'));
+	await flush();
+	await flush();
+	assert.ok(h.root.querySelector('[data-action="retry"]'));
+	assert.equal(h.root.textContent.includes(fp1), false);
+	assert.equal(h.root.querySelector('form[data-form="ssh-settings"]'), null);
+});
+
+test('SSH Access tab shows every Dropbear section and locks deletion only for the last key that can log in', async () => {
+	const fp1 = 'SHA256:0123456789abcdefghijklmnopqrstuvwxyzABCDEFG';
+	const fp2 = 'SHA256:AbCdEfGhIjKlMnOpQrStUvWxYz0123456789+/ABCDE';
+	const h = await mountAdminsView({
+		url: 'https://router.test/cgi-bin/luci/admin/admins#ssh',
+		handlers: {
+			ssh_get: () => ({
+				ok: true, installed: true, available: true,
+				keys: [
+					{ type: 'ecdsa-sha2-nistp256', comment: 'old@host', fingerprint: fp1, usable: false },
+					{ type: 'sk-ssh-ed25519@openssh.com', comment: 'sk@host', fingerprint: fp2, usable: false },
+					{ type: 'ssh-ed25519', comment: 'restricted@host', fingerprint: 'SHA256:restrictedrestrictedrestrictedrestrictedres', usable: true, restricted: true }
+				],
+				settings: {
+					enable: true, password_auth: false, root_password_auth: false,
+					lan_only: true, interface: 'lan', port: 22,
+					sections: [
+						{ name: 'db0', enable: true, password_auth: false, root_password_auth: false, lan_only: true, interface: 'lan', port: 22 },
+						{ name: 'db1', enable: false, password_auth: true, root_password_auth: true, lan_only: false, interface: 'wan', port: 2222 }
+					]
+				}
+			})
+		}
+	});
+	const sectionsNote = h.root.querySelector('[data-ssh-sections="1"]');
+	assert.ok(sectionsNote);
+	assert.match(sectionsNote.textContent, /db0/);
+	assert.match(sectionsNote.textContent, /db1/);
+	assert.match(sectionsNote.textContent, /disabled/);
+	assert.match(sectionsNote.textContent, /wan/);
+	assert.ok(h.root.querySelector('[data-ssh-sections-combined="1"]'));
+	assert.match(sectionsNote.textContent, /password login off/);
+	assert.match(sectionsNote.textContent, /password login on/);
+	assert.ok(h.root.querySelector('[data-custom-restriction="1"]'));
+	assert.match(h.root.querySelector('[data-custom-restriction="1"]').textContent, /wan/);
+	assert.ok(h.root.querySelector('[data-lockout-note="no-keys"]'));
+	for (const fp of [fp1, fp2]) {
+		const btn = h.root.querySelector(`[data-action="delete-ssh-key"][data-fp="${fp}"]`);
+		assert.ok(btn);
+		assert.equal(btn.disabled, false);
+	}
+	assert.match(h.root.textContent, /\(restricted\)/);
+	assert.ok(h.root.querySelector('[data-ssh-key-restricted="1"]'));
+	const restrictedBtn = h.root.querySelector('[data-action="delete-ssh-key"][data-fp="SHA256:restrictedrestrictedrestrictedrestrictedres"]');
+	assert.ok(restrictedBtn);
+	assert.equal(restrictedBtn.disabled, true);
+});
+
+test('Read-only ACL mode shows read-only notice and hides all mutators across Accounts, Sessions, and SSH Access tabs', async () => {
+	const fp1 = 'SHA256:0123456789abcdefghijklmnopqrstuvwxyzABCDEFG';
+	const h = await mountAdminsView({
+		readonly: true,
+		ssh: {
+			installed: true,
+			available: true,
+			keys: [ { type: 'ssh-ed25519', comment: 'work@laptop', fingerprint: fp1 } ],
+			settings: { enable: true, password_auth: false, root_password_auth: false, lan_only: true, interface: 'lan', port: 22 }
+		}
+	});
 	assert.ok(h.root.querySelector('[data-readonly-note="1"]'));
 	assert.equal(h.root.querySelector('[data-action="add-admin"]'), null);
 	assert.equal(h.root.querySelector('[data-action="edit"]'), null);
@@ -586,6 +1073,16 @@ test('Read-only ACL mode shows read-only notice and hides all mutators across Ac
 	assert.equal(h.root.querySelector('[data-action="revoke-session"]'), null);
 	assert.equal(h.root.querySelector('[data-action="save-timeout"]'), null);
 	assert.equal(h.root.querySelector('input[name="timeout_minutes"]').disabled, true);
+
+	h.root.querySelector('[data-tab="ssh"]').click();
+	await flush();
+	assert.ok(h.root.textContent.includes(fp1));
+	assert.equal(h.root.querySelector('[data-action="add-ssh-key"]'), null);
+	assert.equal(h.root.querySelector('[data-action="delete-ssh-key"]'), null);
+	assert.equal(h.root.querySelector('[data-action="save-ssh-settings"]'), null);
+	assert.equal(h.root.querySelector('input[name="current_password"]'), null);
+	for (const name of ['enable', 'password_auth', 'root_password_auth', 'lan_only', 'replace_interface'])
+		assert.equal(h.root.querySelector(`input[name="${name}"]`).disabled, true);
 });
 
 test('Enable/disable sends only enabled state and cannot restore a stale role or display name', async () => {

@@ -59,11 +59,16 @@ function dispatch(req, fn) {
 			}
 
 			let need_reload = false;
+			let reply_done = false;
+			let result_ready = false;
+			let result = null;
 			let relist = null;
 			let pending_audit = null;
 
 			let deps = {
 				ubus_call: (obj, method, params) => {
+					if (obj == 'network.interface' && method == 'dump')
+						return get_bus().call('network.interface', 'dump', params ?? {});
 					if (obj == 'session' && method == 'get')
 						return params?.ubus_rpc_session == sid ? got : null;
 					if (obj == 'session' && method == 'list')
@@ -75,16 +80,43 @@ function dispatch(req, fn) {
 					return null;
 				},
 				reload_rpcd: () => { need_reload = true; },
+				reload_dropbear_async: (cb) => {
+					let called = false;
+					let done = (ok) => {
+						if (called) return;
+						called = true;
+						cb(ok);
+					};
+					let started = u.defer('file', 'exec', {
+						command: '/bin/sh',
+						params: [ '-c', 'exec >/dev/null 2>&1 </dev/null; command -v timeout && exec timeout 15 /etc/init.d/dropbear reload; exec /etc/init.d/dropbear reload' ]
+					}, (rc, res) => {
+						done(rc == 0 && res?.code === 0);
+					});
+					if (!started)
+						done(false);
+					return !!started;
+				},
+				ssh_reload_timeout: (ms, cb) => {
+					try {
+						let uloop = require('uloop');
+						return uloop.timer(ms, cb);
+					} catch (e) {
+						return null;
+					}
+				},
 				after_revoke: (target) => { relist = target; },
 				defer_audit: (fn) => { pending_audit = fn; }
 			};
 
-			let result = fn(a, deps);
 			let i = 0;
 			let destroyed_ok = 0;
 			let destroyed_failed = 0;
 
 			function finish() {
+				if (reply_done || !result_ready)
+					return;
+				reply_done = true;
 				if (type(result) == 'object' && result != null) {
 					if (second_list_failed) {
 						result.ok = false;
@@ -168,7 +200,17 @@ function dispatch(req, fn) {
 				});
 			};
 
-			return drain();
+			function complete(res) {
+				if (result_ready)
+					return;
+				result = res;
+				result_ready = true;
+				drain();
+			}
+
+			let ret = fn(a, deps, complete);
+			if (ret != null)
+				complete(ret);
 		}, (reply) => {
 			if (type(reply) == 'object' && type(reply.ubus_rpc_session) == 'string')
 				sessions_map[reply.ubus_rpc_session] = reply;
@@ -216,5 +258,20 @@ return { 'easywrt.admins': {
 	set_timeout: {
 		args: { timeout: 0 },
 		call: (req) => dispatch(req, (a, d) => admins.set_timeout(a, d))
+	},
+	ssh_get: {
+		call: (req) => dispatch(req, (a, d) => admins.ssh_get(a, d))
+	},
+	ssh_key_add: {
+		args: { key: '', comment: '', current_password: '' },
+		call: (req) => dispatch(req, (a, d) => admins.ssh_key_add(a, d))
+	},
+	ssh_key_delete: {
+		args: { fingerprint: '', current_password: '' },
+		call: (req) => dispatch(req, (a, d) => admins.ssh_key_delete(a, d))
+	},
+	ssh_settings_set: {
+		args: { enable: true, password_auth: true, root_password_auth: true, lan_only: false, current_password: '', replace_interface: false },
+		call: (req) => dispatch(req, (a, d, done) => admins.ssh_settings_set(a, d, done))
 	}
 } };

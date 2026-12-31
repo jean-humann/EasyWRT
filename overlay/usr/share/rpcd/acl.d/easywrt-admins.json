@@ -1,11 +1,12 @@
 {
 	"easywrt-admins": {
-		"description": "Manage EasyWRT administrator accounts, roles, and sessions",
+		"description": "Manage EasyWRT administrator accounts, roles, sessions, and SSH access",
 		"read": {
 			"ubus": {
 				"easywrt.admins": [
 					"list",
-					"sessions"
+					"sessions",
+					"ssh_get"
 				]
 			},
 			"uci": [
@@ -21,7 +22,10 @@
 					"delete",
 					"revoke_session",
 					"revoke_other_sessions",
-					"set_timeout"
+					"set_timeout",
+					"ssh_key_add",
+					"ssh_key_delete",
+					"ssh_settings_set"
 				]
 			},
 			"uci": [

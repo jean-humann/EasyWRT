@@ -125,10 +125,11 @@ class OverlayTest(unittest.TestCase):
         self.assertEqual(notify_acl['write'], {'ubus': {'easywrt.notify': ['save', 'test']}})
 
         admins_acl = json.loads((acl_dir / 'easywrt-admins.json').read_text())['easywrt-admins']
-        self.assertEqual(admins_acl['read'], {'ubus': {'easywrt.admins': ['list', 'sessions']}, 'uci': ['easywrt-admins']})
+        self.assertEqual(admins_acl['read'], {'ubus': {'easywrt.admins': ['list', 'sessions', 'ssh_get']}, 'uci': ['easywrt-admins']})
         self.assertEqual(set(admins_acl['write']['ubus']['easywrt.admins']),
                          {'create', 'update', 'reset_password', 'delete',
-                          'revoke_session', 'revoke_other_sessions', 'set_timeout'})
+                          'revoke_session', 'revoke_other_sessions', 'set_timeout',
+                          'ssh_key_add', 'ssh_key_delete', 'ssh_settings_set'})
         self.assertEqual(admins_acl['write']['uci'], ['easywrt-admins'])
 
         services = (OVERLAY / 'usr/libexec/easywrt-services').read_text()
