@@ -177,7 +177,7 @@ function parse_admins(t, msg) {
 	const kv = {};
 	for (let i = 1; i < length(parts); i++) {
 		const m = match(parts[i], /^([a-z_]+)=([A-Za-z0-9_,.-]+)$/);
-		if (!m || !ADMIN_KEYS[m[1]]) return null;
+		if (!m || !ADMIN_KEYS[m[1]] || kv[m[1]] != null) return null;
 		kv[m[1]] = m[2];
 	}
 	const actor = admin_user(kv.actor);
@@ -196,10 +196,13 @@ function parse_admins(t, msg) {
 				`${target} by ${actor}`, null, 'easywrt-admins');
 		const bits = [];
 		if (kv.changed && kv.changed != 'none') {
+			let saw_disabled = false;
 			for (let f in split(kv.changed, ',')) {
 				if (!ADMIN_FIELDS[f]) return null;
+				if (f == 'disabled') saw_disabled = true;
 				push(bits, f == 'display_name' ? 'display name' : f == 'disabled' ? (kv.disabled == '1' ? 'disabled' : 'enabled') : f);
 			}
+			if (saw_disabled && kv.disabled != '0' && kv.disabled != '1') return null;
 		}
 		if (!length(bits)) {
 			if (kv.role) {
@@ -654,6 +657,10 @@ export function recent() {
 	return read_log().events;
 };
 
-export function snapshot() {
-	return gather();
+export function snapshot(opts) {
+	const doc = gather();
+	if (opts?.include_admins === true)
+		return doc;
+	doc.events = filter(doc.events, (e) => e.source != 'easywrt-admins');
+	return doc;
 };

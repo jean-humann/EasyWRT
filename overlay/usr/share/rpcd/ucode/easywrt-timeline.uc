@@ -3,6 +3,8 @@
 
 import { snapshot } from 'cortex.timeline';
 
+let bus;
+
 function optional(name) {
 	try {
 		let load = loadstring("import * as mod from '" + name + "'; return mod;");
@@ -28,11 +30,26 @@ function changes(req) {
 	catch (e) { return empty; }
 }
 
+function events(req) {
+	let sid = req?.args?.ubus_rpc_session;
+	let denied = () => snapshot({ include_admins: false });
+	if (type(sid) != 'string' || !length(sid))
+		return denied();
+	try { bus ??= require('ubus').connect(); } catch (e) { bus = null; }
+	if (!bus)
+		return denied();
+	let call = bus.defer('session', 'access', {
+		ubus_rpc_session: sid, scope: 'ubus', object: 'easywrt.admins', function: 'list'
+	}, (rc, res) => {
+		let allowed = rc == 0 && type(res) == 'object' && res.access === true;
+		req.reply(snapshot({ include_admins: allowed }));
+	});
+	return call ?? denied();
+}
+
 const methods = {
 	events: {
-		call: function() {
-			return snapshot();
-		}
+		call: events
 	},
 	state: {
 		args: { time: 0 },
