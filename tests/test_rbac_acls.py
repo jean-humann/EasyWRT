@@ -212,6 +212,11 @@ class RbacAclTest(unittest.TestCase):
             {'apply', 'pause', 'resume', 'disable', 'recover'},
         )
 
+    def test_wifi_acl_grants_safe_wireless_status_for_data_helper(self):
+        acl = load_acl('easywrt-wifi.json')
+        self.assertEqual(set(acl['read']['ubus']['easywrt.wireless']), {'status'})
+        self.assertNotIn('write', acl['read'])
+
     def test_legacy_luci_app_cortex_acl_preserved(self):
         acl = load_acl('luci-app-cortex.json')
         self.assertIn('read', acl)
@@ -220,7 +225,9 @@ class RbacAclTest(unittest.TestCase):
         self.assertIn('network', acl['read']['uci'])
         self.assertIn('system', acl['write']['uci'])
         self.assertIn('cortex.live', acl['read']['ubus'])
-        self.assertIn('/usr/libexec/easywrt-backup', acl['write']['file'])
+        self.assertEqual(acl['write']['file'], {'/usr/libexec/easywrt-backup': ['exec']})
+        self.assertEqual(set(acl['read']['ubus']['easywrt.wireless']), {'status'})
+        self.assertEqual(set(acl['read']['ubus']['easywrt.logs']), {'read', 'events'})
 
     def test_new_acls_are_owned_by_core_package(self):
         with tempfile.TemporaryDirectory() as tmp:

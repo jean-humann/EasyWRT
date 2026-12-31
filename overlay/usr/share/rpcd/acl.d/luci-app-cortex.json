@@ -96,6 +96,9 @@
 				"easywrt.logs": [
 					"read",
 					"events"
+				],
+				"easywrt.wireless": [
+					"status"
 				]
 			},
 			"file": {
@@ -159,9 +162,7 @@
 		},
 		"write": {
 			"file": {
-				"/usr/libexec/easywrt-backup": [
-					"exec"
-				]
+				"/usr/libexec/easywrt-backup": [ "exec" ]
 			},
 			"ubus": {
 				"easywrt.update": [
