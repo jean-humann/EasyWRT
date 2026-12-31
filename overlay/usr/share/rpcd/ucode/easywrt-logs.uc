@@ -25,7 +25,8 @@ function read_log() {
 				bytes -= length(shift(lines));
 			}
 		}
-		p.close();
+		const rc = p.close();
+		if (type(rc) != 'int' || rc != 0) return { ok: false, text: '' };
 	} catch (e) {
 		try { if (p) p.close(); } catch (e2) {}
 		return { ok: false, text: '' };

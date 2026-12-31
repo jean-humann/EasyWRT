@@ -147,6 +147,15 @@ class ReadonlyRpcTest(unittest.TestCase):
                 self.assertIn('MARK-0201', got['ev'])
                 self.assertIn('MARK-1200', got['ev'])
 
+    def test_log_rpc_reports_failed_logread(self):
+        for binary in BUILDS:
+            with self.subTest(binary=binary), tempfile.TemporaryDirectory() as tmp:
+                got = self.run_logs(binary, Path(tmp), None, 'exit 1\n')
+                self.assertFalse(got['raw_ok'])
+                self.assertEqual(got['raw_text'], '')
+                self.assertFalse(got['ev_ok'])
+                self.assertEqual(got['ev'], '')
+
     def test_wireless_filter_allows_only_non_secret_fields(self):
         raw = {
             'radio0': {
