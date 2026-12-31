@@ -1082,7 +1082,7 @@ return view.extend({
 	settings(c) {
 		const box = E('div', {}, [ cui.section(null, [ E('span', { 'class': 'u-muted' }, [ _('Loading…') ]) ]) ]);
 
-		Promise.all([ uci.load('dhcp'), uci.load('firewall'), uci.load('network').catch(() => null) ]).then(() => dom.content(box, this.actions(c)), (e) =>
+		Promise.all([ uci.load('dhcp'), uci.load('firewall'), uci.load('network') ]).then(() => dom.content(box, this.actions(c)), (e) =>
 			dom.content(box, cui.section(null, [ E('span', { 'class': 'u-bad' }, [ e.message ]) ])));
 
 		const identity = this.identity(c);
@@ -1209,7 +1209,8 @@ return view.extend({
 		const synthetic = c.mac == '00:00:00:00:00:00';
 		/* a VPN client's rules use this device's reserved address */
 		const vpnClient = uci.sections('network', 'interface').find((s) => s.cortex_vpn === s['.name'] &&
-			L.toArray(s.cortex_devices).some((m) => String(m).toUpperCase() == macUpper));
+			L.toArray(s.cortex_devices).some((m) => String(m).toUpperCase() == macUpper || hosts.some((h) =>
+				L.toArray(h.mac).join(' ').toUpperCase().split(/\s+/).indexOf(String(m).toUpperCase()) >= 0)));
 		const vpnWhy = vpnClient ? _('This device uses the VPN client "%s". Remove it there first, under Settings › VPN.').format(vpnClient.cortex_name || vpnClient['.name']) : null;
 		const ipIn = E('input', { 'type': 'text', 'class': 'cbi-input-text', 'value': host?.ip || c.ip || '', 'placeholder': '192.168.1.100', 'aria-label': _('Fixed IP Address') });
 		const dnsIn = E('input', { 'type': 'text', 'class': 'cbi-input-text', 'value': host?.name || '', 'placeholder': String(c.hostname || c.name || '').replace(/[^A-Za-z0-9-]/g, '-'), 'aria-label': _('Local DNS Record') });
