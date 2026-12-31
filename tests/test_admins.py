@@ -1056,6 +1056,103 @@ print(sprintf('%J', { created_ok: created.ok, failures, limited, after_wait }));
         self.assertEqual(out['limited'], {'ok': False, 'error': 'rate_limited'})
         self.assertEqual(out['after_wait'], {'ok': True, 'revoked_sessions': 0})
 
+    def test_step_up_rate_limit_persists_and_recovers_from_damage(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            state = Path(tmp) / 'stepup.json'
+            path_lit = json.dumps(str(state))
+
+            first = self.run_ucode(r'''
+let env = make_env();
+env.deps.step_up_path = __STATE__;
+let t = 1700000000;
+env.deps.now = () => t;
+let failures = [];
+for (let i = 0; i < 5; i++)
+	push(failures, admins.change_my_password({
+		ubus_rpc_session: 'sid_root_main_000000000000000001',
+		current_password: 'WrongPass123!',
+		new_password: 'NewPass123!'
+	}, env.deps));
+let limited = admins.change_my_password({
+	ubus_rpc_session: 'sid_root_main_000000000000000001',
+	current_password: 'RootPass123!',
+	new_password: 'NewPass123!'
+}, env.deps);
+print(sprintf('%J', { failures, limited }));
+'''.replace('__STATE__', path_lit))
+            self.assertEqual([r['error'] for r in first['failures']], ['invalid_password'] * 5)
+            self.assertEqual(first['limited'], {'ok': False, 'error': 'rate_limited'})
+            self.assertEqual(stat.S_IMODE(state.stat().st_mode), 0o600)
+            saved = json.loads(state.read_text())
+            self.assertEqual(saved['root']['count'], 5)
+            self.assertEqual(saved['root']['locked_until'], 1700000030)
+
+            # A new process (rpcd reload) must still see the lock, then clear it after expiry.
+            second = self.run_ucode(r'''
+let env = make_env();
+env.deps.step_up_path = __STATE__;
+let t = 1700000000;
+env.deps.now = () => t;
+let limited = admins.change_my_password({
+	ubus_rpc_session: 'sid_root_main_000000000000000001',
+	current_password: 'RootPass123!',
+	new_password: 'NewPass123!'
+}, env.deps);
+t += 31;
+let after_wait = admins.change_my_password({
+	ubus_rpc_session: 'sid_root_main_000000000000000001',
+	current_password: 'RootPass123!',
+	new_password: 'NewPass123!'
+}, env.deps);
+print(sprintf('%J', { limited, after_wait }));
+'''.replace('__STATE__', path_lit))
+            self.assertEqual(second['limited'], {'ok': False, 'error': 'rate_limited'})
+            self.assertEqual(second['after_wait'], {'ok': True, 'revoked_sessions': 0})
+            self.assertEqual(json.loads(state.read_text()), {})
+
+            # A damaged state file is ignored and replaced by the next write.
+            state.write_text('{not json')
+            state.chmod(0o600)
+            damaged = self.run_ucode(r'''
+let env = make_env();
+env.deps.step_up_path = __STATE__;
+env.deps.now = () => 1700000000;
+let wrong = admins.change_my_password({
+	ubus_rpc_session: 'sid_root_main_000000000000000001',
+	current_password: 'WrongPass123!',
+	new_password: 'NewPass123!'
+}, env.deps);
+let good = admins.change_my_password({
+	ubus_rpc_session: 'sid_root_main_000000000000000001',
+	current_password: 'RootPass123!',
+	new_password: 'NewPass123!'
+}, env.deps);
+print(sprintf('%J', { wrong, good }));
+'''.replace('__STATE__', path_lit))
+            self.assertEqual(damaged['wrong'], {'ok': False, 'error': 'invalid_password'})
+            self.assertEqual(damaged['good'], {'ok': True, 'revoked_sessions': 0})
+            self.assertEqual(json.loads(state.read_text()), {})
+            self.assertEqual(stat.S_IMODE(state.stat().st_mode), 0o600)
+
+            # A missing file is recreated atomically with root-only permissions.
+            state.unlink()
+            missing = self.run_ucode(r'''
+let env = make_env();
+env.deps.step_up_path = __STATE__;
+env.deps.now = () => 1700000000;
+let failures = [];
+for (let i = 0; i < 5; i++)
+	push(failures, admins.change_my_password({
+		ubus_rpc_session: 'sid_root_main_000000000000000001',
+		current_password: 'WrongPass123!',
+		new_password: 'NewPass123!'
+	}, env.deps));
+print(sprintf('%J', { failures }));
+'''.replace('__STATE__', path_lit))
+            self.assertEqual([r['error'] for r in missing['failures']], ['invalid_password'] * 5)
+            self.assertEqual(stat.S_IMODE(state.stat().st_mode), 0o600)
+            self.assertEqual(json.loads(state.read_text())['root']['count'], 5)
+
     def test_rpcd_plugin_uses_deferred_ubus_without_deadlock(self):
         fake_ubus = r'''
 'use strict';

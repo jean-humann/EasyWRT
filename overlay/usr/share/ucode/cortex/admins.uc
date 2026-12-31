@@ -21,6 +21,8 @@ export const MAX_TIMEOUT = 86400;
 export const DEFAULT_TIMEOUT = 3600;
 export const STEP_UP_MAX_FAILURES = 5;
 export const STEP_UP_LOCK_SECONDS = 30;
+const STEP_UP_STATE_PATH = '/var/run/easywrt-admins-stepup.json';
+const STEP_UP_STATE_MAX = 8192;
 
 const ZERO_SID = '00000000000000000000000000000000';
 const SALT_ALPHABET = './0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz';
@@ -364,6 +366,7 @@ function resolve_deps(overrides) {
 		reload_rpcd: d.reload_rpcd ?? default_reload_rpcd,
 		chmod_config: d.chmod_config ?? default_chmod_config,
 		audit: d.audit ?? default_audit,
+		step_up_path: d.step_up_path ?? STEP_UP_STATE_PATH,
 		now: d.now ?? (() => time())
 	};
 }
@@ -760,9 +763,91 @@ export function whoami(args, overrides) {
 
 let step_up_failures = {};
 
+function private_step_up_file(st, max) {
+	return !!st && st.type == 'file' && st.nlink == 1 && st.size <= max &&
+		!st.perm.group_read && !st.perm.group_write &&
+		!st.perm.other_read && !st.perm.other_write;
+}
+
+function valid_step_up_entry(e) {
+	return type(e) == 'object' && e != null &&
+		type(e.first) == 'int' && e.first >= 0 &&
+		type(e.count) == 'int' && e.count >= 0 && e.count <= 1000 &&
+		type(e.locked_until) == 'int' && e.locked_until >= 0;
+}
+
+function load_step_up_state(d) {
+	let path = d.step_up_path;
+	try {
+		let st = fs.lstat(path);
+		if (!st || !private_step_up_file(st, STEP_UP_STATE_MAX))
+			return null;
+		let raw = fs.readfile(path, STEP_UP_STATE_MAX + 1);
+		if (type(raw) != 'string' || !length(raw) || length(raw) > STEP_UP_STATE_MAX)
+			return null;
+		let obj = json(raw);
+		if (type(obj) != 'object' || obj == null || type(obj) == 'array')
+			return null;
+		let out = {};
+		for (let u, e in obj) {
+			if (type(u) != 'string' || !length(u) || length(u) > 128)
+				continue;
+			if (!valid_step_up_entry(e))
+				continue;
+			out[u] = { first: e.first, count: e.count, locked_until: e.locked_until };
+		}
+		return out;
+	} catch (e) {
+		return null;
+	}
+}
+
+function save_step_up_state(state, d) {
+	let path = d.step_up_path;
+	let data;
+	try { data = sprintf('%J', state); } catch (e) { return false; }
+	if (type(data) != 'string' || length(data) > STEP_UP_STATE_MAX)
+		return false;
+	for (let attempt = 0; attempt < 16; attempt++) {
+		let tmp = path + '.tmp.' + time() + '.' + clock(true)[1] + '.' + attempt;
+		try {
+			let f = fs.open(tmp, 'wx', 0o600);
+			if (!f) continue;
+			let ok = f.write(data) == length(data);
+			if (ok) f.flush();
+			f.close();
+			if (ok) fs.chmod(tmp, 0o600);
+			let tst = fs.lstat(tmp);
+			if (!ok || !private_step_up_file(tst, STEP_UP_STATE_MAX) || tst.size != length(data)) {
+				fs.unlink(tmp);
+				return false;
+			}
+			let cur = fs.lstat(path);
+			if (cur && !private_step_up_file(cur, STEP_UP_STATE_MAX)) {
+				fs.unlink(tmp);
+				return false;
+			}
+			if (fs.rename(tmp, path))
+				return true;
+			fs.unlink(tmp);
+			return false;
+		} catch (e) {
+			try { fs.unlink(tmp); } catch (e2) {}
+			return false;
+		}
+	}
+	return false;
+}
+
 function verify_step_up(username, candidate, login, meta, d) {
 	let now = d.now();
-	let st = step_up_failures[username];
+	let failures = load_step_up_state(d);
+	if (failures == null)
+		failures = step_up_failures;
+	else
+		step_up_failures = failures;
+	let st = failures[username];
+	let had_st = st != null;
 	if (st && st.locked_until > now)
 		return { ok: false, error: 'rate_limited' };
 	if (st && now - st.first > STEP_UP_LOCK_SECONDS)
@@ -773,10 +858,21 @@ function verify_step_up(username, candidate, login, meta, d) {
 		st.count++;
 		if (st.count >= STEP_UP_MAX_FAILURES)
 			st.locked_until = now + STEP_UP_LOCK_SECONDS;
-		step_up_failures[username] = st;
+		failures[username] = st;
+		for (let u, e in failures) {
+			if (u == username || type(e) != 'object' || e == null)
+				continue;
+			if (e.locked_until <= now && now - e.first > STEP_UP_LOCK_SECONDS)
+				delete failures[u];
+		}
+		step_up_failures = failures;
+		save_step_up_state(failures, d);
 		return { ok: false, error: 'invalid_password' };
 	}
-	delete step_up_failures[username];
+	delete failures[username];
+	step_up_failures = failures;
+	if (had_st)
+		save_step_up_state(failures, d);
 	return { ok: true };
 };
 
