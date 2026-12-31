@@ -139,11 +139,11 @@ return view.extend({
 		const admin = tree?.children?.admin?.children;
 		const viewPerm = !(typeof L != 'undefined' && typeof L.hasViewPermission == 'function' && L.hasViewPermission() === false);
 		const devNode = admin?.devices;
-		this.devicesWritable = viewPerm && (!tree || !devNode || (devNode.satisfied !== false && devNode.readonly !== true));
+		this.devicesWritable = viewPerm && await set.canWrite([ 'admin', 'devices' ]);
 		this.flash = admin?.system?.children?.flash;
 		const wifi = admin?.settings?.children?.wifi;
 		this.wifiRoute = !!wifi && wifi.satisfied !== false;
-		this.wifiWritable = viewPerm && this.wifiRoute && wifi.readonly !== true;
+		this.wifiWritable = viewPerm && this.wifiRoute && await set.canWrite([ 'admin', 'settings', 'wifi' ]);
 		const chanaiNode = wifi?.children?.chanai;
 		const hasChildren = !!wifi && Object.prototype.hasOwnProperty.call(wifi, 'children');
 		this.chanaiRoute = this.wifiRoute && (hasChildren
@@ -163,7 +163,7 @@ return view.extend({
 		const activityMod = this.activityRoute ? await optionalModule('cortex.activity', (m) => m && typeof m.snapshot == 'function') : null;
 		this.activityAvailable = !!activityMod || (typeof dnsActivity !== 'undefined' && dnsActivity && typeof dnsActivity.snapshot == 'function');
 		this.apRoute = !!apModule && !!aps && aps.satisfied !== false;
-		this.manageAPs = this.apRoute && !aps.readonly;
+		this.manageAPs = this.apRoute && await set.canWrite([ 'admin', 'settings', 'accesspoints' ]);
 		if (!this.apRoute) apModule = null;
 		return Promise.all([ data.useStyles(), snapshot(false) ]).then(([, snap]) => snap);
 	},

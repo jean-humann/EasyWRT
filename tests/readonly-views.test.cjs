@@ -801,6 +801,39 @@ test('devices.js hides settings tab in read-only mode and handles denied UCI loa
 	assert.match(el.textContent, /not available|unavailable|permission|access/i);
 });
 
+test('devices.js fails closed when the menu tree cannot be loaded or the node is missing', async () => {
+	const h = createHarness({ noMenuLoad: true });
+	const d = h.load('view/cortex/devices', { releases: {}, chart: {}, vui: {} });
+	await d.load();
+	assert.equal(d.devicesWritable, true, 'without LuCI menu API the page keeps its old behaviour');
+
+	const denied = createHarness({ menuTree: makeMenuTree(['admin', 'settings', 'internet'], { satisfied: true }) });
+	const d2 = denied.load('view/cortex/devices', { releases: {}, chart: {}, vui: {} });
+	await d2.load();
+	assert.equal(d2.devicesWritable, false);
+	assert.equal(d2.wifiWritable, false);
+
+	const failed = createHarness({ menuTree: null });
+	failed.env.ui.menu.load = async () => { throw new Error('menu failed'); };
+	const d3 = failed.load('view/cortex/devices', { releases: {}, chart: {}, vui: {} });
+	await d3.load();
+	assert.equal(d3.devicesWritable, false);
+	assert.equal(d3.wifiWritable, false);
+
+	const ro = createHarness({ menuTree: makeMenuTree(['admin', 'devices'], { satisfied: true, readonly: true }) });
+	const d4 = ro.load('view/cortex/devices', { releases: {}, chart: {}, vui: {} });
+	await d4.load();
+	assert.equal(d4.devicesWritable, false);
+
+	const rwTree = makeMenuTree(['admin', 'devices'], { satisfied: true });
+	rwTree.children.admin.children.settings = { children: { wifi: { satisfied: true } } };
+	const rw = createHarness({ menuTree: rwTree });
+	const d5 = rw.load('view/cortex/devices', { releases: {}, chart: {}, vui: {} });
+	await d5.load();
+	assert.equal(d5.devicesWritable, true);
+	assert.equal(d5.wifiWritable, true);
+});
+
 test('clients.js hides settings tab in read-only mode, skips UCI load, and handles denied dhcp/firewall UCI gracefully', async () => {
 	const roMenu = {
 		children: {
