@@ -768,6 +768,16 @@ return { connect: connect };
                                  f"const MARKER = '{base / 'events.enabled'}';")
                     )
                     (mod_dir / 'timeline.uc').write_text(src)
+                    # Saved history takes another path than the live log.
+                    (base / 'events.enabled').write_text('')
+                    (mod_dir / 'eventhistory.uc').write_text(
+                        'export function history() { return [\n'
+                        f'{{ time: {ts(2026, 1, 1, 9, 30, 0)}, category: "system", device: "admins", '
+                        'action: "Admin account deleted", detail: "olduser by root", source: "easywrt-admins" },\n'
+                        f'{{ time: {ts(2026, 1, 1, 9, 31, 0)}, category: "system", device: "wan", '
+                        'action: "Saved event", detail: "", source: "netifd" }\n'
+                        ']; };\n'
+                    )
                     (base / 'ubus.uc').write_text(fake_ubus)
                     (base / 'easywrt-timeline.uc').write_text(plugin_src)
                     script = script.replace(str(TIMELINE_PLUGIN), str(base / 'easywrt-timeline.uc'))
@@ -778,7 +788,7 @@ return { connect: connect };
                 for key in ('admin', 'admin_range'):
                     events = out[key]['events']
                     admin_events = [e for e in events if e['source'] == 'easywrt-admins']
-                    self.assertEqual(len(admin_events), 6, key)
+                    self.assertEqual(len(admin_events), 7, key)
                     self.assertTrue(any(e['action'] == 'Admin account created' for e in admin_events))
                     self.assertTrue(any(e['action'] == 'SSH key added' for e in admin_events))
                     self.assertTrue(any(e['action'] == 'SSH settings updated' for e in admin_events))
@@ -793,6 +803,8 @@ return { connect: connect };
                         events = out[key]['events']
                         self.assertEqual([e for e in events if e['source'] == 'easywrt-admins'], [], key)
                         self.assertTrue(any(e['action'] == 'WAN up' for e in events), key)
+                        self.assertNotIn('olduser', json.dumps(out[key]), key)
+                    self.assertTrue(any(e['action'] == 'Saved event' for e in out[role]['events']), role)
 
 
 if __name__ == '__main__':
