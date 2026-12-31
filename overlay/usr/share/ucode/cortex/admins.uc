@@ -477,10 +477,6 @@ function build_account(username, login, meta, session_counts, current_user, defa
 	let disabled = username == 'root' ? (login?.password == '!') :
 		(is_bool_true(meta?.disabled) || login?.password == '!');
 	let timeout = default_timeout;
-	if (login?.timeout != null) {
-		let tv = validate_timeout(login.timeout);
-		if (tv.ok) timeout = tv.value;
-	}
 	let created = 0;
 	if (meta?.created_at != null && match('' + meta.created_at, /^[0-9]+$/))
 		created = +meta.created_at;
@@ -1215,20 +1211,16 @@ export function set_timeout(args, overrides) {
 		c.set(ADMINS_CONF, 'main', 'settings');
 	c.set(ADMINS_CONF, 'main', 'session_timeout', '' + tv.value);
 
-	let rpcd_secs = [];
-	c.foreach(RPCD_CONF, 'login', (s) => push(rpcd_secs, s['.name']));
-	for (let sec in rpcd_secs)
-		c.set(RPCD_CONF, sec, 'timeout', '' + tv.value);
+	// LuCI passes luci.sauth.sessiontime to rpcd session.login.
+	if (c.get('luci', 'sauth') == null)
+		c.set('luci', 'sauth', 'internal');
+	c.set('luci', 'sauth', 'sessiontime', '' + tv.value);
 
+	if (!c.commit('luci'))
+		return { ok: false, error: 'commit_failed' };
 	if (!c.commit(ADMINS_CONF))
 		return { ok: false, error: 'commit_failed' };
 	d.chmod_config(ADMINS_PATH);
-	if (length(rpcd_secs)) {
-		if (!c.commit(RPCD_CONF))
-			return { ok: false, error: 'commit_failed' };
-		d.chmod_config(RPCD_PATH);
-		d.reload_rpcd();
-	}
 
 	d.audit('session_timeout_updated actor=' + auth.caller.username + ' timeout=' + tv.value);
 	return { ok: true, timeout: tv.value };

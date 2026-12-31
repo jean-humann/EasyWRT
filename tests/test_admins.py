@@ -755,7 +755,8 @@ print(sprintf('%J', {
 	timeout_bad,
 	timeout_ok,
 	session_timeout: listed_after.session_timeout,
-	root_timeout: env.store.data.rpcd[0].timeout
+	root_timeout: env.store.data.rpcd[0].timeout,
+	luci_sessiontime: env.store.data.luci?.[0]?.sessiontime
 }));
 ''')
         serialized = json.dumps(out['s1'])
@@ -784,7 +785,29 @@ print(sprintf('%J', {
         self.assertEqual(out['timeout_bad'], {'ok': False, 'error': 'invalid_timeout'})
         self.assertEqual(out['timeout_ok'], {'ok': True, 'timeout': 1800})
         self.assertEqual(out['session_timeout'], 1800)
-        self.assertEqual(out['root_timeout'], '1800')
+        self.assertIsNone(out['root_timeout'])
+        self.assertEqual(out['luci_sessiontime'], '1800')
+
+    def test_global_timeout_ignores_stale_per_login_option(self):
+        out = self.run_ucode(r'''
+let env = make_env({
+	uci: {
+		rpcd: [
+			{ '.name': 'root_login', '.type': 'login', username: 'root', password: '$p$root', timeout: '9999', read: [ '*' ], write: [ '*' ] }
+		],
+		'easywrt-admins': [
+			{ '.name': 'main', '.type': 'settings', session_timeout: '1800' }
+		]
+	}
+});
+let listed = admins.list({ ubus_rpc_session: 'sid_root_main_000000000000000001' }, env.deps);
+print(sprintf('%J', {
+	session_timeout: listed.session_timeout,
+	root_timeout: listed.accounts[0].timeout
+}));
+''')
+        self.assertEqual(out['session_timeout'], 1800)
+        self.assertEqual(out['root_timeout'], 1800)
 
     def test_step_up_password_attempts_are_rate_limited_per_account(self):
         out = self.run_ucode(r'''
