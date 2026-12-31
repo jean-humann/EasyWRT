@@ -381,6 +381,16 @@ return baseclass.extend({
 						}
 						return;
 					}
+					if (res?.saved === true && (res.error === 'session_list_failed' || res.error === 'session_destroy_failed')) {
+						if (active) {
+							active = false;
+							if (form.isConnected)
+								ui.hideModal?.();
+							if (typeof ui.addNotification == 'function')
+								ui.addNotification(null, E('p', {}, [ _('Password changed, but some sessions may still be signed in.') ]), 'warning');
+						}
+						return;
+					}
 					if (!active)
 						return;
 					saveBtn.disabled = false;

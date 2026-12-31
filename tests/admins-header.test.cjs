@@ -183,6 +183,46 @@ test('header displays username and role and runs self-service password modal for
   assert.deepEqual(notifications, [{ text: 'Password updated.', kind: 'info' }]);
 });
 
+test('password modal closes and warns when password changed but sessions could not be revoked', async () => {
+  for (const error of ['session_list_failed', 'session_destroy_failed']) {
+    const { document, notifications, getModal } = await mountHeader({
+      whoamiImpl: async () => ({
+        ok: true, username: 'alice', role: 'network_admin', role_label: 'Network Admin',
+        display_name: '', is_root: false, can_manage_admins: false
+      }),
+      changePwImpl: async () => ({ ok: false, error, saved: true })
+    });
+    document.querySelector('#u-usermenu .u-um-pw').click();
+    const modal = getModal();
+    modal.querySelector('#u-pw-cur').value = 'OldPass123!';
+    modal.querySelector('#u-pw-new').value = 'NewPass123!';
+    modal.querySelector('#u-pw-confirm').value = 'NewPass123!';
+    modal.querySelector('form').dispatchEvent(new modal.ownerDocument.defaultView.Event('submit', { cancelable: true }));
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(getModal(), null);
+    assert.deepEqual(notifications, [{ text: 'Password changed, but some sessions may still be signed in.', kind: 'warning' }]);
+  }
+});
+
+test('password modal stays open when a session error was not saved', async () => {
+  const { document, notifications, getModal } = await mountHeader({
+    whoamiImpl: async () => ({
+      ok: true, username: 'alice', role: 'network_admin', role_label: 'Network Admin',
+      display_name: '', is_root: false, can_manage_admins: false
+    }),
+    changePwImpl: async () => ({ ok: false, error: 'session_list_failed' })
+  });
+  document.querySelector('#u-usermenu .u-um-pw').click();
+  const modal = getModal();
+  modal.querySelector('#u-pw-cur').value = 'OldPass123!';
+  modal.querySelector('#u-pw-new').value = 'NewPass123!';
+  modal.querySelector('#u-pw-confirm').value = 'NewPass123!';
+  modal.querySelector('form').dispatchEvent(new modal.ownerDocument.defaultView.Event('submit', { cancelable: true }));
+  await new Promise(resolve => setImmediate(resolve));
+  assert.ok(getModal());
+  assert.equal(notifications.length, 0);
+});
+
 test('header displays Viewer identity and offers Change password', async () => {
   const { document } = await mountHeader({
     whoamiImpl: async () => ({
