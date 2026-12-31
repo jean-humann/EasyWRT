@@ -309,16 +309,16 @@ class PilotSplitTest(unittest.TestCase):
             self.assertNotIn('admin/settings/notify', core_menu)
             self.assertEqual(adguard_menu['admin/settings/protection']['action']['path'], 'cortex/set/protection')
             self.assertEqual(adguard_menu['admin/settings/protection']['depends']['acl'],
-                             ['luci-app-cortex', 'easywrt-protection'])
+                             ['easywrt-protection'])
             self.assertEqual(usteer_menu['admin/settings/profiles']['action']['path'], 'cortex/set/profiles')
             self.assertEqual(usteer_menu['admin/settings/profiles']['depends']['acl'],
-                             ['luci-app-cortex', 'easywrt-profiles'])
+                             ['easywrt-profiles'])
             self.assertEqual(ap_menu['admin/settings/accesspoints']['action']['path'], 'cortex/set/accesspoints')
             self.assertEqual(ap_menu['admin/settings/accesspoints']['depends']['acl'],
-                             ['luci-app-cortex', 'easywrt-aps'])
+                             ['easywrt-aps'])
             self.assertEqual(wifi_menu['admin/settings/wifi']['action']['path'], 'cortex/set/wifi')
             self.assertEqual(wifi_menu['admin/settings/wifi']['depends']['acl'],
-                             ['luci-app-cortex', 'easywrt-wifi'])
+                             ['easywrt-wifi'])
             first = {name: (out / name).read_bytes() for name in (
                 'easywrt-core-files.tar.gz', 'easywrt-addon-speedtest-files.tar.gz',
                 'easywrt-multiap-files.tar.gz', 'easywrt-wifi-files.tar.gz',
