@@ -85,8 +85,8 @@ return view.extend({
 					[ _('Name'), (s) => s.cortex_name || s['.name'] ],
 					[ _('Status'), (s) => this.clientStatus(s) ],
 					[ _('Networks'), (s) => L.toArray(s.cortex_networks).map((n) => data.netLabel(n)).join(', ') || '-' ],
-					[ _('Devices'), (s) => this.clientDeviceNames(s) ],
-					[ _('Kill switch'), (s) => s.cortex_killswitch == '0' ? _('Off') : _('On') ],
+					[ _('Devices'), (s) => this.writable ? String(L.toArray(s.cortex_devices).length) : this.clientDeviceNames(s) ],
+					...(!this.writable ? [ [ _('Kill switch'), (s) => s.cortex_killswitch == '0' ? _('Off') : _('On') ] ] : []),
 					[ _('Endpoint'), (s) => this.clientEndpoint(s), 'hide-sm' ],
 					[ _('Last Handshake'), (s) => this.clientHandshake(s), 'hide-sm' ]
 				], wg.clientIfaces(), this.writable ? (s) => this.editClient(s) : null, _('No VPN clients yet.'))

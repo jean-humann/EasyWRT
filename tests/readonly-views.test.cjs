@@ -847,6 +847,12 @@ test('vpn.js enforces read-only UI and blocks server/peer/client creation and ed
 	assert.doesNotMatch(root.textContent, /VPN-PRIVATE-KEY/);
 	assert.doesNotMatch(root.textContent, /VPN-CLIENT-KEY/);
 	assert.doesNotMatch(root.textContent, /VPN-CLIENT-PSK/);
+	// Administrators keep the device count and get no extra columns.
+	const adminText = vpn.render(Object.assign([ ...loaded ], { 8: true })).textContent;
+	assert.match(adminText, /Remote office/);
+	assert.doesNotMatch(adminText, /Kill switch/);
+	assert.doesNotMatch(adminText, /AA:BB:CC:DD:EE:FF/);
+	vpn.writable = false;
 	vpn.editServer({ id: 'wg0' });
 	vpn.createPeer('wg0');
 	vpn.editPeer('wg0', { id: 'p1' });
