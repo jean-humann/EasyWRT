@@ -1,7 +1,9 @@
 // rpcd ucode plugin: object "easywrt.timeline", recent local events and device state.
 'use strict';
 
-import { snapshot } from 'cortex.timeline';
+import { snapshot, range } from 'cortex.timeline';
+
+let bus;
 
 function optional(name) {
 	try {
@@ -28,11 +30,32 @@ function changes(req) {
 	catch (e) { return empty; }
 }
 
+function events(req) {
+	const args = req?.args ?? {};
+	const read = (include_admins) => {
+		if (!args.from && !args.to)
+			return snapshot({ include_admins: include_admins });
+		return range(args.from, args.to, { include_admins: include_admins });
+	};
+	let sid = args.ubus_rpc_session;
+	if (type(sid) != 'string' || !length(sid))
+		return read(false);
+	try { bus ??= require('ubus').connect(); } catch (e) { bus = null; }
+	if (!bus)
+		return read(false);
+	let call = bus.defer('session', 'access', {
+		ubus_rpc_session: sid, scope: 'ubus', object: 'easywrt.admins', function: 'list'
+	}, (rc, res) => {
+		let allowed = rc == 0 && type(res) == 'object' && res.access === true;
+		req.reply(read(allowed));
+	});
+	return call ?? read(false);
+}
+
 const methods = {
 	events: {
-		call: function() {
-			return snapshot();
-		}
+		args: { from: 0, to: 0 },
+		call: events
 	},
 	state: {
 		args: { time: 0 },

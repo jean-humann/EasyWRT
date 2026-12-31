@@ -8,7 +8,6 @@
 		},
 		"depends": {
 			"acl": [
-				"luci-app-cortex",
 				"easywrt-storage"
 			]
 		}

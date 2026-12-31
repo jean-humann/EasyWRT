@@ -7,6 +7,8 @@
 
 import * as admins from 'cortex.admins';
 
+const UBUS_NOT_FOUND = 4;
+
 let bus;
 
 function get_bus() {
@@ -28,23 +30,49 @@ function dispatch(req, fn) {
 		if (rc_get != 0 || type(got) != 'object')
 			return req.reply({ ok: false, error: 'unauthenticated' });
 
+		let sessions_map = {};
 		return u.defer('session', 'list', {}, (rc_list, listed) => {
-			let sessions_map = (rc_list == 0 && type(listed) == 'object') ? listed : {};
+			let list_ok = rc_list == 0;
 			let destroys = [];
+			let queued = {};
+			let done_ids = {};
+			let second_started = false;
+			let second_pass = false;
+			let second_list_failed = false;
+			let extra_ok = 0;
+
+			// Sessions already queued for removal count as gone, so a second
+			// revoke pass in the same request does not destroy them again.
+			function live_sessions() {
+				let out = {};
+				for (let id, sess in sessions_map)
+					if (!queued[id] && !done_ids[id])
+						out[id] = sess;
+				return out;
+			}
+
+			function queue_destroy(id) {
+				if (type(id) != 'string' || !length(id) || done_ids[id] || queued[id])
+					return;
+				queued[id] = true;
+				push(destroys, id);
+			}
+
 			let need_reload = false;
 			let reply_done = false;
 			let result_ready = false;
 			let result = null;
+			let relist = null;
+			let pending_audit = null;
 
 			let deps = {
 				ubus_call: (obj, method, params) => {
 					if (obj == 'session' && method == 'get')
 						return params?.ubus_rpc_session == sid ? got : null;
 					if (obj == 'session' && method == 'list')
-						return sessions_map;
+						return list_ok ? live_sessions() : null;
 					if (obj == 'session' && method == 'destroy') {
-						if (type(params?.ubus_rpc_session) == 'string' && length(params.ubus_rpc_session))
-							push(destroys, params.ubus_rpc_session);
+						queue_destroy(params?.ubus_rpc_session);
 						return {};
 					}
 					return null;
@@ -65,26 +93,101 @@ function dispatch(req, fn) {
 					});
 					if (started === false)
 						done(false);
-				}
+				},
+				after_revoke: (target) => { relist = target; },
+				defer_audit: (fn) => { pending_audit = fn; }
 			};
 
 			let i = 0;
+			let destroyed_ok = 0;
+			let destroyed_failed = 0;
 
 			function finish() {
 				if (reply_done || !result_ready)
 					return;
 				reply_done = true;
+				if (type(result) == 'object' && result != null) {
+					if (second_list_failed) {
+						result.ok = false;
+						result.error = 'session_list_failed';
+						if ('revoked_sessions' in result)
+							result.revoked_sessions = destroyed_ok;
+						if ('revoked' in result)
+							result.revoked = destroyed_ok;
+						if ('revoked_sessions' in result)
+							result.saved = true;
+					} else if (destroyed_failed) {
+						result.ok = false;
+						result.error = 'session_destroy_failed';
+						if ('revoked_sessions' in result)
+							result.revoked_sessions = destroyed_ok;
+						if ('revoked' in result)
+							result.revoked = destroyed_ok;
+						if ('revoked_sessions' in result)
+							result.saved = true;
+					} else if (extra_ok) {
+						if ('revoked_sessions' in result)
+							result.revoked_sessions = (result.revoked_sessions ?? 0) + extra_ok;
+						if ('revoked' in result)
+							result.revoked = (result.revoked ?? 0) + extra_ok;
+					}
+				}
+				if (type(pending_audit) == 'function')
+					pending_audit(!second_list_failed && !destroyed_failed, destroyed_ok);
 				req.reply(result);
 				if (need_reload)
 					system('(sleep 0; /etc/init.d/rpcd reload) >/dev/null 2>&1 </dev/null &');
 			}
 
+			let start_second_list;
+
 			function drain() {
-				if (i >= length(destroys))
+				if (i >= length(destroys)) {
+					if (!second_started && !destroyed_failed && relist &&
+					    type(result) == 'object' && result != null && result.ok === true)
+						return start_second_list();
 					return finish();
+				}
 				let target = destroys[i++];
-				return u.defer('session', 'destroy', { ubus_rpc_session: target }, () => drain());
+				return u.defer('session', 'destroy', { ubus_rpc_session: target }, (rc_destroy) => {
+					// Not found: the session expired or logged out meanwhile.
+					if (rc_destroy == 0 || rc_destroy == UBUS_NOT_FOUND) {
+						done_ids[target] = true;
+						destroyed_ok++;
+						if (second_pass)
+							extra_ok++;
+					} else {
+						destroyed_failed++;
+						delete queued[target];
+					}
+					return drain();
+				});
 			}
+
+			start_second_list = () => {
+				second_started = true;
+				let second_map = {};
+				return u.defer('session', 'list', {}, (rc_second) => {
+					if (rc_second != 0) {
+						second_list_failed = true;
+						return finish();
+					}
+					second_pass = true;
+					let target = relist;
+					for (let id, sess in second_map) {
+						if (type(sess) != 'object' || sess == null)
+							continue;
+						if (target.keep_sid && id == target.keep_sid)
+							continue;
+						if (sess.data?.username == target.username)
+							queue_destroy(id);
+					}
+					return drain();
+				}, (reply) => {
+					if (type(reply) == 'object' && type(reply.ubus_rpc_session) == 'string')
+						second_map[reply.ubus_rpc_session] = reply;
+				});
+			};
 
 			function complete(res) {
 				if (result_ready)
@@ -97,6 +200,9 @@ function dispatch(req, fn) {
 			let ret = fn(a, deps, complete);
 			if (ret != null)
 				complete(ret);
+		}, (reply) => {
+			if (type(reply) == 'object' && type(reply.ubus_rpc_session) == 'string')
+				sessions_map[reply.ubus_rpc_session] = reply;
 		});
 	});
 }

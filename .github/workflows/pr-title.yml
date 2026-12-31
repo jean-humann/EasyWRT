@@ -1,0 +1,29 @@
+name: Pull request title
+
+on:
+  pull_request:
+    types: [opened, edited, reopened, synchronize]
+
+permissions: {}
+
+jobs:
+  check:
+    name: Conventional Commits title
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Check pull request title
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          pattern='^(feat|fix|docs|test|refactor|perf|build|ci|chore|revert|release)(\([a-z0-9][a-z0-9._/-]*\))?!?:[[:space:]]+[^[:space:]].*$'
+          if [[ "$PR_TITLE" =~ $pattern ]]; then
+            exit 0
+          fi
+          printf 'Title: %s\n' "$PR_TITLE"
+          printf '%s\n' \
+            'Expected: type(scope)!: subject' \
+            'Types: feat, fix, docs, test, refactor, perf, build, ci, chore, revert, release' \
+            'Scope: optional, lowercase' \
+            'Example: fix(clients): keep the last known uplink' \
+            'Rules: https://github.com/wpfyorg/EasyWRT/blob/main/CONTRIBUTING.md#pull-requests'
+          exit 1

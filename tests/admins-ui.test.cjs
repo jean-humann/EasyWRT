@@ -67,7 +67,8 @@ async function mountAdminsView({
 	ssh,
 	currentUser = 'root',
 	sessionTimeout = 3600,
-	handlers = {}
+	handlers = {},
+	canWrite
 } = {}) {
 	const { window } = new JSDOM('<!doctype html><html><head></head><body></body></html>', {
 		url,
@@ -85,9 +86,9 @@ async function mountAdminsView({
 
 	const state = {
 		accounts: accounts || [
-			{ username: 'root', role: 'admin', role_label: 'Administrator', display_name: 'Primary', disabled: false, is_root: true, is_current: currentUser === 'root', active_sessions: 1 },
-			{ username: 'alice', role: 'network_admin', role_label: 'Network Admin', display_name: 'Alice Ops', disabled: false, is_root: false, is_current: currentUser === 'alice', active_sessions: 2 },
-			{ username: 'bob', role: 'viewer', role_label: 'Viewer', display_name: '', disabled: true, is_root: false, is_current: currentUser === 'bob', active_sessions: 0 }
+			{ username: 'root', role: 'admin', role_label: 'Administrator', display_name: 'Primary', disabled: false, is_root: true, is_current: currentUser === 'root', active_sessions: 1, last_admin: false },
+			{ username: 'alice', role: 'network_admin', role_label: 'Network Admin', display_name: 'Alice Ops', disabled: false, is_root: false, is_current: currentUser === 'alice', active_sessions: 2, last_admin: false },
+			{ username: 'bob', role: 'viewer', role_label: 'Viewer', display_name: '', disabled: true, is_root: false, is_current: currentUser === 'bob', active_sessions: 0, last_admin: false }
 		],
 		sessions: sessions || [
 			{ session_ref: 's_0123456789abcdef', username: currentUser, role: 'admin', role_label: 'Administrator', timeout: sessionTimeout, expires: 3540, is_current: true },
@@ -135,9 +136,39 @@ async function mountAdminsView({
 		}
 	};
 
+	const RPC_ARGS = {
+		whoami: {},
+		change_my_password: { current_password: '', new_password: '' },
+		list: {},
+		create: { username: '', password: '', role: '', display_name: '', current_password: '' },
+		update: { username: '', role: '', display_name: '', disabled: false, current_password: '' },
+		reset_password: { username: '', new_password: '', current_password: '' },
+		delete: { username: '', current_password: '' },
+		sessions: {},
+		revoke_session: { session_ref: '', allow_current: false },
+		revoke_other_sessions: {},
+		set_timeout: { timeout: 0 }
+	};
 	const rpc = {
-		declare: ({ object, method }) => async (...args) => {
-			rpcCalls.push({ object, method, args });
+		declare: ({ object, method, params = [] }) => async (...args) => {
+			const sent = {};
+			const spec = RPC_ARGS[method];
+			if (spec) {
+				params.forEach((name, i) => {
+					const value = args[i];
+					if (value === undefined)
+						return;
+					if (value === null)
+						throw new Error(`rpc ${method}.${name}: null is invalid`);
+					if (!(name in spec))
+						throw new Error(`rpc ${method}: unexpected argument ${name}`);
+					const expected = typeof spec[name];
+					if (typeof value !== expected || (expected === 'number' && !Number.isInteger(value)))
+						throw new Error(`rpc ${method}.${name}: expected ${expected}`);
+					sent[name] = value;
+				});
+			}
+			rpcCalls.push({ object, method, args, sent });
 			if (handlers[method]) return handlers[method](args, state);
 			if (method === 'list') {
 				return {
@@ -202,6 +233,12 @@ async function mountAdminsView({
 	};
 
 	const set = window.Function(...Object.keys(baseEnv), SET_SRC)(...Object.values(baseEnv));
+	if (canWrite !== undefined) {
+		if (canWrite === null)
+			delete set.canWrite;
+		else
+			set.canWrite = canWrite;
+	}
 	const viewEnv = Object.assign({}, baseEnv, { set });
 	const mod = window.Function(...Object.keys(viewEnv), ADMINS_VIEW_SRC)(...Object.values(viewEnv));
 
@@ -218,6 +255,7 @@ async function mountAdminsView({
 		state,
 		rpcCalls,
 		notifications,
+		ui,
 		getModal: () => modal
 	};
 }
@@ -312,8 +350,8 @@ test('Anti-lockout UI guards protect root, self, non-root root-reset, and last a
 	const h2 = await mountAdminsView({
 		currentUser: 'root',
 		accounts: [
-			{ username: 'soleadmin', role: 'admin', role_label: 'Administrator', display_name: '', disabled: false, is_root: false, is_current: false, active_sessions: 1 },
-			{ username: 'viewer1', role: 'viewer', role_label: 'Viewer', display_name: '', disabled: false, is_root: false, is_current: false, active_sessions: 0 }
+			{ username: 'soleadmin', role: 'admin', role_label: 'Administrator', display_name: '', disabled: false, is_root: false, is_current: false, active_sessions: 1, last_admin: true },
+			{ username: 'viewer1', role: 'viewer', role_label: 'Viewer', display_name: '', disabled: false, is_root: false, is_current: false, active_sessions: 0, last_admin: false }
 		]
 	});
 	const soleDel = h2.root.querySelector('[data-action="delete"][data-user="soleadmin"]');
@@ -350,9 +388,12 @@ test('Account create, edit, disable, reset password, and delete require step-up 
 			update: (args, state) => {
 				const acc = state.accounts.find((a) => a.username === args[0]);
 				if (acc) {
-					acc.role = args[1];
-					acc.display_name = args[2];
-					acc.disabled = args[3];
+					if (args[1] !== undefined && args[1] != null && args[1] !== '')
+						acc.role = args[1];
+					if (typeof args[2] === 'string')
+						acc.display_name = args[2];
+					if (args[3] !== undefined)
+						acc.disabled = args[3];
 				}
 				return { ok: true };
 			},
@@ -389,7 +430,8 @@ test('Account create, edit, disable, reset password, and delete require step-up 
 	submit(form);
 	await flush();
 	assert.ok(h.getModal());
-	assert.equal(err.textContent, 'Current password is incorrect.');
+	assert.match(err.textContent, /Current password is incorrect\./);
+	assert.match(err.textContent, /If root has no password yet, set one first under System\./);
 
 	// Rate-limited step-up shows a clear wait message and keeps the modal open.
 	modal.querySelector('input[name="current_password"]').value = 'RateLimited!';
@@ -417,7 +459,8 @@ test('Account create, edit, disable, reset password, and delete require step-up 
 	await flush();
 	assert.equal(h.getModal(), null);
 	const editCall = h.rpcCalls.find((c) => c.method === 'update');
-	assert.deepEqual(editCall.args, ['alice', 'viewer', 'Alice Net', false, 'RootPass123!']);
+	assert.deepEqual(editCall.sent, { username: 'alice', role: 'viewer', display_name: 'Alice Net', current_password: 'RootPass123!' });
+	assert.equal(editCall.args[3], undefined);
 
 	// 3. Disable alice via row action modal.
 	h.root.querySelector('[data-action="toggle-status"][data-user="alice"]').click();
@@ -428,6 +471,10 @@ test('Account create, edit, disable, reset password, and delete require step-up 
 	assert.equal(h.getModal(), null);
 	const toggleCall = h.rpcCalls.filter((c) => c.method === 'update')[1];
 	assert.equal(toggleCall.args[0], 'alice');
+	assert.equal(toggleCall.args[1], undefined);
+	assert.equal(toggleCall.args[2], undefined);
+	assert.equal('role' in toggleCall.sent, false);
+	assert.equal('display_name' in toggleCall.sent, false);
 	assert.equal(toggleCall.args[3], true);
 
 	// 4. Reset password for alice.
@@ -1012,6 +1059,618 @@ test('Read-only ACL mode shows read-only notice and hides all mutators across Ac
 		assert.equal(h.root.querySelector(`input[name="${name}"]`).disabled, true);
 });
 
+test('Enable/disable sends only enabled state and cannot restore a stale role or display name', async () => {
+	const h = await mountAdminsView({
+		accounts: [
+			{ username: 'root', role: 'admin', role_label: 'Administrator', display_name: 'Primary', disabled: false, is_root: true, is_current: true, active_sessions: 1 },
+			{ username: 'bob', role: 'admin', role_label: 'Administrator', display_name: 'Old Name', disabled: true, is_root: false, is_current: false, active_sessions: 0 }
+		],
+		handlers: {
+			update: (args, state) => {
+				const acc = state.accounts.find((a) => a.username === args[0]);
+				if (acc) {
+					if (args[1] != null && args[1] !== '')
+						acc.role = args[1];
+					if (typeof args[2] === 'string')
+						acc.display_name = args[2];
+					acc.disabled = args[3];
+				}
+				return { ok: true };
+			}
+		}
+	});
+	// Another admin demoted bob while this page was open.
+	h.state.accounts = h.state.accounts.map((a) => a.username == 'bob'
+		? Object.assign({}, a, { role: 'viewer', role_label: 'Viewer', display_name: 'New Name' })
+		: a);
+	h.root.querySelector('[data-action="toggle-status"][data-user="bob"]').click();
+	const modal = h.getModal();
+	modal.querySelector('input[name="current_password"]').value = 'RootPass123!';
+	modal.querySelector('form').dispatchEvent(new h.window.Event('submit', { cancelable: true }));
+	await flush();
+	const call = h.rpcCalls.find((c) => c.method === 'update');
+	assert.deepEqual(call.sent, { username: 'bob', disabled: false, current_password: 'RootPass123!' });
+	assert.equal('role' in call.sent, false);
+	assert.equal('display_name' in call.sent, false);
+	const bob = h.state.accounts.find((a) => a.username === 'bob');
+	assert.equal(bob.role, 'viewer');
+	assert.equal(bob.display_name, 'New Name');
+	assert.equal(bob.disabled, false);
+});
+
+test('Failed account and session reads show errors with retry instead of empty or stale rows', async () => {
+	let failList = true;
+	let failSessions = true;
+	const handlers = {
+		list: (_, state) => failList ? { ok: false, error: 'request_failed' }
+			: { ok: true, current_user: state.currentUser, session_timeout: state.sessionTimeout, session_timeout: state.sessionTimeout, accounts: state.accounts },
+		sessions: (_, state) => failSessions ? { ok: false, error: 'request_failed' }
+			: { ok: true, session_timeout: state.sessionTimeout, sessions: state.sessions }
+	};
+	const h = await mountAdminsView({ handlers });
+	let box = h.root.querySelector('.u-sinfo.warn[role="alert"]');
+	assert.ok(box);
+	assert.match(box.textContent, /did not answer/i);
+	assert.equal(h.root.querySelector('[data-action="add-admin"]'), null);
+	assert.equal(h.root.textContent.includes('No administrator accounts found'), false);
+	failList = false;
+	failSessions = false;
+	box.querySelector('[data-action="retry"]').click();
+	await flush();
+	assert.equal(h.root.querySelector('.u-sinfo.warn[role="alert"]'), null);
+	assert.ok(h.root.textContent.includes('alice'));
+
+	h.root.querySelector('[data-tab="sessions"]').click();
+	failSessions = true;
+	await h.mod.refresh();
+	box = h.root.querySelector('.u-sinfo.warn[role="alert"]');
+	assert.ok(box);
+	assert.match(box.textContent, /did not answer/i);
+	assert.equal(h.root.textContent.includes('No active sessions'), false);
+	assert.equal(h.root.querySelector('[data-action="revoke-session"]'), null);
+	assert.equal(h.root.querySelector('[data-action="revoke-others"]'), null);
+
+	failSessions = false;
+	failList = true;
+	h.root.querySelector('[data-tab="accounts"]').click();
+	await h.mod.refresh();
+	assert.ok(h.root.querySelector('.u-sinfo.warn[role="alert"]'));
+	assert.equal(h.root.textContent.includes('Alice Ops'), false);
+	assert.equal(h.root.querySelector('[data-action="edit"]'), null);
+});
+
+test('Write controls fail closed when the write check is missing, undefined or rejects', async () => {
+	for (const canWrite of [null, () => undefined, () => Promise.reject(new Error('denied'))]) {
+		const h = await mountAdminsView({ canWrite });
+		assert.ok(h.root.querySelector('[data-readonly-note="1"]'));
+		assert.equal(h.root.querySelector('[data-action="add-admin"]'), null);
+		assert.equal(h.root.querySelector('[data-action="edit"]'), null);
+		assert.equal(h.root.querySelector('[data-action="delete"]'), null);
+		assert.equal(h.root.querySelector('[data-action="toggle-status"]'), null);
+	}
+});
+
+test('Password length is checked in UTF-8 bytes and password inputs have no minlength', async () => {
+	let creates = 0;
+	const h = await mountAdminsView({
+		handlers: {
+			create: () => {
+				creates++;
+				return { ok: true };
+			}
+		}
+	});
+	h.root.querySelector('[data-action="add-admin"]').click();
+	let modal = h.getModal();
+	let pw = modal.querySelector('input[name="password"]');
+	assert.equal(pw.hasAttribute('minlength'), false);
+	assert.equal(modal.querySelector('input[name="confirm_password"]').hasAttribute('minlength'), false);
+	// Four emoji are 4 characters but 16 UTF-8 bytes, so the server accepts them.
+	modal.querySelector('input[name="username"]').value = 'charlie';
+	pw.value = '😀'.repeat(4);
+	modal.querySelector('input[name="confirm_password"]').value = '😀'.repeat(4);
+	modal.querySelector('input[name="current_password"]').value = 'RootPass123!';
+	modal.querySelector('form').dispatchEvent(new h.window.Event('submit', { cancelable: true }));
+	await flush();
+	assert.equal(creates, 1);
+	assert.equal(h.getModal(), null);
+
+	// 33 emoji are 33 characters but 132 UTF-8 bytes, so the server rejects them.
+	h.root.querySelector('[data-action="add-admin"]').click();
+	modal = h.getModal();
+	modal.querySelector('input[name="username"]').value = 'dave';
+	pw = modal.querySelector('input[name="password"]');
+	pw.value = '😀'.repeat(33);
+	modal.querySelector('input[name="confirm_password"]').value = '😀'.repeat(33);
+	modal.querySelector('input[name="current_password"]').value = 'RootPass123!';
+	modal.querySelector('form').dispatchEvent(new h.window.Event('submit', { cancelable: true }));
+	await flush();
+	assert.equal(creates, 1);
+	assert.match(modal.querySelector('.u-pw-err').textContent, /128/);
+	modal.querySelector('button[type="button"]').click();
+
+	h.root.querySelector('[data-action="reset-password"][data-user="alice"]').click();
+	modal = h.getModal();
+	assert.equal(modal.querySelector('input[name="new_password"]').hasAttribute('minlength'), false);
+	assert.equal(modal.querySelector('input[name="confirm_password"]').hasAttribute('minlength'), false);
+});
+
+test('Edit sends only changed fields, keeps locked or stale fields untouched, and reports nothing to save', async () => {
+	const h = await mountAdminsView({
+		accounts: [
+			{ username: 'root', role: 'admin', role_label: 'Administrator', display_name: 'Primary', disabled: false, is_root: true, is_current: true, active_sessions: 1, last_admin: false },
+			{ username: 'alice', role: 'admin', role_label: 'Administrator', display_name: 'Old Name', disabled: false, is_root: false, is_current: false, active_sessions: 1, last_admin: false }
+		],
+		handlers: {
+			update: (args, state) => {
+				const acc = state.accounts.find((a) => a.username === args[0]);
+				if (acc) {
+					if (args[1] !== undefined && args[1] !== '') acc.role = args[1];
+					if (typeof args[2] === 'string') acc.display_name = args[2];
+					if (args[3] !== undefined) acc.disabled = args[3];
+				}
+				return { ok: true };
+			}
+		}
+	});
+	const submit = (form) => form.dispatchEvent(new h.window.Event('submit', { cancelable: true }));
+	// Nothing changed: no RPC and a clear message.
+	h.root.querySelector('[data-action="edit"][data-user="alice"]').click();
+	let modal = h.getModal();
+	modal.querySelector('input[name="current_password"]').value = 'RootPass123!';
+	submit(modal.querySelector('form'));
+	await flush();
+	assert.equal(h.rpcCalls.filter((c) => c.method === 'update').length, 0);
+	assert.equal(modal.querySelector('.u-pw-err').textContent, 'Nothing to save.');
+	modal.querySelector('button[type="button"]').click();
+
+	// Another admin demoted and disabled alice; saving only display_name must not restore them.
+	h.state.accounts = h.state.accounts.map((a) => a.username == 'alice'
+		? Object.assign({}, a, { role: 'viewer', role_label: 'Viewer', disabled: true })
+		: a);
+	h.root.querySelector('[data-action="edit"][data-user="alice"]').click();
+	modal = h.getModal();
+	modal.querySelector('input[name="display_name"]').value = 'New Name';
+	modal.querySelector('input[name="current_password"]').value = 'RootPass123!';
+	submit(modal.querySelector('form'));
+	await flush();
+	const edit = h.rpcCalls.find((c) => c.method === 'update');
+	assert.deepEqual(edit.sent, { username: 'alice', display_name: 'New Name', current_password: 'RootPass123!' });
+	assert.equal('role' in edit.sent, false);
+	assert.equal('disabled' in edit.sent, false);
+	const alice = h.state.accounts.find((a) => a.username === 'alice');
+	assert.equal(alice.role, 'viewer');
+	assert.equal(alice.disabled, true);
+	assert.equal(alice.display_name, 'New Name');
+
+	// Locked fields are never sent when editing root's display name.
+	h.root.querySelector('[data-action="edit"][data-user="root"]').click();
+	modal = h.getModal();
+	modal.querySelector('input[name="display_name"]').value = 'Renamed Root';
+	modal.querySelector('input[name="current_password"]').value = 'RootPass123!';
+	submit(modal.querySelector('form'));
+	await flush();
+	const rootEdit = h.rpcCalls.filter((c) => c.method === 'update')[1];
+	assert.deepEqual(rootEdit.sent, { username: 'root', display_name: 'Renamed Root', current_password: 'RootPass123!' });
+});
+
+test('Edit and Reset password dialogs warn before signing out active sessions', async () => {
+	const h = await mountAdminsView();
+	h.root.querySelector('[data-action="edit"][data-user="alice"]').click();
+	let modal = h.getModal();
+	let warn = modal.querySelector('[data-session-warning]');
+	assert.ok(warn);
+	assert.equal(warn.hidden, true);
+	const roleSel = modal.querySelector('select[name="role"]');
+	roleSel.value = 'viewer';
+	roleSel.dispatchEvent(new h.window.Event('change'));
+	assert.equal(warn.hidden, false);
+	assert.match(warn.textContent, /active sessions for this account will be signed out/i);
+	roleSel.value = 'network_admin';
+	roleSel.dispatchEvent(new h.window.Event('change'));
+	assert.equal(warn.hidden, true);
+	const enabled = modal.querySelector('input[name="enabled"]');
+	enabled.checked = false;
+	enabled.dispatchEvent(new h.window.Event('change'));
+	assert.equal(warn.hidden, false);
+	enabled.checked = true;
+	enabled.dispatchEvent(new h.window.Event('change'));
+	assert.equal(warn.hidden, true);
+	modal.querySelector('button[type="button"]').click();
+
+	h.root.querySelector('[data-action="reset-password"][data-user="alice"]').click();
+	modal = h.getModal();
+	warn = modal.querySelector('[data-session-warning]');
+	assert.ok(warn);
+	assert.equal(warn.hidden, false);
+	assert.equal(warn.textContent, 'Active sessions for this account will be signed out.');
+	modal.querySelector('button[type="button"]').click();
+
+	h.root.querySelector('[data-action="reset-password"][data-user="root"]').click();
+	modal = h.getModal();
+	warn = modal.querySelector('[data-session-warning]');
+	assert.ok(warn);
+	assert.equal(warn.hidden, false);
+	assert.equal(warn.textContent, 'Active sessions for this account will be signed out, except your current session.');
+	modal.querySelector('button[type="button"]').click();
+});
+
+test('Account dialogs label their controls, tab focus survives, and stale success does not close a newer dialog', async () => {
+	const h = await mountAdminsView();
+	// Every control in all five dialogs has a programmatic label.
+	const checkLabels = (modal) => {
+		for (const el of modal.querySelectorAll('input, select')) {
+			const labelled = el.closest('label') || (el.id && modal.querySelector(`label[for="${el.id}"]`));
+			assert.ok(labelled, `${el.name || el.type} has no label`);
+		}
+	};
+	h.root.querySelector('[data-action="add-admin"]').click();
+	checkLabels(h.getModal());
+	h.getModal().querySelector('button[type="button"]').click();
+
+	for (const action of ['edit', 'toggle-status', 'reset-password', 'delete']) {
+		const btn = h.root.querySelector(`[data-action="${action}"][data-user="alice"]`);
+		if (!btn || btn.disabled)
+			continue;
+		btn.click();
+		checkLabels(h.getModal());
+		h.getModal().querySelector('button[type="button"]').click();
+	}
+	// root reset is available to root; also covers its dialog.
+	h.root.querySelector('[data-action="reset-password"][data-user="root"]').click();
+	checkLabels(h.getModal());
+	h.getModal().querySelector('button[type="button"]').click();
+
+	// Focus moves to the newly selected tab button.
+	const accountsTab = h.root.querySelector('[data-tab="accounts"]');
+	accountsTab.focus();
+	const sessionsTab = h.root.querySelector('[data-tab="sessions"]');
+	sessionsTab.focus();
+	sessionsTab.click();
+	await flush();
+	assert.equal(h.document.activeElement, h.root.querySelector('[data-tab="sessions"]'));
+	h.root.querySelector('[data-tab="accounts"]').click();
+	await flush();
+
+	// A late Create success must not close an Edit dialog opened after cancelling Create.
+	let release;
+	const h2 = await mountAdminsView({
+		handlers: {
+			create: () => new Promise((resolve) => { release = resolve; })
+		}
+	});
+	h2.root.querySelector('[data-action="add-admin"]').click();
+	let modal = h2.getModal();
+	modal.querySelector('input[name="username"]').value = 'charlie';
+	modal.querySelector('input[name="password"]').value = 'CharPass123!';
+	modal.querySelector('input[name="confirm_password"]').value = 'CharPass123!';
+	modal.querySelector('input[name="current_password"]').value = 'RootPass123!';
+	modal.querySelector('form').dispatchEvent(new h2.window.Event('submit', { cancelable: true }));
+	await flush();
+	modal.querySelector('button[type="button"]').click();
+	assert.equal(h2.getModal(), null);
+	h2.root.querySelector('[data-action="edit"][data-user="alice"]').click();
+	const editModal = h2.getModal();
+	assert.match(editModal.dataset.title, /Edit account/);
+	release({ ok: true });
+	await flush();
+	assert.equal(h2.getModal(), editModal);
+	assert.match(h2.getModal().dataset.title, /Edit account/);
+});
+
+test('Server last_admin flag locks delete, disable and demote, and last_admin errors are shown', async () => {
+	const h = await mountAdminsView({
+		accounts: [
+			{ username: 'root', role: 'admin', role_label: 'Administrator', display_name: '', disabled: true, is_root: true, is_current: true, active_sessions: 0, last_admin: false },
+			{ username: 'bob', role: 'admin', role_label: 'Administrator', display_name: '', disabled: false, is_root: false, is_current: false, active_sessions: 1, last_admin: true }
+		],
+		handlers: {
+			update: () => ({ ok: false, error: 'last_admin' })
+		}
+	});
+	const del = h.root.querySelector('[data-action="delete"][data-user="bob"]');
+	const toggle = h.root.querySelector('[data-action="toggle-status"][data-user="bob"]');
+	assert.equal(del.disabled, true);
+	assert.match(del.title, /last active Administrator/i);
+	assert.equal(toggle.disabled, true);
+	assert.match(toggle.title, /At least one active Administrator/i);
+	h.root.querySelector('[data-action="edit"][data-user="bob"]').click();
+	const modal = h.getModal();
+	assert.equal(modal.querySelector('select[name="role"]').disabled, true);
+	assert.equal(modal.querySelector('input[name="enabled"]').disabled, true);
+	modal.querySelector('input[name="display_name"]').value = 'Renamed';
+	modal.querySelector('input[name="current_password"]').value = 'RootPass123!';
+	modal.querySelector('form').dispatchEvent(new h.window.Event('submit', { cancelable: true }));
+	await flush();
+	assert.match(modal.querySelector('.u-pw-err').textContent, /At least one active Administrator must remain/);
+});
+
+test('Session errors distinguish saved changes from nothing changed and sign-out failures', async () => {
+	let listCalls = 0;
+	let mode = 'saved_destroy';
+	const h = await mountAdminsView({
+		handlers: {
+			list: (_, state) => {
+				listCalls++;
+				return { ok: true, current_user: state.currentUser, session_timeout: state.sessionTimeout, accounts: state.accounts };
+			},
+			update: () => mode === 'saved_destroy'
+				? { ok: false, error: 'session_destroy_failed', revoked_sessions: 1, saved: true }
+				: { ok: false, error: 'session_list_failed', revoked_sessions: 0 },
+			revoke_other_sessions: () => ({ ok: false, error: 'session_destroy_failed', revoked: 0 }),
+			revoke_session: () => ({ ok: false, error: 'session_list_failed', revoked: 0 })
+		}
+	});
+	// Saved change: close dialog, show saved warning, reload list.
+	let before = listCalls;
+	h.root.querySelector('[data-action="toggle-status"][data-user="alice"]').click();
+	let modal = h.getModal();
+	modal.querySelector('input[name="current_password"]').value = 'RootPass123!';
+	modal.querySelector('form').dispatchEvent(new h.window.Event('submit', { cancelable: true }));
+	await flush();
+	assert.equal(h.getModal(), null);
+	assert.match(h.root.querySelector('.ew-adm-status').textContent, /change was saved.*could not be signed out/i);
+	assert.ok(listCalls > before);
+
+	// Unsaved error: keep dialog open and say nothing was changed.
+	mode = 'unsaved_list';
+	before = listCalls;
+	h.root.querySelector('[data-action="toggle-status"][data-user="alice"]').click();
+	modal = h.getModal();
+	modal.querySelector('input[name="current_password"]').value = 'RootPass123!';
+	modal.querySelector('form').dispatchEvent(new h.window.Event('submit', { cancelable: true }));
+	await flush();
+	assert.ok(h.getModal());
+	assert.equal(modal.querySelector('.u-pw-err').textContent, 'The router could not check active sessions. Nothing was changed.');
+	assert.equal(listCalls, before);
+
+	// Sign-out failures never claim an account change was saved.
+	h.root.querySelector('[data-tab="sessions"]').click();
+	await flush();
+	h.root.querySelector('[data-action="revoke-others"]').click();
+	await flush();
+	assert.match(h.root.querySelector('.ew-adm-status').textContent, /Some sessions could not be signed out\./);
+	assert.equal(h.root.textContent.includes('change was saved'), false);
+
+	h.root.querySelector('[data-action="revoke-session"][data-user="alice"]').click();
+	await flush();
+	assert.match(h.root.querySelector('.ew-adm-status').textContent, /could not check active sessions.*may not have been signed out/i);
+});
+
+test('Root step-up password errors mention setting a root password first', async () => {
+	const handlers = { create: () => ({ ok: false, error: 'invalid_password' }) };
+	const h = await mountAdminsView({ currentUser: 'root', handlers });
+	h.root.querySelector('[data-action="add-admin"]').click();
+	let modal = h.getModal();
+	modal.querySelector('input[name="username"]').value = 'charlie';
+	modal.querySelector('input[name="password"]').value = 'CharPass123!';
+	modal.querySelector('input[name="confirm_password"]').value = 'CharPass123!';
+	modal.querySelector('input[name="current_password"]').value = 'x';
+	modal.querySelector('form').dispatchEvent(new h.window.Event('submit', { cancelable: true }));
+	await flush();
+	assert.match(modal.querySelector('.u-pw-err').textContent, /If root has no password yet, set one first under System\./);
+
+	const h2 = await mountAdminsView({
+		currentUser: 'alice',
+		accounts: [
+			{ username: 'root', role: 'admin', role_label: 'Administrator', display_name: '', disabled: false, is_root: true, is_current: false, active_sessions: 1, last_admin: false },
+			{ username: 'alice', role: 'admin', role_label: 'Administrator', display_name: '', disabled: false, is_root: false, is_current: true, active_sessions: 1, last_admin: false }
+		],
+		handlers
+	});
+	h2.root.querySelector('[data-action="add-admin"]').click();
+	modal = h2.getModal();
+	modal.querySelector('input[name="username"]').value = 'charlie';
+	modal.querySelector('input[name="password"]').value = 'CharPass123!';
+	modal.querySelector('input[name="confirm_password"]').value = 'CharPass123!';
+	modal.querySelector('input[name="current_password"]').value = 'WrongPass1!';
+	modal.querySelector('form').dispatchEvent(new h2.window.Event('submit', { cancelable: true }));
+	await flush();
+	assert.doesNotMatch(modal.querySelector('.u-pw-err').textContent, /If root has no password yet/);
+});
+
+test('Password fields are cleared on close and success, and current password after invalid_password', async () => {
+	let createRes = { ok: false, error: 'invalid_password' };
+	const h = await mountAdminsView({ handlers: { create: () => createRes } });
+	h.root.querySelector('[data-action="add-admin"]').click();
+	let modal = h.getModal();
+	let pw = modal.querySelector('input[name="password"]');
+	let cfm = modal.querySelector('input[name="confirm_password"]');
+	let cur = modal.querySelector('input[name="current_password"]');
+	pw.value = 'CharPass123!';
+	cfm.value = 'CharPass123!';
+	cur.value = 'RootPass123!';
+	modal.querySelector('button[type="button"]').click();
+	assert.equal(h.getModal(), null);
+	assert.equal(pw.value, '');
+	assert.equal(cfm.value, '');
+	assert.equal(cur.value, '');
+
+	h.root.querySelector('[data-action="add-admin"]').click();
+	modal = h.getModal();
+	modal.querySelector('input[name="username"]').value = 'charlie';
+	pw = modal.querySelector('input[name="password"]');
+	cfm = modal.querySelector('input[name="confirm_password"]');
+	cur = modal.querySelector('input[name="current_password"]');
+	pw.value = 'CharPass123!';
+	cfm.value = 'CharPass123!';
+	cur.value = 'WrongPass1!';
+	modal.querySelector('form').dispatchEvent(new h.window.Event('submit', { cancelable: true }));
+	await flush();
+	assert.ok(h.getModal());
+	assert.equal(cur.value, '');
+	assert.equal(pw.value, 'CharPass123!');
+	assert.equal(cfm.value, 'CharPass123!');
+
+	createRes = { ok: true };
+	cur.value = 'RootPass123!';
+	modal.querySelector('form').dispatchEvent(new h.window.Event('submit', { cancelable: true }));
+	await flush();
+	assert.equal(h.getModal(), null);
+	assert.equal(pw.value, '');
+	assert.equal(cfm.value, '');
+	assert.equal(cur.value, '');
+});
+
+test('Requests and Retry show role=status Saving/Loading and clear when done', async () => {
+	let release;
+	const h = await mountAdminsView({
+		handlers: { create: () => new Promise((resolve) => { release = resolve; }) }
+	});
+	const submitCreate = async (result) => {
+		h.root.querySelector('[data-action="add-admin"]').click();
+		const modal = h.getModal();
+		modal.querySelector('input[name="username"]').value = 'charlie';
+		modal.querySelector('input[name="password"]').value = 'CharPass123!';
+		modal.querySelector('input[name="confirm_password"]').value = 'CharPass123!';
+		modal.querySelector('input[name="current_password"]').value = 'RootPass123!';
+		modal.querySelector('form').dispatchEvent(new h.window.Event('submit', { cancelable: true }));
+		await flush();
+		const status = modal.querySelector('[role="status"]');
+		assert.ok(status);
+		assert.equal(status.textContent, 'Saving…');
+		release(result);
+		await flush();
+		assert.equal(status.textContent, '');
+	};
+	await submitCreate({ ok: false, error: 'invalid_password' });
+	await submitCreate({ ok: true });
+
+	let fail = true;
+	let releaseList;
+	let releaseSessions;
+	const h2 = await mountAdminsView({
+		handlers: {
+			list: (_, state) => fail ? { ok: false, error: 'request_failed' }
+				: new Promise((resolve) => { releaseList = resolve; }),
+			sessions: (_, state) => fail ? { ok: false, error: 'request_failed' }
+				: new Promise((resolve) => { releaseSessions = resolve; })
+		}
+	});
+	fail = false;
+	h2.root.querySelector('[data-action="retry"]').click();
+	await flush();
+	const pageStatus = h2.root.querySelector('[data-page-status]');
+	assert.ok(pageStatus);
+	assert.equal(pageStatus.textContent, 'Loading…');
+	releaseList({ ok: true, current_user: 'root', session_timeout: 3600, accounts: h2.state.accounts });
+	releaseSessions({ ok: true, session_timeout: 3600, sessions: h2.state.sessions });
+	await flush(10);
+	assert.equal(pageStatus.textContent, '');
+
+	let releaseRevoke;
+	const h3 = await mountAdminsView({
+		url: 'https://router.test/cgi-bin/luci/admin/admins#sessions',
+		handlers: { revoke_other_sessions: () => new Promise((resolve) => { releaseRevoke = resolve; }) }
+	});
+	h3.root.querySelector('[data-action="revoke-others"]').click();
+	await flush();
+	const revokeStatus = h3.root.querySelector('[data-page-status]');
+	assert.equal(revokeStatus.textContent, 'Saving…');
+	releaseRevoke({ ok: true, revoked: 1 });
+	await flush(10);
+	assert.equal(revokeStatus.textContent, '');
+});
+
+test('late dialog success cannot close a modal opened by other code', async () => {
+	let release;
+	const h = await mountAdminsView({
+		handlers: { create: () => new Promise((resolve) => { release = resolve; }) }
+	});
+	h.root.querySelector('[data-action="add-admin"]').click();
+	const modal = h.getModal();
+	modal.querySelector('input[name="username"]').value = 'charlie';
+	modal.querySelector('input[name="password"]').value = 'CharPass123!';
+	modal.querySelector('input[name="confirm_password"]').value = 'CharPass123!';
+	modal.querySelector('input[name="current_password"]').value = 'RootPass123!';
+	modal.querySelector('form').dispatchEvent(new h.window.Event('submit', { cancelable: true }));
+	await flush();
+	const other = h.document.createElement('div');
+	h.ui.showModal('Other dialog', [ other ]);
+	const otherModal = h.getModal();
+	release({ ok: true });
+	await flush();
+	assert.equal(h.getModal(), otherModal);
+});
+
+test('Disabled submit buttons ignore a second Enter submit', async () => {
+	let creates = 0;
+	let release;
+	const h = await mountAdminsView({
+		handlers: { create: () => { creates++; return new Promise((resolve) => { release = resolve; }); } }
+	});
+	h.root.querySelector('[data-action="add-admin"]').click();
+	const modal = h.getModal();
+	modal.querySelector('input[name="username"]').value = 'charlie';
+	modal.querySelector('input[name="password"]').value = 'CharPass123!';
+	modal.querySelector('input[name="confirm_password"]').value = 'CharPass123!';
+	modal.querySelector('input[name="current_password"]').value = 'RootPass123!';
+	const form = modal.querySelector('form');
+	form.dispatchEvent(new h.window.Event('submit', { cancelable: true }));
+	await flush();
+	form.dispatchEvent(new h.window.Event('submit', { cancelable: true }));
+	await flush();
+	assert.equal(creates, 1);
+	release({ ok: true });
+	await flush();
+
+	let timeouts = 0;
+	let releaseTimeout;
+	const h2 = await mountAdminsView({
+		url: 'https://router.test/cgi-bin/luci/admin/admins#sessions',
+		handlers: { set_timeout: () => { timeouts++; return new Promise((resolve) => { releaseTimeout = resolve; }); } }
+	});
+	const timeoutForm = h2.root.querySelector('form.ew-adm-timeout');
+	const input = timeoutForm.querySelector('input[name="timeout_minutes"]');
+	input.value = '45';
+	timeoutForm.dispatchEvent(new h2.window.Event('submit', { cancelable: true }));
+	await flush();
+	timeoutForm.dispatchEvent(new h2.window.Event('submit', { cancelable: true }));
+	await flush();
+	assert.equal(timeouts, 1);
+	releaseTimeout({ ok: true, timeout: 2700 });
+	await flush();
+});
+
+test('refresh ignores an older response that finishes after a newer one', async () => {
+	let defer = false;
+	const pending = [];
+	const handlers = {
+		list: (_, state) => {
+			if (!defer) return { ok: true, current_user: state.currentUser, session_timeout: state.sessionTimeout, accounts: state.accounts };
+			return new Promise((resolve) => pending.push({ method: 'list', resolve }));
+		},
+		sessions: (_, state) => {
+			if (!defer) return { ok: true, session_timeout: state.sessionTimeout, sessions: state.sessions };
+			return new Promise((resolve) => pending.push({ method: 'sessions', resolve }));
+		}
+	};
+	const h = await mountAdminsView({ handlers });
+	defer = true;
+	const p1 = h.mod.refresh();
+	const p2 = h.mod.refresh();
+	await flush();
+	const firstList = pending.find((p) => p.method === 'list');
+	const firstSessions = pending.filter((p) => p.method === 'sessions')[0];
+	const secondList = pending.filter((p) => p.method === 'list')[1];
+	const secondSessions = pending.filter((p) => p.method === 'sessions')[1];
+	const newerAccounts = [
+		{ username: 'root', role: 'admin', role_label: 'Administrator', display_name: 'Newer', disabled: false, is_root: true, is_current: true, active_sessions: 1, last_admin: false }
+	];
+	const olderAccounts = [
+		{ username: 'root', role: 'admin', role_label: 'Administrator', display_name: 'Older', disabled: false, is_root: true, is_current: true, active_sessions: 1, last_admin: false }
+	];
+	secondList.resolve({ ok: true, current_user: 'root', session_timeout: 3600, accounts: newerAccounts });
+	secondSessions.resolve({ ok: true, session_timeout: 3600, sessions: [] });
+	await p2;
+	assert.match(h.root.textContent, /Newer/);
+	firstList.resolve({ ok: true, current_user: 'root', session_timeout: 3600, accounts: olderAccounts });
+	firstSessions.resolve({ ok: true, session_timeout: 3600, sessions: [] });
+	await p1;
+	assert.match(h.root.textContent, /Newer/);
+	assert.doesNotMatch(h.root.textContent, /Older/);
+});
+
 async function mountMenu({ includeAdminsRoute, dispatchpath = ['admin', 'admins'] }) {
 	const node = (name, title, children = [], satisfied = true) => ({ name, title, children, satisfied });
 	const adminChildren = [
@@ -1071,7 +1730,8 @@ test('menu-easywrt routes Admins rail icon directly to admin/admins when install
 	assert.equal(adminsLink.getAttribute('href'), '/cgi-bin/luci/admin/admins');
 	assert.equal(adminsLink.classList.contains('active'), true);
 	assert.equal(settingsLink.classList.contains('active'), false);
-	const sideLinks = [...withAddon.document.querySelectorAll('#u-snav a')].map((a) => a.getAttribute('href'));
+	const sideLinks = [...withAddon.document.querySelectorAll('#u-snav-list a')].map((a) => a.getAttribute('href'));
+	assert.ok(sideLinks.some((h) => h && h.includes('/admin/settings/management')));
 	assert.equal(sideLinks.some((h) => h && h.includes('/admin/admins')), false);
 
 	// Addon absent -> preserves fallback to admin/settings/management#password.

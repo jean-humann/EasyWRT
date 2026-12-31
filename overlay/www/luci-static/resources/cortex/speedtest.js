@@ -32,6 +32,10 @@ const callSetSchedule = rpc.declare({ object: 'cortex.speedtest', method: 'set_s
 	params: [ 'enabled', 'interval', 'hours', 'time', 'weekday' ], expect: { '': {} } });
 
 const POLL_MS = 400;
+/* added delay under load = loaded latency minus idle latency */
+const DELAY_LOW_MS = 10;
+const DELAY_HIGH_MS = 30;
+const DELAY_LEVEL = { low: _('Low'), moderate: _('Some'), high: _('High') };
 const PHASE = {
 	start: _('Starting'),
 	select: _('Finding a server'),
@@ -223,6 +227,54 @@ const Widget = baseclass.extend({
 
 const DAYS = [ _('Sunday'), _('Monday'), _('Tuesday'), _('Wednesday'), _('Thursday'), _('Friday'), _('Saturday') ];
 
+/* null when the result has no usable latency (old results, failed probes) */
+function delayInfo(r) {
+	if (!r || r.latency == null || (r.downLatency == null && r.upLatency == null)) return null;
+
+	const loaded = [ r.downLatency, r.upLatency ].filter((v) => v != null).map(Number).filter((v) => isFinite(v));
+	if (!loaded.length || !isFinite(Number(r.latency))) return null;
+
+	const ms = Math.round(Math.max(0, Math.max(...loaded) - Number(r.latency)) * 10) / 10;
+	const level = ms < DELAY_LOW_MS ? 'low' : ms < DELAY_HIGH_MS ? 'moderate' : 'high';
+
+	return { ms, level, label: `${DELAY_LEVEL[level]} (${ms} ms)` };
+}
+
+function delayAdvice(r, advice, set, readonly) {
+	const d = delayInfo(r);
+
+	if (!d || d.level != 'high') return '';
+
+	const sqm = advice?.sqm;
+	const wan = advice?.wan ? advice.wan(r) : null;
+	const n = wan?.['.name'];
+	const x = sqm && wan && n ? sqm.extras(wan, n) : null;
+	const parts = [];
+
+	if (x?.autorate) {
+		parts.push(x.autorate.running
+			? _('Smart Queues is managed dynamically by cake-autorate for this connection.')
+			: _('Smart Queues is configured for cake-autorate on this connection. Rates are adjusted dynamically when it runs.'));
+	} else if (x?.configuredEnabled) {
+		parts.push(_('Smart Queues is already on for this connection.'));
+	} else {
+		parts.push(_('High added delay: %s ms. Smart Queues can reduce delays when the line is busy.').format(d.ms));
+		if (sqm && wan && n) {
+			const iface = sqm.sqmIface ? sqm.sqmIface(wan.proto, n, wan.device || '') : r.iface;
+			const safe = sqm.safeSpeed ? sqm.safeSpeed(r, iface, x) : null;
+
+			if (safe && sqm.nine)
+				parts.push(_('Suggested 90%% of the measured rates: ↓ %s / ↑ %s Mbit/s.').format(sqm.nine(safe.down), sqm.nine(safe.up)));
+		}
+		if (sqm && wan && n && advice.edit && !readonly)
+			parts.push(E('button', { 'type': 'button', 'class': 'u-link', 'click': () => advice.edit(wan) }, [ _('Set up Smart Queues') ]));
+	}
+	if (x?.offload)
+		parts.push(_('Firewall offloading is on, so some traffic may skip Smart Queues.'));
+
+	return set.info(E('span', {}, parts.flatMap((p, i) => i ? [ ' ', p ] : [ p ])));
+}
+
 return baseclass.extend({
 	widget: (o) => new Widget(o),
 	history: (n) => callHistory(n || 0).catch(() => null),
@@ -230,13 +282,13 @@ return baseclass.extend({
 	/* stage a schedule in this session (Save & Apply applies it); the setup wizard uses it too */
 	setSchedule: (o) => callSetSchedule(!!o.enabled, o.interval, +o.hours, o.time, +o.weekday),
 	DAYS: DAYS,
-	fmt: { mbps, ago, when, server, path, engine },
+	fmt: { mbps, ago, when, server, path, engine, delay: delayInfo, DELAY: { low: DELAY_LOW_MS, high: DELAY_HIGH_MS } },
 
 	/*
 	 * Settings › Internet: schedule form and history table.
 	 * set: the cortex.set module (Form, box, table); onStaged() after a change was staged.
 	 */
-	settings(set, sched, hist, onStaged, opts) {
+	settings(set, sched, hist, onStaged, advice, opts) {
 		const readonly = !!opts?.readonly;
 		const f = new set.Form();
 		const ch = sched.choices || FALLBACK;
@@ -317,13 +369,21 @@ return baseclass.extend({
 				[ _('Time'), (r) => E('span', { 'title': new Date(r.time * 1000).toLocaleString() }, [ when(r.time) ]) ],
 				[ _('Download'), (r) => r.error ? E('span', { 'class': 'u-bad' }, [ _('Failed') ]) : E('span', { 'class': 'u-down' }, [ '↓ ', mbps(r.down) ]) ],
 				[ _('Upload'), (r) => r.error ? E('span', { 'class': 'u-muted' }, [ r.error ]) : E('span', { 'class': 'u-up' }, [ '↑ ', mbps(r.up) ]) ],
-				[ _('Latency'), (r) => r.latency != null ? `${r.latency} ms` : '-' ],
+				[ _('Added delay'), (r) => delayInfo(r)?.label || '-' ],
+				[ _('Latency'), (r) => {
+					const parts = [];
+					if (r.latency != null) parts.push(_('idle %s ms').format(r.latency));
+					if (r.downLatency != null) parts.push(_('download %s ms').format(r.downLatency));
+					if (r.upLatency != null) parts.push(_('upload %s ms').format(r.upLatency));
+					return parts.length ? parts.join(' · ') : '-';
+				} ],
 				[ _('Jitter'), (r) => r.jitter != null ? `${r.jitter} ms` : '-', 'hide-sm' ],
 				[ _('Server'), (r) => server(r.server), 'hide-sm' ],
 				[ _('Path'), (r) => path(r), 'hide-sm' ],
 				[ _('Engine'), (r) => engine(r.engine) || '-', 'hide-sm' ],
 				[ _('Started By'), (r) => r.trigger == 'schedule' ? _('Schedule') : _('Manual'), 'hide-sm' ]
-			], hist.slice(0, 20), null, _('No speed tests yet. Run one from the dashboard.'))
+			], hist.slice(0, 20), null, _('No speed tests yet. Run one below to see results here.')),
+			delayAdvice(last, advice, set, readonly)
 		];
 	}
 });

@@ -130,6 +130,15 @@ function usbReady() {
 	try { return mod.usbReady() === true; } catch (e) { return false; }
 }
 
+function usbInfo() {
+	let mod = optional('cortex.analyticsstore');
+	if (!mod || type(mod.usbInfo) != 'function') return null;
+	try {
+		let info = mod.usbInfo();
+		return type(info) == 'object' && info ? info : null;
+	} catch (e) { return null; }
+}
+
 function status() {
 	let state = snapshot();
 	let out = {
@@ -140,7 +149,14 @@ function status() {
 		running: serviceRunning()
 	};
 	if (providersAvailable()) out.providers = true;
-	if (state.usb) out.usbReady = usbReady();
+	if (state.usb) {
+		let info = usbInfo();
+		out.usbReady = type(info?.ready) == 'bool' ? info.ready : usbReady();
+		if (info) {
+			if (type(info.pending) == 'bool') out.pending = info.pending;
+			if (type(info.saved) == 'int' && info.saved > 0) out.saved = info.saved;
+		}
+	}
 	return out;
 }
 

@@ -307,6 +307,14 @@ return baseclass.extend({
 
 			if (nw.join() != ips.join()) set.put('dhcp', h['.name'], 'ip', Array.isArray(h.ip) ? nw : nw[0]);
 		});
+		/* a VPN client's rules follow the devices and networks it selects */
+		for (const [ conf, opt ] of [ [ 'network', 'src' ], [ 'firewall', 'src_ip' ] ])
+			uci.sections(conf, 'rule').filter((r) => r.cortex_vpn && r[opt]).forEach((r) => {
+				const [ ip, bits ] = String(r[opt]).split('/');
+				const nw = moved(ip);
+
+				if (nw) set.put(conf, r['.name'], opt, bits ? `${nw}/${bits}` : nw);
+			});
 		uci.sections('firewall', 'redirect').forEach((r) => {
 			const nw = moved(r.dest_ip);
 

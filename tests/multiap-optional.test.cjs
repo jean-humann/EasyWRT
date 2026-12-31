@@ -53,7 +53,7 @@ test('Multi AP pilot inventory matches the builder and owns the Access Points me
   const apMenu = JSON.parse(fs.readFileSync(path.join(root, 'usr/share/luci/menu.d/easywrt-multiap.json'), 'utf8'));
   assert.deepEqual(Object.keys(apMenu), ['admin/settings/accesspoints']);
   assert.equal(apMenu['admin/settings/accesspoints'].action.path, 'cortex/set/accesspoints');
-  assert.deepEqual(apMenu['admin/settings/accesspoints'].depends.acl, ['luci-app-cortex', 'easywrt-aps']);
+  assert.deepEqual(apMenu['admin/settings/accesspoints'].depends.acl, ['easywrt-aps']);
 });
 
 test('core views have no hard AP-only imports and parse with AP files physically absent', () => {

@@ -1,8 +1,28 @@
 import * as fs from 'fs';
+import * as common from 'cortex.common';
 
 const DIR = '/etc/easywrt-cloud';
 const FILE = DIR + '/config.json';
 const CURL = '/usr/bin/curl';
+const EASY_ORIGIN = 'https://' + 'easywrt.bricksgenius.com';
+const PAIR = DIR + '/pair.json';
+const PASS = DIR + '/passphrase';
+const OPTIONS = DIR + '/options.json';
+const STATE = DIR + '/state.json';
+const VSTATE = '/tmp/easywrt-cloud.state.json';
+const CRONTAB = '/etc/crontabs/root';
+const CRONTAB_INSTALL = 'crontab -';
+const CRONTAB_LOCK = '/var/lock/cortex-crontab.lock';
+const CRON_INIT = '/etc/init.d/cron';
+const OPENSSL = '/usr/bin/openssl';
+const SYSUPGRADE = '/sbin/sysupgrade';
+const TAR = '/bin/tar';
+const REBOOT = '/sbin/reboot';
+const WIFI = '/sbin/wifi';
+const UBUS = '/bin/ubus';
+const NLBW = '/usr/sbin/nlbw';
+const SERVICE = '/usr/libexec/easywrt-cloud.uc';
+const BACKUP_LIMIT = 2 * 1024 * 1024;
 const DAY = 86400;
 const TOTALS_MARKER = '{"scope":"totals"}';
 const USAGE_TABLE = "CREATE TABLE IF NOT EXISTS usage (period TEXT NOT NULL CHECK (period GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]'), segment TEXT NOT NULL, at INTEGER NOT NULL, rx INTEGER NOT NULL CHECK (rx >= 0), tx INTEGER NOT NULL CHECK (tx >= 0), PRIMARY KEY (period, segment)) STRICT";
@@ -49,6 +69,9 @@ function credentials(c) {
 			index(c.token, '\x00') < 0 && index(c.token, '\n') < 0 &&
 			match(c.token, /^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/);
 	}
+	if (p == 'easywrt') {
+		return type(c.token) == 'string' && length(c.token) == 64 && match(c.token, /^[0-9a-f]{64}$/);
+	}
 	return false;
 }
 
@@ -56,7 +79,7 @@ function normalized(c) {
 	let p = provider(c);
 	let out = { provider: p, token: c.token, interval: exists(c, 'interval') ? c.interval : 5 };
 	if (p == 'turso') out.url = turso_url(c.url);
-	else out.origin = c.origin;
+	else if (p == 'cloudflare') out.origin = c.origin;
 	return out;
 }
 
@@ -301,34 +324,795 @@ function turso_history(reply, days) {
 }
 
 // Only fixed options, a random RAM path and a validated URL reach the shell.
-function request(tmp, c, method, path, body) {
-	let cfg = 'header = "Authorization: Bearer ' + c.token + '"\n';
-	if (!write_private(tmp + '/auth', cfg) || (body && !write_private(tmp + '/body', body)))
-		return { error: 'storage' };
-	let origin = c.provider == 'turso' ? c.url : c.origin;
-	let cmd = CURL + " -q --silent --proto '=https' --max-redirs 0 --connect-timeout 4 --max-time " + (body ? '20' : '4') +
-		" --noproxy '*' --max-filesize 600000 --config " + tmp + '/auth' +
-		(body ? " -X " + method + " -H 'Content-Type: application/json' --data-binary @" + tmp + '/body' : '') +
+function request(tmp, c, method, path, body, mime, maxsize, allow404, timeout, bodyfile) {
+	let auth = c?.token != null;
+	if (auth) {
+		let cfg = 'header = "Authorization: Bearer ' + c.token + '"\n';
+		if (!write_private(tmp + '/auth', cfg)) return { error: 'storage' };
+	}
+	if (body != null && !write_private(tmp + '/body', body)) return { error: 'storage' };
+	let has_body = body != null || bodyfile != null;
+	let origin = c.provider == 'turso' ? c.url : c.provider == 'easywrt' ? EASY_ORIGIN : c.origin;
+	let cmd = CURL + " -q --silent --proto '=https' --max-redirs 0 --connect-timeout 4 --max-time " +
+		(timeout ?? (has_body ? 20 : 4)) +
+		" --noproxy '*' --max-filesize " + (maxsize || 600000) + (auth ? ' --config ' + tmp + '/auth' : '') +
+		(has_body ? " -X " + method + " -H 'Content-Type: " + (mime || 'application/json') + "' --data-binary @" + (bodyfile || tmp + '/body') : '') +
 		" -o " + tmp + "/reply -w '%{http_code}' '" + origin + path + "' 2>/dev/null";
 	let p = fs.popen(cmd, 'r');
 	if (!p) return { error: 'transport' };
 	let status = p.read(4);
 	if (p.close() != 0) return { error: 'transport' };
 	if (status == '401' || status == '403') return { error: 'unauthorized' };
+	if (status == '404' && allow404) return { error: 'http', status: 404 };
 	if (status == '400' || status == '413') return { error: 'rejected' };
 	if (!match(status, /^2[0-9]{2}$/)) return { error: 'http' };
 	return { ok: true };
 }
 
+function is_num(v) {
+	return type(v) == 'int' || type(v) == 'double';
+}
+
+function read_text(path, limit) {
+	try {
+		let st = fs.stat(path);
+		if (!st || st.type != 'file') return null;
+		let s = fs.readfile(path, limit + 1);
+		if (type(s) != 'string' || length(s) > limit) return null;
+		return s;
+	} catch (e) { return null; }
+}
+
+function read_private(path, limit) {
+	let st = fs.lstat(path);
+	if (st?.type != 'file' || st.uid != 0 || st.mode != 0o600) return null;
+	return decode(path, limit);
+}
+
+function gentle_unlink(path) {
+	try { if (fs.lstat(path)) return !!fs.unlink(path); } catch (e) {}
+	return false;
+}
+
+function rmrf(path) {
+	let st = fs.lstat(path);
+	if (!st) return true;
+	if (st.type == 'directory') {
+		let names = fs.lsdir(path) ?? [];
+		for (let n in names) if (!rmrf(path + '/' + n)) return false;
+		return !!fs.rmdir(path);
+	}
+	return !!fs.unlink(path);
+}
+
+function save_private(path, data) {
+	let tmp = path + '.new';
+	gentle_unlink(tmp);
+	if (!write_private(tmp, data)) return false;
+	if (fs.rename(tmp, path)) return true;
+	gentle_unlink(tmp);
+	return false;
+}
+
+function random_uuid() {
+	let id = trim(fs.readfile('/proc/sys/kernel/random/uuid') || '');
+	return match(id, /^[0-9a-f-]{36}$/) ? id : null;
+}
+
+function make_tmp() {
+	let id = random_uuid();
+	if (!id) return null;
+	let tmp = '/tmp/easywrt-cloud-' + id;
+	if (!fs.mkdir(tmp, 0o700)) return null;
+	return { id, tmp };
+}
+
+function drop_tmp(t) {
+	if (t) rmrf(t.tmp);
+}
+
+function hexenc(s) {
+	let out = '';
+	for (let i = 0; i < length(s); i++) out += sprintf('%02x', ord(s, i));
+	return out;
+}
+
+function rand_bytes(n) {
+	try {
+		let raw = fs.readfile('/dev/urandom', n);
+		if (type(raw) == 'string' && length(raw) == n) return raw;
+	} catch (e) {}
+	return null;
+}
+
+function shq(s) {
+	return "'" + replace('' + s, "'", "'\\''") + "'";
+}
+
+function sh(cmd) {
+	let p = fs.popen(cmd, 'r');
+	if (!p) return { rc: -1, out: '' };
+	let out = p.read('all') ?? '';
+	let rc = p.close();
+	return { rc: type(rc) == 'int' ? rc : -1, out: out };
+}
+
+function clean_detail(s) {
+	if (type(s) != 'string') s = '';
+	s = replace(replace(s, /[[:cntrl:]]/g, ' '), /\s+/g, ' ');
+	s = trim(s);
+	return length(s) > 200 ? substr(s, 0, 200) : s;
+}
+
+function bytes_equal(a, b) {
+	if (type(a) != 'string' || type(b) != 'string' || length(a) != length(b)) return false;
+	let diff = 0;
+	for (let i = 0; i < length(a); i++) diff |= ord(a, i) ^ ord(b, i);
+	return diff == 0;
+}
+
+function options_load() {
+	let out = { checkin: true, dns: true, devices: true, backups: true, backup_min: null, backup_hour: null };
+	let raw = read_private(OPTIONS, 4096);
+	if (type(raw) != 'object') return out;
+	for (let k in ['checkin', 'dns', 'devices', 'backups'])
+		if (type(raw[k]) == 'bool') out[k] = raw[k];
+	if (type(raw.backup_min) == 'int' && raw.backup_min >= 0 && raw.backup_min < 60 &&
+	    type(raw.backup_hour) == 'int' && raw.backup_hour >= 0 && raw.backup_hour < 24) {
+		out.backup_min = raw.backup_min;
+		out.backup_hour = raw.backup_hour;
+	}
+	return out;
+}
+
+function options_ensure() {
+	let o = options_load();
+	if (o.backup_min != null && o.backup_hour != null) return o;
+	let r = rand_bytes(2);
+	if (!r) return null;
+	o.backup_min = ord(r, 0) % 60;
+	o.backup_hour = ord(r, 1) % 24;
+	if (!save_private(OPTIONS, sprintf('%J', o))) return null;
+	return o;
+}
+
+function options_public(o) {
+	return { checkin: o.checkin, dns: o.dns, devices: o.devices, backups: o.backups };
+}
+
+function cron_start() {
+	if (sh(CRON_INIT + ' enabled || ' + CRON_INIT + ' enable >/dev/null 2>&1').rc != 0) return false;
+	return sh(CRON_INIT + ' running || ' + CRON_INIT + ' start >/dev/null 2>&1').rc == 0;
+}
+
+function cron_install(on) {
+	let o = on ? options_ensure() : options_load();
+	if (!o) return false;
+	let lines = on ? [
+		['* * * * * ' + SERVICE + ' checkin # easywrt-cloud-checkin', '# easywrt-cloud-checkin'],
+		[sprintf('%d %d * * * %s backup # easywrt-cloud-backup', o.backup_min, o.backup_hour, SERVICE), '# easywrt-cloud-backup']
+	] : [
+		[null, '# easywrt-cloud-checkin'],
+		[null, '# easywrt-cloud-backup']
+	];
+	for (let l in lines) {
+		let r = common.crontab_update(l[0], l[1], CRONTAB, CRONTAB_INSTALL, CRONTAB_LOCK);
+		if (!r.ok) {
+			if (on && l[1] == '# easywrt-cloud-backup')
+				common.crontab_update(null, '# easywrt-cloud-checkin', CRONTAB, CRONTAB_INSTALL, CRONTAB_LOCK);
+			return false;
+		}
+	}
+	if (on && !cron_start()) {
+		common.crontab_update(null, '# easywrt-cloud-checkin', CRONTAB, CRONTAB_INSTALL, CRONTAB_LOCK);
+		common.crontab_update(null, '# easywrt-cloud-backup', CRONTAB, CRONTAB_INSTALL, CRONTAB_LOCK);
+		return false;
+	}
+	return true;
+}
+
+function pair_load() {
+	let p = read_private(PAIR, 4096);
+	if (type(p) != 'object' || type(p.poll) != 'string' || !match(p.poll, /^[0-9a-f]{64}$/) ||
+	    type(p.expires) != 'int') return null;
+	return p;
+}
+
+function passphrase_load() {
+	let st = fs.lstat(PASS);
+	if (st?.type != 'file' || st.uid != 0 || st.mode != 0o600) return null;
+	let s = fs.readfile(PASS, 256);
+	if (type(s) != 'string') return null;
+	if (substr(s, -1) == '\n') s = substr(s, 0, length(s) - 1);
+	if (length(s) < 8 || length(s) > 128 || match(s, /[[:cntrl:]]/)) return null;
+	return s;
+}
+
+function openssl_major() {
+	if (!fs.access(OPENSSL, 'x')) return 0;
+	let r = sh(OPENSSL + ' version 2>/dev/null');
+	if (r.rc != 0) return 0;
+	let m = match(r.out, /OpenSSL ([0-9]+)\./);
+	return m ? int(m[1]) : 0;
+}
+
+function backup_available() {
+	return openssl_major() >= 3;
+}
+
+function kdf_keys(pass, salt_hex) {
+	let r = sh(OPENSSL + ' kdf -keylen 64 -kdfopt digest:SHA256 -kdfopt pass:' + shq(pass) +
+		' -kdfopt hexsalt:' + salt_hex + ' -kdfopt iter:200000 PBKDF2 2>/dev/null');
+	if (r.rc != 0) return null;
+	let hex = replace(r.out, /[^0-9a-fA-F]/g, '');
+	if (length(hex) != 128) return null;
+	hex = lc(hex);
+	return { enc: substr(hex, 0, 64), mac: substr(hex, 64, 64) };
+}
+
+function encrypt_archive(plain, out, pass, tmp) {
+	let salt = rand_bytes(16), iv = rand_bytes(16);
+	if (!salt || !iv) return { error: 'storage' };
+	let keys = kdf_keys(pass, hexenc(salt));
+	if (!keys) return { error: 'crypto' };
+	let ctfile = tmp + '/ct';
+	let r = sh(OPENSSL + ' enc -aes-256-cbc -K ' + keys.enc + ' -iv ' + hexenc(iv) +
+		' -nosalt -in ' + shq(plain) + ' -out ' + shq(ctfile) + ' 2>/dev/null');
+	if (r.rc != 0) return { error: 'crypto' };
+	let ct = fs.readfile(ctfile, BACKUP_LIMIT + 1);
+	if (type(ct) != 'string' || !length(ct) || length(ct) + 68 > BACKUP_LIMIT) return { error: 'too_large' };
+	let prefix = 'EWB1' + salt + iv + ct;
+	if (!write_private(tmp + '/prefix', prefix)) return { error: 'storage' };
+	let macfile = tmp + '/mac';
+	r = sh(OPENSSL + ' dgst -sha256 -mac HMAC -macopt hexkey:' + keys.mac + ' -binary -out ' +
+		shq(macfile) + ' ' + shq(tmp + '/prefix') + ' 2>/dev/null');
+	if (r.rc != 0) return { error: 'crypto' };
+	let mac = fs.readfile(macfile, 64);
+	if (type(mac) != 'string' || length(mac) != 32) return { error: 'crypto' };
+	if (!write_private(out, prefix + mac)) return { error: 'storage' };
+	return { ok: true };
+}
+
+function decrypt_archive(file, plain, pass, tmp) {
+	let raw = null;
+	try { raw = fs.readfile(file, BACKUP_LIMIT + 1); } catch (e) {}
+	if (type(raw) != 'string' || length(raw) < 84 || length(raw) > BACKUP_LIMIT) return { error: 'invalid_backup' };
+	if (substr(raw, 0, 4) != 'EWB1') return { error: 'invalid_backup' };
+	let body_len = length(raw) - 32;
+	let salt = substr(raw, 4, 16), iv = substr(raw, 20, 16), ct = substr(raw, 36, body_len - 36);
+	if (!length(ct) || length(ct) % 16 != 0) return { error: 'invalid_backup' };
+	let keys = kdf_keys(pass, hexenc(salt));
+	if (!keys) return { error: 'crypto' };
+	if (!write_private(tmp + '/prefix', substr(raw, 0, body_len))) return { error: 'storage' };
+	let r = sh(OPENSSL + ' dgst -sha256 -mac HMAC -macopt hexkey:' + keys.mac + ' -binary -out ' +
+		shq(tmp + '/maccheck') + ' ' + shq(tmp + '/prefix') + ' 2>/dev/null');
+	if (r.rc != 0) return { error: 'crypto' };
+	let expected = fs.readfile(tmp + '/maccheck', 64);
+	if (!bytes_equal(expected, substr(raw, body_len, 32))) return { error: 'invalid_mac' };
+	if (!write_private(tmp + '/ct', ct)) return { error: 'storage' };
+	r = sh(OPENSSL + ' enc -d -aes-256-cbc -K ' + keys.enc + ' -iv ' + hexenc(iv) +
+		' -nosalt -in ' + shq(tmp + '/ct') + ' -out ' + shq(plain) + ' 2>/dev/null');
+	if (r.rc != 0) return { error: 'crypto' };
+	return { ok: true };
+}
+
+function valid_archive(path) {
+	let head = null;
+	try { head = fs.readfile(path, 4); } catch (e) {}
+	if (type(head) != 'string' || length(head) < 2 || ord(head, 0) != 0x1f || ord(head, 1) != 0x8b) return false;
+	let r = sh(TAR + ' -tzf ' + shq(path) + ' 2>/dev/null');
+	if (r.rc != 0) return false;
+	let count = 0, has_etc = false;
+	for (let line in split(r.out, '\n')) {
+		if (!length(line)) continue;
+		let p = line;
+		if (substr(p, 0, 2) == './') p = substr(p, 2);
+		if (!length(p)) continue;
+		if (substr(p, 0, 1) == '/') return false;
+		for (let seg in split(p, '/')) if (seg == '..') return false;
+		if (substr(p, 0, 4) == 'etc/') has_etc = true;
+		count++;
+	}
+	return count > 0 && has_etc;
+}
+
+function make_backup_file(tmp, pass) {
+	let orig = tmp + '/orig.tar.gz';
+	let r = sh(SYSUPGRADE + ' -b ' + shq(orig) + ' 2>/dev/null');
+	if (r.rc != 0 || !fs.stat(orig)?.size) return { error: 'backup_failed' };
+	let dir = tmp + '/x';
+	if (!fs.mkdir(dir, 0o700)) return { error: 'storage' };
+	r = sh(TAR + ' -xzf ' + shq(orig) + ' -C ' + shq(dir) + ' 2>/dev/null');
+	if (r.rc != 0) return { error: 'backup_failed' };
+	rmrf(dir + '/etc/' + 'easywrt-cloud');
+	let clean = tmp + '/clean.tar.gz';
+	r = sh(TAR + ' -czf ' + shq(clean) + ' -C ' + shq(dir) + ' . 2>/dev/null');
+	if (r.rc != 0 || !fs.stat(clean)?.size) return { error: 'backup_failed' };
+	let out = tmp + '/backup.ewb';
+	let enc = encrypt_archive(clean, out, pass, tmp);
+	if (!enc.ok) return enc;
+	return { ok: true, path: out };
+}
+
+function version_string() {
+	for (let path in ['/etc/openwrt_release', '/etc/os-release']) {
+		let t = read_text(path, 8192);
+		if (!t) continue;
+		for (let line in split(t, '\n')) {
+			let m = match(line, /^DISTRIB_DESCRIPTION=['"]?([^'"\n]+)['"]?$/);
+			if (!m) m = match(line, /^PRETTY_NAME=['"]?([^'"\n]+)['"]?$/);
+			if (m) {
+				let v = trim(m[1]);
+				if (length(v)) return length(v) > 64 ? substr(v, 0, 64) : v;
+			}
+		}
+	}
+	return null;
+}
+
+function cpu_collect(st) {
+	let raw = read_text('/proc/stat', 16384);
+	if (type(raw) != 'string') return null;
+	let vals = split(trim(split(raw, '\n')[0]), /\s+/);
+	if (length(vals) < 5 || vals[0] != 'cpu') return null;
+	let total = 0, idle = 0;
+	for (let i = 1; i < length(vals) && i <= 8; i++) {
+		let n = +vals[i];
+		if (!is_num(n)) break;
+		total += n;
+		if (i == 4 || i == 5) idle += n;
+	}
+	if (total <= 0) return null;
+	let prev = st.cpu, pct;
+	if (type(prev) == 'object' && is_num(prev.total) && is_num(prev.idle) && total > prev.total)
+		pct = 100 * (1 - (idle - prev.idle) * 1.0 / (total - prev.total));
+	else pct = 100 * (1 - idle * 1.0 / total);
+	st.cpu = { total: total, idle: idle };
+	if (!is_num(pct)) pct = 0;
+	if (pct < 0) pct = 0;
+	if (pct > 100) pct = 100;
+	return int(pct * 10 + 0.5) / 10;
+}
+
+function mem_collect() {
+	let raw = read_text('/proc/meminfo', 32768);
+	if (type(raw) != 'string') return null;
+	let total = null, avail = null;
+	for (let line in split(raw, '\n')) {
+		let m = match(line, /^(MemTotal|MemAvailable|MemFree):\s+([0-9]+)/);
+		if (!m) continue;
+		if (m[1] == 'MemTotal') total = +m[2];
+		else if (m[1] == 'MemAvailable') avail = +m[2];
+		else if (avail == null) avail = +m[2];
+	}
+	if (!is_num(total) || total <= 0 || !is_num(avail)) return null;
+	let pct = (total - avail) * 100.0 / total;
+	if (pct < 0) pct = 0;
+	if (pct > 100) pct = 100;
+	return int(pct * 10 + 0.5) / 10;
+}
+
+function temp_read(path) {
+	let t = read_text(path, 64);
+	if (type(t) != 'string') return null;
+	let v = +trim(t);
+	if (!is_num(v)) return null;
+	if (v > 1000 || v < -1000) v = v / 1000.0;
+	return v >= -40 && v <= 150 ? v : null;
+}
+
+function temp_collect() {
+	let best = null;
+	let check = (path) => {
+		let v = temp_read(path);
+		if (v != null && (best == null || v > best)) best = v;
+	};
+	try {
+		let zones = fs.lsdir('/sys/class/thermal') ?? [];
+		for (let z in zones) if (match(z, /^thermal_zone[0-9]+$/)) check('/sys/class/thermal/' + z + '/temp');
+	} catch (e) {}
+	try {
+		let hw = fs.lsdir('/sys/class/hwmon') ?? [];
+		for (let h in hw) {
+			let base = '/sys/class/hwmon/' + h;
+			let files = fs.lsdir(base) ?? [];
+			for (let f in files) if (match(f, /^temp[0-9]+_input$/)) check(base + '/' + f);
+		}
+	} catch (e) {}
+	return best == null ? null : int(best * 10 + 0.5) / 10;
+}
+
+function default_dev() {
+	let raw = read_text('/proc/net/route', 16384);
+	if (type(raw) != 'string') return null;
+	let lines = split(raw, '\n');
+	for (let i = 1; i < length(lines); i++) {
+		let f = split(trim(lines[i]), /\s+/);
+		if (length(f) < 8) continue;
+		if (f[0] != 'lo' && f[1] == '00000000' && f[7] == '00000000') return f[0];
+	}
+	return null;
+}
+
+function net_counters(dev) {
+	let raw = read_text('/proc/net/dev', 32768);
+	if (type(raw) != 'string') return null;
+	for (let line in split(raw, '\n')) {
+		let idx = index(line, ':');
+		if (idx < 0 || trim(substr(line, 0, idx)) != dev) continue;
+		let f = split(trim(substr(line, idx + 1)), /\s+/);
+		if (length(f) < 9) return null;
+		let rx = +f[0], tx = +f[8];
+		if (!is_num(rx) || !is_num(tx)) return null;
+		return { rx: rx, tx: tx };
+	}
+	return null;
+}
+
+function rates_collect(st, now) {
+	let dev = default_dev();
+	if (!dev) return null;
+	let cur = net_counters(dev);
+	if (!cur) return null;
+	let prev = st.rates, out = null;
+	if (type(prev) == 'object' && prev.dev == dev && type(prev.at) == 'int' && now > prev.at &&
+	    cur.rx >= prev.rx && cur.tx >= prev.tx) {
+		let dt = now - prev.at;
+		let rx = int((cur.rx - prev.rx) * 8.0 / dt), tx = int((cur.tx - prev.tx) * 8.0 / dt);
+		if (rx < 0) rx = 0;
+		if (tx < 0) tx = 0;
+		if (rx > 1e12) rx = 1e12;
+		if (tx > 1e12) tx = 1e12;
+		out = { rx_bps: rx, tx_bps: tx };
+	}
+	st.rates = { dev: dev, at: now, rx: cur.rx, tx: cur.tx };
+	return out;
+}
+
+function clients_map() {
+	let raw = read_text('/tmp/cortex-clientid/clients.json', 512 * 1024);
+	if (type(raw) != 'string') return {};
+	let d = null;
+	try { d = json(raw); } catch (e) { return {}; }
+	if (type(d) != 'object' || type(d.clients) != 'object') return {};
+	let out = {};
+	for (let mac, c in d.clients) {
+		if (type(c) != 'object') continue;
+		let n = type(c.name) == 'string' && length(c.name) ? c.name : type(c.fqdn) == 'string' ? c.fqdn : '';
+		if (!length(n)) continue;
+		n = clean_detail(n);
+		if (length(n) > 64) n = substr(n, 0, 64);
+		if (length(n)) out[lc(mac)] = n;
+	}
+	return out;
+}
+
+function clients_count() {
+	let raw = read_text('/tmp/cortex-clientid/clients.json', 512 * 1024);
+	if (type(raw) != 'string') return null;
+	let d = null;
+	try { d = json(raw); } catch (e) { return null; }
+	if (type(d) != 'object' || type(d.clients) != 'object') return null;
+	return length(keys(d.clients));
+}
+
+function latency_collect() {
+	let cfg = read_text('/etc/config/cortex-latency', 16384);
+	if (type(cfg) != 'string' || !match(cfg, /option\s+enabled\s+'?1'?/)) return null;
+	let raw = read_text('/tmp/cortex-latency/status.json', 512 * 1024);
+	if (type(raw) != 'string') return null;
+	let s = null;
+	try { s = json(raw); } catch (e) { return null; }
+	if (type(s) != 'object' || type(s.targets) != 'object') return null;
+	if (type(s.updated) == 'int' && time() - s.updated > 180) return null;
+	let sum = 0, loss = 0, n = 0;
+	for (let id, t in s.targets) {
+		if (type(t) != 'object' || type(t.stats) != 'object') continue;
+		let avg = t.stats.avg, l = t.stats.loss;
+		if (!is_num(avg) || avg < 0 || avg > 60000) continue;
+		n++;
+		sum += avg;
+		if (is_num(l) && l >= 0 && l <= 100) loss += l;
+	}
+	if (!n) return null;
+	return { latency_ms: int((sum * 1.0 / n) * 10 + 0.5) / 10, loss: int((loss * 1.0 / n) * 10 + 0.5) / 10 };
+}
+
+function wan_collect(st, now) {
+	let raw = read_text('/proc/net/route', 16384);
+	if (type(raw) != 'string') return null;
+	let up = !!default_dev();
+	let w = type(st.wan) == 'object' ? st.wan : {};
+	if (up) {
+		if (w.up === false && type(w.down_since) == 'int' && w.down_since > 0 && now - w.down_since >= 120)
+			w.report = [w.down_since, now];
+		w.down_since = 0;
+	} else if (w.up !== false || type(w.down_since) != 'int' || !w.down_since) w.down_since = now;
+	w.up = up;
+	st.wan = w;
+	let out = { up: up };
+	if (!up && type(w.down_since) == 'int' && w.down_since > 0) out.down_since = w.down_since;
+	if (type(w.report) == 'array' && length(w.report) == 2) out.last_outage = w.report;
+	return out;
+}
+
+function to_count(v) {
+	if (is_num(v) && v >= 0 && v <= 9007199254740991) return int(v);
+	if (type(v) == 'string' && match(v, /^[0-9]+$/) && length(v) <= 15) return int(v);
+	return null;
+}
+
+function nlbw_sample() {
+	if (!fs.access(NLBW, 'x')) return null;
+	let r = sh(NLBW + ' -c json -g mac 2>/dev/null');
+	if (r.rc != 0) return null;
+	let d = null;
+	try { d = json(trim(r.out)); } catch (e) { return null; }
+	if (type(d) != 'object' || type(d.columns) != 'array' || type(d.data) != 'array') return null;
+	let mi = -1, ri = -1, ti = -1;
+	for (let i = 0; i < length(d.columns); i++) {
+		let c = d.columns[i];
+		if (c == 'mac') mi = i;
+		else if (c == 'rx_bytes') ri = i;
+		else if (c == 'tx_bytes') ti = i;
+	}
+	if (mi < 0 || ri < 0 || ti < 0) return null;
+	let out = {};
+	for (let row in d.data) {
+		if (type(row) != 'array' || length(row) <= mi || length(row) <= ri || length(row) <= ti) continue;
+		let mac = lc('' + row[mi]);
+		if (!match(mac, /^([0-9a-f]{2}:){5}[0-9a-f]{2}$/)) continue;
+		let rx = to_count(row[ri]), tx = to_count(row[ti]);
+		if (rx == null || tx == null) continue;
+		if (!out[mac]) out[mac] = { rx: 0, tx: 0 };
+		out[mac].rx += rx;
+		out[mac].tx += tx;
+	}
+	return out;
+}
+
+function devices_collect(st, o, now, payload) {
+	if (!o.devices) return;
+	let ds = type(st.devices) == 'object' ? st.devices : null;
+	if (ds && type(ds.next) == 'int' && now < ds.next) return;
+	let sample = nlbw_sample();
+	if (!sample) return;
+	if (!ds || type(ds.mac) != 'object') {
+		st.devices = { next: now + 300, mac: sample };
+		return;
+	}
+	let prev = ds.mac, names = clients_map(), items = [];
+	for (let mac, cur in sample) {
+		let old = prev[mac];
+		if (type(old) != 'object') continue;
+		let rx = cur.rx - old.rx, tx = cur.tx - old.tx;
+		if (rx < 0) rx = 0;
+		if (tx < 0) tx = 0;
+		if (!rx && !tx) continue;
+		push(items, { mac: mac, name: names[mac] || '', rx: rx, tx: tx });
+	}
+	sort(items, (a, b) => (b.rx + b.tx) - (a.rx + a.tx));
+	items = slice(items, 0, 20);
+	if (length(items)) payload.devices = items;
+	st.devices = { next: now + 300, mac: sample };
+}
+
+function ubus_call(obj, method, payload) {
+	let r = sh(UBUS + ' call ' + shq(obj) + ' ' + shq(method) + ' ' + shq(payload) + ' 2>/dev/null');
+	if (r.rc != 0) return { ok: false, error: 'unavailable' };
+	let d = null;
+	try { d = json(trim(r.out)); } catch (e) { return { ok: false, error: 'response' }; }
+	return { ok: true, data: d };
+}
+
+function protection_call(action, value) {
+	let body = sprintf('%J', { user: '', password: '', action: action, value: value });
+	let r = ubus_call('easywrt.protection', 'configure', body);
+	if (!r.ok) return r;
+	if (type(r.data) == 'object' && r.data.ok === true) return { ok: true };
+	let error = type(r.data?.error) == 'string' ? r.data.error : null;
+	return { ok: false, error: error || 'failed', rejected: !!error && error != 'response' && error != 'unavailable' };
+}
+
+function run_resumes(st, now) {
+	if (type(st.resumes) != 'array') { st.resumes = []; return; }
+	let keep = [];
+	for (let r in st.resumes) {
+		if (type(r) != 'object' || type(r.at) != 'int' || !match(r.action, /^(resume|protection)$/) ||
+		    type(r.value) != 'string' || length(r.value) > 64) continue;
+		if (r.at > now) { push(keep, r); continue; }
+		let res = protection_call(r.action, r.value);
+		if (!res.ok && res.error != 'missing' && res.error != 'unsupported') push(keep, r);
+	}
+	st.resumes = keep;
+}
+
+function action_args(act, raw) {
+	let a = raw == null ? {} : raw;
+	if (type(a) != 'object') return null;
+	if (act == 'reboot' || act == 'wifi_restart' || act == 'speedtest')
+		return length(keys(a)) == 0 ? { type: act, args: {} } : null;
+	if (act == 'adguard_pause') {
+		for (let k in keys(a)) if (k != 'minutes' && k != 'client') return null;
+		if (type(a.minutes) != 'int' || a.minutes < 5 || a.minutes > 240) return null;
+		let out = { minutes: a.minutes };
+		if (a.client != null && a.client != '') {
+			if (type(a.client) != 'string') return null;
+			let c = trim(a.client);
+			if (!length(c) || length(c) > 64 || match(c, /[[:cntrl:]]/)) return null;
+			out.client = c;
+		}
+		return { type: act, args: out };
+	}
+	return null;
+}
+
+function durable_of(st) {
+	return { results: st.results, reboot: st.reboot, resumes: st.resumes };
+}
+
+function state_save(st) {
+	let raw = sprintf('%J', durable_of(st));
+	if (st._durable != raw) {
+		if (!save_private(STATE, raw)) return false;
+		st._durable = raw;
+	}
+	let vol = { wan: st.wan, rates: st.rates, cpu: st.cpu, devices: st.devices };
+	return save_private(VSTATE, sprintf('%J', vol));
+}
+
+function execute_action(act, args, st, now) {
+	if (act == 'reboot') return { ok: true, detail: 'rebooting' };
+	if (act == 'wifi_restart') {
+		let r = sh(WIFI + ' reload >/dev/null 2>&1');
+		return r.rc == 0 ? { ok: true, detail: 'WiFi restarted' } : { ok: false, detail: 'WiFi restart failed' };
+	}
+	if (act == 'speedtest') {
+		let r = ubus_call('cortex.speedtest', 'start', '{}');
+		if (!r.ok) return { ok: false, detail: 'Speed test unavailable' };
+		if (type(r.data) == 'object' && r.data.ok === true) return { ok: true, detail: 'Speed test started' };
+		let err = type(r.data?.error) == 'string' ? r.data.error : 'failed';
+		return { ok: false, detail: 'Speed test failed: ' + err };
+	}
+	if (act == 'adguard_pause') {
+		let action = args.client ? 'resume' : 'protection';
+		let value = args.client ? args.client : 'on';
+		let before = st.resumes, at = now + args.minutes * 60;
+		let resume = { at, action, value };
+		// Until the pause is confirmed, one resume at the earlier deadline covers either outcome.
+		st.resumes = [];
+		for (let r in before) {
+			if (r.action != action || r.value != value) push(st.resumes, r);
+			else if (r.at < resume.at) resume.at = r.at;
+		}
+		push(st.resumes, resume);
+		if (!state_save(st)) {
+			st.resumes = before;
+			return { ok: false, detail: 'AdGuard pause failed: storage' };
+		}
+		let res = args.client ? protection_call('pause', args.client) : protection_call('protection', 'off');
+		if (res.rejected || (res.ok && resume.at != at)) {
+			if (res.rejected) st.resumes = before;
+			else resume.at = at;
+			if (!state_save(st)) return { ok: false, detail: 'AdGuard pause failed: storage' };
+		}
+		if (!res.ok) return { ok: false, detail: 'AdGuard pause failed: ' + res.error };
+		return { ok: true, detail: 'Paused for ' + args.minutes + ' minutes' };
+	}
+	return { ok: false, detail: 'unsupported action' };
+}
+
+function add_result(st, id, ok, detail) {
+	if (st.results.length >= 20) st.results = slice(st.results, length(st.results) - 19);
+	push(st.results, { id: id, ok: ok === true, detail: clean_detail(detail) });
+}
+
+function state_load() {
+	let s = read_private(STATE, 128 * 1024);
+	let st = { results: [], reboot: null, resumes: [], wan: {}, rates: {}, cpu: null, devices: null };
+	if (type(s) == 'object') {
+		if (type(s.results) == 'array') st.results = s.results;
+		if (type(s.reboot) == 'int') st.reboot = s.reboot;
+		if (type(s.resumes) == 'array') st.resumes = s.resumes;
+	}
+	let v = read_private(VSTATE, 128 * 1024);
+	if (type(v) != 'object' && type(s) == 'object') v = s;
+	if (type(v) == 'object') {
+		if (type(v.wan) == 'object') st.wan = v.wan;
+		if (type(v.rates) == 'object') st.rates = v.rates;
+		if (type(v.cpu) == 'object') st.cpu = v.cpu;
+		if (type(v.devices) == 'object') st.devices = v.devices;
+	}
+	st._durable = sprintf('%J', durable_of(st));
+	if (type(s) == 'object' && (exists(s, 'wan') || exists(s, 'rates') || exists(s, 'cpu') || exists(s, 'devices')))
+		st._durable = null;
+	return st;
+}
+
+function schedule_reboot() {
+	sh('(' + 'sleep 2; ' + shq(REBOOT) + ') >/dev/null 2>&1 &');
+}
+
+function build_checkin(st, o, now) {
+	let out = {};
+	let v = version_string();
+	if (v) out.version = v;
+	let ut = read_text('/proc/uptime', 256);
+	if (type(ut) == 'string') {
+		let x = +split(trim(ut), /\s+/)[0];
+		if (is_num(x) && x >= 0) out.uptime = int(x);
+	}
+	let cpu = cpu_collect(st);
+	if (cpu != null) out.cpu = cpu;
+	let mem = mem_collect();
+	if (mem != null) out.mem = mem;
+	let temp = temp_collect();
+	if (temp != null) out.temp = temp;
+	let rates = rates_collect(st, now);
+	if (rates) { out.rx_bps = rates.rx_bps; out.tx_bps = rates.tx_bps; }
+	let clients = clients_count();
+	if (clients != null) out.clients = clients;
+	let lat = latency_collect();
+	if (lat) { out.latency_ms = lat.latency_ms; out.loss = lat.loss; }
+	let wan = wan_collect(st, now);
+	if (wan) out.wan = wan;
+	devices_collect(st, o, now, out);
+	if (length(st.results)) out.results = slice(st.results, 0, 20);
+	return out;
+}
+
+function config_provider() {
+	let d = decode(FILE, 4096);
+	return type(d) == 'object' ? d.provider : null;
+}
+
 export function cloud(action, args) {
 	let c = load_config(), curl = !!fs.access(CURL, 'x');
-	if (action == 'status') return {
-		configured: !!c, provider: c?.provider || 'cloudflare', interval: c?.interval || 30,
-		origin: c?.origin || '', url: c?.url || '', curl
-	};
+	if (action == 'status') {
+		let st = {
+			configured: !!c, provider: c?.provider || 'cloudflare', interval: c?.interval || 30,
+			origin: c?.provider == 'easywrt' ? EASY_ORIGIN : (c?.origin || ''), url: c?.url || '', curl
+		};
+		if (c?.provider == 'easywrt') {
+			let o = options_load(), pair = pair_load();
+			st.paired = true;
+			st.options = options_public(o);
+			st.dns = o.dns;
+			st.backup_available = backup_available();
+			st.passphrase = !!passphrase_load();
+			if (pair) st.pairing = { code: pair.code, url: pair.url, expires: pair.expires };
+		} else if (!c) {
+			let pair = pair_load();
+			if (pair) {
+				st.provider = 'easywrt';
+				st.origin = EASY_ORIGIN;
+				st.pairing = { code: pair.code, url: pair.url, expires: pair.expires };
+			}
+		}
+		return st;
+	}
 	if (action == 'disconnect') {
-		if (!fs.lstat(DIR) || (private_dir() && (!fs.lstat(FILE) || fs.unlink(FILE)))) return { ok: true };
-		return { error: 'storage' };
+		let wasEasy = c?.provider == 'easywrt' || config_provider() == 'easywrt' || !!fs.lstat(PAIR);
+		if (!fs.lstat(DIR)) return { ok: true };
+		if (!private_dir()) return { error: 'storage' };
+		let ok = !fs.lstat(FILE) || !!fs.unlink(FILE);
+		let failures = [];
+		if (wasEasy) {
+			let st = state_load();
+			if (type(st.resumes) == 'array') {
+				for (let r in st.resumes) {
+					if (type(r) != 'object' || type(r.at) != 'int' || !match(r.action, /^(resume|protection)$/) ||
+					    type(r.value) != 'string' || length(r.value) > 64) continue;
+					let res = protection_call(r.action, r.value);
+					if (!res.ok) push(failures, r.action + ' ' + r.value + ': ' + res.error);
+				}
+			}
+			cron_install(false);
+			for (let f in [PAIR, PASS, OPTIONS, STATE, VSTATE]) gentle_unlink(f);
+		}
+		let out = ok ? { ok: true } : { error: 'storage' };
+		if (length(failures)) out.resume_failures = failures;
+		return out;
 	}
 	if (action == 'interval') {
 		if (!c) return { error: 'not_configured' };
@@ -336,6 +1120,218 @@ export function cloud(action, args) {
 		let id = trim(fs.readfile('/proc/sys/kernel/random/uuid') || '');
 		if (!match(id, /^[0-9a-f-]{36}$/)) return { error: 'storage' };
 		return save({ ...c, interval: args.interval }, id) ? { ok: true } : { error: 'storage' };
+	}
+	if (action == 'pair_start') {
+		if (c) return { error: 'already_configured' };
+		if (!curl) return { error: 'curl_missing' };
+		if (!private_dir() && (!fs.mkdir(DIR, 0o700) || !private_dir())) return { error: 'storage' };
+		let t = make_tmp();
+		if (!t) return { error: 'storage' };
+		let model = null;
+		let model_raw = read_text('/tmp/sysinfo/model', 256);
+		if (type(model_raw) == 'string') {
+			let m = trim(model_raw);
+			if (length(m) && length(m) <= 64 && !match(m, /[[:cntrl:]]/)) model = m;
+		}
+		let ver = version_string() || '';
+		let body = sprintf('%J', { model: model || ver || 'EasyWRT', version: ver });
+		let result = request(t.tmp, { provider: 'easywrt', token: null }, 'POST', '/v1/pair', body);
+		let reply = result.ok ? decode(t.tmp + '/reply', 600000) : null;
+		drop_tmp(t);
+		if (!result.ok) return result;
+		if (type(reply) != 'object' || type(reply.code) != 'string' ||
+		    !match(reply.code, /^[ABCDEFGHJKLMNPQRSTUVWXYZ23456789]{4}-[ABCDEFGHJKLMNPQRSTUVWXYZ23456789]{4}$/) ||
+		    type(reply.poll) != 'string' || !match(reply.poll, /^[0-9a-f]{64}$/)) return { error: 'invalid_response' };
+		let expires = type(reply.expires) == 'int' && reply.expires > 0 && reply.expires <= 3600 ? reply.expires : 600;
+		let url = EASY_ORIGIN + '/pair?code=' + reply.code;
+		if (!save_private(PAIR, sprintf('%J', { poll: reply.poll, code: reply.code, url: url, expires: time() + expires })))
+			return { error: 'storage' };
+		return { ok: true, status: 'pending', code: reply.code, url: url, expires: expires };
+	}
+	if (action == 'pair_poll') {
+		if (c) return { error: 'already_configured' };
+		let pair = pair_load();
+		let now = time();
+		if (!pair || pair.expires <= now) {
+			gentle_unlink(PAIR);
+			return { ok: true, status: 'expired' };
+		}
+		if (!curl) return { error: 'curl_missing' };
+		let t = make_tmp();
+		if (!t) return { error: 'storage' };
+		let result = request(t.tmp, { provider: 'easywrt', token: null }, 'POST', '/v1/pair/poll',
+			sprintf('%J', { poll: pair.poll }), null, null, true);
+		if (result.error == 'http' && result.status == 404) {
+			drop_tmp(t);
+			gentle_unlink(PAIR);
+			return { ok: true, status: 'expired' };
+		}
+		let reply = result.ok ? decode(t.tmp + '/reply', 600000) : null;
+		drop_tmp(t);
+		if (!result.ok) return result;
+		if (type(reply) != 'object') return { error: 'invalid_response' };
+		if (reply.status == 'pending') return { ok: true, status: 'pending', expires: pair.expires - now };
+		if (reply.status == 'expired') {
+			gentle_unlink(PAIR);
+			return { ok: true, status: 'expired' };
+		}
+		if (reply.status != 'ok') return { error: 'invalid_response' };
+		if (type(reply.token) != 'string' || !match(reply.token, /^[0-9a-f]{64}$/) ||
+		    type(reply.router_id) != 'int' || reply.router_id <= 0 || reply.router_id > 9007199254740991)
+			return { error: 'invalid_response' };
+		let id = random_uuid();
+		if (!id || !save({ provider: 'easywrt', token: reply.token, interval: 30 }, id)) return { error: 'storage' };
+		if (!options_ensure() || !cron_install(true)) {
+			gentle_unlink(FILE);
+			gentle_unlink(PAIR);
+			return { error: 'cron' };
+		}
+		gentle_unlink(PAIR);
+		return { ok: true, status: 'ok', router_id: reply.router_id };
+	}
+	if (action == 'options') {
+		if (!c || c.provider != 'easywrt') return { error: 'not_configured' };
+		if (type(args) != 'object') return { error: 'invalid_args' };
+		let o = options_ensure();
+		if (!o) return { error: 'storage' };
+		let allowed = ['checkin', 'dns', 'devices', 'backups'];
+		for (let k in keys(args)) {
+			if (index(allowed, k) < 0 || type(args[k]) != 'bool') return { error: 'invalid_args' };
+			o[k] = args[k];
+		}
+		if (!save_private(OPTIONS, sprintf('%J', o))) return { error: 'storage' };
+		return { ok: true, options: options_public(o), dns: o.dns };
+	}
+	if (action == 'set_passphrase') {
+		if (!c || c.provider != 'easywrt') return { error: 'not_configured' };
+		let p = args?.passphrase;
+		if (type(p) != 'string' || length(p) < 8 || length(p) > 128 || !length(trim(p)) || match(p, /[[:cntrl:]]/))
+			return { error: 'invalid_passphrase' };
+		if (!private_dir() || !save_private(PASS, p + '\n')) return { error: 'storage' };
+		return { ok: true };
+	}
+	if (action == 'backup_now' || action == 'backup') {
+		if (!c || c.provider != 'easywrt') return { error: 'not_configured' };
+		let o = options_ensure();
+		if (!o) return { error: 'storage' };
+		if (action == 'backup' && !o.backups) return { ok: true, skipped: true };
+		if (!curl) return { error: 'curl_missing' };
+		let pass = passphrase_load();
+		if (!pass) return { error: 'no_passphrase' };
+		if (!backup_available()) return { error: 'unavailable' };
+		let t = make_tmp();
+		if (!t) return { error: 'storage' };
+		let made = make_backup_file(t.tmp, pass);
+		if (!made.ok) { drop_tmp(t); return made; }
+		let result = request(t.tmp, c, 'PUT', '/v1/backups', null, 'application/octet-stream', BACKUP_LIMIT, false, 20, made.path);
+		let reply = result.ok ? decode(t.tmp + '/reply', 600000) : null;
+		drop_tmp(t);
+		if (!result.ok) return result;
+		if (type(reply) == 'object' && type(reply.id) == 'int' && reply.id > 0 && reply.id <= 9007199254740991)
+			return { ok: true, id: reply.id };
+		return { error: 'invalid_response' };
+	}
+	if (action == 'backups') {
+		if (!c || c.provider != 'easywrt') return { error: 'not_configured' };
+		if (!curl) return { error: 'curl_missing' };
+		let t = make_tmp();
+		if (!t) return { error: 'storage' };
+		let result = request(t.tmp, c, 'GET', '/v1/backups');
+		let reply = result.ok ? decode(t.tmp + '/reply', 600000) : null;
+		drop_tmp(t);
+		if (!result.ok) return result;
+		if (type(reply) != 'array' || length(reply) > 500) return { error: 'invalid_response' };
+		let list = [];
+		for (let row in reply) {
+			if (type(row) != 'object' || type(row.id) != 'int' || row.id <= 0 || row.id > 9007199254740991 ||
+			    type(row.at) != 'int' || row.at < 0 || type(row.size) != 'int' || row.size < 0 || row.size > BACKUP_LIMIT)
+				return { error: 'invalid_response' };
+			push(list, { id: row.id, at: row.at, size: row.size });
+		}
+		return { ok: true, backups: list, available: backup_available() };
+	}
+	if (action == 'restore') {
+		if (!c || c.provider != 'easywrt') return { error: 'not_configured' };
+		if (type(args?.id) != 'int' || args.id <= 0 || args.id > 9007199254740991) return { error: 'invalid_id' };
+		if (!curl) return { error: 'curl_missing' };
+		if (!backup_available()) return { error: 'unavailable' };
+		let pass = passphrase_load();
+		if (!pass) return { error: 'no_passphrase' };
+		let t = make_tmp();
+		if (!t) return { error: 'storage' };
+		let result = request(t.tmp, c, 'GET', '/v1/backups/' + args.id, null, null, BACKUP_LIMIT, false, 40);
+		if (!result.ok) { drop_tmp(t); return result; }
+		let dec = decrypt_archive(t.tmp + '/reply', t.tmp + '/plain', pass, t.tmp);
+		if (!dec.ok) { drop_tmp(t); return dec; }
+		if (!valid_archive(t.tmp + '/plain')) { drop_tmp(t); return { error: 'invalid_backup' }; }
+		let r = sh(SYSUPGRADE + ' -r ' + shq(t.tmp + '/plain') + ' 2>/dev/null');
+		drop_tmp(t);
+		if (r.rc != 0) return { error: 'restore_failed' };
+		schedule_reboot();
+		return { ok: true, reboot: true };
+	}
+	if (action == 'checkin') {
+		if (!c || c.provider != 'easywrt') return { error: 'not_configured' };
+		let o = options_ensure();
+		if (!o) return { error: 'storage' };
+		let st = state_load(), now = time();
+		run_resumes(st, now);
+		if (!o.checkin) { state_save(st); return { ok: true, skipped: true }; }
+		if (!curl) { state_save(st); return { error: 'curl_missing' }; }
+		let prevDevices = st.devices;
+		let payload = build_checkin(st, o, now);
+		let t = make_tmp();
+		if (!t) { st.devices = prevDevices; state_save(st); return { error: 'storage' }; }
+		let result = request(t.tmp, c, 'POST', '/v1/checkin', sprintf('%J', payload));
+		let reply = result.ok ? decode(t.tmp + '/reply', 600000) : null;
+		drop_tmp(t);
+		let current = load_config();
+		if (!current || current.provider != 'easywrt') return { ok: true, skipped: true };
+		if (!result.ok) { st.devices = prevDevices; state_save(st); return result; }
+		if (type(reply) != 'object' || type(reply) == 'array') { st.devices = prevDevices; state_save(st); return { error: 'invalid_response' }; }
+		let sent = type(payload.results) == 'array' ? payload.results : [];
+		let sentIds = {};
+		for (let r in sent) sentIds[sprintf('%d', r.id)] = true;
+		st.results = filter(st.results, r => !exists(sentIds, sprintf('%d', r.id)));
+		if (payload.wan && payload.wan.last_outage && type(st.wan) == 'object') st.wan.report = null;
+		let rebootReported = type(st.reboot) == 'int' && exists(sentIds, sprintf('%d', st.reboot));
+		if (type(reply.actions) == 'array') {
+			for (let a in slice(reply.actions, 0, 10)) {
+				if (type(a) != 'object' || type(a.id) != 'int' || a.id <= 0 || a.id > 9007199254740991) continue;
+				let act = a.type;
+				if (type(act) != 'string' || index(['reboot', 'wifi_restart', 'speedtest', 'adguard_pause'], act) < 0) {
+					let d = (act == 'block_device' || act == 'unblock_device') ? 'not supported on this router' : 'unsupported action';
+					add_result(st, a.id, false, d);
+					continue;
+				}
+				let valid = action_args(act, a.args);
+				if (!valid) { add_result(st, a.id, false, 'invalid arguments'); continue; }
+				if (act == 'reboot') {
+					st.reboot = a.id;
+					add_result(st, a.id, true, 'rebooting');
+					continue;
+				}
+				let res = execute_action(act, valid.args, st, now);
+				add_result(st, a.id, res.ok, res.detail);
+			}
+		}
+		state_save(st);
+		if (rebootReported) {
+			st.reboot = null;
+			// Reboot once the cleared marker is on flash; a failed /tmp write must not drop it.
+			state_save(st);
+			if (st._durable == sprintf('%J', durable_of(st))) schedule_reboot();
+		}
+		return { ok: true };
+	}
+	if (action == 'connect' && provider(args) == 'easywrt') {
+		if (args?.interval != null && !interval_ok(args.interval)) return { error: 'invalid_interval' };
+		if (!credentials(args)) return { error: 'invalid_credentials' };
+		if (!private_dir() && (!fs.mkdir(DIR, 0o700) || !private_dir())) return { error: 'storage' };
+		let id = random_uuid();
+		if (!id || !save(normalized(args), id)) return { error: 'storage' };
+		if (!options_ensure() || !cron_install(true)) { gentle_unlink(FILE); return { error: 'cron' }; }
+		return { ok: true };
 	}
 	let path, body, method = 'GET', days = args?.days;
 	if (action == 'connect') {
@@ -419,7 +1415,6 @@ export function cloud(action, args) {
  * the segments up. A database kept on storage already includes earlier
  * boots, so its segment starts from the counts it had at boot.
  */
-const NLBW = '/usr/sbin/nlbw';
 const USAGE_STATE = '/tmp/easywrt-cloud-usage.json';
 
 function day(ts) {

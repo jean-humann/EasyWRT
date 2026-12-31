@@ -76,6 +76,8 @@ const ROLES = [
 	}
 ];
 
+const ROLE_RANK = { viewer: 1, network_admin: 2, admin: 3 };
+
 const ERRORS = {
 	invalid_password: _('Current password is incorrect.'),
 	rate_limited: _('Too many wrong password attempts. Wait 30 seconds and try again.'),
@@ -109,6 +111,9 @@ const ERRORS = {
 	reload_failed_not_running: _('Dropbear failed to reload. The previous settings were restored on disk, but Dropbear still did not reload. Check SSH access before closing this session.'),
 	reload_failed_rollback_failed: _('Dropbear failed to reload and the previous settings could not be saved back. Check /etc/config/dropbear and restart Dropbear immediately.'),
 	commit_failed: _('Could not save configuration.'),
+	session_list_failed: _('The change was saved, but the router could not check active sessions. Some sessions may still be signed in.'),
+	session_destroy_failed: _('The change was saved, but some sessions could not be signed out and may still be signed in.'),
+	request_failed: _('The router did not answer. Try again.'),
 	unauthenticated: _('Session expired. Sign in again.'),
 	forbidden: _('Administrator access is required.')
 };
@@ -202,20 +207,128 @@ function activeAdminCount(accounts) {
 	return (accounts || []).filter((a) => a.role == 'admin' && !a.disabled).length;
 }
 
+function readErrorText(res, fallback) {
+	if (res && (res.error == 'session_list_failed' || res.error == 'session_destroy_failed'))
+		return fallback;
+	return errorText(res, fallback);
+}
+
+function isPartialSessionError(res) {
+	return !!(res && (res.error == 'session_list_failed' || res.error == 'session_destroy_failed'));
+}
+
+function stepUpErrorText(res, fallback, isRoot) {
+	let text = errorText(res, fallback);
+	if (isRoot && res?.error == 'invalid_password')
+		text += ' ' + _('If root has no password yet, set one first under System.');
+	return text;
+}
+
+function clearPasswordFields(scope, currentOnly) {
+	if (!scope || typeof scope.querySelectorAll != 'function')
+		return;
+	const selector = currentOnly ? 'input[name="current_password"]' : 'input[type="password"]';
+	scope.querySelectorAll(selector).forEach((el) => { el.value = ''; });
+}
+
+function applyStepUpError(setErr, res, fallback, isRoot, form) {
+	if (res?.error == 'invalid_password')
+		clearPasswordFields(form, true);
+	setErr(stepUpErrorText(res, fallback, isRoot));
+}
+
+function sessionErrorText(res, signOut) {
+	if (signOut) {
+		if (res?.error == 'session_destroy_failed')
+			return _('Some sessions could not be signed out.');
+		return _('The router could not check active sessions, so some sessions may not have been signed out.');
+	}
+	if (res?.saved === true)
+		return errorText(res);
+	return _('The router could not check active sessions. Nothing was changed.');
+}
+
 function readTabHash() {
 	const raw = (typeof window != 'undefined' && window.location?.hash || '').replace(/^#/, '');
 	return TABS.some((t) => t.id == raw) ? raw : TABS[0].id;
 }
 
+function encodeURIComponentBytes(s) {
+	return encodeURIComponent(s).replace(/%[0-9A-F]{2}|./g, 'x').length;
+}
+
+function passwordBytes(s) {
+	return typeof TextEncoder == 'function'
+		? new TextEncoder().encode(s).length
+		: encodeURIComponentBytes(s);
+}
+
+function readFailure() {
+	return { ok: false, error: 'request_failed' };
+}
+
+function loadErrorBox(message, onRetry) {
+	return E('div', { 'class': 'u-sinfo warn', 'role': 'alert' }, [
+		E('span', {}, [ message ]),
+		E('button', { 'type': 'button', 'class': 'u-link', 'data-action': 'retry', 'click': onRetry }, [ _('Retry') ])
+	]);
+}
+
+let fieldSeq = 0;
+function fieldId(prefix) {
+	return `ew-adm-${prefix}-${++fieldSeq}`;
+}
+
+let dialogSeq = 0;
+function showOwnedModal(title, content) {
+	const seq = ++dialogSeq;
+	const nodes = Array.isArray(content) ? content : [ content ];
+	const form = nodes.find((n) => n && n.tagName == 'FORM') || nodes[0] || null;
+	ui.showModal(title, content);
+	const current = () => seq === dialogSeq && !!form && form.isConnected === true;
+	return {
+		current: current,
+		close: () => {
+			if (!current())
+				return;
+			dialogSeq++;
+			clearPasswordFields(form);
+			ui.hideModal?.();
+		}
+	};
+}
+
 return view.extend({
 	load() {
-		return Promise.all([
-			set.useStyles(),
-			callList().catch(() => null),
-			callSessions().catch(() => null),
-			callSshGet().catch(() => null),
-			typeof set.canWrite == 'function' ? set.canWrite([ 'admin', 'admins' ]) : true
-		]);
+		const list = Promise.resolve().then(() => callList()).catch(() => readFailure());
+		const sessions = Promise.resolve().then(() => callSessions()).catch(() => readFailure());
+		const ssh = Promise.resolve().then(() => callSshGet()).catch(() => readFailure());
+		const writable = typeof set.canWrite == 'function'
+			? Promise.resolve().then(() => set.canWrite([ 'admin', 'admins' ])).then((v) => v === true).catch(() => false)
+			: Promise.resolve(false);
+		return Promise.all([ set.useStyles(), list, sessions, ssh, writable ]);
+	},
+
+	applyReads(listRes, sessionsRes) {
+		if (listRes?.ok === true) {
+			this.accounts = Array.isArray(listRes.accounts) ? listRes.accounts : [];
+			this.accountsError = null;
+			this.currentUser = typeof listRes.current_user == 'string' ? listRes.current_user : '';
+			if (Number(listRes.session_timeout))
+				this.sessionTimeout = Number(listRes.session_timeout);
+		} else {
+			this.accounts = null;
+			this.accountsError = readErrorText(listRes, _('Could not load administrator accounts.'));
+		}
+		if (sessionsRes?.ok === true) {
+			this.sessions = Array.isArray(sessionsRes.sessions) ? sessionsRes.sessions : [];
+			this.sessionsError = null;
+			if (Number(sessionsRes.session_timeout))
+				this.sessionTimeout = Number(sessionsRes.session_timeout);
+		} else {
+			this.sessions = null;
+			this.sessionsError = readErrorText(sessionsRes, _('Could not load active sessions.'));
+		}
 	},
 
 	applySshState(sshRes) {
@@ -234,39 +347,31 @@ return view.extend({
 
 	render([ , listRes, sessionsRes, sshRes, writable ]) {
 		injectStyles();
-		this.writable = writable !== false;
+		this.writable = writable === true;
 		this.tab = readTabHash();
-		this.accounts = Array.isArray(listRes?.accounts) ? listRes.accounts : [];
-		this.sessions = Array.isArray(sessionsRes?.sessions) ? sessionsRes.sessions : [];
+		this.sessionTimeout = 3600;
+		this.refreshSeq = 0;
+		this.applyReads(listRes, sessionsRes);
 		this.applySshState(sshRes);
-		this.currentUser = typeof listRes?.current_user == 'string' ? listRes.current_user : '';
-		this.sessionTimeout = Number(listRes?.session_timeout || sessionsRes?.session_timeout) || 3600;
-		this.available = !!(listRes && listRes.ok);
-		this.loadError = listRes && listRes.ok === false ? errorText(listRes) : null;
 
 		this.root = E('div', { 'class': 'u-set ew-adm' });
-		this.headAction = E('div', { 'class': 'ew-adm-head-act' });
+		this.headAction = E('div', {});
 		this.tabBar = E('div', { 'class': 'u-cap u-stabs ew-adm-tabs', 'role': 'tablist', 'aria-label': _('Admin sections') });
 		this.banner = E('div', { 'class': 'ew-adm-status', 'role': 'alert' });
-		this.panel = E('div', { 'class': 'ew-adm-panel' });
+		this.panel = E('div', {});
 
 		this.root.appendChild(E('div', { 'class': 'ew-adm-head' }, [
 			E('h1', {}, [ _('Admins') ]),
 			this.headAction
 		]));
 
-		if (!this.available) {
-			this.root.appendChild(set.box(_('Admins'), null, [
-				E('p', {}, [ this.loadError || _('Administrator management is not available.') ])
-			]));
-			return this.root;
-		}
-
 		if (!this.writable && typeof set.readOnlyNote == 'function')
 			this.root.appendChild(set.readOnlyNote());
 
+		this.pageStatus = E('span', { 'class': 'ew-adm-timeout-msg', 'role': 'status', 'data-page-status': '1' });
 		this.root.appendChild(this.tabBar);
 		this.root.appendChild(this.banner);
+		this.root.appendChild(this.pageStatus);
 		this.root.appendChild(this.panel);
 
 		this.draw();
@@ -283,26 +388,23 @@ return view.extend({
 				window.history.replaceState(null, '', `${window.location.pathname}${window.location.search}#${id}`);
 		} catch (e) {}
 		this.draw();
+		const selected = this.tabBar.querySelector(`[data-tab="${id}"]`);
+		if (selected && typeof selected.focus == 'function')
+			selected.focus();
 	},
 
 	async refresh() {
+		const seq = this.refreshSeq = (this.refreshSeq || 0) + 1;
+		if (this.pageStatus) this.pageStatus.textContent = _('Loading…');
 		const [ listRes, sessionsRes, sshRes ] = await Promise.all([
-			callList().catch(() => null),
-			callSessions().catch(() => null),
-			callSshGet().catch(() => null)
+			Promise.resolve().then(() => callList()).catch(() => readFailure()),
+			Promise.resolve().then(() => callSessions()).catch(() => readFailure()),
+			Promise.resolve().then(() => callSshGet()).catch(() => readFailure())
 		]);
-		if (listRes?.ok) {
-			this.accounts = Array.isArray(listRes.accounts) ? listRes.accounts : [];
-			this.currentUser = typeof listRes.current_user == 'string' ? listRes.current_user : this.currentUser;
-			if (Number(listRes.session_timeout))
-				this.sessionTimeout = Number(listRes.session_timeout);
-		}
-		if (sessionsRes?.ok) {
-			this.sessions = Array.isArray(sessionsRes.sessions) ? sessionsRes.sessions : [];
-			if (Number(sessionsRes.session_timeout))
-				this.sessionTimeout = Number(sessionsRes.session_timeout);
-		}
-		this.applySshState(sshRes);
+		if (seq !== this.refreshSeq)
+			return;
+		if (this.pageStatus) this.pageStatus.textContent = '';
+		this.applyReads(listRes, sessionsRes);
 		this.draw();
 	},
 
@@ -326,6 +428,10 @@ return view.extend({
 			return;
 		}
 		if (this.tab == 'accounts') {
+			if (this.accountsError) {
+				dom.content(this.headAction, '');
+				return;
+			}
 			dom.content(this.headAction, E('button', {
 				'type': 'button',
 				'class': 'btn cbi-button-positive important',
@@ -335,7 +441,11 @@ return view.extend({
 			return;
 		}
 		if (this.tab == 'sessions') {
-			const otherCount = this.sessions.filter((s) => !s.is_current).length;
+			if (this.sessionsError) {
+				dom.content(this.headAction, '');
+				return;
+			}
+			const otherCount = (this.sessions || []).filter((s) => !s.is_current).length;
 			const btn = E('button', {
 				'type': 'button',
 				'class': 'btn',
@@ -371,8 +481,7 @@ return view.extend({
 	},
 
 	guardReasons(acc) {
-		const adminCount = activeAdminCount(this.accounts);
-		const isLastActiveAdmin = acc.role == 'admin' && !acc.disabled && adminCount <= 1;
+		const isLastActiveAdmin = acc.last_admin === true;
 
 		const roleLock = acc.is_root
 			? _('The root account always has the Administrator role.')
@@ -406,6 +515,8 @@ return view.extend({
 	},
 
 	renderAccountsTab() {
+		if (this.accountsError)
+			return set.box(null, null, [ loadErrorBox(this.accountsError, () => this.refresh()) ]);
 		const cols = [
 			[ _('Account'), (a) => E('div', { 'class': 'u-two' }, [
 				E('span', { 'class': 'ew-adm-user' }, [
@@ -453,6 +564,8 @@ return view.extend({
 	},
 
 	renderSessionsTab() {
+		if (this.sessionsError)
+			return set.box(null, null, [ loadErrorBox(this.sessionsError, () => this.refresh()) ]);
 		const cols = [
 			[ _('Account'), (s) => E('span', { 'class': 'ew-adm-user' }, [
 				E('strong', {}, [ s.username ]),
@@ -478,7 +591,7 @@ return view.extend({
 		}
 
 		const sessionsBox = set.box(null, null, [
-			set.table(cols, this.sessions, null, _('No active sessions.'))
+			set.table(cols, this.sessions || [], null, _('No active sessions.'))
 		]);
 
 		const mins = Math.max(MIN_TIMEOUT_MIN, Math.min(MAX_TIMEOUT_MIN, Math.round(this.sessionTimeout / 60)));
@@ -503,7 +616,7 @@ return view.extend({
 			'class': 'ew-adm-timeout',
 			'submit': (ev) => {
 				ev.preventDefault();
-				if (!this.writable) return;
+				if (!this.writable || saveBtn.disabled) return;
 				const raw = String(timeoutInput.value || '').trim();
 				if (!/^\d+$/.test(raw)) {
 					timeoutMsg.className = 'ew-adm-timeout-msg u-bad';
@@ -927,15 +1040,22 @@ return view.extend({
 		if (!this.writable || !sess || sess.is_current)
 			return;
 		dom.content(this.banner, '');
+		if (this.pageStatus) this.pageStatus.textContent = _('Saving…');
 		if (btn) btn.disabled = true;
 		return Promise.resolve().then(() => callRevokeSession(sess.session_ref, false)).then((res) => {
+			if (this.pageStatus) this.pageStatus.textContent = '';
 			if (res?.ok) {
 				this.notify(_('Session signed out.'));
 				return this.refresh();
 			}
+			if (isPartialSessionError(res)) {
+				this.showBanner(sessionErrorText(res, true));
+				return this.refresh();
+			}
 			if (btn) btn.disabled = false;
-			dom.content(this.banner, errorText(res));
+			this.showBanner(errorText(res));
 		}).catch(() => {
+			if (this.pageStatus) this.pageStatus.textContent = '';
 			if (btn) btn.disabled = false;
 			dom.content(this.banner, _('Could not sign out session.'));
 		});
@@ -945,16 +1065,23 @@ return view.extend({
 		if (!this.writable)
 			return;
 		dom.content(this.banner, '');
+		if (this.pageStatus) this.pageStatus.textContent = _('Saving…');
 		if (btn) btn.disabled = true;
 		return Promise.resolve().then(() => callRevokeOther()).then((res) => {
+			if (this.pageStatus) this.pageStatus.textContent = '';
 			if (res?.ok) {
 				const n = Number(res.revoked) || 0;
 				this.notify(n == 1 ? _('Signed out 1 other session.') : _('Signed out %d other sessions.').format(n));
 				return this.refresh();
 			}
+			if (isPartialSessionError(res)) {
+				this.showBanner(sessionErrorText(res, true));
+				return this.refresh();
+			}
 			if (btn) btn.disabled = false;
-			dom.content(this.banner, errorText(res));
+			this.showBanner(errorText(res));
 		}).catch(() => {
+			if (this.pageStatus) this.pageStatus.textContent = '';
 			if (btn) btn.disabled = false;
 			dom.content(this.banner, _('Could not sign out other sessions.'));
 		});
@@ -965,9 +1092,15 @@ return view.extend({
 			ui.addNotification(null, E('p', {}, [ text ]), 'info');
 	},
 
-	roleSelect(selected, disabled) {
+	showBanner(text) {
+		if (this.banner)
+			dom.content(this.banner, text || '');
+	},
+
+	roleSelect(selected, disabled, id) {
 		const desc = E('p', { 'class': 'ew-adm-role-desc' }, [ roleInfo(selected).desc ]);
 		const sel = E('select', {
+			'id': id || null,
 			'name': 'role',
 			'class': 'cbi-input-select',
 			'disabled': disabled ? '' : null,
@@ -980,15 +1113,25 @@ return view.extend({
 		if (!this.writable || typeof ui.showModal != 'function')
 			return;
 
-		const userIn = E('input', { 'type': 'text', 'name': 'username', 'autocomplete': 'off', 'required': '' });
-		const nameIn = E('input', { 'type': 'text', 'name': 'display_name', 'maxlength': '64', 'autocomplete': 'off' });
-		const { sel: roleSel, desc: roleDesc } = this.roleSelect('network_admin', false);
-		const pwIn = E('input', { 'type': 'password', 'name': 'password', 'autocomplete': 'new-password', 'minlength': String(MIN_PASSWORD_LEN), 'maxlength': String(MAX_PASSWORD_LEN), 'required': '' });
-		const cfmIn = E('input', { 'type': 'password', 'name': 'confirm_password', 'autocomplete': 'new-password', 'minlength': String(MIN_PASSWORD_LEN), 'maxlength': String(MAX_PASSWORD_LEN), 'required': '' });
-		const curIn = E('input', { 'type': 'password', 'name': 'current_password', 'autocomplete': 'current-password', 'required': '' });
+		const ids = {
+			username: fieldId('create-username'),
+			display: fieldId('create-display'),
+			role: fieldId('create-role'),
+			password: fieldId('create-password'),
+			confirm: fieldId('create-confirm'),
+			current: fieldId('create-current')
+		};
+		const userIn = E('input', { 'id': ids.username, 'type': 'text', 'name': 'username', 'autocomplete': 'off', 'required': '' });
+		const nameIn = E('input', { 'id': ids.display, 'type': 'text', 'name': 'display_name', 'maxlength': '64', 'autocomplete': 'off' });
+		const { sel: roleSel, desc: roleDesc } = this.roleSelect('network_admin', false, ids.role);
+		const pwIn = E('input', { 'id': ids.password, 'type': 'password', 'name': 'password', 'autocomplete': 'new-password', 'maxlength': String(MAX_PASSWORD_LEN), 'required': '' });
+		const cfmIn = E('input', { 'id': ids.confirm, 'type': 'password', 'name': 'confirm_password', 'autocomplete': 'new-password', 'maxlength': String(MAX_PASSWORD_LEN), 'required': '' });
+		const curIn = E('input', { 'id': ids.current, 'type': 'password', 'name': 'current_password', 'autocomplete': 'current-password', 'required': '' });
 		const errEl = E('p', { 'class': 'u-pw-err', 'role': 'alert', 'hidden': '' });
+		const statusEl = E('span', { 'class': 'ew-adm-timeout-msg', 'role': 'status', 'data-dialog-status': '1' });
 		const saveBtn = E('button', { 'type': 'submit', 'class': 'btn cbi-button-positive important' }, [ _('Create administrator') ]);
-		const cancelBtn = E('button', { 'type': 'button', 'class': 'btn', 'click': () => ui.hideModal?.() }, [ _('Cancel') ]);
+		let dlg = null;
+		const cancelBtn = E('button', { 'type': 'button', 'class': 'btn', 'click': () => dlg?.close() }, [ _('Cancel') ]);
 
 		const setErr = (msg) => { errEl.textContent = msg || ''; errEl.hidden = !msg; };
 
@@ -996,6 +1139,7 @@ return view.extend({
 			'class': 'u-pw-form',
 			'submit': (ev) => {
 				ev.preventDefault();
+				if (saveBtn.disabled) return;
 				const username = String(userIn.value || '').trim();
 				const displayName = String(nameIn.value || '').trim();
 				const role = roleSel.value;
@@ -1007,9 +1151,9 @@ return view.extend({
 					return setErr(ERRORS.reserved_username);
 				if (!USERNAME_RE.test(username))
 					return setErr(ERRORS.invalid_username);
-				if (password.length < MIN_PASSWORD_LEN)
+				if (passwordBytes(password) < MIN_PASSWORD_LEN)
 					return setErr(ERRORS.password_too_short);
-				if (password.length > MAX_PASSWORD_LEN)
+				if (passwordBytes(password) > MAX_PASSWORD_LEN)
 					return setErr(ERRORS.password_too_long);
 				if (password != confirm)
 					return setErr(_('Passwords do not match.'));
@@ -1017,32 +1161,53 @@ return view.extend({
 					return setErr(_('Enter your current password to confirm.'));
 
 				setErr('');
+				statusEl.textContent = _('Saving…');
 				saveBtn.disabled = true;
 				Promise.resolve().then(() => callCreate(username, password, role, displayName, currentPw)).then((res) => {
 					if (res?.ok) {
-						ui.hideModal?.();
+						statusEl.textContent = '';
+						clearPasswordFields(form);
+						if (dlg?.current())
+							dlg.close();
 						this.notify(_('Account created.'));
 						return this.refresh();
 					}
+					if (isPartialSessionError(res)) {
+						if (res.saved === true) {
+							statusEl.textContent = '';
+							clearPasswordFields(form);
+							if (dlg?.current())
+								dlg.close();
+							this.showBanner(errorText(res));
+							return this.refresh();
+						}
+						saveBtn.disabled = false;
+						statusEl.textContent = '';
+						setErr(sessionErrorText(res, false));
+						return;
+					}
 					saveBtn.disabled = false;
-					setErr(errorText(res, _('Could not create account.')));
+					statusEl.textContent = '';
+					applyStepUpError(setErr, res, _('Could not create account.'), this.currentUser == 'root', form);
 				}).catch(() => {
 					saveBtn.disabled = false;
+					statusEl.textContent = '';
 					setErr(_('Could not create account.'));
 				});
 			}
 		}, [
-			E('div', { 'class': 'u-pw-field' }, [ E('label', {}, [ _('Username') ]), userIn ]),
-			E('div', { 'class': 'u-pw-field' }, [ E('label', {}, [ _('Display name (optional)') ]), nameIn ]),
-			E('div', { 'class': 'u-pw-field' }, [ E('label', {}, [ _('Role') ]), roleSel, roleDesc ]),
-			E('div', { 'class': 'u-pw-field' }, [ E('label', {}, [ _('Password') ]), pwIn ]),
-			E('div', { 'class': 'u-pw-field' }, [ E('label', {}, [ _('Confirm password') ]), cfmIn ]),
-			E('div', { 'class': 'u-pw-field' }, [ E('label', {}, [ _('Your current password') ]), curIn ]),
+			E('div', { 'class': 'u-pw-field' }, [ E('label', { 'for': ids.username }, [ _('Username') ]), userIn ]),
+			E('div', { 'class': 'u-pw-field' }, [ E('label', { 'for': ids.display }, [ _('Display name (optional)') ]), nameIn ]),
+			E('div', { 'class': 'u-pw-field' }, [ E('label', { 'for': ids.role }, [ _('Role') ]), roleSel, roleDesc ]),
+			E('div', { 'class': 'u-pw-field' }, [ E('label', { 'for': ids.password }, [ _('Password') ]), pwIn ]),
+			E('div', { 'class': 'u-pw-field' }, [ E('label', { 'for': ids.confirm }, [ _('Confirm password') ]), cfmIn ]),
+			E('div', { 'class': 'u-pw-field' }, [ E('label', { 'for': ids.current }, [ _('Your current password') ]), curIn ]),
+			statusEl,
 			errEl,
 			E('div', { 'class': 'right' }, [ cancelBtn, ' ', saveBtn ])
 		]);
 
-		ui.showModal(_('Add administrator'), [ form ]);
+		dlg = showOwnedModal(_('Add administrator'), [ form ]);
 		userIn.focus?.();
 	},
 
@@ -1051,19 +1216,41 @@ return view.extend({
 			return;
 
 		const g = this.guardReasons(acc);
-		const nameIn = E('input', { 'type': 'text', 'name': 'display_name', 'maxlength': '64', 'value': acc.display_name || '', 'autocomplete': 'off' });
-		const { sel: roleSel, desc: roleDesc } = this.roleSelect(acc.role, !!g.roleLock);
+		const ids = {
+			display: fieldId('edit-display'),
+			role: fieldId('edit-role'),
+			enabled: fieldId('edit-enabled'),
+			current: fieldId('edit-current')
+		};
+		const nameIn = E('input', { 'id': ids.display, 'type': 'text', 'name': 'display_name', 'maxlength': '64', 'value': acc.display_name || '', 'autocomplete': 'off' });
+		const { sel: roleSel, desc: roleDesc } = this.roleSelect(acc.role, !!g.roleLock, ids.role);
 		const enabledDisabled = !acc.disabled && !!g.disableLock;
 		const enabledCb = E('input', {
+			'id': ids.enabled,
 			'type': 'checkbox',
 			'name': 'enabled',
 			'checked': acc.disabled ? null : '',
 			'disabled': enabledDisabled ? '' : null
 		});
-		const curIn = E('input', { 'type': 'password', 'name': 'current_password', 'autocomplete': 'current-password', 'required': '' });
+		const curIn = E('input', { 'id': ids.current, 'type': 'password', 'name': 'current_password', 'autocomplete': 'current-password', 'required': '' });
+		const sessionNote = E('p', { 'class': 'ew-adm-note', 'data-session-warning': '1', 'hidden': '' }, [
+			_('Active sessions for this account will be signed out.')
+		]);
+		const updateSessionNote = () => {
+			const nextRole = g.roleLock ? acc.role : roleSel.value;
+			const nextDisabled = enabledDisabled ? acc.disabled : !enabledCb.checked;
+			const lowers = (ROLE_RANK[nextRole] || 0) < (ROLE_RANK[acc.role] || 0);
+			const disables = !acc.disabled && nextDisabled;
+			sessionNote.hidden = !(lowers || disables);
+		};
+		roleSel.addEventListener('change', updateSessionNote);
+		enabledCb.addEventListener('change', updateSessionNote);
+		updateSessionNote();
 		const errEl = E('p', { 'class': 'u-pw-err', 'role': 'alert', 'hidden': '' });
+		const statusEl = E('span', { 'class': 'ew-adm-timeout-msg', 'role': 'status', 'data-dialog-status': '1' });
 		const saveBtn = E('button', { 'type': 'submit', 'class': 'btn cbi-button-positive important' }, [ _('Save changes') ]);
-		const cancelBtn = E('button', { 'type': 'button', 'class': 'btn', 'click': () => ui.hideModal?.() }, [ _('Cancel') ]);
+		let dlg = null;
+		const cancelBtn = E('button', { 'type': 'button', 'class': 'btn', 'click': () => dlg?.close() }, [ _('Cancel') ]);
 
 		const setErr = (msg) => { errEl.textContent = msg || ''; errEl.hidden = !msg; };
 
@@ -1071,48 +1258,73 @@ return view.extend({
 			'class': 'u-pw-form',
 			'submit': (ev) => {
 				ev.preventDefault();
+				if (saveBtn.disabled) return;
+				const nextDisplay = String(nameIn.value || '').trim();
+				const roleArg = (!g.roleLock && roleSel.value !== acc.role) ? roleSel.value : undefined;
+				const disabledArg = (!enabledDisabled && (!enabledCb.checked) !== !!acc.disabled) ? !enabledCb.checked : undefined;
+				const displayArg = nextDisplay !== (acc.display_name || '') ? nextDisplay : undefined;
+				if (roleArg === undefined && disabledArg === undefined && displayArg === undefined)
+					return setErr(_('Nothing to save.'));
 				const currentPw = curIn.value;
 				if (!currentPw)
 					return setErr(_('Enter your current password to confirm.'));
 
-				const nextRole = g.roleLock ? acc.role : roleSel.value;
-				const nextDisabled = enabledDisabled ? acc.disabled : !enabledCb.checked;
-				const nextDisplay = String(nameIn.value || '').trim();
-
 				setErr('');
+				statusEl.textContent = _('Saving…');
 				saveBtn.disabled = true;
-				Promise.resolve().then(() => callUpdate(acc.username, nextRole, nextDisplay, nextDisabled, currentPw)).then((res) => {
+				Promise.resolve().then(() => callUpdate(acc.username, roleArg, displayArg, disabledArg, currentPw)).then((res) => {
 					if (res?.ok) {
-						ui.hideModal?.();
+						statusEl.textContent = '';
+						clearPasswordFields(form);
+						if (dlg?.current())
+							dlg.close();
 						this.notify(_('Account updated.'));
 						return this.refresh();
 					}
+					if (isPartialSessionError(res)) {
+						if (res.saved === true) {
+							statusEl.textContent = '';
+							clearPasswordFields(form);
+							if (dlg?.current())
+								dlg.close();
+							this.showBanner(errorText(res));
+							return this.refresh();
+						}
+						saveBtn.disabled = false;
+						statusEl.textContent = '';
+						setErr(sessionErrorText(res, false));
+						return;
+					}
 					saveBtn.disabled = false;
-					setErr(errorText(res, _('Could not update account.')));
+					statusEl.textContent = '';
+					applyStepUpError(setErr, res, _('Could not update account.'), this.currentUser == 'root', form);
 				}).catch(() => {
 					saveBtn.disabled = false;
+					statusEl.textContent = '';
 					setErr(_('Could not update account.'));
 				});
 			}
 		}, [
 			E('div', { 'class': 'u-pw-field' }, [ E('label', {}, [ _('Account') ]), E('span', { 'class': 'ew-adm-static' }, [ acc.username ]) ]),
-			E('div', { 'class': 'u-pw-field' }, [ E('label', {}, [ _('Display name (optional)') ]), nameIn ]),
+			E('div', { 'class': 'u-pw-field' }, [ E('label', { 'for': ids.display }, [ _('Display name (optional)') ]), nameIn ]),
 			E('div', { 'class': 'u-pw-field' }, [
-				E('label', {}, [ _('Role') ]),
+				E('label', { 'for': ids.role }, [ _('Role') ]),
 				roleSel,
 				roleDesc,
 				g.roleLock ? E('p', { 'class': 'ew-adm-note' }, [ g.roleLock ]) : ''
 			]),
 			E('div', { 'class': 'u-pw-field' }, [
-				E('label', { 'class': `ew-adm-check${enabledDisabled ? ' dis' : ''}` }, [ enabledCb, E('span', {}, [ _('Account enabled') ]) ]),
+				E('label', { 'for': ids.enabled, 'class': `ew-adm-check${enabledDisabled ? ' dis' : ''}` }, [ enabledCb, E('span', {}, [ _('Account enabled') ]) ]),
 				enabledDisabled ? E('p', { 'class': 'ew-adm-note' }, [ g.disableLock ]) : ''
 			]),
-			E('div', { 'class': 'u-pw-field' }, [ E('label', {}, [ _('Your current password') ]), curIn ]),
+			sessionNote,
+			E('div', { 'class': 'u-pw-field' }, [ E('label', { 'for': ids.current }, [ _('Your current password') ]), curIn ]),
+			statusEl,
 			errEl,
 			E('div', { 'class': 'right' }, [ cancelBtn, ' ', saveBtn ])
 		]);
 
-		ui.showModal(`${_('Edit account')} — ${acc.username}`, [ form ]);
+		dlg = showOwnedModal(`${_('Edit account')} — ${acc.username}`, [ form ]);
 		nameIn.focus?.();
 	},
 
@@ -1124,34 +1336,58 @@ return view.extend({
 		if (disabling && g.disableLock)
 			return;
 
-		const curIn = E('input', { 'type': 'password', 'name': 'current_password', 'autocomplete': 'current-password', 'required': '' });
+		const currentId = fieldId('toggle-current');
+		const curIn = E('input', { 'id': currentId, 'type': 'password', 'name': 'current_password', 'autocomplete': 'current-password', 'required': '' });
 		const errEl = E('p', { 'class': 'u-pw-err', 'role': 'alert', 'hidden': '' });
+		const statusEl = E('span', { 'class': 'ew-adm-timeout-msg', 'role': 'status', 'data-dialog-status': '1' });
 		const actionBtn = E('button', {
 			'type': 'submit',
 			'class': disabling ? 'btn cbi-button-negative important' : 'btn cbi-button-positive important'
 		}, [ disabling ? _('Disable account') : _('Enable account') ]);
-		const cancelBtn = E('button', { 'type': 'button', 'class': 'btn', 'click': () => ui.hideModal?.() }, [ _('Cancel') ]);
+		let dlg = null;
+		const cancelBtn = E('button', { 'type': 'button', 'class': 'btn', 'click': () => dlg?.close() }, [ _('Cancel') ]);
 		const setErr = (msg) => { errEl.textContent = msg || ''; errEl.hidden = !msg; };
 
 		const form = E('form', {
 			'class': 'u-pw-form',
 			'submit': (ev) => {
 				ev.preventDefault();
+				if (actionBtn.disabled) return;
 				const currentPw = curIn.value;
 				if (!currentPw)
 					return setErr(_('Enter your current password to confirm.'));
 				setErr('');
+				statusEl.textContent = _('Saving…');
 				actionBtn.disabled = true;
-				Promise.resolve().then(() => callUpdate(acc.username, acc.role, acc.display_name || '', disabling, currentPw)).then((res) => {
+				Promise.resolve().then(() => callUpdate(acc.username, undefined, undefined, disabling, currentPw)).then((res) => {
 					if (res?.ok) {
-						ui.hideModal?.();
+						statusEl.textContent = '';
+						clearPasswordFields(form);
+						if (dlg?.current())
+							dlg.close();
 						this.notify(disabling ? _('Account disabled.') : _('Account enabled.'));
 						return this.refresh();
 					}
+					if (isPartialSessionError(res)) {
+						if (res.saved === true) {
+							statusEl.textContent = '';
+							clearPasswordFields(form);
+							if (dlg?.current())
+								dlg.close();
+							this.showBanner(errorText(res));
+							return this.refresh();
+						}
+						actionBtn.disabled = false;
+						statusEl.textContent = '';
+						setErr(sessionErrorText(res, false));
+						return;
+					}
 					actionBtn.disabled = false;
-					setErr(errorText(res, _('Could not update account.')));
+					statusEl.textContent = '';
+					applyStepUpError(setErr, res, _('Could not update account.'), this.currentUser == 'root', form);
 				}).catch(() => {
 					actionBtn.disabled = false;
+					statusEl.textContent = '';
 					setErr(_('Could not update account.'));
 				});
 			}
@@ -1161,12 +1397,13 @@ return view.extend({
 					? _('Disable %s? Active sessions for this account will be signed out immediately.').format(acc.username)
 					: _('Enable %s so this account can sign in again?').format(acc.username)
 			]),
-			E('div', { 'class': 'u-pw-field' }, [ E('label', {}, [ _('Your current password') ]), curIn ]),
+			E('div', { 'class': 'u-pw-field' }, [ E('label', { 'for': currentId }, [ _('Your current password') ]), curIn ]),
+			statusEl,
 			errEl,
 			E('div', { 'class': 'right' }, [ cancelBtn, ' ', actionBtn ])
 		]);
 
-		ui.showModal(`${disabling ? _('Disable account') : _('Enable account')} — ${acc.username}`, [ form ]);
+		dlg = showOwnedModal(`${disabling ? _('Disable account') : _('Enable account')} — ${acc.username}`, [ form ]);
 		curIn.focus?.();
 	},
 
@@ -1177,25 +1414,38 @@ return view.extend({
 		if (g.resetLock)
 			return;
 
-		const newIn = E('input', { 'type': 'password', 'name': 'new_password', 'autocomplete': 'new-password', 'minlength': String(MIN_PASSWORD_LEN), 'maxlength': String(MAX_PASSWORD_LEN), 'required': '' });
-		const cfmIn = E('input', { 'type': 'password', 'name': 'confirm_password', 'autocomplete': 'new-password', 'minlength': String(MIN_PASSWORD_LEN), 'maxlength': String(MAX_PASSWORD_LEN), 'required': '' });
-		const curIn = E('input', { 'type': 'password', 'name': 'current_password', 'autocomplete': 'current-password', 'required': '' });
+		const ids = {
+			newPassword: fieldId('reset-new'),
+			confirm: fieldId('reset-confirm'),
+			current: fieldId('reset-current')
+		};
+		const newIn = E('input', { 'id': ids.newPassword, 'type': 'password', 'name': 'new_password', 'autocomplete': 'new-password', 'maxlength': String(MAX_PASSWORD_LEN), 'required': '' });
+		const cfmIn = E('input', { 'id': ids.confirm, 'type': 'password', 'name': 'confirm_password', 'autocomplete': 'new-password', 'maxlength': String(MAX_PASSWORD_LEN), 'required': '' });
+		const curIn = E('input', { 'id': ids.current, 'type': 'password', 'name': 'current_password', 'autocomplete': 'current-password', 'required': '' });
+		const sessionNote = E('p', { 'class': 'ew-adm-note', 'data-session-warning': '1' }, [
+			acc.is_current
+				? _('Active sessions for this account will be signed out, except your current session.')
+				: _('Active sessions for this account will be signed out.')
+		]);
 		const errEl = E('p', { 'class': 'u-pw-err', 'role': 'alert', 'hidden': '' });
+		const statusEl = E('span', { 'class': 'ew-adm-timeout-msg', 'role': 'status', 'data-dialog-status': '1' });
 		const saveBtn = E('button', { 'type': 'submit', 'class': 'btn cbi-button-positive important' }, [ _('Reset password') ]);
-		const cancelBtn = E('button', { 'type': 'button', 'class': 'btn', 'click': () => ui.hideModal?.() }, [ _('Cancel') ]);
+		let dlg = null;
+		const cancelBtn = E('button', { 'type': 'button', 'class': 'btn', 'click': () => dlg?.close() }, [ _('Cancel') ]);
 		const setErr = (msg) => { errEl.textContent = msg || ''; errEl.hidden = !msg; };
 
 		const form = E('form', {
 			'class': 'u-pw-form',
 			'submit': (ev) => {
 				ev.preventDefault();
+				if (saveBtn.disabled) return;
 				const next = newIn.value;
 				const confirm = cfmIn.value;
 				const currentPw = curIn.value;
 
-				if (next.length < MIN_PASSWORD_LEN)
+				if (passwordBytes(next) < MIN_PASSWORD_LEN)
 					return setErr(ERRORS.password_too_short);
-				if (next.length > MAX_PASSWORD_LEN)
+				if (passwordBytes(next) > MAX_PASSWORD_LEN)
 					return setErr(ERRORS.password_too_long);
 				if (next != confirm)
 					return setErr(_('Passwords do not match.'));
@@ -1203,29 +1453,51 @@ return view.extend({
 					return setErr(_('Enter your current password to confirm.'));
 
 				setErr('');
+				statusEl.textContent = _('Saving…');
 				saveBtn.disabled = true;
 				Promise.resolve().then(() => callResetPassword(acc.username, next, currentPw)).then((res) => {
 					if (res?.ok) {
-						ui.hideModal?.();
+						statusEl.textContent = '';
+						clearPasswordFields(form);
+						if (dlg?.current())
+							dlg.close();
 						this.notify(_('Password updated.'));
 						return this.refresh();
 					}
+					if (isPartialSessionError(res)) {
+						if (res.saved === true) {
+							statusEl.textContent = '';
+							clearPasswordFields(form);
+							if (dlg?.current())
+								dlg.close();
+							this.showBanner(errorText(res));
+							return this.refresh();
+						}
+						saveBtn.disabled = false;
+						statusEl.textContent = '';
+						setErr(sessionErrorText(res, false));
+						return;
+					}
 					saveBtn.disabled = false;
-					setErr(errorText(res, _('Could not reset password.')));
+					statusEl.textContent = '';
+					applyStepUpError(setErr, res, _('Could not reset password.'), this.currentUser == 'root', form);
 				}).catch(() => {
 					saveBtn.disabled = false;
+					statusEl.textContent = '';
 					setErr(_('Could not reset password.'));
 				});
 			}
 		}, [
-			E('div', { 'class': 'u-pw-field' }, [ E('label', {}, [ _('New password') ]), newIn ]),
-			E('div', { 'class': 'u-pw-field' }, [ E('label', {}, [ _('Confirm new password') ]), cfmIn ]),
-			E('div', { 'class': 'u-pw-field' }, [ E('label', {}, [ _('Your current password') ]), curIn ]),
+			E('div', { 'class': 'u-pw-field' }, [ E('label', { 'for': ids.newPassword }, [ _('New password') ]), newIn ]),
+			E('div', { 'class': 'u-pw-field' }, [ E('label', { 'for': ids.confirm }, [ _('Confirm new password') ]), cfmIn ]),
+			E('div', { 'class': 'u-pw-field' }, [ E('label', { 'for': ids.current }, [ _('Your current password') ]), curIn ]),
+			sessionNote,
+			statusEl,
 			errEl,
 			E('div', { 'class': 'right' }, [ cancelBtn, ' ', saveBtn ])
 		]);
 
-		ui.showModal(`${_('Reset password')} — ${acc.username}`, [ form ]);
+		dlg = showOwnedModal(`${_('Reset password')} — ${acc.username}`, [ form ]);
 		newIn.focus?.();
 	},
 
@@ -1236,32 +1508,56 @@ return view.extend({
 		if (g.deleteLock)
 			return;
 
-		const curIn = E('input', { 'type': 'password', 'name': 'current_password', 'autocomplete': 'current-password', 'required': '' });
+		const currentId = fieldId('delete-current');
+		const curIn = E('input', { 'id': currentId, 'type': 'password', 'name': 'current_password', 'autocomplete': 'current-password', 'required': '' });
 		const errEl = E('p', { 'class': 'u-pw-err', 'role': 'alert', 'hidden': '' });
+		const statusEl = E('span', { 'class': 'ew-adm-timeout-msg', 'role': 'status', 'data-dialog-status': '1' });
 		const delBtn = E('button', { 'type': 'submit', 'class': 'btn cbi-button-negative important' }, [ _('Delete account') ]);
-		const cancelBtn = E('button', { 'type': 'button', 'class': 'btn', 'click': () => ui.hideModal?.() }, [ _('Cancel') ]);
+		let dlg = null;
+		const cancelBtn = E('button', { 'type': 'button', 'class': 'btn', 'click': () => dlg?.close() }, [ _('Cancel') ]);
 		const setErr = (msg) => { errEl.textContent = msg || ''; errEl.hidden = !msg; };
 
 		const form = E('form', {
 			'class': 'u-pw-form',
 			'submit': (ev) => {
 				ev.preventDefault();
+				if (delBtn.disabled) return;
 				const currentPw = curIn.value;
 				if (!currentPw)
 					return setErr(_('Enter your current password to confirm.'));
 
 				setErr('');
+				statusEl.textContent = _('Saving…');
 				delBtn.disabled = true;
 				Promise.resolve().then(() => callDelete(acc.username, currentPw)).then((res) => {
 					if (res?.ok) {
-						ui.hideModal?.();
+						statusEl.textContent = '';
+						clearPasswordFields(form);
+						if (dlg?.current())
+							dlg.close();
 						this.notify(_('Account deleted.'));
 						return this.refresh();
 					}
+					if (isPartialSessionError(res)) {
+						if (res.saved === true) {
+							statusEl.textContent = '';
+							clearPasswordFields(form);
+							if (dlg?.current())
+								dlg.close();
+							this.showBanner(errorText(res));
+							return this.refresh();
+						}
+						delBtn.disabled = false;
+						statusEl.textContent = '';
+						setErr(sessionErrorText(res, false));
+						return;
+					}
 					delBtn.disabled = false;
-					setErr(errorText(res, _('Could not delete account.')));
+					statusEl.textContent = '';
+					applyStepUpError(setErr, res, _('Could not delete account.'), this.currentUser == 'root', form);
 				}).catch(() => {
 					delBtn.disabled = false;
+					statusEl.textContent = '';
 					setErr(_('Could not delete account.'));
 				});
 			}
@@ -1269,12 +1565,13 @@ return view.extend({
 			E('p', { 'class': 'ew-adm-confirm' }, [
 				_('Delete account “%s”? This removes the account and signs out its active sessions.').format(acc.username)
 			]),
-			E('div', { 'class': 'u-pw-field' }, [ E('label', {}, [ _('Your current password') ]), curIn ]),
+			E('div', { 'class': 'u-pw-field' }, [ E('label', { 'for': currentId }, [ _('Your current password') ]), curIn ]),
+			statusEl,
 			errEl,
 			E('div', { 'class': 'right' }, [ cancelBtn, ' ', delBtn ])
 		]);
 
-		ui.showModal(`${_('Delete account')} — ${acc.username}`, [ form ]);
+		dlg = showOwnedModal(`${_('Delete account')} — ${acc.username}`, [ form ]);
 		curIn.focus?.();
 	},
 

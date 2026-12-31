@@ -13,6 +13,7 @@ function page(name) {
 		dom: { content: (node, children) => { node.children = children; } },
 		cui: { section: (title, rows) => ({ title, rows }), kv: identity, note: (text) => ({ note: text }) },
 		data: { fmtBytes: String, fmtDuration: String, linkSpeed: (n) => n ? n + ' Mb/s' : null,
+			BAND: { '2g': '2g', '5g': '5g', '6g': '6g' },
 			ago: (t) => t + 's ago', signalLevel: (d) => d >= -70 ? { word: 'Good', tone: 'ok' } : { word: 'Weak', tone: 'warn' } },
 		location: { pathname: '/ports', hash: '' },
 		history: { replaceState: (_, __, hash) => { env.location.hash = hash; } }
@@ -272,4 +273,13 @@ test('identically named AP port cannot expose router stats or settings', () => {
 	v.scopePorts();
 	v.open('lan1');
 	assert.equal(v.panel.tabs[0].id, 'settings');
+});
+
+test('gateway row handles a release without a distribution', () => {
+	const v = page('devices');
+	v.snap = { aps: [], radios: [], clients: [], devices: {}, board: { hostname: 'router', release: { version: '25.12.6' } }, info: {}, lan: null };
+	v.stale = false;
+	const row = v.row();
+	assert.equal(row.app, 'OpenWrt 25.12.6');
+	assert.equal(row.app.includes('undefined'), false);
 });

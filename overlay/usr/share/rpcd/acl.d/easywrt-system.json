@@ -23,12 +23,14 @@
 			"uci": [
 				"system",
 				"luci"
-			],
-			"cgi-io": [
-				"exec"
 			]
 		},
 		"write": {
+			"cgi-io": {
+				"exec": [
+					"read"
+				]
+			},
 			"file": {
 				"/usr/libexec/easywrt-backup": [
 					"exec"
@@ -41,7 +43,9 @@
 					"delete",
 					"order",
 					"rename",
-					"revert"
+					"revert",
+					"apply",
+					"confirm"
 				],
 				"easywrt.update": [
 					"check",

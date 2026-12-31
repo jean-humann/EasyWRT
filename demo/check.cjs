@@ -64,5 +64,24 @@ async function simulate() {
   await call('cancel');
   assert.equal((await call('status')).state, 'cancelled');
   assert.equal((await call('set_schedule')).ok, false);
+  assert.equal(L.url('admin/network/wireless'), '?settings/wifi');
+  assert.equal(L.url('admin/network/diagnostics'), '?settings/internet#latency');
+  assert.equal(L.url('admin/network/network', '#lan'), '?settings/networks#lan');
+  assert.equal(L.url('admin/status/channel_analysis'), '?settings/wifi/chanai');
+  const rpc = (object, method, ...args) => modules.rpc.declare({ object, method })(...args);
+  const update = await rpc('easywrt.update', 'status');
+  assert.equal(update.current, '25.12.6-r29');
+  assert.equal(update.latest, '25.12.6-r26');
+  assert.equal((await rpc('easywrt.update', 'install')).ok, false);
+  assert.equal((await rpc('easywrt.addons', 'install', 'wifi')).ok, false);
+  assert.equal((await rpc('easywrt.addons', 'onboarding', 'skip')).ok, false);
+  assert.equal((await rpc('easywrt.storage', 'clear')).ok, false);
+  const proc = await rpc('cortex.hw', 'processes');
+  assert(proc.processes.some(p => p.name === 'hostapd' && p.cpu > 0));
+  assert.equal(proc.cores, 4);
+  assert.equal((await rpc('cortex.speedtest', 'set_schedule', { enabled: true })).ok, false);
+  const events = await rpc('easywrt.timeline', 'events');
+  assert(events.events.length >= 10);
+  assert(events.events.some(e => e.action === 'Service started'));
 }
 simulate().catch(err => { console.error(err); process.exitCode = 1; });

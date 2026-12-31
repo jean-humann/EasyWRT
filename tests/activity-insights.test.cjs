@@ -251,21 +251,21 @@ test('Insights missing packages explain the state, install through review/apply/
 	});
 	ctx.view.jobPollMs = 0;
 
-	assert.match(ctx.root.textContent, /Bandwidth monitor packages are not installed/);
-	assert.match(ctx.root.textContent, /nlbwmon, luci-app-nlbwmon/);
-	assert.ok(button(ctx.root, 'Install required packages'));
-	assert.ok(ctx.root.querySelector('a[href="/luci/admin/settings/management"]'));
+	assert.match(ctx.root.textContent, /Traffic usage reporting is not installed/);
+	assert.match(ctx.root.textContent, /Open Add-ons/);
+	assert.ok(button(ctx.root, 'Install bandwidth monitor'));
+	assert.ok(ctx.root.querySelector('a[href="/luci/admin/settings/addons"]'));
 	assert.equal(rpcCalls(ctx, 'feature_review').length, 0);
 	assert.equal(execCalls(ctx, 'download').length, 1);
 	assert.equal(rpcCalls(ctx, 'dependencies').length, 1);
 	assert.deepEqual(ctx.polls, [30, 10]);
 
-	button(ctx.root, 'Install required packages').click();
+	button(ctx.root, 'Install bandwidth monitor').click();
 	await tick();
 	assert.equal(rpcCalls(ctx, 'feature_review').length, 1);
 	assert.equal(rpcCalls(ctx, 'feature_review')[0].args[0], 'activity');
-	assert.match(ctx.modal.textContent, /Install bandwidth monitor packages\?/);
-	assert.match(ctx.modal.textContent, /nlbwmon, luci-app-nlbwmon/);
+	assert.match(ctx.modal.textContent, /Install bandwidth monitor\?/);
+	assert.match(ctx.modal.textContent, /Open Add-ons/);
 	assert.equal(rpcCalls(ctx, 'feature_apply').length, 0);
 
 	button(ctx.modal, 'Install').click();
@@ -284,7 +284,7 @@ test('Insights missing packages explain the state, install through review/apply/
 	assert.equal(execCalls(ctx, 'periods').length, 2);
 	assert.equal(execCalls(ctx, 'download').length, 2);
 	assert.equal(ctx.modal.isConnected, false);
-	assert.doesNotMatch(ctx.root.textContent, /Bandwidth monitor packages are not installed/);
+	assert.doesNotMatch(ctx.root.textContent, /Traffic usage reporting is not installed/);
 	assert.match(ctx.root.textContent, /100 B/);
 });
 
@@ -293,14 +293,14 @@ test('Insights install failure reports the reason and never claims success', asy
 		missing: { activity: ['nlbwmon', 'luci-app-nlbwmon'] },
 		feature_apply: async () => ({ ok: false, error: 'install_failed', reason: 'Package feed is unreachable.', blockers: [] })
 	});
-	button(ctx.root, 'Install required packages').click();
+	button(ctx.root, 'Install bandwidth monitor').click();
 	await tick();
 	button(ctx.modal, 'Install').click();
 	await tick(12);
 	assert.match(ctx.modal.textContent, /Package feed is unreachable\./);
 	assert.doesNotMatch(ctx.modal.textContent, /Packages installed|installed\./i);
 	assert.match(ctx.root.textContent, /Package feed is unreachable\./);
-	assert.match(ctx.root.textContent, /package manager/);
+	assert.match(ctx.root.textContent, /Add-ons/);
 	assert.equal(rpcCalls(ctx, 'dependencies').length, 1);
 });
 
@@ -310,12 +310,12 @@ test('Insights blocked review shows the blocker and alternatives without an inst
 		feature_review: async () => ({ ok: false, feature: 'activity', can_apply: false,
 			blockers: ['Signed package catalog is unavailable.'], warnings: [], reason: 'Signed package catalog is unavailable.', packages: ['nlbwmon', 'luci-app-nlbwmon'] })
 	});
-	button(ctx.root, 'Install required packages').click();
+	button(ctx.root, 'Install bandwidth monitor').click();
 	await tick();
 	assert.match(ctx.root.textContent, /Signed package catalog is unavailable\./);
-	assert.match(ctx.root.textContent, /package manager/);
-	assert.ok(ctx.root.querySelector('a[href="/luci/admin/settings/management"]'));
-	assert.equal(button(ctx.root, 'Install required packages'), undefined);
+	assert.match(ctx.root.textContent, /Add-ons/);
+	assert.ok(ctx.root.querySelector('a[href="/luci/admin/settings/addons"]'));
+	assert.equal(button(ctx.root, 'Install bandwidth monitor'), undefined);
 	assert.equal(rpcCalls(ctx, 'feature_apply').length, 0);
 });
 
@@ -324,12 +324,12 @@ test('Insights read-only viewers get accurate missing packages copy and no insta
 		missing: { activity: ['nlbwmon', 'luci-app-nlbwmon'] },
 		readOnly: true
 	});
-	assert.match(ctx.root.textContent, /Bandwidth monitor packages are not installed/);
-	assert.match(ctx.root.textContent, /nlbwmon, luci-app-nlbwmon/);
+	assert.match(ctx.root.textContent, /Traffic usage reporting is not installed/);
+	assert.match(ctx.root.textContent, /Open Add-ons/);
 	assert.match(ctx.root.textContent, /requires administrator write access/);
-	assert.match(ctx.root.textContent, /package manager/);
-	assert.ok(ctx.root.querySelector('a[href="/luci/admin/settings/management"]'));
-	assert.equal(button(ctx.root, 'Install required packages'), undefined);
+	assert.match(ctx.root.textContent, /Add-ons/);
+	assert.ok(ctx.root.querySelector('a[href="/luci/admin/settings/addons"]'));
+	assert.equal(button(ctx.root, 'Install bandwidth monitor'), undefined);
 	assert.equal(rpcCalls(ctx, 'feature_review').length, 0);
 });
 
@@ -338,12 +338,12 @@ test('Insights distinguishes installed but stopped from missing packages', async
 		missing: {},
 		exec: args => args[0] === 'periods' ? { periods: [] } : null
 	});
-	assert.match(ctx.root.textContent, /nlbwmon is installed but is not collecting data/);
+	assert.match(ctx.root.textContent, /bandwidth monitor is installed but is not collecting data/);
 	assert.match(ctx.root.textContent, /System > Startup/);
 	assert.doesNotMatch(ctx.root.textContent, /packages are not installed|not installed/i);
 	assert.ok(button(ctx.root, 'Refresh'));
-	assert.ok(ctx.root.querySelector('a[href="/luci/admin/settings/management"]'));
-	assert.equal(button(ctx.root, 'Install required packages'), undefined);
+	assert.ok(ctx.root.querySelector('a[href="/luci/admin/settings/addons"]'));
+	assert.equal(button(ctx.root, 'Install bandwidth monitor'), undefined);
 });
 
 test('Insights distinguishes permission denial from missing packages', async () => {
@@ -359,7 +359,7 @@ test('Insights distinguishes permission denial from missing packages', async () 
 	assert.match(ctx.root.textContent, /Traffic accounting is not available for this account/);
 	assert.match(ctx.root.textContent, /permission/);
 	assert.doesNotMatch(ctx.root.textContent, /not installed|is installed but/i);
-	assert.equal(button(ctx.root, 'Install required packages'), undefined);
+	assert.equal(button(ctx.root, 'Install bandwidth monitor'), undefined);
 	assert.ok(button(ctx.root, 'Refresh'));
 });
 
@@ -409,7 +409,7 @@ test('Insights keeps Flows working when accounting packages are missing', async 
 		getConntrackList: async () => ({ result: [{ src: '1.2.3.4', dst: '5.6.7.8', sport: null, dport: null, layer4: 'tcp', bytes: 10, packets: 1 }] })
 	});
 	assert.match(ctx.root.textContent, /Live connections/);
-	assert.match(ctx.root.textContent, /Bandwidth monitor packages are not installed/);
+	assert.match(ctx.root.textContent, /Traffic usage reporting is not installed/);
 	assert.match(ctx.root.textContent, /1\.2\.3\.4/);
 	assert.match(ctx.root.textContent, /TCP/);
 	assert.equal(ctx.view.live.length, 1);
@@ -614,22 +614,23 @@ test('Dashboard Data Usage distinguishes missing packages, stopped data, valid z
 		snap: snapWith([client()])
 	});
 	assert.equal(ctx.view.usageEl.textContent, 'Not installed');
-	assert.match(ctx.view.usageEl.getAttribute('data-tip'), /nlbwmon/);
-	assert.equal(ctx.view.usageEl.getAttribute('href'), '/luci/admin/settings/management');
+	assert.match(ctx.view.usageEl.getAttribute('data-tip'), /Traffic usage reporting is not installed/);
+	assert.doesNotMatch(ctx.view.usageEl.getAttribute('data-tip'), /nlbwmon/);
+	assert.equal(ctx.view.usageEl.getAttribute('href'), '/luci/admin/settings/addons');
 	assert.equal(rpcCalls(ctx, 'dependencies').length, 1);
 	assert.equal(rpcCalls(ctx, 'feature_review').length, 0);
 	assert.deepEqual(ctx.polls, [3, 30, 60, 120, 20, 300]);
 	assert.equal(ctx.view.liveEl.textContent, '-', 'live throughput row remains');
 
 	ctx = await setupDashboard({ missing: {}, snap: snapWith([client()]), exec: args => args[0] === 'periods' ? { periods: [] } : null });
-	assert.equal(ctx.view.usageEl.textContent, '-');
-	assert.match(ctx.view.usageEl.getAttribute('data-tip'), /nlbwmon is installed but has not recorded traffic data yet/);
+	assert.equal(ctx.view.usageEl.textContent, 'No data yet');
+	assert.match(ctx.view.usageEl.getAttribute('data-tip'), /bandwidth monitor is installed but has not recorded traffic data yet/);
 	assert.doesNotMatch(ctx.view.usageEl.getAttribute('data-tip'), /not installed/i);
 	assert.equal(rpcCalls(ctx, 'feature_review').length, 0);
 
 	ctx = await setupDashboard({ missing: {}, snap: snapWith([client({ rx_bytes: 0, tx_bytes: 0 })]), exec: args => args[0] === 'periods' ? { periods: [] } : { columns: ['proto', 'port', 'rx_bytes', 'tx_bytes'], data: [] } });
 	assert.equal(ctx.view.usageEl.textContent, '0 B');
-	assert.match(ctx.view.usageEl.getAttribute('data-tip'), /nlbwmon/);
+	assert.match(ctx.view.usageEl.getAttribute('data-tip'), /Traffic to and from outside the local networks/);
 
 	ctx = await setupDashboard({ missing: {}, snap: snapWith([client()]), exec: args => {
 		if (args[0] === 'periods') return { periods: [] };
@@ -637,7 +638,7 @@ test('Dashboard Data Usage distinguishes missing packages, stopped data, valid z
 	} });
 	await wait(10);
 	await tick();
-	assert.equal(ctx.view.usageEl.textContent, '-');
+	assert.equal(ctx.view.usageEl.textContent, 'Unavailable');
 	assert.match(ctx.view.usageEl.getAttribute('data-tip'), /not available for this account/);
 	assert.doesNotMatch(ctx.view.usageEl.getAttribute('data-tip'), /not installed/i);
 });
@@ -669,7 +670,7 @@ test('Dashboard Data Usage offers install via review/apply/job and refreshes dat
 	await tick();
 	assert.equal(rpcCalls(ctx, 'feature_review').length, 1);
 	assert.equal(rpcCalls(ctx, 'feature_review')[0].args[0], 'activity');
-	assert.match(ctx.modal.textContent, /Install bandwidth monitor packages\?/);
+	assert.match(ctx.modal.textContent, /Install bandwidth monitor\?/);
 	assert.equal(rpcCalls(ctx, 'feature_apply').length, 0);
 
 	button(ctx.modal, 'Install').click();
@@ -698,7 +699,7 @@ test('Dashboard read-only Data Usage links to Management without an install offe
 		snap: snapWith([client()])
 	});
 	assert.equal(ctx.view.usageEl.textContent, 'Not installed');
-	assert.equal(ctx.view.usageEl.getAttribute('href'), '/luci/admin/settings/management');
+	assert.equal(ctx.view.usageEl.getAttribute('href'), '/luci/admin/settings/addons');
 	await ctx.view.reviewFeatureInstall();
 	await tick();
 	assert.equal(rpcCalls(ctx, 'feature_review').length, 0);
@@ -771,7 +772,7 @@ test('Insights distinguishes missing helper and unavailable data from stopped se
 		}
 	});
 	assert.match(ctx.root.textContent, /Traffic accounting is not installed/);
-	assert.match(ctx.root.textContent, /helper is missing/);
+	assert.match(ctx.root.textContent, /bandwidth monitor service is not installed/);
 	assert.doesNotMatch(ctx.root.textContent, /not collecting data/);
 
 	ctx = await setupInsights({
@@ -837,14 +838,14 @@ test('Dashboard Data Usage distinguishes missing helper and unavailable data fro
 		throw new Error('No such file or directory');
 	} });
 	assert.equal(ctx.view.usageEl.textContent, 'Not installed');
-	assert.match(ctx.view.usageEl.getAttribute('data-tip'), /helper is missing/);
-	assert.equal(ctx.view.usageEl.getAttribute('href'), '/luci/admin/settings/management');
+	assert.match(ctx.view.usageEl.getAttribute('data-tip'), /bandwidth monitor service is not installed/);
+	assert.equal(ctx.view.usageEl.getAttribute('href'), '/luci/admin/settings/addons');
 
 	ctx = await setupDashboard({ missing: {}, snap: snapWith([client()]), exec: args => {
 		if (args[0] === 'periods') return { periods: [] };
 		throw new Error('I/O error');
 	} });
-	assert.equal(ctx.view.usageEl.textContent, '-');
+	assert.equal(ctx.view.usageEl.textContent, 'Unavailable');
 	assert.match(ctx.view.usageEl.getAttribute('data-tip'), /unavailable/);
 });
 
@@ -864,7 +865,7 @@ test('Application widget uses accurate bandwidth monitor wording for each state'
 		widgets.draw(Object.assign({ snap: { clients: [], radios: [] }, widgets: box, apps: null }, extra));
 		return box.textContent;
 	};
-	assert.match(render({ nlbwMissing: ['nlbwmon', 'luci-app-nlbwmon'] }), /Bandwidth monitor packages are not installed/);
+	assert.match(render({ nlbwMissing: ['nlbwmon', 'luci-app-nlbwmon'] }), /Traffic usage reporting is not installed/);
 	assert.match(render({ nlbwMissing: [], nlbwRun: { ok: false, denied: false } }), /No bandwidth monitor data yet/);
 	assert.doesNotMatch(render({ nlbwMissing: [], nlbwRun: { ok: false, denied: false } }), /not running|not installed/);
 	assert.match(render({ nlbwMissing: [], nlbwRun: { ok: false, denied: true } }), /not available for this account/);
@@ -898,7 +899,7 @@ test('Live connections render client art and country names and skip nonpublic lo
 	assert.equal(ctx.root.querySelector('.ew-conn-art').textContent, 'Laptop');
 	assert.match(ctx.root.textContent, /Australia/);
 	assert.equal(ctx.root.querySelector('.ew-conn-provider .u-service').title, 'Cloudflare');
-	assert.equal(ctx.root.querySelector('.ew-conn-c-country .u-country-flag').textContent, '🇦🇺');
+	assert.equal(ctx.root.querySelector('.ew-conn-c-country .u-country-flag'), null);
 	assert.equal(ctx.root.querySelector('.ew-conn-ip').textContent, '1.1.1.1');
 });
 

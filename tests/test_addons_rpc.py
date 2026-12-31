@@ -427,12 +427,12 @@ class AddonsAclMenuTest(unittest.TestCase):
         self.assertEqual(set(menu), {'admin/settings/addons', 'admin/settings/onboarding'})
         addons = menu['admin/settings/addons']
         self.assertEqual(addons['action'], {'type': 'view', 'path': 'cortex/set/addons'})
-        self.assertEqual(addons['depends'], {'acl': ['luci-app-cortex', 'easywrt-addons']})
+        self.assertEqual(addons['depends'], {'acl': ['easywrt-addons']})
         self.assertIn('title', addons)
         self.assertIn('order', addons)
         onboarding = menu['admin/settings/onboarding']
         self.assertEqual(onboarding['action'], {'type': 'view', 'path': 'cortex/onboarding'})
-        self.assertEqual(onboarding['depends'], {'acl': ['luci-app-cortex', 'easywrt-addons']})
+        self.assertEqual(onboarding['depends'], {'acl': ['easywrt-addons']})
         self.assertNotIn('title', onboarding)
         self.assertNotIn('order', onboarding)
 

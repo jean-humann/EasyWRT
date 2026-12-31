@@ -1,0 +1,122 @@
+#!/bin/sh
+# First boot sources this file in sh, and activation runs it with /bin/sh.
+ucode - <<'UCODE'
+// Preserve page access for existing rpcd logins after menu ACLs moved from
+// luci-app-cortex to scoped easywrt-* groups. Idempotent.
+import { cursor } from 'uci';
+
+const LEGACY = 'luci-app-cortex';
+const GROUPS = [ 'easywrt-monitoring', 'easywrt-network', 'easywrt-system' ];
+
+function glob_to_regex(pattern) {
+	let out = '^';
+	let chars = split(pattern, '');
+	for (let i = 0; i < length(chars); i++) {
+		let ch = chars[i];
+		if (ch == '*') {
+			out += '.*';
+		} else if (ch == '?') {
+			out += '.';
+		} else if (ch == '[') {
+			let j = i + 1, cls = '[';
+			if (j < length(chars) && (chars[j] == '!' || chars[j] == '^')) {
+				cls += '^';
+				j++;
+			}
+			let closed = false;
+			for (; j < length(chars); j++) {
+				if (chars[j] == ']') {
+					cls += ']';
+					closed = true;
+					break;
+				}
+				if (chars[j] == '\\')
+					cls += '\\\\';
+				else
+					cls += chars[j];
+			}
+			if (closed) {
+				out += cls;
+				i = j;
+				continue;
+			}
+			out += '\\[';
+		} else if (ch == '\\') {
+			if (i + 1 < length(chars)) {
+				i++;
+				out += match(chars[i], /[\\^$.*+?(){}|\[\]]/) ? '\\' + chars[i] : chars[i];
+			} else {
+				out += '\\\\';
+			}
+		} else {
+			out += match(ch, /[\\^$.*+?(){}|\[\]]/) ? '\\' + ch : ch;
+		}
+	}
+	return regexp(out + '$');
+}
+
+function matches(pattern, value) {
+	return match(value, glob_to_regex(pattern)) != null;
+}
+
+// rpcd ignores a plain option here, so only a list grants anything.
+function entries(value) {
+	return type(value) == 'array' ? value : [];
+}
+
+let c = cursor();
+let updates = [];
+
+c.foreach('rpcd', 'login', (sec) => {
+	let name = sec['.name'];
+	for (let dir in [ 'read', 'write' ]) {
+		let vals = entries(sec[dir]);
+		let granted = false, denied = false, skip = false;
+		for (let raw in vals) {
+			if (type(raw) != 'string')
+				continue;
+			let val = trim(raw);
+			if (val == '*') {
+				skip = true;
+				break;
+			}
+			if (substr(val, 0, 1) == '!') {
+				if (matches(trim(substr(val, 1)), LEGACY))
+					denied = true;
+			} else if (matches(val, LEGACY)) {
+				granted = true;
+			}
+		}
+		if (skip || !granted || denied)
+			continue;
+		let missing = [];
+		for (let group in GROUPS) {
+			let present = false;
+			for (let raw in vals) {
+				if (type(raw) != 'string')
+					continue;
+				let val = trim(raw);
+				let neg = substr(val, 0, 1) == '!';
+				let pat = neg ? trim(substr(val, 1)) : val;
+				if (matches(pat, group)) {
+					present = true;
+					break;
+				}
+			}
+			if (!present)
+				push(missing, group);
+		}
+		if (length(missing))
+			push(updates, [ name, dir, [ ...vals, ...missing ] ]);
+	}
+});
+
+for (let u in updates)
+	if (!c.set('rpcd', ...u))
+		exit(1);
+
+if (length(updates) || length(c.changes('rpcd') ?? {}))
+	if (!c.commit('rpcd'))
+		exit(1);
+exit(0);
+UCODE

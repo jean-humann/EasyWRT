@@ -1,0 +1,27 @@
+{
+	"easywrt-parental": {
+		"description": "Review and manage EasyWRT parental controls",
+		"read": {
+			"ubus": {
+				"easywrt.parental": [
+					"status",
+					"review"
+				],
+				"luci-rpc": [
+					"getDHCPLeases"
+				]
+			}
+		},
+		"write": {
+			"ubus": {
+				"easywrt.parental": [
+					"apply",
+					"pause",
+					"resume",
+					"disable",
+					"recover"
+				]
+			}
+		}
+	}
+}

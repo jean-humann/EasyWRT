@@ -39,7 +39,7 @@ class UsteerComponentTest(unittest.TestCase):
         route = menu['admin/settings/profiles']
         self.assertEqual(route['title'], 'Wi-Fi Optimization')
         self.assertEqual(route['action'], {'type': 'view', 'path': 'cortex/set/profiles'})
-        self.assertEqual(route['depends']['acl'], ['luci-app-cortex', 'easywrt-profiles'])
+        self.assertEqual(route['depends']['acl'], ['easywrt-profiles'])
 
         acl = json.loads((SHARE / 'rpcd/acl.d/easywrt-profiles.json').read_text())['easywrt-profiles']
         self.assertEqual(acl['read']['ubus'], {

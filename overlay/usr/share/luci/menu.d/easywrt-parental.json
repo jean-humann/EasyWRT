@@ -1,0 +1,15 @@
+{
+	"admin/settings/parental": {
+		"title": "Parental Controls",
+		"order": 12,
+		"action": {
+			"type": "view",
+			"path": "cortex/set/parental"
+		},
+		"depends": {
+			"acl": [
+				"easywrt-parental"
+			]
+		}
+	}
+}

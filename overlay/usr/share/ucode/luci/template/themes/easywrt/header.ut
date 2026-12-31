@@ -77,6 +77,7 @@
 
 	<body class="lang_{{ dispatcher.lang }}{{ blank_page ? ' cx-blank' : ` u-k-${kind} u-frame-classic` }}" data-page="{{ blank_page ? '' : entityencode(join('-', length(ctx.request_path) ? ctx.request_path : ctx.path), true) }}" data-media="{{ media }}">
 		{% if (!blank_page): %}
+		<a class="u-skip" href="#maincontent">{{ _('Skip to main content') }}</a>
 		<header id="u-header">
 			<a class="u-brand" href="{{ url('admin') }}" aria-label="{{ _('Dashboard') }}">
 				<svg viewBox="0 0 32 32" aria-hidden="true"><use href="{{ media }}/logo.svg?v={{ cxv }}#glyph"/></svg>
@@ -95,7 +96,7 @@
 				title="{{ _('There is no password set on this router. Set a root password to protect the web interface.') }}"
 				style="width:auto;padding:0 10px;font-size:13px;font-weight:600;text-decoration:none;color:var(--u-orange)">{{ _('Set password') }}</a>
 			{% endif %}{% endif %}
-			<button type="button" id="u-user" class="u-iconbtn" aria-label="{{ _('User menu') }}" aria-haspopup="menu" aria-expanded="false">
+			<button type="button" id="u-user" class="u-iconbtn" aria-label="{{ _('User menu') }}" aria-haspopup="menu" aria-expanded="false" aria-controls="u-usermenu">
 				<svg class="cx-icon" aria-hidden="true"><use href="{{ media }}/icons.svg?v={{ cxv }}#i-circle-user-round"/></svg>
 			</button>
 			<div id="u-usermenu" role="menu" hidden>

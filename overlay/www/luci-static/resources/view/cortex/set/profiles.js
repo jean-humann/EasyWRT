@@ -146,7 +146,7 @@ function radioTable(radios, group) {
 			return E('span', { class: rows.some(r => r.band === b) ? 'ew-channel' : '' }, [E('span', { class: 'ew-long' }, [b + ' ']), value]);
 		}]),
 		[_('Devices'), rows => E('span', {}, [sum(rows, 'count'), E('span', { class: 'ew-long' }, [_(' devices')])])],
-		[_('Roams in / out'), rows => E('span', {}, [`${sum(rows, 'arrivals')} / ${sum(rows, 'departures')}`, E('span', { class: 'ew-long' }, [_(' roams')])]), 'ew-roams']
+		[_('Roams in / out'), rows => E('span', {}, [`${sum(rows, 'arrivals')} / ${sum(rows, 'departures')}`, E('span', { class: 'ew-long' }, [_(' roams')])])]
 	], [...aps.values()], null, _('No steering radios reporting for this network.'));
 }
 
@@ -338,7 +338,7 @@ return view.extend({
 		const usable = () => serviceCount === 0 || (serviceCount === 1 && !!service && String(service.network) === 'lan');
 		const nonLan = () => serviceCount === 1 && !!service && String(service.network) !== 'lan';
 		const isSetup = () => serviceCount === 0 || (serviceCount === 1 && !!service && String(service.network) === 'lan' && service.enabled === '0');
-		const ownershipBox = E('div', { class: 'ew-actions ew-ownership' });
+		const ownershipBox = E('div', { class: 'ew-actions' });
 		function closeEditor() {
 			form.replaceChildren();
 			select.disabled = select.hidden = edit.hidden = overview.hidden = false;

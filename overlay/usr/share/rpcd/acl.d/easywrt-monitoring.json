@@ -13,9 +13,6 @@
 				"network.device": [
 					"status"
 				],
-				"network.wireless": [
-					"status"
-				],
 				"cortex.live": [
 					":subscribe",
 					"sample",
@@ -27,7 +24,6 @@
 				],
 				"luci-rpc": [
 					"getNetworkDevices",
-					"getWirelessDevices",
 					"getHostHints",
 					"getDHCPLeases"
 				],
@@ -65,6 +61,49 @@
 					"read",
 					"list",
 					"exec"
+				],
+				"cortex.clientid": [
+					"list",
+					"history"
+				],
+				"cortex.latency": [
+					"status",
+					"history"
+				],
+				"cortex.speedtest": [
+					"status",
+					"history",
+					"get_schedule"
+				],
+				"easywrt.timeline": [
+					"events",
+					"state",
+					"changes"
+				],
+				"easywrt.analytics": [
+					"status",
+					"routes",
+					"lookup",
+					"flows",
+					"summary",
+					"geoip_status"
+				],
+				"easywrt.activity": [
+					"snapshot",
+					"uploaded"
+				],
+				"easywrt.cloud": [
+					"usage",
+					"summary"
+				],
+				"easywrt.sqm": [
+					"status"
+				],
+				"easywrt.logs": [
+					"events"
+				],
+				"easywrt.wireless": [
+					"status"
 				]
 			},
 			"file": {
@@ -88,9 +127,6 @@
 				],
 				"/sys/devices/*/brport/port_no": [
 					"read"
-				],
-				"/sbin/logread": [
-					"exec"
 				],
 				"/sbin/ip -[46] route show table all": [
 					"exec"

@@ -2,6 +2,7 @@
 'require baseclass';
 'require dom';
 'require fs';
+'require rpc';
 'require cortex.data as data';
 'require cortex.recognition as recognition';
 'require cortex.chart as cchart';
@@ -128,7 +129,7 @@ const Table = baseclass.extend({
 		const end = Math.min(start + this.pageSize, list.length);
 
 		const head = E('tr', {}, cols.map((c) => E('th', {
-			'class': [ c.cls, c.phone ? 'u-ph' : '', s.key == c.key ? 'sorted' : '' ].join(' '),
+			'class': [ c.cls || '', s.key == c.key ? 'sorted' : '' ].join(' '),
 			'scope': 'col',
 			'data-tip': c.tip || null,
 			'style': c.w ? `width:${c.w}px;min-width:${c.w}px` : null,
@@ -159,7 +160,7 @@ const Table = baseclass.extend({
 					const v = c.render ? c.render(r) : this.value(c, r);
 					const content = (v == null || v === '') ? '-' : v;
 
-					return E('td', { 'class': [ c.cls, c.phone ? 'u-ph' : '' ].join(' '), 'data-label': c.title, 'style': c.w ? `max-width:${c.w}px` : null }, [
+					return E('td', { 'class': c.cls || '', 'data-label': c.title, 'style': c.w ? `max-width:${c.w}px` : null }, [
 						openable && c.action ? E('button', {
 							'type': 'button', 'class': 'u-tbl-action', 'data-table-focus': `row:${r[key]}`
 						}, [ content ]) : content
@@ -365,6 +366,24 @@ const Panel = baseclass.extend({
 const LOG_LINE = /^\w{3} (\w{3}) +(\d+) (\d\d):(\d\d):(\d\d) (\d{4}) (\w+)\.(\w+) ([^:]+?): ?(.*)$/;
 const MON = { Jan: 0, Feb: 1, Mar: 2, Apr: 3, May: 4, Jun: 5, Jul: 6, Aug: 7, Sep: 8, Oct: 9, Nov: 10, Dec: 11 };
 
+let callLogRead, callLogEvents;
+function logCalls() {
+	if (!callLogRead && typeof rpc !== 'undefined' && rpc && typeof rpc.declare == 'function') {
+		callLogRead = rpc.declare({ object: 'easywrt.logs', method: 'read', expect: { '': {} } });
+		callLogEvents = rpc.declare({ object: 'easywrt.logs', method: 'events', expect: { '': {} } });
+	}
+	return callLogRead && callLogEvents;
+}
+/* Full log for administrators; redacted events when the raw read is denied. */
+function readLog() {
+	const calls = logCalls();
+	if (!calls) return Promise.resolve(null);
+	return L.resolveDefault(callLogRead(), null).then((r) => {
+		if (r?.ok) return r.text;
+		return L.resolveDefault(callLogEvents(), null).then((e) => e?.ok ? e.text : null);
+	});
+}
+
 function parseLog(l) {
 	const m = LOG_LINE.exec(String(l ?? ''));
 
@@ -404,7 +423,7 @@ const Timeline = baseclass.extend({
 
 		this.at = Date.now();
 
-		return L.resolveDefault(fs.exec_direct('/sbin/logread'), null).then((text) => {
+		return readLog().then((text) => {
 			const want = new Set(this.opts.devices());
 			const since = Date.now() - 86400000;
 			const out = [];
@@ -497,6 +516,7 @@ return baseclass.extend({
 	store: store,
 	svgEl: svgEl,
 	parseLog: parseLog,
+	logRead: readLog,
 	chip: (t, cls, attrs) => data.chip(t, cls, attrs),
 	/* data.js's, for modules that reach data.js through this one */
 	BAND: data.BAND,
@@ -780,10 +800,12 @@ return baseclass.extend({
 	 */
 	drawerTurn: 0,
 
-	drawer(title, build) {
+	drawer(title, build, onclose) {
 		this.drawerTurn++;
 
 		const panel = this.formDrawer ??= new Panel({});
+		if (!panel.opts) panel.opts = {};
+		panel.opts.onclose = onclose || null;
 
 		const close = () => panel.close();
 		const body = build(close);

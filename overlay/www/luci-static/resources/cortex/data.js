@@ -77,7 +77,10 @@ const callDevices = rpc.declare({ object: 'luci-rpc', method: 'getNetworkDevices
  * interface is asked only for running interfaces.
  */
 const callWireless = rpc.declare({ object: 'luci-rpc', method: 'getWirelessDevices', expect: { '': {} } });
-const callWirelessNetifd = rpc.declare({ object: 'network.wireless', method: 'status', expect: { '': {} } });
+const callWirelessSafe = rpc.declare({ object: 'easywrt.wireless', method: 'status', expect: { '': {} } });
+function readWireless() {
+	return quiet(shared('wireless', callWireless), {}).then((w) => Object.keys(w || {}).length ? w : quiet(shared('wireless-safe', callWirelessSafe), {}));
+}
 const callIwinfo = rpc.declare({ object: 'iwinfo', method: 'info', params: [ 'device' ], expect: { '': {} } });
 const callHints = rpc.declare({ object: 'luci-rpc', method: 'getHostHints', expect: { '': {} } });
 const callLeases = rpc.declare({ object: 'luci-rpc', method: 'getDHCPLeases', expect: { '': {} } });
@@ -887,7 +890,7 @@ return baseclass.extend({
 
 	ifaces: () => quiet(shared('ifaces', callIfaces), []),
 	ports: () => quiet(shared('ports', callPorts), []),
-	radios: () => quiet(shared('wireless', callWireless), {}),
+	radios: () => readWireless(),
 	info: () => quiet(shared('info', callInfo), {}),
 	devStatus(name) { return quiet(callDevStatus(name), null); },
 	/* luci-rpc network devices and DHCP leases, file.exec (raw: the caller handles errors) */
@@ -1021,7 +1024,7 @@ return baseclass.extend({
 
 	/* Radio and association data, also used by Settings without client details. */
 	wireless(polling = false, devicesP = null) {
-		const read = () => quiet(shared('wireless', callWireless), {});
+		const read = () => readWireless();
 		const upP = devicesP ? Promise.resolve(devicesP).then((devices) => Object.keys(devices || {})
 			.filter((d) => devices[d]?.wireless && devices[d]?.up).sort().join(',')) : Promise.resolve(null);
 
@@ -1040,7 +1043,7 @@ return baseclass.extend({
 			upP.then((up) => { if (up !== null) wirelessUp = up; });
 		}
 
-		return quiet(raw, {}).then((w) => Object.keys(w || {}).length ? w : quiet(callWirelessNetifd(), {})).then((wireless) => {
+		return quiet(raw, {}).then((w) => Object.keys(w || {}).length ? w : quiet(callWirelessSafe(), {})).then((wireless) => {
 			const radios = [];
 			const wifaces = [];
 			const iwinfo = [];
@@ -1215,12 +1218,22 @@ return baseclass.extend({
 				wans.push(i);
 
 			if (i.up && (routes.length || routes6.length))
-				cands.push({ iface: i, gateway: (routes[0] || routes6[0]).nexthop, v4: routes.length > 0,
+				cands.push({ iface: i, gateway: (routes[0] || routes6[0]).nexthop, v4: routes.length > 0, v6: routes6.length > 0,
 					metric: +((routes[0] || routes6[0]).metric ?? i.metric ?? 0), wan: isWan && i.interface != 'lan', relay: !!rel });
 		});
 		/* IPv4 routes first (the dashboard's address and gateway are IPv4),
 		 * then metric, then a WAN before the LAN */
 		cands.sort((a, b) => (b.v4 - a.v4) || (a.metric - b.metric) || (b.wan - a.wan));
+		if (cands[0]?.iface.proto == '464xlat') {
+			/* CLAT only counts translated IPv4. Show the WAN carrying both families. */
+			const link = d.netcfg?.[cands[0].iface.interface]?.tunlink;
+			const parent = cands.find((c) => c.wan && c.v6 && c.iface.interface == link)?.iface;
+			const dev = parent?.l3_device || parent?.device;
+			if (dev) {
+				const index = cands.findIndex((c) => c.wan && c.iface.proto != '464xlat' && (c.iface.l3_device || c.iface.device) == dev);
+				if (index > 0) cands.unshift(cands.splice(index, 1)[0]);
+			}
+		}
 		if (cands.length) {
 			const c = cands[0], i = c.iface;
 			/* an additional PPPoE session sits on a macvlan of the port/VLAN */
@@ -1761,7 +1774,7 @@ return baseclass.extend({
 		const a = ART_MARK[n];
 		if (!a || !mark?.d) return null;
 		const s = a[2] * (WIDE_MARK.test(mark.key) ? 1.8 : 1);
-		const svg = svgEl('svg', { viewBox: '0 0 40 40', width: '100%', height: '100%', 'class': 'u-art-mark' });
+		const svg = svgEl('svg', { viewBox: '0 0 40 40', width: '100%', height: '100%' });
 		const g = svgEl('g', { transform: `translate(${a[0] - s / 2} ${a[1] - s / 2}) scale(${s / (mark.box || 24)})`, fill: a[3], stroke: 'none' });
 		mark.d.forEach((d) => g.appendChild(svgEl('path', { d })));
 		svg.appendChild(g);
