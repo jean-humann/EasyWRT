@@ -802,6 +802,36 @@ print(sprintf('%J', {
         self.assertTrue(out['after'])
         self.assertEqual(out['demote_denied'], {'ok': False, 'error': 'root_immutable'})
 
+    def test_duplicate_login_sections_all_grant_role_and_last_admin(self):
+        out = self.run_ucode(r'''
+let env = make_env({
+	uci: {
+		rpcd: [
+			{ '.name': 'root_login', '.type': 'login', username: 'root', password: '!', read: [ '*' ], write: [ '*' ] },
+			{ '.name': 'bob_login_1', '.type': 'login', username: 'bob', password: fake_crypt('BobPass123!', '$6$bobsalt00000001$'), read: [ 'easywrt-self' ], write: [] },
+			{ '.name': 'bob_login_2', '.type': 'login', username: 'bob', password: fake_crypt('BobPass123!', '$6$bobsalt00000002$'), read: [ '*' ], write: [ '*' ] }
+		],
+		'easywrt-admins': [
+			{ '.name': 'bob_meta', '.type': 'account', username: 'bob', role: 'viewer', display_name: 'Bob', disabled: '0' }
+		]
+	},
+	sessions: {
+		'sid_root_1': { timeout: 3600, expires: 3400, data: { username: 'root' } },
+		'sid_bob_1': { timeout: 3600, expires: 3100, data: { username: 'bob' } }
+	}
+});
+let listed = admins.list({ ubus_rpc_session: 'sid_bob_1' }, env.deps);
+let who = admins.whoami({ ubus_rpc_session: 'sid_bob_1' }, env.deps);
+let bob = null;
+for (let a in (listed.accounts ?? [])) if (a.username == 'bob') bob = a;
+print(sprintf('%J', { ok: listed.ok, error: listed.error, who, bob }));
+''')
+        self.assertTrue(out['ok'], out)
+        self.assertEqual(out['who']['role'], 'admin')
+        self.assertTrue(out['who']['can_manage_admins'])
+        self.assertEqual(out['bob']['role'], 'admin')
+        self.assertTrue(out['bob']['last_admin'])
+
     def test_reenable_and_duplicate_login_sections(self):
         out = self.run_ucode(r'''
 let env = make_env({

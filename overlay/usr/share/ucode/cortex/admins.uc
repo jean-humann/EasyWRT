@@ -398,34 +398,59 @@ export function hash_password(password, overrides) {
 	return h;
 };
 
+function section_list(login) {
+	if (type(login) == 'array')
+		return login;
+	if (type(login) == 'object' && login != null)
+		return [ login ];
+	return [];
+}
+
+function logins_for(state, username) {
+	let secs = state?.login_sections?.[username];
+	if (type(secs) == 'array' && length(secs))
+		return secs;
+	let one = state?.logins?.[username];
+	return one ? [ one ] : [];
+}
+
 export function verify_password(username, candidate, rpcd_login, meta, overrides) {
 	if (type(candidate) != 'string' || !length(candidate) || has_forbidden_ctrl(candidate))
 		return false;
 	if (meta?.disabled === true || meta?.disabled == '1')
 		return false;
 	let d = resolve_deps(overrides);
-	let stored = rpcd_login?.password;
-	if (stored == null && username == 'root')
-		stored = '$p$root';
-	if (type(stored) != 'string' || !length(stored))
-		return false;
-	if (stored == '!' || stored == '*' || stored == 'x' || substr(stored, 0, 1) == '!')
-		return false;
-	if (substr(stored, 0, 3) == '$p$') {
-		let shadow_user = substr(stored, 3);
-		if (!validate_username(shadow_user, true).ok)
-			return false;
-		let sp = d.getspnam(shadow_user);
-		let pwdp = sp?.pwdp;
-		if (type(pwdp) != 'string' || !length(pwdp) || pwdp == '!' || pwdp == '*' || substr(pwdp, 0, 1) == '!')
-			return false;
-		let calc = d.crypt(candidate, pwdp);
-		return type(calc) == 'string' && ct_equal(calc, pwdp);
+	let secs = section_list(rpcd_login);
+	if (!length(secs) && username == 'root')
+		secs = [ {} ];
+	for (let sec in secs) {
+		let stored = sec?.password;
+		if (stored == null && username == 'root')
+			stored = '$p$root';
+		if (type(stored) != 'string' || !length(stored))
+			continue;
+		if (stored == '!' || stored == '*' || stored == 'x' || substr(stored, 0, 1) == '!')
+			continue;
+		if (substr(stored, 0, 3) == '$p$') {
+			let shadow_user = substr(stored, 3);
+			if (!validate_username(shadow_user, true).ok)
+				continue;
+			let sp = d.getspnam(shadow_user);
+			let pwdp = sp?.pwdp;
+			if (type(pwdp) != 'string' || !length(pwdp) || pwdp == '!' || pwdp == '*' || substr(pwdp, 0, 1) == '!')
+				continue;
+			let calc = d.crypt(candidate, pwdp);
+			if (type(calc) == 'string' && ct_equal(calc, pwdp))
+				return true;
+			continue;
+		}
+		if (substr(stored, 0, 1) != '$')
+			continue;
+		let calc = d.crypt(candidate, stored);
+		if (type(calc) == 'string' && ct_equal(calc, stored))
+			return true;
 	}
-	if (substr(stored, 0, 1) != '$')
-		return false;
-	let calc = d.crypt(candidate, stored);
-	return type(calc) == 'string' && ct_equal(calc, stored);
+	return false;
 };
 
 // ---- Config & state readers ----
@@ -449,18 +474,22 @@ function is_bool_true(v) {
 function infer_role(username, login, meta) {
 	if (username == 'root')
 		return 'admin';
-	let r = as_list(login?.read);
-	let w = as_list(login?.write);
-	if (list_contains(r, '*') && list_contains(w, '*'))
-		return 'admin';
+	let secs = section_list(login);
+	for (let sec in secs) {
+		if (list_contains(as_list(sec?.read), '*') && list_contains(as_list(sec?.write), '*'))
+			return 'admin';
+	}
 	if (type(meta?.role) == 'string' && ROLE_ACLS[meta.role] && meta.role != 'admin')
 		return meta.role;
-	if (length(w) == 0 || (length(w) == 1 && w[0] == 'easywrt-self'))
-		return 'viewer';
-	return 'network_admin';
+	for (let sec in secs) {
+		for (let x in as_list(sec?.write))
+			if (x != 'easywrt-self')
+				return 'network_admin';
+	}
+	return 'viewer';
 }
 
-function has_usable_password(username, login, meta, d) {
+function section_usable_password(username, login, meta, d) {
 	if (type(login) != 'object' || login == null)
 		return false;
 	let disabled = username == 'root' ? (login.password == '!')
@@ -485,12 +514,21 @@ function has_usable_password(username, login, meta, d) {
 	return substr(stored, 0, 1) == '$';
 }
 
+function has_usable_password(username, login, meta, d) {
+	for (let sec in section_list(login))
+		if (section_usable_password(username, sec, meta, d))
+			return true;
+	return false;
+}
+
 function has_admin_access(username, login, meta, d) {
-	if (!has_usable_password(username, login, meta, d))
-		return false;
-	let r = as_list(login?.read);
-	let w = as_list(login?.write);
-	return list_contains(r, '*') && list_contains(w, '*');
+	for (let sec in section_list(login)) {
+		if (!section_usable_password(username, sec, meta, d))
+			continue;
+		if (list_contains(as_list(sec?.read), '*') && list_contains(as_list(sec?.write), '*'))
+			return true;
+	}
+	return false;
 }
 
 function load_state(c) {
@@ -532,10 +570,35 @@ function login_section_names(state, username) {
 }
 
 function login_has_dollar_p_root(state, username) {
-	for (let sec in (state?.login_sections?.[username] ?? []))
+	for (let sec in logins_for(state, username))
 		if (sec.password == '$p$root')
 			return true;
-	return state?.logins?.[username]?.password == '$p$root';
+	return false;
+}
+
+function inline_password_sections(state, username) {
+	let out = [];
+	for (let sec in logins_for(state, username)) {
+		let pw = sec.password;
+		if (type(pw) == 'string' && length(pw) && substr(pw, 0, 3) != '$p$' && substr(pw, 0, 1) == '$')
+			push(out, sec['.name']);
+	}
+	return out;
+}
+
+function system_password_users(state, username) {
+	let out = [];
+	let seen = {};
+	for (let sec in logins_for(state, username)) {
+		let pw = sec.password;
+		if (type(pw) == 'string' && substr(pw, 0, 3) == '$p$') {
+			let u = substr(pw, 3);
+			if (!seen[u]) { seen[u] = true; push(out, u); }
+		}
+	}
+	if (username == 'root' && !length(out))
+		push(out, 'root');
+	return out;
 }
 
 function copy_section(s) {
@@ -591,9 +654,17 @@ function commit_configs(c, cfgs, snaps) {
 }
 
 function build_account(username, login, meta, session_counts, current_user, default_timeout) {
+	let secs = section_list(login);
 	let role = infer_role(username, login, meta);
-	let disabled = username == 'root' ? (login?.password == '!') :
-		(is_bool_true(meta?.disabled) || login?.password == '!');
+	let all_disabled = length(secs) > 0;
+	for (let sec in secs) {
+		if (sec.password != '!') {
+			all_disabled = false;
+			break;
+		}
+	}
+	let disabled = username == 'root' ? all_disabled :
+		(is_bool_true(meta?.disabled) || all_disabled);
 	let timeout = default_timeout;
 	let created = 0;
 	if (meta?.created_at != null && match('' + meta.created_at, /^[0-9]+$/))
@@ -618,7 +689,7 @@ function active_admin_count(accounts, state, d) {
 	for (let a in accounts) {
 		if (a.role != 'admin')
 			continue;
-		if (!has_admin_access(a.username, state?.logins?.[a.username], state?.metas?.[a.username], d))
+		if (!has_admin_access(a.username, logins_for(state, a.username), state?.metas?.[a.username], d))
 			continue;
 		n++;
 	}
@@ -626,7 +697,7 @@ function active_admin_count(accounts, state, d) {
 }
 
 function is_last_admin(username, state, accounts, d) {
-	if (!has_admin_access(username, state?.logins?.[username], state?.metas?.[username], d))
+	if (!has_admin_access(username, logins_for(state, username), state?.metas?.[username], d))
 		return false;
 	return active_admin_count(accounts, state, d) <= 1;
 }
@@ -646,7 +717,7 @@ function all_accounts(state, session_counts, current_user, d) {
 	let ordered = [ 'root', ...rest ];
 	let out = [];
 	for (let u in ordered)
-		push(out, build_account(u, state.logins[u], state.metas[u], session_counts, current_user, state.session_timeout));
+		push(out, build_account(u, logins_for(state, u), state.metas[u], session_counts, current_user, state.session_timeout));
 	for (let a in out)
 		a.last_admin = is_last_admin(a.username, state, out, d);
 	return out;
@@ -720,7 +791,7 @@ function require_admin(args, d, c) {
 	if (!caller)
 		return { ok: false, error: 'unauthenticated' };
 	let state = load_state(c);
-	let login = state.logins[caller.username];
+	let login = logins_for(state, caller.username);
 	let meta = state.metas[caller.username];
 	let acc = build_account(caller.username, login, meta, {}, caller.username, state.session_timeout);
 	if (acc.role != 'admin' || acc.disabled)
@@ -751,7 +822,7 @@ export function whoami(args, overrides) {
 		return { ok: false, error: 'unauthenticated' };
 	let c = d.cursor();
 	let state = load_state(c);
-	let acc = build_account(caller.username, state.logins[caller.username], state.metas[caller.username],
+	let acc = build_account(caller.username, logins_for(state, caller.username), state.metas[caller.username],
 		{}, caller.username, state.session_timeout);
 	let sessions_map = list_all_sessions(d);
 	let cur = sessions_map ? sessions_map[caller.sid] : null;
@@ -897,7 +968,7 @@ export function change_my_password(args, overrides) {
 		return { ok: false, error: pw_check.error };
 	let c = d.cursor();
 	let state = load_state(c);
-	let login = state.logins[caller.username];
+	let login = logins_for(state, caller.username);
 	let meta = state.metas[caller.username];
 	if (caller.username != 'root' && login_has_dollar_p_root(state, caller.username))
 		return { ok: false, error: 'forbidden_root_reset' };
@@ -912,20 +983,15 @@ export function change_my_password(args, overrides) {
 	if (!pre_revoke.ok)
 		return { ok: false, error: pre_revoke.error, revoked_sessions: pre_revoke.revoked };
 
-	let stored = login?.password ?? (caller.username == 'root' ? '$p$root' : '');
+	let sys_users = system_password_users(state, caller.username);
+	let inline_secs = inline_password_sections(state, caller.username);
 	let rpcd_dirty = false;
-	if (caller.username == 'root' || substr(stored, 0, 3) == '$p$') {
-		let sys_user = substr(stored, 0, 3) == '$p$' ? substr(stored, 3) : 'root';
-		if (sys_user == 'root' && caller.username != 'root')
-			return { ok: false, error: 'forbidden_root_reset' };
+	if (length(sys_users)) {
+		for (let sys_user in sys_users)
+			if (sys_user == 'root' && caller.username != 'root')
+				return { ok: false, error: 'forbidden_root_reset' };
 		let inline_hash = null;
-		let inline_secs = [];
-		for (let sec in (state.login_sections?.[caller.username] ?? [])) {
-			let pw = sec.password;
-			if (type(pw) == 'string' && length(pw) && substr(pw, 0, 3) != '$p$' && substr(pw, 0, 1) == '$')
-				push(inline_secs, sec['.name']);
-		}
-		if (sys_user == 'root' && length(inline_secs)) {
+		if (length(inline_secs)) {
 			inline_hash = hash_password(pw_check.value, d);
 			if (!inline_hash)
 				return { ok: false, error: 'hash_failed' };
@@ -939,13 +1005,15 @@ export function change_my_password(args, overrides) {
 				return { ok: false, error: 'commit_failed' };
 			rpcd_dirty = true;
 		}
-		if (!d.set_system_password(sys_user, pw_check.value)) {
-			if (rpcd_dirty) {
-				c.revert(RPCD_CONF);
-				restore_config(c, RPCD_CONF, snaps.rpcd);
-				c.commit(RPCD_CONF);
+		for (let sys_user in sys_users) {
+			if (!d.set_system_password(sys_user, pw_check.value)) {
+				if (rpcd_dirty) {
+					c.revert(RPCD_CONF);
+					restore_config(c, RPCD_CONF, snaps.rpcd);
+					c.commit(RPCD_CONF);
+				}
+				return { ok: false, error: 'password_update_failed' };
 			}
-			return { ok: false, error: 'password_update_failed' };
 		}
 	} else {
 		let rpcd_secs = login_section_names(state, caller.username);
@@ -1229,21 +1297,16 @@ export function reset_password(args, overrides) {
 	if (!pre_sessions)
 		return { ok: false, error: 'session_list_failed' };
 
-	let login = auth.state.logins[username];
+	let sys_users = system_password_users(auth.state, username);
+	let inline_secs = inline_password_sections(auth.state, username);
 	let rpcd_dirty = false;
 	let admins_dirty = false;
-	if (username == 'root' || substr(login?.password ?? '', 0, 3) == '$p$') {
-		let sys_user = substr(login?.password ?? '', 0, 3) == '$p$' ? substr(login.password, 3) : 'root';
-		if (sys_user == 'root' && auth.caller.username != 'root')
-			return { ok: false, error: 'forbidden_root_reset' };
-		let inline_secs = [];
-		for (let sec in (auth.state.login_sections?.[username] ?? [])) {
-			let pw = sec.password;
-			if (type(pw) == 'string' && length(pw) && substr(pw, 0, 3) != '$p$' && substr(pw, 0, 1) == '$')
-				push(inline_secs, sec['.name']);
-		}
+	if (length(sys_users)) {
+		for (let sys_user in sys_users)
+			if (sys_user == 'root' && auth.caller.username != 'root')
+				return { ok: false, error: 'forbidden_root_reset' };
 		let inline_hash = null;
-		if (username == 'root' && length(inline_secs)) {
+		if (length(inline_secs)) {
 			inline_hash = hash_password(pv.value, d);
 			if (!inline_hash)
 				return { ok: false, error: 'hash_failed' };
@@ -1257,13 +1320,15 @@ export function reset_password(args, overrides) {
 				return { ok: false, error: 'commit_failed' };
 			rpcd_dirty = true;
 		}
-		if (!d.set_system_password(sys_user, pv.value)) {
-			if (rpcd_dirty) {
-				c.revert(RPCD_CONF);
-				restore_config(c, RPCD_CONF, snaps.rpcd);
-				c.commit(RPCD_CONF);
+		for (let sys_user in sys_users) {
+			if (!d.set_system_password(sys_user, pv.value)) {
+				if (rpcd_dirty) {
+					c.revert(RPCD_CONF);
+					restore_config(c, RPCD_CONF, snaps.rpcd);
+					c.commit(RPCD_CONF);
+				}
+				return { ok: false, error: 'password_update_failed' };
 			}
-			return { ok: false, error: 'password_update_failed' };
 		}
 	} else {
 		let rpcd_secs = login_section_names(auth.state, username);
@@ -1390,7 +1455,7 @@ export function sessions(args, overrides) {
 		let username = sess.data?.username;
 		if (type(username) != 'string' || !length(username))
 			continue;
-		let role = infer_role(username, auth.state.logins[username], auth.state.metas[username]);
+		let role = infer_role(username, logins_for(auth.state, username), auth.state.metas[username]);
 		push(out, {
 			session_ref: make_session_ref(sid),
 			username: username,
