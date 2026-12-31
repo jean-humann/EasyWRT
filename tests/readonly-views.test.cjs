@@ -109,6 +109,7 @@ function createHarness(opts = {}) {
 		tab: (tabs) => E('div', { class: 'u-tabs' }, (tabs || []).map((t) => E('button', { 'data-tab': t.id || t.label }, t.label))),
 		row: (k, v) => E('div', { class: 'u-kv' }, [ E('span', {}, k), E('span', {}, v) ]),
 		badge: (t) => E('span', { class: 'u-badge' }, t),
+		chip: (t, cls) => E('span', { class: 'u-chip ' + (cls || '') }, t || ''),
 		table: (cols, rows, onRow) => E('table', {}, (rows || []).map((r) => E('tr', {
 			class: onRow ? 'u-click' : '',
 			click: onRow ? () => onRow(r) : null
@@ -119,6 +120,7 @@ function createHarness(opts = {}) {
 		quick: () => E('div'),
 		cap: (items) => E('div', { class: 'u-cap' }, (items || []).map((it) => E('button', {}, it.label || it.id))),
 		group: (title, items) => E('div', { class: 'u-grp' }, items || []),
+		check: (label, count, checked) => E('label', { class: 'u-check' }, [ E('input', { type: 'checkbox', checked: checked ? '' : null }), E('span', {}, [ label ]) ]),
 		danger: (label, fn) => E('button', { class: 'u-danger', click: fn }, label),
 		dot: (cls) => E('span', { class: 'u-dot ' + (cls || '') }),
 		search: () => E('input', { type: 'search' }),
@@ -454,22 +456,24 @@ test('activity.js hides mutating DNS/count actions and blocks configure() in rea
 	});
 	const activityMod = {
 		snapshot: async () => ({
-			ready: true, running: true, source: 'dnsmasq', configured_source: 'dnsmasq',
-			adguard_available: true, adguard_running: true, adguard_configured: true,
+			ready: true, enabled: true, available: true, running: true, source: 'dnsmasq', configured_source: 'dnsmasq',
+			adguard: true, adguard_available: true, adguard_running: true, adguard_configured: true,
 			dnsmasq_querylog: true, counts: { total: 42 }, total: 42, rows: []
 		}),
 		status: async () => ({
-			ready: true,
+			ready: true, enabled: true, available: true,
 			running: true,
 			source: 'dnsmasq',
 			configured_source: 'dnsmasq',
+			adguard: true,
 			adguard_available: true,
 			adguard_running: true,
 			adguard_configured: true,
 			dnsmasq_querylog: true,
 			counts: { total: 42 }
 		}),
-		configure: async (opts) => { activityCalls.push(opts); return { ok: true }; }
+		configure: async (opts) => { activityCalls.push(opts); return { ok: true }; },
+		message: () => ''
 	};
 	const recognitionMod = { summary: () => null, ranking: () => [] };
 	const view = h.load('view/cortex/set/activity', { activity: activityMod, recognition: recognitionMod });
@@ -656,6 +660,11 @@ test('wifi.js enforces read-only UI, disables channel plan controls, and blocks 
 			if (cfg === 'wireless' && type === 'wifi-iface')
 				return [ { '.name': 'w0', device: 'radio0', mode: 'ap', ssid: 'HomeWiFi', network: 'lan', encryption: 'sae-mixed', key: 'secret123' } ];
 			return [];
+		},
+		rpcHandler: (object, method) => async () => {
+			if (object === 'easywrt.wifi' && method === 'schedules')
+				return { ok: true, schedules: [ { ssid: 'HomeWiFi', enabled: true, paused: false, days: ['1', '2'], pause_start: '22:00', pause_end: '06:00' } ] };
+			return {};
 		}
 	});
 	const radio = {
@@ -684,13 +693,23 @@ test('wifi.js enforces read-only UI, disables channel plan controls, and blocks 
 	const labels = buttonTexts(root);
 	for (const forbidden of [ 'Create New', 'Create Guest Network', 'Create IoT Network', 'Save', 'Apply' ])
 		assert.equal(labels.includes(forbidden), false, `unexpected button: ${forbidden}`);
-	assert.equal(root.querySelector('tr.u-click'), null);
+	const row = root.querySelector('tr.u-click');
+	assert.ok(row, 'read-only rows open a detail drawer');
+	row.dispatchEvent(new h.window.Event('click', { bubbles: true }));
+	assert.equal(h.drawerCalls.length, 1);
+	const detail = h.drawerCalls[0].body();
+	assert.match(detail.textContent, /HomeWiFi/);
+	assert.match(detail.textContent, /Password/);
+	assert.match(detail.textContent, /22:00/);
+	assert.match(detail.textContent, /Mon, Tue/);
+	assert.doesNotMatch(detail.textContent, /secret123/);
+	assert.match(root.textContent, /22:00/);
 
 	wifi.edit(null);
 	wifi.editRadio('radio0');
 	await wifi.save();
 	await wifi.savePlan();
-	assert.equal(h.drawerCalls.length, 0);
+	assert.equal(h.drawerCalls.length, 1);
 	assert.equal(h.uciMutations.length, 0);
 });
 
@@ -701,7 +720,7 @@ test('vpn.js enforces read-only UI and blocks server/peer/client creation and ed
 	const wg = {
 		missing: async () => [],
 		instances: async () => ({}),
-		servers: () => [ { '.name': 'wg0', listen_port: '51820', addresses: ['10.8.0.1/24'] } ],
+		servers: () => [ { '.name': 'wg0', listen_port: '51820', addresses: ['10.8.0.1/24'], cortex_endpoint: 'vpn.example.com', cortex_dns: ['10.8.0.1'], private_key: 'VPN-PRIVATE-KEY' } ],
 		peers: () => [],
 		peersOf: () => [],
 		handshake: () => null,
@@ -725,6 +744,9 @@ test('vpn.js enforces read-only UI and blocks server/peer/client creation and ed
 	assert.equal(buttonTexts(root).includes('Create New'), false);
 	assert.equal(root.querySelector('tr.u-click'), null);
 	assert.equal(buttonTexts(root).includes('Import VPN'), false);
+	assert.match(root.textContent, /vpn\.example\.com/);
+	assert.match(root.textContent, /10\.8\.0\.1/);
+	assert.doesNotMatch(root.textContent, /VPN-PRIVATE-KEY/);
 	vpn.editServer({ id: 'wg0' });
 	vpn.createPeer('wg0');
 	vpn.editPeer('wg0', { id: 'p1' });
@@ -831,6 +853,29 @@ test('storage.js and cortex/storage.js enforce read-only UI and block location/s
 	assert.equal(modalShown, 0);
 });
 
+test('storage first-run prompt opens only for a writable, allowed storage route', async () => {
+	const run = async (opts) => {
+		let modals = 0;
+		const h = createHarness(Object.assign({
+			ui: { showModal: () => { modals++; } },
+			rpcHandler: (object, method) => async () => {
+				if (object === 'easywrt.storage' && method === 'status')
+					return { first: true, mode: 'tmpfs', active: 'tmpfs', configured: 'tmpfs', choices: {} };
+				return {};
+			}
+		}, opts));
+		const storage = h.load('cortex/storage');
+		await storage.prompt();
+		await flush();
+		return modals;
+	};
+
+	assert.equal(await run({ menuTree: makeMenuTree(['admin', 'settings', 'storage'], { satisfied: true, readonly: false }) }), 1);
+	assert.equal(await run({ menuTree: makeMenuTree(['admin', 'settings', 'storage'], { satisfied: true, readonly: true }) }), 0);
+	assert.equal(await run({ menuTree: makeMenuTree(['admin', 'settings', 'other'], { satisfied: true }) }), 0);
+	assert.equal(await run({ menuTree: makeMenuTree(['admin', 'settings', 'storage'], { satisfied: true }), menuError: new Error('menu failed') }), 0);
+});
+
 test('chanai.js enforces read-only UI and blocks scan/apply/save operations', async () => {
 	const chanaiCalls = [];
 	const h = createHarness({
@@ -896,7 +941,196 @@ test('chanai.js enforces read-only UI and blocks scan/apply/save operations', as
 	assert.equal(h.rpcMutations.length, 0);
 });
 
+test('read-only sessions see saved non-secret WAN, object, policy, route and zone details', async () => {
+	// Internet: saved WAN settings, never the password
+	{
+		const h = createHarness({
+			url: 'https://router.test/admin/settings/internet',
+			menuTree: makeMenuTree(['admin', 'settings', 'internet'], { satisfied: true, readonly: true }),
+			optionalModules: {}
+		});
+		const wan = {
+			wans: () => [ { '.name': 'wan', proto: 'static', device: 'eth1', ipaddr: '203.0.113.10', netmask: '255.255.255.0',
+				gateway: '203.0.113.1', dns: [ '1.1.1.1', '9.9.9.9' ], ip6addr: '2001:db8::2/64', ip6gw: '2001:db8::1',
+				mtu: '1492', username: 'user@isp', password: 'WAN-PASSWORD-SECRET' } ],
+			meta: () => ({}), protoLabel: () => 'Static', downWhy: () => '', baseDev: (d) => d || 'wan', vid: () => null, ip: () => ''
+		};
+		const view = h.load('view/cortex/set/internet', { wan, wanform: { load: async () => ({}), portLabel: () => 'WAN' }, chart: { line: () => h.env.E('div') }, vui: {} });
+		const root = view.render(await view.load());
+		for (const text of [ 'Saved WAN settings', '203.0.113.10/255.255.255.0', '203.0.113.1', '1.1.1.1, 9.9.9.9',
+			'2001:db8::2/64 / 2001:db8::1', '1492', 'user@isp' ])
+			assert.match(root.textContent, new RegExp(text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
+		assert.doesNotMatch(root.textContent, /WAN-PASSWORD-SECRET/);
+		assert.equal(root.querySelector('tr.u-click'), null);
+	}
+	// Objects: every member shown, not just the first three
+	{
+		const entries = [ '10.0.0.1', '10.0.0.2', '10.0.0.3', '10.0.0.4', '10.0.0.5' ];
+		const h = createHarness({
+			menuTree: makeMenuTree(['admin', 'settings', 'policy', 'objects'], { satisfied: true, readonly: true }),
+			uciSections: (cfg, type) => (cfg === 'firewall' && type === 'ipset')
+				? [ { '.name': 's1', name: 'office', match: 'src_ip', entry: entries } ] : []
+		});
+		const view = h.load('view/cortex/set/objects');
+		const root = view.render(await view.load());
+		for (const ip of entries) assert.match(root.textContent, new RegExp(ip.replace(/\./g, '\\.')));
+		assert.doesNotMatch(root.textContent, /\+2/);
+		const rw = createHarness({
+			menuTree: makeMenuTree(['admin', 'settings', 'policy', 'objects'], { satisfied: true }),
+			uciSections: (cfg, type) => (cfg === 'firewall' && type === 'ipset')
+				? [ { '.name': 's1', name: 'office', match: 'src_ip', entry: entries } ] : []
+		});
+		const rwView = rw.load('view/cortex/set/objects');
+		const rwRoot = rwView.render(await rwView.load());
+		assert.match(rwRoot.textContent, /\+2/);
+	}
+	// Policy table: PBR mark and static route details
+	{
+		const h = createHarness({
+			menuTree: makeMenuTree(['admin', 'settings', 'policy', 'table'], { satisfied: true, readonly: true }),
+			uciSections: (cfg, type) => {
+				if (cfg === 'network' && type === 'rule')
+					return [ { '.name': 'r1', name: 'Mark rule', mark: '0x10', src: 'lan', dest: 'wan', lookup: '100', priority: '100' } ];
+				if (cfg === 'network' && type === 'route')
+					return [ { '.name': 'rt1', target: '10.10.0.0/24', gateway: '192.168.1.2', interface: 'lan', table: '100', metric: '50', source: '192.168.1.0/24' } ];
+				return [];
+			},
+			data: { isMainTable: (t) => !t || t === 'main' || t === '254' },
+			rpcHandler: (object, method) => async () => (object === 'luci.upnp' && method === 'get_status' ? { rules: [] } : {})
+		});
+		const fw = h.load('cortex/fw');
+		const pt = h.load('view/cortex/set/policytable', { fw });
+		const m = await fw.load();
+		const root = pt.render([ m, { rules: [] }, false, false ]);
+		assert.match(root.textContent, /0x10/);
+		assert.match(root.textContent, /via 192\.168\.1\.2/);
+		assert.match(root.textContent, /table 100/);
+		assert.match(root.textContent, /metric 50/);
+		assert.match(root.textContent, /from 192\.168\.1\.0\/24/);
+	}
+	// Zones: MSS clamping shown as text
+	{
+		const h = createHarness({
+			menuTree: makeMenuTree(['admin', 'settings', 'policy', 'zones'], { satisfied: true, readonly: true }),
+			uciSections: (cfg, type) => (cfg === 'firewall' && type === 'zone')
+				? [ { '.name': 'zlan', name: 'lan', mtu_fix: '1', network: ['lan'] }, { '.name': 'zwan', name: 'wan', network: ['wan'] } ] : []
+		});
+		const fw = h.load('cortex/fw');
+		const zones = h.load('view/cortex/set/zones', { fw });
+		const m = await fw.load();
+		const root = zones.render([ m, false ]);
+		assert.match(root.textContent, /MSS Clamping/);
+		assert.match(root.textContent, /On/);
+		assert.match(root.textContent, /Off/);
+	}
+});
+
 /* ---------- 4. devices.js & clients.js read-only & denied-UCI hardening ---------- */
+
+test('writable sessions show the write controls that read-only sessions hide or disable', async () => {
+	// Activity
+	{
+		const h = createHarness({ menuTree: makeMenuTree(['admin', 'settings', 'activity'], { satisfied: true }) });
+		const activityMod = {
+			snapshot: async () => ({ ready: true, enabled: true, available: true, running: true, source: 'dnsmasq', configured_source: 'dnsmasq', adguard: true, adguard_available: true, adguard_running: true, adguard_configured: false, dnsmasq_querylog: true, counts: { total: 1 }, total: 1, rows: [] }),
+			status: async () => ({ ready: true, enabled: true, available: true, running: true, source: 'dnsmasq', configured_source: 'dnsmasq', adguard: true, adguard_available: true, adguard_running: true, adguard_configured: false, dnsmasq_querylog: true, counts: { total: 1 } }),
+			configure: async () => ({ ok: true }), message: () => ''
+		};
+		const view = h.load('view/cortex/set/activity', { activity: activityMod, recognition: { summary: () => null, ranking: () => [] } });
+		const root = view.render(await view.load());
+		const labels = buttonTexts(root);
+		assert.ok(labels.some((t) => /AdGuard|dnsmasq|Reset|Stop/.test(t)), 'activity write actions appear when writable');
+		assert.equal(root.querySelector('[data-readonly-note="1"]'), null);
+	}
+	// Storage
+	{
+		const h = createHarness({ menuTree: makeMenuTree(['admin', 'settings', 'storage'], { satisfied: true }) });
+		const storageMod = h.load('cortex/storage');
+		const origRequire = h.env.L.require;
+		h.env.L.require = async (mod) => mod === 'cortex.storage' ? storageMod : origRequire(mod);
+		const view = h.load('view/cortex/set/storage');
+		const root = view.render(await view.load());
+		await flush();
+		const labels = buttonTexts(root);
+		assert.ok(labels.some((t) => /Save current counts|Use temporary memory|Open JSON file|Download JSON/.test(t)), 'storage write controls appear when writable');
+		assert.equal(root.querySelector('[data-readonly-note="1"]'), null);
+	}
+	// Chanai
+	{
+		const h = createHarness({ menuTree: makeMenuTree(['admin', 'settings', 'wifi', 'chanai'], { satisfied: true }) });
+		const chanaiMod = {
+			settings: async () => ({ enabled: true, auto_apply: false, interval_hours: 24 }), history: async () => [],
+			default2g: () => true, default5g: () => true, default6g: () => false, tabs: () => h.env.E('div', { class: 'u-tabs' }),
+			radio: (st, sel) => (st?.radios || []).find((r) => r.name === sel) || null,
+			status: async () => ({ enabled: true, auto_apply: false, interval_hours: 24, radios: [ { id: 'radio0', name: 'radio0', band: '5g', channel: 36, recommended: 149, score_current: 55, score_recommended: 92, state: 'suggestion' } ] }),
+			scan: async () => ({ ok: true }), apply: async () => ({ ok: true }), configure: async () => ({ ok: true }),
+			BAND: { '2g': '2.4 GHz', '5g': '5 GHz', '6g': '6 GHz' }, STATE: { stopped: 'Stopped', off: 'Off', watching: 'Monitoring', suggestion: 'Suggestion' },
+			bandLabel: () => '5 GHz', scoreClass: () => 'u-good',
+			fmt: { ago: () => '1m', when: () => 'now', full: () => 'now', pct: (v) => `${v}%`, dbm: (v) => `${v} dBm`, score: (v) => String(v), sentence: (s) => s }
+		};
+		const view = h.load('view/cortex/set/chanai', { chanai: chanaiMod });
+		const root = view.render(await view.load());
+		const labels = buttonTexts(root);
+		assert.ok(labels.some((t) => /Scan|Apply|Keep current|Save/.test(t)), 'chanai write actions appear when writable');
+		assert.equal(root.querySelector('[data-readonly-note="1"]'), null);
+	}
+	// Internet
+	{
+		const h = createHarness({ url: 'https://router.test/admin/settings/internet', menuTree: makeMenuTree(['admin', 'settings', 'internet'], { satisfied: true }), optionalModules: {} });
+		const wan = { wans: () => [ { '.name': 'wan', proto: 'dhcp', device: 'eth1' } ], meta: () => ({}), protoLabel: () => 'DHCP', downWhy: () => '', baseDev: (d) => d || 'wan', vid: () => null, ip: () => '' };
+		const view = h.load('view/cortex/set/internet', { wan, wanform: { load: async () => ({}), portLabel: () => 'WAN' }, chart: { line: () => h.env.E('div') }, vui: {} });
+		const root = view.render(await view.load());
+		assert.equal(buttonTexts(root).includes('Add connection'), true);
+		assert.ok(root.querySelector('tr.u-click'));
+		assert.equal(root.querySelector('[data-readonly-note="1"]'), null);
+	}
+	// WiFi
+	{
+		const h = createHarness({
+			menuTree: makeMenuTree(['admin', 'settings', 'wifi'], { satisfied: true }),
+			uciSections: (cfg, type) => {
+				if (cfg === 'wireless' && type === 'wifi-device') return [ { '.name': 'radio0', band: '5g', channel: '36', htmode: 'HE80', country: 'US' } ];
+				if (cfg === 'wireless' && type === 'wifi-iface') return [ { '.name': 'w0', device: 'radio0', mode: 'ap', ssid: 'HomeWiFi', network: 'lan', encryption: 'psk2', key: 'secret123' } ];
+				if (cfg === 'firewall' && type === 'zone') return [ { '.name': 'zwan', name: 'wan', network: ['wan'] } ];
+				return [];
+			}
+		});
+		const radio = {
+			devices: () => [ { '.name': 'radio0', band: '5g', channel: '36', htmode: 'HE80', country: 'US' } ],
+			ifaces: () => [ { '.name': 'w0', device: 'radio0', mode: 'ap', ssid: 'HomeWiFi', network: 'lan', encryption: 'psk2', key: 'secret123' } ],
+			band: () => '5g', widthOf: (m) => m ? m.replace(/\D+/g, '') : '20', widths: () => ['20', '40', '80'],
+			meta: () => ({ band: '5 GHz', channels: [36, 40], widths: ['HE80'] }),
+			BAND: { '2g': '2.4 GHz', '5g': '5 GHz', '6g': '6 GHz' }, STATE: { stopped: 'Stopped', off: 'Off', watching: 'Monitoring', suggestion: 'Suggestion' },
+			bandLabel: () => '5 GHz', widthLabel: (w) => w || 'Auto', powerLabel: () => 'Auto'
+		};
+		const view = h.load('view/cortex/set/wifi', { radio, vlan: { model: () => ({ nets: [ { id: 'lan', name: 'Default' } ], profiles: [], ports: [], bridges: [], vidOfNet: () => null }) }, vui: { io: h.env.uci, label: (n) => n }, wifiwan: { load: async () => null }, repeater: { load: async () => null } });
+		const root = view.render(await view.load());
+		const labels = buttonTexts(root);
+		assert.ok(labels.includes('Create New'));
+		assert.ok(labels.includes('Create Guest Network'));
+		assert.ok(root.querySelector('tr.u-click'));
+	}
+	// Policytable
+	{
+		const h = createHarness({ menuTree: makeMenuTree(['admin', 'settings', 'policy', 'table'], { satisfied: true }), rpcHandler: (object, method) => async () => (object === 'luci.upnp' && method === 'get_status' ? { rules: [] } : {}) });
+		const fw = h.load('cortex/fw');
+		const pt = h.load('view/cortex/set/policytable', { fw });
+		const m = await fw.load();
+		const root = pt.render([ m, { rules: [] }, false, true ]);
+		assert.ok(buttonTexts(root).some((t) => /Create/.test(t)));
+		assert.equal(root.querySelector('[data-readonly-note="1"]'), null);
+	}
+	// Routing
+	{
+		const h = createHarness({ menuTree: makeMenuTree(['admin', 'settings', 'policy', 'routing'], { satisfied: true }), uciSections: (cfg, type) => (cfg === 'network' && type === 'route') ? [ { '.name': 'rt1', target: '10.10.0.0/24', gateway: '192.168.1.2', interface: 'lan' } ] : [] });
+		const fw = h.load('cortex/fw');
+		const view = h.load('view/cortex/set/routing', { fw });
+		const root = view.render(await view.load());
+		assert.equal(buttonTexts(root).includes('Create New Route'), true);
+		view.edit({ '.name': 'rt1', target: '10.10.0.0/24' });
+		assert.equal(h.drawerCalls.length, 1);
+	}
+});
 
 test('devices.js hides settings tab in read-only mode and handles denied UCI loads gracefully', async () => {
 	const h = createHarness({
