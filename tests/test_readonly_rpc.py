@@ -150,6 +150,14 @@ class ReadonlyRpcTest(unittest.TestCase):
                     },
                 } ],
             },
+            'radio1': {
+                'up': True, 'disabled': False, 'ifname': 'phy1',
+                'config': { 'band': '5g', 'channel': 36, 'key': 'RADIO1-KEY-SECRET' },
+                'interfaces': [ {
+                    'section': 'default_radio1', 'ifname': 'phy1-ap0',
+                    'config': { 'mode': 'ap', 'ssid': 'NoIwinfo', 'key': 'NOIWINFO-KEY-SECRET' },
+                } ],
+            },
         }
         for binary in BUILDS:
             with self.subTest(binary=binary), tempfile.TemporaryDirectory() as tmp:
@@ -173,10 +181,13 @@ class ReadonlyRpcTest(unittest.TestCase):
                                'IFACE-KEY1-SECRET', 'IFACE-KEY2-SECRET', 'IFACE-KEY3-SECRET', 'IFACE-KEY4-SECRET',
                                'IFACE-SAE-SECRET', 'IFACE-AUTH-SECRET', '/etc/iface-psk-secret',
                                'IFACE-PRIVKEY-SECRET', 'IFACE-PRIVPASS-SECRET', 'IFACE-PASSPHRASE-SECRET',
-                               'IFACE-IW-KEY-SECRET', 'IFACE-IW-SAE-SECRET', 'IFACE-IW-PRIVPASS-SECRET'):
+                               'IFACE-IW-KEY-SECRET', 'IFACE-IW-SAE-SECRET', 'IFACE-IW-PRIVPASS-SECRET',
+                               'RADIO1-KEY-SECRET', 'NOIWINFO-KEY-SECRET'):
                     self.assertNotIn(secret, reply)
                 got = json.loads(reply)
                 self.assertEqual(got['radio0']['config']['channel'], 6)
                 self.assertEqual(got['radio0']['interfaces'][0]['config']['ssid'], 'Home')
                 self.assertEqual(got['radio0']['interfaces'][0]['iwinfo']['signal'], -50)
                 self.assertNotIn('ifname', got['radio0'])
+                self.assertNotIn('iwinfo', got['radio1']['interfaces'][0])
+                self.assertEqual(got['radio1']['interfaces'][0]['config']['ssid'], 'NoIwinfo')

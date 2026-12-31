@@ -41,12 +41,13 @@ function filter(raw) {
 		};
 		for (let wi in (r.interfaces ?? [])) {
 			if (type(wi) != 'object') continue;
-			push(radio.interfaces, {
+			let iface = {
 				section: wi.section,
 				ifname: wi.ifname,
-				config: pick(wi.config, IFACE_CFG),
-				iwinfo: pick(wi.iwinfo, IFACE_IW)
-			});
+				config: pick(wi.config, IFACE_CFG)
+			};
+			if (type(wi.iwinfo) == 'object') iface.iwinfo = pick(wi.iwinfo, IFACE_IW);
+			push(radio.interfaces, iface);
 		}
 		out[name] = radio;
 	}
