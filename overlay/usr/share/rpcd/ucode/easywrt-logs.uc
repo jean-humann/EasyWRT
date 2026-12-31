@@ -6,7 +6,9 @@ import { popen } from 'fs';
 
 const MAX_BYTES = 262144;
 const MAX_LINES = 5000;
+const MAX_EVENT_LINES = 1000;
 const MAX_LINE = 2048;
+const KEYWORD_HINTS = [ 'pass', 'pwd', 'secret', 'token', 'key', 'psk', 'auth', 'bearer', 'basic' ];
 
 function read_log() {
 	let p = null;
@@ -33,12 +35,20 @@ function read_log() {
 
 function redact(line) {
 	let s = '' + (line ?? '');
+	const lower = lc(s);
+	let hinted = false;
+	for (let hint in KEYWORD_HINTS)
+		if (index(lower, hint) >= 0) { hinted = true; break; }
 	/* keep only scheme and host from URLs: paths and queries can carry tokens */
-	s = replace(s, /([a-zA-Z][a-zA-Z0-9+.-]*:\/\/)([^\/ \t?#]*@)?([^\/ \t?#]+)[^ \t]*/g, '$1$3/…');
-	s = replace(s, /(Bearer|Basic)[ \t]+[A-Za-z0-9._~+=-]+/gi, '$1 [redacted]');
-	s = replace(s, /(^|[^A-Za-z0-9_])(password|passwd|pwd|secret|token|apikey|api_key|authorization|key|psk|sae_password|auth_secret|wpa_psk_file|access_token|client_secret|wpa_passphrase|passphrase)[ \t"']*[=:][ \t]*("(\\.|[^"\\])*"|'(\\.|[^'\\])*'|[^ \t,;]+)/gi, '$1$2=[redacted]');
-	s = replace(s, /(^|[^A-Za-z0-9_])(password|passwd|pwd|secret|token|psk|access_token|client_secret|wpa_passphrase|passphrase)[ \t]+("(\\.|[^"\\])*"|'(\\.|[^'\\])*'|[^ \t,;]+)/gi, '$1$2 [redacted]');
-	s = replace(s, /[A-Za-z0-9+_-]{32,}={0,2}/g, '[redacted]');
+	if (index(s, '://') >= 0)
+		s = replace(s, /([a-zA-Z][a-zA-Z0-9+.-]*:\/\/)([^\/ \t?#]*@)?([^\/ \t?#]+)[^ \t]*/g, '$1$3/…');
+	if (length(s) >= 32)
+		s = replace(s, /[A-Za-z0-9+_-]{32,}={0,2}/g, '[redacted]');
+	if (hinted) {
+		s = replace(s, /(Bearer|Basic)[ \t]+[A-Za-z0-9._~+=-]+/gi, '$1 [redacted]');
+		s = replace(s, /(^|[^A-Za-z0-9_])(password|passwd|pwd|secret|token|apikey|api_key|authorization|key|psk|sae_password|auth_secret|wpa_psk_file|access_token|client_secret|wpa_passphrase|passphrase)[ \t"']*[=:][ \t]*("(\\.|[^"\\])*"|'(\\.|[^'\\])*'|[^ \t,;]+)/gi, '$1$2=[redacted]');
+		s = replace(s, /(^|[^A-Za-z0-9_])(password|passwd|pwd|secret|token|psk|access_token|client_secret|wpa_passphrase|passphrase)[ \t]+("(\\.|[^"\\])*"|'(\\.|[^'\\])*'|[^ \t,;]+)/gi, '$1$2 [redacted]');
+	}
 	return substr(s, 0, MAX_LINE);
 }
 
@@ -47,7 +57,9 @@ return { 'easywrt.logs': {
 	events: { call: function() {
 		const r = read_log();
 		if (!r.ok) return r;
-		const lines = slice(map(split(r.text, '\n'), redact), -MAX_LINES);
+		const parts = split(r.text, '\n');
+		if (length(parts) && parts[length(parts) - 1] == '') pop(parts);
+		const lines = slice(map(parts, redact), -MAX_EVENT_LINES);
 		let start = length(lines);
 		let bytes = 0;
 		for (let i = length(lines) - 1; i >= 0; i--) {
