@@ -52,6 +52,9 @@ class ReadonlyRpcTest(unittest.TestCase):
                     'Mon Jan 1 daemon.info app[10]: monkey: banana',
                     'Mon Jan 1 daemon.info dnsmasq[11]: DHCPACK(eth0) 192.168.1.20 aa:bb:cc:dd:ee:ff host',
                     'Mon Jan 1 daemon.info hostapd[12]: wlan0: STA aa:bb:cc:dd:ee:ff IEEE 802.11: associated',
+                    'Mon Jan 1 daemon.info app[13]: access_token=ACCESSSECRET client_secret: CLIENTSECRET',
+                    'Mon Jan 1 daemon.info app[14]: wpa_passphrase=WPASECRET passphrase="PASSPHRASE \\"HIDDEN\\" SECRET"',
+                    'Mon Jan 1 daemon.info app[15]: password="ESCAPED \\"TAIL\\" HIDDEN"',
                 ]
                 got = self.run_logs(binary, base, lines)
                 self.assertEqual((base / 'args').read_text().strip(), 'args:-l 5000')
@@ -60,7 +63,9 @@ class ReadonlyRpcTest(unittest.TestCase):
                 self.assertTrue(got['ev_ok'])
                 ev = got['ev']
                 for secret in ('abc123secret', 'hunter2', 'user:pw', 'SUPERSECRET', 'token=xyz',
-                               'eyJhbGciOiJIUzI1NiJ9', 'A' * 64, 'S3CRET1', 'S3CRET2', 'S3CRET3', 'S3CRET4'):
+                               'eyJhbGciOiJIUzI1NiJ9', 'A' * 64, 'S3CRET1', 'S3CRET2', 'S3CRET3', 'S3CRET4',
+                               'ACCESSSECRET', 'CLIENTSECRET', 'WPASECRET', 'PASSPHRASE', 'HIDDEN',
+                               'ESCAPED', 'TAIL'):
                     self.assertNotIn(secret, ev)
                 self.assertIn('aa:bb:cc:dd:ee:ff', ev)
                 self.assertIn('example.com', ev)
@@ -95,6 +100,22 @@ class ReadonlyRpcTest(unittest.TestCase):
                 self.assertTrue(got['raw_text'].startswith('Mon Jan 1 daemon.info app['))
                 self.assertNotIn('line 0 ', got['raw_text'])
                 self.assertTrue(got['raw_text'].endswith('\n'))
+
+    def test_log_rpc_caps_redacted_output_after_expansion(self):
+        for binary in BUILDS:
+            with self.subTest(binary=binary), tempfile.TemporaryDirectory() as tmp:
+                base = Path(tmp)
+                lines = [
+                    f'Mon Jan 1 daemon.info app[{i}]: ' + 'password=x ' * 8 + 'x' * 40
+                    for i in range(4000)
+                ]
+                lines.append('Mon Jan 1 daemon.info app[9999]: NEWEST-AFTER-REDACT')
+                got = self.run_logs(binary, base, lines)
+                self.assertTrue(got['ev_ok'])
+                self.assertLessEqual(len(got['ev'].encode()), 262144)
+                self.assertIn('NEWEST-AFTER-REDACT', got['ev'])
+                self.assertNotIn('password=x', got['ev'])
+                self.assertIn('password=[redacted]', got['ev'])
 
     def test_wireless_filter_allows_only_non_secret_fields(self):
         raw = {
