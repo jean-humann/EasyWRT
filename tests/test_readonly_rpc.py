@@ -155,6 +155,31 @@ class ReadonlyRpcTest(unittest.TestCase):
                 self.assertIn('MARK-0201', got['ev'])
                 self.assertIn('MARK-1200', got['ev'])
 
+    def test_log_events_drops_admin_audit_lines_by_tag_before_cap(self):
+        for binary in BUILDS:
+            with self.subTest(binary=binary), tempfile.TemporaryDirectory() as tmp:
+                base = Path(tmp)
+                lines = [f'Mon Jan 1 daemon.info app[{i}]: MARK-{i:04d}' for i in range(950)]
+                lines += [
+                    'Mon Jan 1 daemon.info easywrt-admins[7]: account_created actor=root target=bob',
+                    'Mon Jan 1 daemon.notice easywrt-admins: account_deleted actor=root target=bob',
+                    'Thu Jan  1 00:00:00 1970 user.notice easywrt-admins[9]: account_updated actor=root',
+                ]
+                lines += [f'Mon Jan 1 daemon.info easywrt-admins[7]: audit-{i:03d}' for i in range(97)]
+                lines.append('Mon Jan 1 daemon.info app[9999]: logger -t easywrt-admins message')
+                got = self.run_logs(binary, base, lines)
+                self.assertTrue(got['ev_ok'])
+                ev = got['ev']
+                self.assertIn('MARK-0000', ev)
+                self.assertIn('MARK-0949', ev)
+                self.assertIn('logger -t easywrt-admins message', ev)
+                self.assertNotIn('account_created', ev)
+                self.assertNotIn('account_deleted', ev)
+                self.assertNotIn('account_updated', ev)
+                self.assertNotIn('audit-000', ev)
+                self.assertIn('account_created actor=root target=bob', got['raw_text'])
+                self.assertIn('audit-096', got['raw_text'])
+
     def test_log_rpc_reports_failed_logread(self):
         for binary in BUILDS:
             with self.subTest(binary=binary), tempfile.TemporaryDirectory() as tmp:

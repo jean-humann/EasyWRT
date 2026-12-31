@@ -34,6 +34,11 @@ function read_log() {
 	return { ok: true, text: join('', lines) };
 }
 
+function syslog_tag(line) {
+	let m = match(line, /^[A-Za-z]{3}[ \t]+[A-Za-z]{3}[ \t]+[0-9]+[ \t]+([0-9:]+[ \t]+)?([0-9]+[ \t]+)?([^ \t]+[ \t]+)?[a-z]+\.[a-z]+[ \t]+([A-Za-z0-9_.-]+)(\[[0-9]+\])?:/);
+	return m ? m[4] : null;
+}
+
 function redact(line) {
 	let s = '' + (line ?? '');
 	const lower = lc(s);
@@ -71,7 +76,10 @@ return { 'easywrt.logs': {
 		if (!r.ok) return r;
 		const parts = split(r.text, '\n');
 		if (length(parts) && parts[length(parts) - 1] == '') pop(parts);
-		const lines = map(slice(parts, -MAX_EVENT_LINES), redact);
+		const visible = [];
+		for (let line in parts)
+			if (syslog_tag(line) != 'easywrt-admins') push(visible, line);
+		const lines = map(slice(visible, -MAX_EVENT_LINES), redact);
 		let start = length(lines);
 		let bytes = 0;
 		for (let i = length(lines) - 1; i >= 0; i--) {
