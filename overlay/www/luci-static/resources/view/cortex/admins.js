@@ -215,11 +215,14 @@ function fieldId(prefix) {
 let dialogSeq = 0;
 function showOwnedModal(title, content) {
 	const seq = ++dialogSeq;
+	const nodes = Array.isArray(content) ? content : [ content ];
+	const form = nodes.find((n) => n && n.tagName == 'FORM') || nodes[0] || null;
 	ui.showModal(title, content);
+	const current = () => seq === dialogSeq && !!form && form.isConnected === true;
 	return {
-		current: () => seq === dialogSeq,
+		current: current,
 		close: () => {
-			if (seq !== dialogSeq)
+			if (!current())
 				return;
 			dialogSeq++;
 			ui.hideModal?.();

@@ -238,6 +238,7 @@ async function mountAdminsView({
 		state,
 		rpcCalls,
 		notifications,
+		ui,
 		getModal: () => modal
 	};
 }
@@ -954,6 +955,27 @@ test('Root step-up password errors mention setting a root password first', async
 	modal.querySelector('form').dispatchEvent(new h2.window.Event('submit', { cancelable: true }));
 	await flush();
 	assert.doesNotMatch(modal.querySelector('.u-pw-err').textContent, /If root has no password yet/);
+});
+
+test('late dialog success cannot close a modal opened by other code', async () => {
+	let release;
+	const h = await mountAdminsView({
+		handlers: { create: () => new Promise((resolve) => { release = resolve; }) }
+	});
+	h.root.querySelector('[data-action="add-admin"]').click();
+	const modal = h.getModal();
+	modal.querySelector('input[name="username"]').value = 'charlie';
+	modal.querySelector('input[name="password"]').value = 'CharPass123!';
+	modal.querySelector('input[name="confirm_password"]').value = 'CharPass123!';
+	modal.querySelector('input[name="current_password"]').value = 'RootPass123!';
+	modal.querySelector('form').dispatchEvent(new h.window.Event('submit', { cancelable: true }));
+	await flush();
+	const other = h.document.createElement('div');
+	h.ui.showModal('Other dialog', [ other ]);
+	const otherModal = h.getModal();
+	release({ ok: true });
+	await flush();
+	assert.equal(h.getModal(), otherModal);
 });
 
 async function mountMenu({ includeAdminsRoute, dispatchpath = ['admin', 'admins'] }) {
