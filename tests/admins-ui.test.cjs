@@ -1021,6 +1021,84 @@ test('late dialog success cannot close a modal opened by other code', async () =
 	assert.equal(h.getModal(), otherModal);
 });
 
+test('Disabled submit buttons ignore a second Enter submit', async () => {
+	let creates = 0;
+	let release;
+	const h = await mountAdminsView({
+		handlers: { create: () => { creates++; return new Promise((resolve) => { release = resolve; }); } }
+	});
+	h.root.querySelector('[data-action="add-admin"]').click();
+	const modal = h.getModal();
+	modal.querySelector('input[name="username"]').value = 'charlie';
+	modal.querySelector('input[name="password"]').value = 'CharPass123!';
+	modal.querySelector('input[name="confirm_password"]').value = 'CharPass123!';
+	modal.querySelector('input[name="current_password"]').value = 'RootPass123!';
+	const form = modal.querySelector('form');
+	form.dispatchEvent(new h.window.Event('submit', { cancelable: true }));
+	await flush();
+	form.dispatchEvent(new h.window.Event('submit', { cancelable: true }));
+	await flush();
+	assert.equal(creates, 1);
+	release({ ok: true });
+	await flush();
+
+	let timeouts = 0;
+	let releaseTimeout;
+	const h2 = await mountAdminsView({
+		url: 'https://router.test/cgi-bin/luci/admin/admins#sessions',
+		handlers: { set_timeout: () => { timeouts++; return new Promise((resolve) => { releaseTimeout = resolve; }); } }
+	});
+	const timeoutForm = h2.root.querySelector('form.ew-adm-timeout');
+	const input = timeoutForm.querySelector('input[name="timeout_minutes"]');
+	input.value = '45';
+	timeoutForm.dispatchEvent(new h2.window.Event('submit', { cancelable: true }));
+	await flush();
+	timeoutForm.dispatchEvent(new h2.window.Event('submit', { cancelable: true }));
+	await flush();
+	assert.equal(timeouts, 1);
+	releaseTimeout({ ok: true, timeout: 2700 });
+	await flush();
+});
+
+test('refresh ignores an older response that finishes after a newer one', async () => {
+	let defer = false;
+	const pending = [];
+	const handlers = {
+		list: (_, state) => {
+			if (!defer) return { ok: true, current_user: state.currentUser, session_timeout: state.sessionTimeout, accounts: state.accounts };
+			return new Promise((resolve) => pending.push({ method: 'list', resolve }));
+		},
+		sessions: (_, state) => {
+			if (!defer) return { ok: true, session_timeout: state.sessionTimeout, sessions: state.sessions };
+			return new Promise((resolve) => pending.push({ method: 'sessions', resolve }));
+		}
+	};
+	const h = await mountAdminsView({ handlers });
+	defer = true;
+	const p1 = h.mod.refresh();
+	const p2 = h.mod.refresh();
+	await flush();
+	const firstList = pending.find((p) => p.method === 'list');
+	const firstSessions = pending.filter((p) => p.method === 'sessions')[0];
+	const secondList = pending.filter((p) => p.method === 'list')[1];
+	const secondSessions = pending.filter((p) => p.method === 'sessions')[1];
+	const newerAccounts = [
+		{ username: 'root', role: 'admin', role_label: 'Administrator', display_name: 'Newer', disabled: false, is_root: true, is_current: true, active_sessions: 1, last_admin: false }
+	];
+	const olderAccounts = [
+		{ username: 'root', role: 'admin', role_label: 'Administrator', display_name: 'Older', disabled: false, is_root: true, is_current: true, active_sessions: 1, last_admin: false }
+	];
+	secondList.resolve({ ok: true, current_user: 'root', session_timeout: 3600, accounts: newerAccounts });
+	secondSessions.resolve({ ok: true, session_timeout: 3600, sessions: [] });
+	await p2;
+	assert.match(h.root.textContent, /Newer/);
+	firstList.resolve({ ok: true, current_user: 'root', session_timeout: 3600, accounts: olderAccounts });
+	firstSessions.resolve({ ok: true, session_timeout: 3600, sessions: [] });
+	await p1;
+	assert.match(h.root.textContent, /Newer/);
+	assert.doesNotMatch(h.root.textContent, /Older/);
+});
+
 async function mountMenu({ includeAdminsRoute, dispatchpath = ['admin', 'admins'] }) {
 	const node = (name, title, children = [], satisfied = true) => ({ name, title, children, satisfied });
 	const adminChildren = [

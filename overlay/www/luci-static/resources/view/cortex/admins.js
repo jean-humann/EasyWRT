@@ -281,6 +281,7 @@ return view.extend({
 		this.writable = writable === true;
 		this.tab = readTabHash();
 		this.sessionTimeout = 3600;
+		this.refreshSeq = 0;
 		this.applyReads(listRes, sessionsRes);
 
 		this.root = E('div', { 'class': 'u-set ew-adm' });
@@ -321,10 +322,13 @@ return view.extend({
 	},
 
 	async refresh() {
+		const seq = this.refreshSeq = (this.refreshSeq || 0) + 1;
 		const [ listRes, sessionsRes ] = await Promise.all([
 			Promise.resolve().then(() => callList()).catch(() => readFailure()),
 			Promise.resolve().then(() => callSessions()).catch(() => readFailure())
 		]);
+		if (seq !== this.refreshSeq)
+			return;
 		this.applyReads(listRes, sessionsRes);
 		this.draw();
 	},
@@ -522,7 +526,7 @@ return view.extend({
 			'class': 'ew-adm-timeout',
 			'submit': (ev) => {
 				ev.preventDefault();
-				if (!this.writable) return;
+				if (!this.writable || saveBtn.disabled) return;
 				const raw = String(timeoutInput.value || '').trim();
 				if (!/^\d+$/.test(raw)) {
 					timeoutMsg.className = 'ew-adm-timeout-msg u-bad';
@@ -662,6 +666,7 @@ return view.extend({
 			'class': 'u-pw-form',
 			'submit': (ev) => {
 				ev.preventDefault();
+				if (saveBtn.disabled) return;
 				const username = String(userIn.value || '').trim();
 				const displayName = String(nameIn.value || '').trim();
 				const role = roleSel.value;
@@ -759,6 +764,7 @@ return view.extend({
 			'class': 'u-pw-form',
 			'submit': (ev) => {
 				ev.preventDefault();
+				if (saveBtn.disabled) return;
 				const nextDisplay = String(nameIn.value || '').trim();
 				const roleArg = (!g.roleLock && roleSel.value !== acc.role) ? roleSel.value : undefined;
 				const disabledArg = (!enabledDisabled && (!enabledCb.checked) !== !!acc.disabled) ? !enabledCb.checked : undefined;
@@ -843,6 +849,7 @@ return view.extend({
 			'class': 'u-pw-form',
 			'submit': (ev) => {
 				ev.preventDefault();
+				if (actionBtn.disabled) return;
 				const currentPw = curIn.value;
 				if (!currentPw)
 					return setErr(_('Enter your current password to confirm.'));
@@ -915,6 +922,7 @@ return view.extend({
 			'class': 'u-pw-form',
 			'submit': (ev) => {
 				ev.preventDefault();
+				if (saveBtn.disabled) return;
 				const next = newIn.value;
 				const confirm = cfmIn.value;
 				const currentPw = curIn.value;
@@ -988,6 +996,7 @@ return view.extend({
 			'class': 'u-pw-form',
 			'submit': (ev) => {
 				ev.preventDefault();
+				if (delBtn.disabled) return;
 				const currentPw = curIn.value;
 				if (!currentPw)
 					return setErr(_('Enter your current password to confirm.'));

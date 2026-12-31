@@ -265,6 +265,34 @@ test('password modal clears fields on cancel and success', async () => {
   assert.equal(cfm.value, '');
 });
 
+test('password modal ignores a second submit while the first is pending', async () => {
+  const calls = [];
+  let release;
+  const { document, getModal } = await mountHeader({
+    whoamiImpl: async () => ({
+      ok: true, username: 'alice', role: 'network_admin', role_label: 'Network Admin',
+      display_name: '', is_root: false, can_manage_admins: false
+    }),
+    changePwImpl: (cur, next) => {
+      calls.push([cur, next]);
+      return new Promise((resolve) => { release = resolve; });
+    }
+  });
+  document.querySelector('#u-usermenu .u-um-pw').click();
+  const modal = getModal();
+  modal.querySelector('#u-pw-cur').value = 'OldPass123!';
+  modal.querySelector('#u-pw-new').value = 'NewPass123!';
+  modal.querySelector('#u-pw-confirm').value = 'NewPass123!';
+  const form = modal.querySelector('form');
+  form.dispatchEvent(new modal.ownerDocument.defaultView.Event('submit', { cancelable: true }));
+  await new Promise(resolve => setImmediate(resolve));
+  form.dispatchEvent(new modal.ownerDocument.defaultView.Event('submit', { cancelable: true }));
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(calls.length, 1);
+  release({ ok: true });
+  await new Promise(resolve => setImmediate(resolve));
+});
+
 test('header displays Viewer identity and offers Change password', async () => {
   const { document } = await mountHeader({
     whoamiImpl: async () => ({

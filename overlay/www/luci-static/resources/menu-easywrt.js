@@ -359,6 +359,7 @@ return baseclass.extend({
 			'class': 'u-pw-form',
 			'submit': (ev) => {
 				ev.preventDefault();
+				if (saveBtn.disabled) return;
 				const cur = curInput.value;
 				const next = newInput.value;
 				const cfm = cfmInput.value;
