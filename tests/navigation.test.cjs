@@ -413,9 +413,11 @@ test('Devices settings show unavailable when the network config fails to load', 
   const root = view.render(await view.load());
   window.document.body.append(root);
   await new Promise(resolve => setImmediate(resolve));
-  view.settingsForm = () => { throw new Error('settings form must not render'); };
+  let formCalls = 0;
+  view.settingsForm = () => { formCalls++; return E('div'); };
   const box = view.settings();
   for (let i = 0; i < 5; i++) await new Promise(resolve => setImmediate(resolve));
+  assert.equal(formCalls, 0);
   assert.match(box.textContent, /not available/i);
   assert.doesNotMatch(box.textContent, /Static/);
 });
