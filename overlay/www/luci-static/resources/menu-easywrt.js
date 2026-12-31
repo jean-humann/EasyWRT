@@ -241,6 +241,7 @@ return baseclass.extend({
 
 		const errMessages = {
 			invalid_password: _('Current password is incorrect.'),
+			rate_limited: _('Too many wrong password attempts. Wait 30 seconds and try again.'),
 			password_too_short: _('New password must be at least 8 characters.'),
 			password_too_long: _('New password must be 128 characters or fewer.'),
 			unauthenticated: _('Session expired. Sign in again.')
