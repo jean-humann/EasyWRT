@@ -531,3 +531,20 @@ test('editing a client does not name an unnamed reservation', () => {
 	assert.equal(w.confs.dhcp.length, 1);
 	assert.equal(w.confs.dhcp[0].name, undefined);
 });
+
+test('taking over a network removes the leftover IPv6 block of that network only', () => {
+	for (const shared of [ true, false ]) {
+		const confs = base();
+		confs.network.push({ '.name': 'iot', '.type': 'interface', proto: 'static', device: 'br-iot', ipaddr: '192.168.8.1', netmask: '255.255.255.0' });
+		if (shared) confs.firewall[0].network = [ 'lan', 'iot' ];
+		else confs.firewall.push({ '.name': 'ziot', '.type': 'zone', name: 'iot', network: [ 'iot' ] });
+		const w = world(confs);
+		save(w, { networks: [ 'lan' ] });
+		save(w, { networks: [ 'iot' ] });
+		w.confs.network = w.confs.network.filter((s) => s['.name'] !== 'ewvpn_1' && s['.name'] !== 'ewvpn_2');
+		const id = save(w, { networks: [ 'lan' ] });
+		w.wg.saveClient({ id, name: 'Provider', networks: [ 'lan' ], enabled: false, killswitch: false });
+		const v6 = w.confs.firewall.filter((r) => r['.type'] === 'rule' && r.family === 'ipv6');
+		assert.deepEqual(v6.map((r) => [ r.cortex_vpn, r.src, r.device ]), [ [ 'ewvpn_2', shared ? 'lan' : 'iot', shared ? 'br-iot' : undefined ] ]);
+	}
+});

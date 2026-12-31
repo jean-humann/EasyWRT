@@ -496,9 +496,12 @@ function saveClient(o) {
 	 * selects, so it takes them over. The rest stay: they still protect their devices, and
 	 * a reservation that lists several devices is left as it is. */
 	const macs = devInfo.map((d) => d.mac), srcs = devInfo.map((d) => `${d.ip}/32`);
+	/* a network's IPv6 reject names its device, or only the zone when all of it is selected */
+	const net6 = (s) => s.family == 'ipv6' && !s.src_mac &&
+		netInfo.some((n) => s.src == n.zone.name && (s.device ? s.device == n.iface.device : n.wholeZone));
 	for (const c of [ 'network', 'firewall', 'dhcp' ])
 		for (const s of uci.sections(c).filter(orphan))
-			if (networks.indexOf(s['in']) >= 0 || srcs.indexOf(s.src) >= 0 || allSubnets.indexOf(s.src_ip) >= 0 ||
+			if ((c == 'firewall' && net6(s)) || networks.indexOf(s['in']) >= 0 || srcs.indexOf(s.src) >= 0 || allSubnets.indexOf(s.src_ip) >= 0 ||
 			    list(s.src_mac).concat(c == 'dhcp' && list(s.mac).length == 1 ? list(s.mac) : []).some((m) => macs.indexOf(normMac(m)) >= 0))
 				uci.remove(c, s['.name']);
 
