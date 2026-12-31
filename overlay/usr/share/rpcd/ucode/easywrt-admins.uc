@@ -67,6 +67,8 @@ function dispatch(req, fn) {
 
 			let deps = {
 				ubus_call: (obj, method, params) => {
+					if (obj == 'network.interface' && method == 'dump')
+						return get_bus().call('network.interface', 'dump', params ?? {});
 					if (obj == 'session' && method == 'get')
 						return params?.ubus_rpc_session == sid ? got : null;
 					if (obj == 'session' && method == 'list')
@@ -87,12 +89,21 @@ function dispatch(req, fn) {
 					};
 					let started = u.defer('file', 'exec', {
 						command: '/bin/sh',
-						params: [ '-c', 'exec /etc/init.d/dropbear reload >/dev/null 2>&1 </dev/null' ]
+						params: [ '-c', 'exec timeout 15 /etc/init.d/dropbear reload >/dev/null 2>&1 </dev/null' ]
 					}, (rc, res) => {
 						done(rc == 0 && res?.code === 0);
 					});
-					if (started === false)
+					if (!started)
 						done(false);
+					return !!started;
+				},
+				ssh_reload_timeout: (ms, cb) => {
+					try {
+						let uloop = require('uloop');
+						return uloop.timer(ms, cb);
+					} catch (e) {
+						return null;
+					}
 				},
 				after_revoke: (target) => { relist = target; },
 				defer_audit: (fn) => { pending_audit = fn; }

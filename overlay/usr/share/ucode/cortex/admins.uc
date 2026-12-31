@@ -29,6 +29,8 @@ export const STEP_UP_LOCK_SECONDS = 30;
 const STEP_UP_STATE_PATH = '/var/run/easywrt-admins-stepup.json';
 const STEP_UP_STATE_MAX = 8192;
 
+let ssh_change_in_progress = false;
+
 export const SSH_KEY_TYPES = {
 	'ssh-ed25519': true,
 	'ssh-rsa': true,
@@ -574,9 +576,15 @@ function resolve_deps(overrides) {
 		return res;
 	});
 	let interface_status = d.interface_status ?? ((name) => {
-		let res = ubus_call('network.interface', 'status', {});
+		let res = ubus_call('network.interface', 'dump', {});
 		if (type(res) != 'object' || res == null)
 			return null;
+		let list = res.interface;
+		if (type(list) == 'array') {
+			for (let st in list)
+				if (type(st) == 'object' && st != null && st.interface == name)
+					return st;
+		}
 		let st = res[name];
 		if (type(st) != 'object' || st == null)
 			return null;
@@ -602,13 +610,30 @@ function resolve_deps(overrides) {
 		reload_rpcd: d.reload_rpcd ?? default_reload_rpcd,
 		reload_dropbear: d.reload_dropbear ?? default_reload_dropbear,
 		reload_dropbear_async: d.reload_dropbear_async ?? null,
+		ssh_reload_timeout: d.ssh_reload_timeout ?? null,
 		dropbear_key_types: (() => {
 			let spec = d.dropbear_key_types;
+			let read;
 			if (type(spec) == 'function')
-				return spec;
-			if (type(spec) == 'object' && spec != null)
-				return () => spec;
-			return () => detect_dropbear_key_types(d.dropbear_path ?? '/usr/sbin/dropbear');
+				read = spec;
+			else if (type(spec) == 'object' && spec != null)
+				read = () => spec;
+			else
+				read = () => detect_dropbear_key_types(d.dropbear_path ?? '/usr/sbin/dropbear');
+			let loaded = false;
+			let cached = {};
+			return () => {
+				if (loaded)
+					return cached;
+				loaded = true;
+				try {
+					let v = read();
+					cached = (type(v) == 'object' && v != null) ? v : {};
+				} catch (e) {
+					cached = {};
+				}
+				return cached;
+			};
 		})(),
 		authorized_keys_path: d.authorized_keys_path ?? AUTHORIZED_KEYS_PATH,
 		authorized_keys_uid: d.authorized_keys_uid ?? 0,
@@ -1956,28 +1981,17 @@ function resolve_lan_network(c, nets, d) {
 	if (nets['lan']) {
 		name = 'lan';
 	} else {
-		let lan_zone = [];
+		let candidates = [];
 		c.foreach('firewall', 'zone', (z) => {
 			let n = lc(type(z?.name) == 'string' ? z.name : '');
 			if (n == 'lan' || match(n, /^lan/))
 				for (let net in list_uci_values(z.network))
-					push(lan_zone, net);
+					if (nets[net] && length(network_interface_devices(net, nets[net])) &&
+					    !list_contains(candidates, net))
+						push(candidates, net);
 		});
-		for (let net in lan_zone) {
-			if (nets[net] && length(network_interface_devices(net, nets[net]))) {
-				name = net;
-				break;
-			}
-		}
-		if (!name) {
-			for (let net, s in nets) {
-				let devs = network_interface_devices(net, s);
-				if (list_contains(devs, 'br-lan')) {
-					name = net;
-					break;
-				}
-			}
-		}
+		if (length(candidates) == 1)
+			name = candidates[0];
 	}
 	if (!name)
 		return null;
@@ -2012,7 +2026,8 @@ function parse_authorized_keys_line(line) {
 	let m = match(clean, /^(.*[ \t])?(ssh-ed25519|ssh-rsa|ecdsa-sha2-nistp256|ecdsa-sha2-nistp384|ecdsa-sha2-nistp521|sk-ssh-ed25519@openssh\.com|sk-ecdsa-sha2-nistp256@openssh\.com)[ \t]+([^ \t]+)([ \t]+.*)?$/);
 	if (!m || !m[1])
 		return null;
-	let key_part = m[2] + ' ' + m[3];
+	let comment = m[4] ? trim(m[4]) : '';
+	let key_part = m[2] + ' ' + m[3] + (length(comment) ? ' ' + comment : '');
 	let key = parse_ssh_public_key(key_part);
 	if (!key.ok)
 		return null;
@@ -2125,7 +2140,8 @@ function write_authorized_keys(path, entries, d) {
 	if (!ensure_parent_dir(dir))
 		return false;
 	let dir_st = fs.lstat(dir);
-	if (!dir_st || dir_st.type != 'directory')
+	let expected_uid = d.authorized_keys_uid ?? 0;
+	if (!dir_st || dir_st.type != 'directory' || dir_st.uid != expected_uid)
 		return false;
 	if (type(fs.chmod) == 'function' && !fs.chmod(dir, 0o700))
 		return false;
@@ -2170,7 +2186,7 @@ function write_authorized_keys(path, entries, d) {
 	return true;
 }
 
-function dropbear_section_settings(c, sec, lan, nets) {
+function dropbear_section_settings(c, sec, lan, nets, d) {
 	let iface = '';
 	let opt = 'Interface';
 	if (type(sec?.DirectInterface) == 'string' && length(trim(sec.DirectInterface)) && !has_any_ctrl(sec.DirectInterface)) {
@@ -2184,7 +2200,8 @@ function dropbear_section_settings(c, sec, lan, nets) {
 	if (length(iface)) {
 		let net = nets[iface];
 		if (opt == 'Interface') {
-			if (!net || !length(network_interface_devices(iface, net)))
+			if (!net || !length(network_interface_devices(iface, net)) ||
+			    (d && !lan_has_current_address({ name: iface }, d)))
 				effective_iface = '';
 		} else if (net && !length(network_interface_devices(iface, net))) {
 			effective_iface = '';
@@ -2195,6 +2212,7 @@ function dropbear_section_settings(c, sec, lan, nets) {
 		enable: parse_uci_bool(sec?.enable, true),
 		password_auth: parse_uci_bool(sec?.PasswordAuth, true),
 		root_password_auth: parse_uci_bool(sec?.RootPasswordAuth, true),
+		root_login: parse_uci_bool(sec?.RootLogin, true),
 		lan_only: lan_only,
 		interface: effective_iface,
 		interface_option: opt,
@@ -2202,13 +2220,13 @@ function dropbear_section_settings(c, sec, lan, nets) {
 	};
 }
 
-function load_dropbear_settings(c) {
+function load_dropbear_settings(c, d) {
 	let nets = collect_networks(c);
-	let lan = resolve_lan_network(c, nets);
+	let lan = resolve_lan_network(c, nets, d);
 	let sections = [];
 	c.foreach(DROPBEAR_CONF, 'dropbear', (s) => {
 		if (type(s) == 'object')
-			push(sections, dropbear_section_settings(c, s, lan, nets));
+			push(sections, dropbear_section_settings(c, s, lan, nets, d));
 	});
 	if (!length(sections)) {
 		return {
@@ -2216,6 +2234,7 @@ function load_dropbear_settings(c) {
 			enable: true,
 			password_auth: true,
 			root_password_auth: true,
+			root_login: true,
 			lan_only: false,
 			interface: '',
 			interface_option: 'Interface',
@@ -2233,6 +2252,7 @@ function load_dropbear_settings(c) {
 	let all_lan = true;
 	let any_pw = false;
 	let any_root_pw = false;
+	let any_root_login = false;
 	for (let s in active) {
 		if (!s.lan_only)
 			all_lan = false;
@@ -2240,12 +2260,15 @@ function load_dropbear_settings(c) {
 			any_pw = true;
 		if (s.root_password_auth)
 			any_root_pw = true;
+		if (s.root_login)
+			any_root_login = true;
 	}
 	return {
 		sec_name: first.sec_name,
 		enable: length(enabled) > 0,
 		password_auth: any_pw,
 		root_password_auth: any_root_pw,
+		root_login: any_root_login,
 		lan_only: all_lan,
 		interface: same_iface ? first.interface : '',
 		interface_option: first.interface_option,
@@ -2260,6 +2283,7 @@ function public_ssh_section(s) {
 		enable: s.enable,
 		password_auth: s.password_auth,
 		root_password_auth: s.root_password_auth,
+		root_login: s.root_login,
 		lan_only: s.lan_only,
 		interface: s.interface,
 		port: s.port
@@ -2271,6 +2295,7 @@ function public_ssh_settings(s) {
 		enable: s.enable,
 		password_auth: s.password_auth,
 		root_password_auth: s.root_password_auth,
+		root_login: s.root_login,
 		lan_only: s.lan_only,
 		interface: s.interface,
 		port: s.port,
@@ -2290,24 +2315,49 @@ function public_ssh_key(k) {
 function ssh_password_login_available(settings) {
 	let sections = settings.sections ?? [];
 	if (!length(sections))
-		return !!(settings.enable && settings.password_auth && settings.root_password_auth);
+		return !!(settings.enable && settings.password_auth && settings.root_password_auth && settings.root_login !== false);
 	for (let s in sections)
-		if (s.enable && s.password_auth && s.root_password_auth)
+		if (s.enable && s.password_auth && s.root_password_auth && s.root_login !== false)
+			return true;
+	return false;
+}
+
+function ssh_root_key_login_available(settings) {
+	let sections = settings.sections ?? [];
+	if (!length(sections))
+		return !!(settings.enable && settings.root_login !== false);
+	for (let s in sections)
+		if (s.enable && s.root_login !== false)
 			return true;
 	return false;
 }
 
 function run_dropbear_reload(d, cb) {
 	let called = false;
+	let timer = null;
 	let once = (ok) => {
 		if (called) return;
 		called = true;
+		if (timer != null && type(timer.cancel) == 'function') {
+			try { timer.cancel(); } catch (e) {}
+		}
 		cb(ok);
 	};
 	if (type(d.reload_dropbear_async) == 'function') {
-		let ret = d.reload_dropbear_async(once);
-		if (ret === false && !called)
+		if (type(d.ssh_reload_timeout) == 'function') {
+			try {
+				timer = d.ssh_reload_timeout(16000, () => once(false));
+			} catch (e) {
+				timer = null;
+			}
+		}
+		try {
+			let ret = d.reload_dropbear_async(once);
+			if (ret !== true && !called)
+				once(false);
+		} catch (e) {
 			once(false);
+		}
 		return false;
 	}
 	once(!!d.reload_dropbear());
@@ -2327,7 +2377,7 @@ export function ssh_get(args, overrides) {
 		return { ok: false, error: 'unsafe_authorized_keys' };
 	let keys = unique_authorized_keys(entries);
 	let supported = dropbear_key_support(d);
-	let settings = load_dropbear_settings(c);
+	let settings = load_dropbear_settings(c, d);
 	return {
 		ok: true,
 		installed: true,
@@ -2352,10 +2402,20 @@ export function ssh_key_add(args, overrides) {
 	let step = verify_step_up(auth.caller.username, args?.current_password, auth.login, auth.meta, d);
 	if (!step.ok)
 		return { ok: false, error: step.error };
+	if (ssh_change_in_progress)
+		return { ok: false, error: 'ssh_busy' };
 
 	let parsed = parse_ssh_public_key(args?.key, args?.comment);
 	if (!parsed.ok)
 		return { ok: false, error: parsed.error };
+	let supported = dropbear_key_support(d);
+	let support_known = false;
+	for (let t in supported) {
+		support_known = true;
+		break;
+	}
+	if (support_known && !supported[parsed.type])
+		return { ok: false, error: 'unsupported_ssh_key' };
 
 	let entries = read_authorized_keys(d.authorized_keys_path, d);
 	if (entries == null)
@@ -2388,6 +2448,8 @@ export function ssh_key_delete(args, overrides) {
 	let step = verify_step_up(auth.caller.username, args?.current_password, auth.login, auth.meta, d);
 	if (!step.ok)
 		return { ok: false, error: step.error };
+	if (ssh_change_in_progress)
+		return { ok: false, error: 'ssh_busy' };
 
 	let fv = validate_ssh_fingerprint(args?.fingerprint);
 	if (!fv.ok)
@@ -2404,14 +2466,15 @@ export function ssh_key_delete(args, overrides) {
 	if (!removed)
 		return { ok: false, error: 'not_found' };
 
-	let settings = load_dropbear_settings(c);
+	let settings = load_dropbear_settings(c, d);
 	let usable = usable_authorized_keys(entries, d);
 	let removed_usable = false;
 	for (let k in usable)
 		if (k.fingerprint == fv.value)
 			removed_usable = true;
 	let remaining_usable = filter(usable, (k) => k.fingerprint != fv.value);
-	if (settings.enable && !ssh_password_login_available(settings) && removed_usable && length(remaining_usable) == 0)
+	if (ssh_root_key_login_available(settings) && !ssh_password_login_available(settings) &&
+	    removed_usable && length(remaining_usable) == 0)
 		return { ok: false, error: 'ssh_lockout_last_key' };
 
 	let kept = [];
@@ -2464,8 +2527,10 @@ export function ssh_settings_set(args, overrides, done) {
 	let step = verify_step_up(auth.caller.username, args?.current_password, auth.login, auth.meta, d);
 	if (!step.ok)
 		return reply({ ok: false, error: step.error });
+	if (ssh_change_in_progress)
+		return reply({ ok: false, error: 'ssh_busy' });
 
-	let cur = load_dropbear_settings(c);
+	let cur = load_dropbear_settings(c, d);
 	let has_enable = args?.enable != null;
 	let want_enable = has_enable ? parse_uci_bool(args.enable, cur.enable) : false;
 	let has_pw = args?.password_auth != null;
@@ -2486,6 +2551,7 @@ export function ssh_settings_set(args, overrides, done) {
 			enable: s.enable,
 			password_auth: s.password_auth,
 			root_password_auth: s.root_password_auth,
+			root_login: s.root_login,
 			lan_only: s.lan_only,
 			interface: s.interface,
 			interface_option: s.interface_option
@@ -2501,6 +2567,7 @@ export function ssh_settings_set(args, overrides, done) {
 			enable: true,
 			password_auth: true,
 			root_password_auth: true,
+			root_login: true,
 			lan_only: false,
 			interface: '',
 			interface_option: 'Interface'
@@ -2567,6 +2634,11 @@ export function ssh_settings_set(args, overrides, done) {
 	if (has_root)
 		apply_password('RootPasswordAuth', 'root_password_auth', want_root);
 
+	let enabled_after = filter(plans, (p) => p.enable);
+	let turning_off = has_enable && cur.enable && !want_enable;
+	if (length(enabled_after) == 0 && !turning_off && (has_pw || has_root || has_lan))
+		return reply({ ok: false, error: 'ssh_disabled' });
+
 	if (has_lan) {
 		if (want_lan) {
 			let custom = false;
@@ -2575,7 +2647,11 @@ export function ssh_settings_set(args, overrides, done) {
 					custom = true;
 			if (custom && !replace_interface)
 				return reply({ ok: false, error: 'custom_interface_conflict' });
-			let lan = resolve_lan_network(c, null, d);
+			let need_live = false;
+			for (let p in plans)
+				if (p.enable && !p.lan_only)
+					need_live = true;
+			let lan = resolve_lan_network(c, null, need_live ? d : null);
 			if (!lan)
 				return reply({ ok: false, error: 'lan_interface_missing' });
 			for (let p in plans) {
@@ -2627,13 +2703,17 @@ export function ssh_settings_set(args, overrides, done) {
 		}
 	}
 
-	let enabled_after = filter(plans, (p) => p.enable);
 	if (length(enabled_after)) {
-		let root_login = false;
-		for (let p in enabled_after)
+		let root_pw_login = false;
+		let root_key_login = false;
+		for (let p in enabled_after) {
+			if (p.root_login === false)
+				continue;
+			root_key_login = true;
 			if (p.password_auth && p.root_password_auth)
-				root_login = true;
-		if (!root_login) {
+				root_pw_login = true;
+		}
+		if (root_key_login && !root_pw_login) {
 			let entries = read_authorized_keys(d.authorized_keys_path, d);
 			if (entries == null)
 				return reply({ ok: false, error: 'unsafe_authorized_keys' });
@@ -2663,7 +2743,7 @@ export function ssh_settings_set(args, overrides, done) {
 		wrote_any = true;
 	}
 	if (!wrote_any)
-		return reply({ ok: true, settings: public_ssh_settings(load_dropbear_settings(c)) });
+		return reply({ ok: true, settings: public_ssh_settings(load_dropbear_settings(c, d)) });
 
 	function restore_dropbear_snapshot() {
 		if (type(c.revert) == 'function')
@@ -2680,6 +2760,7 @@ export function ssh_settings_set(args, overrides, done) {
 		if (finished)
 			return;
 		finished = true;
+		ssh_change_in_progress = false;
 		reply(res);
 	}
 
@@ -2689,9 +2770,25 @@ export function ssh_settings_set(args, overrides, done) {
 
 	function after_reload(ok) {
 		if (ok) {
-			let final = load_dropbear_settings(c);
+			let final = load_dropbear_settings(c, d);
 			let final_lan_only = final.lan_only;
-			let scope = final_lan_only ? 'lan' : (length(final.interface) ? 'custom' : 'all');
+			let final_sections = filter(final.sections ?? [], (s) => s.enable);
+			let scope = 'all';
+			if (length(final_sections)) {
+				let all_lan = true;
+				let any_custom = false;
+				for (let s in final_sections) {
+					if (!s.lan_only)
+						all_lan = false;
+					if (!s.lan_only && length(s.interface))
+						any_custom = true;
+				}
+				scope = all_lan ? 'lan' : (any_custom ? 'custom' : 'all');
+			} else if (final_lan_only) {
+				scope = 'lan';
+			} else if (length(final.interface)) {
+				scope = 'custom';
+			}
 			d.audit('ssh_settings_updated actor=' + auth.caller.username +
 				' enable=' + (final.enable ? '1' : '0') +
 				' password_auth=' + (final.password_auth ? '1' : '0') +
@@ -2712,6 +2809,15 @@ export function ssh_settings_set(args, overrides, done) {
 		});
 	}
 
-	run_dropbear_reload(d, after_reload);
+	ssh_change_in_progress = true;
+	try {
+		run_dropbear_reload(d, after_reload);
+	} catch (e) {
+		ssh_change_in_progress = false;
+		restore_sections();
+		if (!c.commit(DROPBEAR_CONF))
+			restore_dropbear_snapshot();
+		return reply({ ok: false, error: 'reload_failed_restored' });
+	}
 	return has_cb ? null : sync_result;
 };
