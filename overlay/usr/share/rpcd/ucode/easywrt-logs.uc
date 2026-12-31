@@ -44,13 +44,23 @@ function redact(line) {
 	if (index(s, '://') >= 0)
 		s = replace(s, /([a-zA-Z][a-zA-Z0-9+.-]*:\/\/)([^\/ \t?#]*@)?([^\/ \t?#]+)[^ \t]*/g, '$1$3/…');
 	if (hinted) {
-		s = replace(s, /(Bearer|Basic)[ \t]+[^ \t"',;]+/gi, '$1 [redacted]');
 		s = replace(s, /(^|[^A-Za-z0-9_])(authorization)[ \t"']*[=:].*/gi, '$1$2=[redacted]');
 		s = replace(s, /(^|[^A-Za-z0-9_])(password|passwd|pwd|secret|token|apikey|api_key|key|psk|sae_password|auth_secret|wpa_psk_file|access_token|client_secret|wpa_passphrase|passphrase)[ \t"']*[=:][ \t]*("(\\.|[^"\\])*"|'(\\.|[^'\\])*'|[^ \t,;]+)/gi, '$1$2=[redacted]');
 		s = replace(s, /(^|[^A-Za-z0-9_])(password|passwd|pwd|secret|token|psk|access_token|client_secret|wpa_passphrase|passphrase)[ \t]+("(\\.|[^"\\])*"|'(\\.|[^'\\])*'|[^ \t,;]+)/gi, '$1$2 [redacted]');
+		s = replace(s, /(Bearer|Basic)[ \t]+("(\\.|[^"\\])*"|'(\\.|[^'\\])*'|[^ \t"',;]+)/gi, '$1 [redacted]');
 	}
-	if (length(s) >= 32)
-		s = replace(s, /[A-Za-z0-9+_-]{32,}={0,2}/g, '[redacted]');
+	if (length(s) >= 32) {
+		s = replace(s, /[A-Za-z0-9+_\/-]{32,}={0,2}/g, function(tok) {
+			if (index(tok, '/') < 0)
+				return '[redacted]';
+			if (substr(tok, 0, 1) == '/' || substr(tok, length(tok) - 1, 1) == '/' || index(tok, '//') >= 0)
+				return tok;
+			/* relative paths are usually all-lowercase; mixed-case Base64 is a secret */
+			if (tok == lc(tok))
+				return tok;
+			return '[redacted]';
+		});
+	}
 	return substr(s, 0, MAX_LINE);
 }
 

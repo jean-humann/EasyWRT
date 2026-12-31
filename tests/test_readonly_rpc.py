@@ -74,6 +74,10 @@ class ReadonlyRpcTest(unittest.TestCase):
                     'Mon Jan 1 daemon.info app[16]: Bearer ' + 'A' * 36 + '.SHORTTAIL',
                     'Mon Jan 1 daemon.info app[17]: Basic dXNlcjpwYXNzL3dvcmQ=',
                     'Mon Jan 1 daemon.info app[18]: Authorization: Bearer eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c',
+                    'Mon Jan 1 daemon.info app[19]: Bearer "abc\\"QUOTEDBEARER"',
+                    'Mon Jan 1 daemon.info app[20]: password="Bearer abc\\"PASSWORDHIDDEN"',
+                    'Mon Jan 1 daemon.info app[21]: blob QUJDREVGR0hJSktMTU5PUFFSU1RVVldY/MTIzNDU2Nzg5MA==',
+                    'Mon Jan 1 daemon.info app[22]: path /usr/share/ucode/cortex/easywrt_analytics_store.uc',
                 ]
                 got = self.run_logs(binary, base, lines)
                 self.assertEqual((base / 'args').read_text().strip(), 'args:-l 5000')
@@ -85,7 +89,8 @@ class ReadonlyRpcTest(unittest.TestCase):
                                'eyJhbGciOiJIUzI1NiJ9', 'A' * 64, 'S3CRET1', 'S3CRET2', 'S3CRET3', 'S3CRET4',
                                'ACCESSSECRET', 'CLIENTSECRET', 'WPASECRET', 'PASSPHRASE', 'HIDDEN',
                                'ESCAPED', 'TAIL', 'SHORTTAIL', 'dXNlcjpwYXNzL3dvcmQ=',
-                               'eyJhbGciOiJIUzI1NiJ9', 'SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c'):
+                               'eyJhbGciOiJIUzI1NiJ9', 'SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c',
+                               'QUOTEDBEARER', 'PASSWORDHIDDEN', 'QUJDREVGR0hJSktMTU5PUFFSU1RVVldY'):
                     self.assertNotIn(secret, ev)
                 self.assertIn('aa:bb:cc:dd:ee:ff', ev)
                 self.assertIn('example.com', ev)
@@ -94,6 +99,7 @@ class ReadonlyRpcTest(unittest.TestCase):
                 self.assertIn('monkey: banana', ev)
                 self.assertIn('DHCPACK(eth0) 192.168.1.20 aa:bb:cc:dd:ee:ff host', ev)
                 self.assertIn('wlan0: STA aa:bb:cc:dd:ee:ff IEEE 802.11: associated', ev)
+                self.assertIn('/usr/share/ucode/cortex/easywrt_analytics_store.uc', ev)
 
     def test_log_rpc_caps_output(self):
         for binary in BUILDS:
