@@ -438,6 +438,16 @@ else:
             self.assertEqual(glob['write'], ['luci-app-c*', 'easywrt-vpn'] + expected)
             self.assertEqual(sections['other'], state['sections']['other'])
 
+    def test_activation_runs_menu_migration_before_refreshing_caches(self):
+        for rel in ('packaging/activate.sh', 'packaging/pilot/activate.sh'):
+            with self.subTest(script=rel):
+                text = (ROOT / rel).read_text()
+                self.assertIn('97-easywrt-menu-acl', text)
+                self.assertIn('99-easywrt', text)
+                self.assertLess(text.index('97-easywrt-menu-acl'), text.index('99-easywrt'))
+                self.assertLess(text.index('99-easywrt'), text.index('luci-indexcache'))
+                self.assertIn('/etc/init.d/rpcd', text)
+
     def test_new_acls_are_owned_by_core_package(self):
         with tempfile.TemporaryDirectory() as tmp:
             out = Path(tmp)
