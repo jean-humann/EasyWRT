@@ -51,6 +51,10 @@ Settings → VPN runs WireGuard servers for remote devices. It is the `easywrt-a
 - Removing the add-on hides the page. Existing servers keep running and can be managed in LuCI under Network → Interfaces.
 
 
+## Wi-Fi QR codes
+
+Open a saved network in **Settings → WiFi** and choose **Show QR Code**. Guests scan it to join. Anyone who can see the code can read the password. It needs `luci-lib-uqr`, which is installed with the Wi-Fi add-on from **Settings → Add-ons**. If it's missing, install it from **Settings → Management → Feature dependencies**. Enterprise, WEP and older WPA networks have no code.
+
 ## Access points
 
 **No Lookout, usteer, agent or additional web service is required for adoption.** Use a trusted HTTPS or SSH-forwarded LuCI session. On the controller only, install `openssh-client openssh-keygen` with APK or OPKG. This can switch the system's default SSH/SCP clients; EasyWRT never does this automatically.

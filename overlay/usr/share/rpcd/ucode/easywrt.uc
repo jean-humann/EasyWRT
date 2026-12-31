@@ -44,6 +44,7 @@ const optional_modules = {
         packages: ['luci-proto-wireguard', 'wireguard-tools'] }
 };
 const PROTECTION = '/usr/share/rpcd/ucode/easywrt-protection.uc';
+const WIFI_VIEW = '/www/luci-static/resources/view/cortex/set/wifi.js';
 function executable(path) {
     try {
         const st = stat(path);
@@ -102,6 +103,7 @@ function package_ok(name) {
     if (name == 'collectd-mod-interface') return present('/usr/lib/collectd/interface.so');
     if (name == 'collectd-mod-rrdtool') return present('/usr/lib/collectd/rrdtool.so');
     if (name == 'luci-proto-wireguard') return present('/www/luci-static/resources/protocol/wireguard.js');
+    if (name == 'luci-lib-uqr') return present('/www/luci-static/resources/uqr.js');
     if (name == 'wireguard-tools') return executable('/usr/bin/wg');
     return false;
 }
@@ -202,6 +204,8 @@ return { 'easywrt': {
             module_status[id] = { installed, healthy: installed && length(gaps) == 0, missing: gaps };
         }
         if (module_status.vpn.installed) missing.vpn = module_status.vpn.missing;
+        // Only the QR code needs this: Wi-Fi itself works without it.
+        if (present(WIFI_VIEW)) missing.wifi_qr = filter(['luci-lib-uqr'], (name) => !package_checked(name, cache));
         return { missing, modules: module_status };
     } }
 } };

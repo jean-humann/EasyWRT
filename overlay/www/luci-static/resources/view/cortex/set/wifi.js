@@ -137,7 +137,37 @@ const basicPlan = {
 	default2g: () => [ 1, 6, 11 ]
 };
 
+/* Wi-Fi QR payload (WIFI: scheme). WEP, WPA1 and enterprise have no
+ * portable QR form here, so they get no code. A 64-hex WPA2 key is a
+ * raw PSK and stays unquoted, as scanners expect. */
+function qrPayload(sec) {
+	const mode = enc(sec);
+	const ssid = sec?.ssid || '';
+
+	if (!ssid) return null;
+
+	let type, key = null;
+	if (set.isOpen(mode)) {
+		type = 'nopass';
+	}
+	else if (set.personal(mode) && typeof sec.key == 'string' && sec.key) {
+		type = 'WPA';
+		key = sec.key;
+	}
+	else {
+		return null;
+	}
+
+	const esc = (v) => String(v).replace(/[\\;,:\"]/g, '\\$&');
+	let out = `WIFI:T:${type};S:${esc(ssid)};`;
+	if (key != null) out += `P:${esc(key)};`;
+	if (on(sec.hidden)) out += 'H:true;';
+	return out + ';';
+}
+
 return view.extend({
+	qrPayload,
+
 	async load() {
 		chanai = await L.require('cortex.chanai').catch(() => null) || basicPlan;
 		const [ sched, menuTree ] = await Promise.all([
@@ -781,6 +811,8 @@ return view.extend({
 				}
 			}
 		}
+		if (g && qrPayload(source))
+			f.text(_('Share WiFi'), E('button', { 'type': 'button', 'class': 'u-link', 'click': () => this.showQr(g) }, [ _('Show QR Code') ]));
 		f.fold();
 		if (guest) {
 			f.input('cidr', _('Gateway IP/Subnet'), gp.cidr, {
@@ -887,6 +919,53 @@ return view.extend({
 				? _('Remove the WiFi network %s from every radio? Its pause schedule will be removed immediately.').format(g?.ssid)
 				: _('Remove the WiFi network %s from every radio?').format(g?.ssid)
 		}));
+	},
+
+	/* Show the QR only on request, from the saved config. Pending changes
+	 * mean the saved values are not what the router is running yet. */
+	showQr(g) {
+		const sec = g?.ifaces?.[0];
+		const payload = qrPayload(sec);
+		if (!payload) return;
+
+		const open = () => {
+			const qr = E('div', { 'style': 'max-width:240px;margin:12px auto;background:#fff;padding:8px;border-radius:4px' });
+			const msg = E('span', { 'class': 'u-muted', 'role': 'status' });
+
+			ui.showModal(_('WiFi QR Code'), [
+				E('p', {}, [ _('Scan this code to join %s.').format(sec.ssid) ]),
+				qr,
+				msg,
+				E('div', { 'class': 'right' }, [ E('button', { 'type': 'button', 'class': 'btn', 'click': ui.hideModal }, [ _('Close') ]) ])
+			]);
+
+			Promise.resolve().then(() => L.require('uqr')).then((uqr) => {
+				const svg = E(uqr.renderSVG(payload, { pixelSize: 4, whiteColor: 'white', blackColor: 'black' }));
+
+				/* uqr sets no viewBox, so the code would not scale to its box */
+				svg.setAttribute('viewBox', `0 0 ${svg.getAttribute('width')} ${svg.getAttribute('height')}`);
+				svg.setAttribute('style', 'width:100%;height:auto;display:block');
+				svg.setAttribute('role', 'img');
+				svg.setAttribute('aria-label', _('QR code to join %s').format(sec.ssid));
+				dom.content(qr, svg);
+			}).catch(() => {
+				qr.remove();
+				dom.content(msg, [ _('QR codes need the luci-lib-uqr package.'), ' ',
+					E('a', { 'class': 'u-link', 'href': L.url('admin/settings/management') }, [ _('Open Feature dependencies') ]) ]);
+			});
+		};
+
+		const refuse = (text) => ui.showModal(_('WiFi QR Code'), [
+			E('p', {}, [ text ]),
+			E('div', { 'class': 'right' }, [ E('button', { 'type': 'button', 'class': 'btn', 'click': ui.hideModal }, [ _('Close') ]) ])
+		]);
+
+		/* rejects, unlike set.pending(), so a failed check is not read as no changes */
+		const callChanges = rpc.declare({ object: 'uci', method: 'changes', expect: { 'changes': {} }, reject: true });
+
+		return callChanges().then((c) => c?.wireless?.length
+			? refuse(_('Apply pending WiFi changes before showing the QR code.')) : open(),
+		() => refuse(_('Could not check for pending WiFi changes. Close this and try again.')));
 	},
 
 	async saveSchedule(g, v) {
