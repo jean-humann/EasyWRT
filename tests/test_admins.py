@@ -1315,6 +1315,45 @@ print(sprintf('%J', {
         self.assertTrue(out['inline_hash_changed'])
         self.assertEqual(out['sys_pw'], [{'user': 'root', 'ok': True}])
 
+    def test_non_root_account_with_dollar_p_root_section_cannot_reset_root(self):
+        out = self.run_ucode(r'''
+let root_hash = fake_crypt('RootPass123!', '$6$rootsalt00000001$');
+let env = make_env({
+	uci: {
+		rpcd: [
+			{ '.name': 'root_login', '.type': 'login', username: 'root', password: root_hash, read: [ '*' ], write: [ '*' ] },
+			{ '.name': 'bob_login_1', '.type': 'login', username: 'bob', password: fake_crypt('BobPass123!', '$6$bobsalt00000001$'), read: [ '*' ], write: [ '*' ] },
+			{ '.name': 'bob_login_2', '.type': 'login', username: 'bob', password: '$p$root', read: [ '*' ], write: [ '*' ] }
+		],
+		'easywrt-admins': [
+			{ '.name': 'root_meta', '.type': 'account', username: 'root', role: 'admin', display_name: 'Root', disabled: '0' },
+			{ '.name': 'bob_meta', '.type': 'account', username: 'bob', role: 'admin', display_name: 'Bob', disabled: '0' }
+		]
+	},
+	sessions: {
+		'sid_root_1': { timeout: 3600, expires: 3400, data: { username: 'root' } },
+		'sid_bob_1': { timeout: 3600, expires: 3100, data: { username: 'bob' } }
+	},
+	shadow: { root: { pwdp: fake_crypt('RootPass123!', '$6$rootsalt00000001$') } }
+});
+let shadow_before = env.shadow.root.pwdp;
+let root_hash_before = root_hash;
+for (let s in env.store.data.rpcd) if (s.username == 'root') root_hash_before = s.password;
+let res = admins.reset_password({
+	ubus_rpc_session: 'sid_root_1', current_password: 'RootPass123!', username: 'bob', new_password: 'BobNewPass2!'
+}, env.deps);
+print(sprintf('%J', {
+	res,
+	shadow_unchanged: env.shadow.root.pwdp == shadow_before,
+	root_hash_unchanged: env.store.data.rpcd[0].password == root_hash_before,
+	sys_pw: env.sys_pw
+}));
+''')
+        self.assertEqual(out['res'], {'ok': False, 'error': 'forbidden_root_reset'})
+        self.assertTrue(out['shadow_unchanged'])
+        self.assertTrue(out['root_hash_unchanged'])
+        self.assertEqual(out['sys_pw'], [])
+
     def test_session_replies_and_failures_never_count_unrevoked(self):
         out = self.run_ucode(r'''
 let env = make_env({

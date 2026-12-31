@@ -531,6 +531,13 @@ function login_section_names(state, username) {
 	return out;
 }
 
+function login_has_dollar_p_root(state, username) {
+	for (let sec in (state?.login_sections?.[username] ?? []))
+		if (sec.password == '$p$root')
+			return true;
+	return state?.logins?.[username]?.password == '$p$root';
+}
+
 function copy_section(s) {
 	let copy = {};
 	for (let k, v in s)
@@ -892,6 +899,8 @@ export function change_my_password(args, overrides) {
 	let state = load_state(c);
 	let login = state.logins[caller.username];
 	let meta = state.metas[caller.username];
+	if (caller.username != 'root' && login_has_dollar_p_root(state, caller.username))
+		return { ok: false, error: 'forbidden_root_reset' };
 	let step = verify_step_up(caller.username, args?.current_password, login, meta, d);
 	if (!step.ok)
 		return { ok: false, error: step.error };
@@ -1203,6 +1212,8 @@ export function reset_password(args, overrides) {
 	let username = uv.value;
 
 	if (username == 'root' && auth.caller.username != 'root')
+		return { ok: false, error: 'forbidden_root_reset' };
+	if (username != 'root' && login_has_dollar_p_root(auth.state, username))
 		return { ok: false, error: 'forbidden_root_reset' };
 
 	let pv = validate_password(args?.new_password);
