@@ -135,6 +135,19 @@ test('Smart Queues already on is not told to turn on again', () => {
   assert.doesNotMatch(text, /Set up Smart Queues/);
 });
 
+test('cake-autorate queues are not told to set up fixed Smart Queues rates', () => {
+  for (const ar of [ { instance: 'wan', running: true }, { instance: 'wan', running: false } ]) {
+    const text = textOf(settings([ base ], {
+      sqm: sqm({ configuredEnabled: ar.running, autorate: ar }), wan: () => wan, edit: () => { throw new Error('must not open the fixed-rate editor'); }
+    }).nodes);
+    assert.match(text, /cake-autorate/);
+    assert.doesNotMatch(text, /Smart Queues is already on/);
+    assert.doesNotMatch(text, /can reduce delays/);
+    assert.doesNotMatch(text, /Suggested 90%/);
+    assert.doesNotMatch(text, /Set up Smart Queues/);
+  }
+});
+
 test('firewall offloading warns that traffic may skip Smart Queues', () => {
   const text = textOf(settings([ base ], { sqm: sqm({ offload: true }), wan: () => wan }).nodes);
   assert.match(text, /Firewall offloading is on, so some traffic may skip Smart Queues/);

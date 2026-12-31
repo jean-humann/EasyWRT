@@ -17,7 +17,7 @@ OWNERSHIP = OVERLAY / 'usr/share/ucode/cortex/service_ownership.uc'
 RPCD = OVERLAY / 'usr/share/rpcd/ucode/easywrt-sqm.uc'
 ACL = OVERLAY / 'usr/share/rpcd/acl.d/easywrt-sqm.json'
 
-BINS = [p / 'ucode' for p in sorted((ROOT / '.work').glob('ctest*'))
+BINS = [p / 'ucode' for p in [*sorted((ROOT / '.work').glob('ctest*')), ROOT / '.work/ucode-src/build']
         if (p / 'ucode').is_file() and (p / 'fs.so').is_file()]
 BIN = BINS[-1] if BINS else None
 
@@ -45,6 +45,11 @@ class Fixture:
         self.network_config = self.config / 'network'
         self.firewall_config = self.config / 'firewall'
         self.sqm_init = self.initd / 'sqm'
+        self.autorate_init = self.initd / 'cake-autorate'
+        self.autorate_root_dir = self.root / 'root/cake-autorate'
+        self.autorate_etc_dir = self.etc / 'cake-autorate'
+        self.autorate_lib_dir = self.root / 'usr/lib/cake-autorate'
+        self.autorate_run_dir = self.root / 'var/run/cake-autorate'
         self.tc_state = self.root / 'tc-state'
         self.tc_log = self.root / 'tc.log'
         self.init_log = self.root / 'init.log'
@@ -176,10 +181,35 @@ elif 'filter' in args:
             "const FIREWALL_CONFIG = '/etc/config/firewall';": f"const FIREWALL_CONFIG = {str(self.firewall_config)!r};",
             "const SQM_INIT = '/etc/init.d/sqm';": f"const SQM_INIT = {str(self.sqm_init)!r};",
             "const RC_DIR = '/etc/rc.d';": f"const RC_DIR = {str(self.rcd)!r};",
+            "const AUTORATE_INIT = '/etc/init.d/cake-autorate';": f"const AUTORATE_INIT = {str(self.autorate_init)!r};",
+            "const AUTORATE_DIRS = [ '/root/cake-autorate', '/etc/cake-autorate', '/usr/lib/cake-autorate' ];": f"const AUTORATE_DIRS = [ {str(self.autorate_root_dir)!r}, {str(self.autorate_etc_dir)!r}, {str(self.autorate_lib_dir)!r} ];",
+            "const AUTORATE_RUN_DIR = '/var/run/cake-autorate';": f"const AUTORATE_RUN_DIR = {str(self.autorate_run_dir)!r};",
             "const TC_PATHS = [ '/sbin/tc', '/usr/sbin/tc', '/usr/bin/tc', '/bin/tc' ];": f"const TC_PATHS = [ {str(self.tc)!r} ];",
         }
         src = rewrite(SQM.read_text(), mapping)
         (self.mod / 'cortex/sqm.uc').write_text(src)
+
+    def write_autorate_init(self, running=True, enabled=True):
+        code = 0 if running else 1
+        self.autorate_init.write_text(f"#!{sys.executable}\nimport sys\nsys.exit({code} if (len(sys.argv) > 1 and sys.argv[1] == 'running') else 0)\n")
+        self.autorate_init.chmod(0o755)
+        rc = self.rcd / 'S99cake-autorate'
+        if enabled:
+            rc.write_text('')
+        elif rc.exists():
+            rc.unlink()
+
+    def write_autorate_config(self, instance='primary', content='', where='root'):
+        d = { 'root': self.autorate_root_dir, 'etc': self.autorate_etc_dir, 'lib': self.autorate_lib_dir }[where]
+        d.mkdir(parents=True, exist_ok=True)
+        p = d / f'config.{instance}.sh'
+        p.write_text(content)
+        return p
+
+    def make_autorate_run_dir(self, instance='primary'):
+        d = self.autorate_run_dir / instance
+        d.mkdir(parents=True, exist_ok=True)
+        return d
 
     def write_queue(self, sid='ew_wan', iface='eth0', enabled='1', download='90000', upload='18000', extra=''):
         self.sqm_config.write_text(
@@ -502,6 +532,334 @@ class SqmRpcTest(unittest.TestCase):
         st = self.fx.run('status')
         self.assertTrue(st['observed']['offload']['risk'])
         self.assertTrue(st['configured']['queues'][0]['observed']['live'])
+
+    def test_autorate_absent_baseline(self):
+        self.fx.write_queue(sid='wanq', iface='eth0', enabled='1')
+        st = self.fx.run('status')
+        self.assertEqual(st['autorate'], {
+            'installed': False, 'enabled': False, 'running': False, 'instances': []
+        })
+        self.assertIsNone(st['configured']['queues'][0]['autorate'])
+
+    def test_autorate_running_detected_and_blocks_all_writes(self):
+        self.fx.write_queue(sid='wanq', iface='eth0', enabled='1', download='100000', upload='20000')
+        self.fx.write_autorate_init(running=True, enabled=True)
+        self.fx.write_autorate_config('primary', (
+            '# cake-autorate primary config\n'
+            '  dl_if="ifb4eth0" # download ifb\n'
+            "ul_if='eth0'   # upload wan\n"
+            'adjust_dl_shaper_rate=1\n'
+            'adjust_ul_shaper_rate="0" # keep upload fixed\n'
+            'min_dl_shaper_rate_kbps=025000 # 25 Mbit/s\n'
+            'base_dl_shaper_rate_kbps="100000"\n'
+            'max_dl_shaper_rate_kbps=260000\n'
+            'min_ul_shaper_rate_kbps=8000\n'
+            'base_ul_shaper_rate_kbps=20000\n'
+            'max_ul_shaper_rate_kbps=65000\n'
+        ), where='root')
+        # duplicate in /etc/cake-autorate must lose to /root/cake-autorate
+        self.fx.write_autorate_config('primary', (
+            'dl_if=ifb4eth9\nul_if=eth9\nmin_dl_shaper_rate_kbps=1000\n'
+        ), where='etc')
+        self.fx.make_autorate_run_dir('primary')
+        before_cfg = self.fx.sqm_config.read_text()
+
+        st = self.fx.run('status')
+        ar = st['autorate']
+        self.assertTrue(ar['installed'])
+        self.assertTrue(ar['enabled'])
+        self.assertTrue(ar['running'])
+        self.assertEqual(len(ar['instances']), 1)
+        inst = ar['instances'][0]
+        self.assertEqual(inst, {
+            'instance': 'primary', 'running': True,
+            'dl_if': 'ifb4eth0', 'ul_if': 'eth0',
+            'adjust_dl': True, 'adjust_ul': False,
+            'min_dl': '25000', 'base_dl': '100000', 'max_dl': '260000',
+            'min_ul': '8000', 'base_ul': '20000', 'max_ul': '65000',
+        })
+        self.assertEqual(st['configured']['queues'][0]['autorate'], inst)
+
+        expected_blocker = (
+            'The Smart Queue on eth0 is dynamically managed by cake-autorate (primary). '
+            'Manage rate bounds in cake-autorate instead of setting fixed rates here.'
+        )
+        for action, opts in [
+            ('enable', {'wan': 'wan', 'download': '90', 'upload': '18'}),
+            ('update', {'wan': 'wan', 'download': '80', 'upload': '15'}),
+            ('disable', {'wan': 'wan'}),
+        ]:
+            r = self.fx.run('review', action, opts)
+            self.assertFalse(r['can_apply'], r)
+            self.assertIn(expected_blocker, r['blockers'])
+            a = self.fx.run('apply', action, dict(opts, confirm=True))
+            self.assertFalse(a['ok'], a)
+        self.assertEqual(self.fx.sqm_config.read_text(), before_cfg)
+        self.assertIsNone(self.fx.ownership())
+
+    def test_autorate_stopped_ignores_stale_run_dir_and_still_blocks(self):
+        self.fx.write_autorate_init(running=False, enabled=False)
+        self.fx.write_autorate_config('primary', 'dl_if=ifb4eth0\nul_if=eth0\nmin_dl_shaper_rate_kbps=10000\n')
+        self.fx.make_autorate_run_dir('primary')
+        st = self.fx.run('status')
+        self.assertTrue(st['autorate']['installed'])
+        self.assertFalse(st['autorate']['enabled'])
+        self.assertFalse(st['autorate']['running'])
+        self.assertFalse(st['autorate']['instances'][0]['running'])
+        r = self.fx.run('review', 'enable', {'wan': 'wan', 'download': '90', 'upload': '18'})
+        self.assertFalse(r['can_apply'], r)
+        self.assertTrue(any('cake-autorate (primary)' in b for b in r['blockers']), r)
+
+        # multi-instance when init is running: run-dir selects active instance, empty run-dir falls back to all
+        self.fx.write_autorate_init(running=True, enabled=True)
+        self.fx.write_autorate_config('secondary', 'dl_if=ifb4eth1\nul_if=eth1\n')
+        st2 = self.fx.run('status')
+        by_name = {i['instance']: i['running'] for i in st2['autorate']['instances']}
+        self.assertEqual(by_name, {'primary': True, 'secondary': False})
+        shutil.rmtree(self.fx.autorate_run_dir)
+        st3 = self.fx.run('status')
+        by_name3 = {i['instance']: i['running'] for i in st3['autorate']['instances']}
+        self.assertEqual(by_name3, {'primary': True, 'secondary': True})
+
+    def test_autorate_blocks_owned_queue_update_disable_and_recover(self):
+        r = self.fx.run('review', 'enable', {'wan': 'wan', 'download': '90', 'upload': '18'})
+        self.assertTrue(self.fx.run('apply', 'enable', {'wan': 'wan', 'download': '90', 'upload': '18', 'base': r['base'], 'confirm': True})['ok'])
+        before_cfg = self.fx.sqm_config.read_text()
+        before_own = self.fx.ownership()
+
+        st0 = self.fx.run('status')
+        self.assertTrue(st0['recoverable'])
+        self.assertEqual(st0['restore_wan'], 'wan')
+
+        self.fx.write_autorate_init(running=True, enabled=True)
+        self.fx.write_autorate_config('primary', 'dl_if=ifb4eth0\nul_if=eth0\nmin_dl_shaper_rate_kbps=20000\nmax_dl_shaper_rate_kbps=120000\n')
+        st = self.fx.run('status')
+        self.assertFalse(st['recoverable'])
+        self.assertIsNone(st['restore_wan'])
+
+        for action, opts in [
+            ('update', {'wan': 'wan', 'download': '80', 'upload': '15'}),
+            ('disable', {'wan': 'wan'}),
+        ]:
+            rv = self.fx.run('review', action, opts)
+            self.assertFalse(rv['can_apply'], rv)
+            self.assertTrue(any('The Smart Queue on eth0 is dynamically managed by cake-autorate (primary).' in b for b in rv['blockers']), rv)
+            ap = self.fx.run('apply', action, dict(opts, confirm=True))
+            self.assertFalse(ap['ok'], ap)
+        rec = self.fx.run('recover', {'confirm': True})
+        self.assertFalse(rec['ok'], rec)
+        self.assertEqual(rec['error'], 'autorate')
+        self.assertIn(
+            'The Smart Queue on eth0 is dynamically managed by cake-autorate (primary). '
+            'Recovery was refused so fixed rates do not overwrite dynamic shaping.',
+            rec['blockers'],
+        )
+        self.assertEqual(self.fx.sqm_config.read_text(), before_cfg)
+        self.assertEqual(self.fx.ownership(), before_own)
+
+    def test_autorate_security_hardening_and_unrelated_iface(self):
+        marker = self.fx.root / 'pwned'
+        self.fx.write_autorate_config('malicious', (
+            f'dl_if="$(touch {marker})"\n'
+            f'ul_if=`touch {marker}`\n'
+            f'min_dl_shaper_rate_kbps=100;touch {marker}\n'
+            'base_dl_shaper_rate_kbps="10000" extra\n'
+            'max_dl_shaper_rate_kbps=999999999999\n'
+            'min_ul_shaper_rate_kbps=000\n'
+        ), where='root')
+        # symlink must be ignored
+        target = self.fx.root / 'real.sh'
+        target.write_text('dl_if=ifb4eth0\nul_if=eth0\n')
+        (self.fx.autorate_root_dir / 'config.symlinked.sh').symlink_to(target)
+        # oversized (>64 KiB) must be ignored
+        self.fx.write_autorate_config('oversized', 'dl_if=ifb4eth0\n' + ('# ' + 'x' * 70 + '\n') * 1000)
+        # NUL byte file must be ignored
+        (self.fx.autorate_root_dir / 'config.nulbyte.sh').write_bytes(b'dl_if=ifb4eth0\x00\nul_if=eth0\n')
+        # unrelated interface eth9 must be parsed but must not block wan (eth0)
+        self.fx.write_autorate_config('other', 'dl_if=ifb4eth9\nul_if=eth9\nmin_dl_shaper_rate_kbps=10000\nmax_dl_shaper_rate_kbps=50000\n', where='etc')
+
+        st = self.fx.run('status')
+        self.assertFalse(marker.exists(), 'config .sh must never be executed')
+        by_name = {i['instance']: i for i in st['autorate']['instances']}
+        self.assertEqual(set(by_name.keys()), {'malicious', 'other'})
+        bad = by_name['malicious']
+        self.assertIsNone(bad['dl_if'])
+        self.assertIsNone(bad['ul_if'])
+        self.assertIsNone(bad['min_dl'])
+        self.assertIsNone(bad['base_dl'])
+        self.assertIsNone(bad['max_dl'])
+        self.assertEqual(bad['min_ul'], '0')
+        # wan (eth0) is NOT blocked by eth9 autorate or rejected malicious config
+        r = self.fx.run('review', 'enable', {'wan': 'wan', 'download': '90', 'upload': '18'})
+        self.assertTrue(r['can_apply'], r)
+        a = self.fx.run('apply', 'enable', {'wan': 'wan', 'download': '90', 'upload': '18', 'base': r['base'], 'confirm': True})
+        self.assertTrue(a['ok'], a)
+
+    def test_autorate_usr_lib_config_dir_is_detected(self):
+        self.fx.write_autorate_init(running=True, enabled=True)
+        self.fx.write_autorate_config('libdir', 'dl_if=ifb4eth0\nul_if=eth0\n', where='lib')
+        st = self.fx.run('status')
+        by_name = { i['instance']: i for i in st['autorate']['instances'] }
+        self.assertIn('libdir', by_name)
+        self.assertEqual(by_name['libdir']['ul_if'], 'eth0')
+        r = self.fx.run('review', 'enable', { 'wan': 'wan', 'download': '90', 'upload': '18' })
+        self.assertFalse(r['ok'], r)
+        self.assertIn('autorate', r['blockers'][0].lower())
+
+    def test_autorate_export_prefix_and_inverted_bounds(self):
+        self.fx.write_autorate_init(running=True, enabled=True)
+        self.fx.write_autorate_config('exported', (
+            'export dl_if=ifb4eth0\n'
+            "  export   ul_if='eth0'\n"
+            'export min_dl_shaper_rate_kbps=25000\n'
+            'export base_dl_shaper_rate_kbps="100000"\n'
+            'export max_dl_shaper_rate_kbps=250000\n'
+            'export adjust_ul_shaper_rate=0\n'
+        ))
+        self.fx.write_autorate_config('inverted', (
+            'dl_if=ifb4eth1\n'
+            'ul_if=eth1\n'
+            'min_dl_shaper_rate_kbps=200000\n'
+            'base_dl_shaper_rate_kbps=100000\n'
+            'max_dl_shaper_rate_kbps=50000\n'
+            'min_ul_shaper_rate_kbps=60000\n'
+            'base_ul_shaper_rate_kbps=30000\n'
+            'max_ul_shaper_rate_kbps=10000\n'
+        ))
+        st = self.fx.run('status')
+        by_name = {i['instance']: i for i in st['autorate']['instances']}
+        exp = by_name['exported']
+        self.assertEqual(exp['dl_if'], 'ifb4eth0')
+        self.assertEqual(exp['ul_if'], 'eth0')
+        self.assertEqual(exp['min_dl'], '25000')
+        self.assertEqual(exp['base_dl'], '100000')
+        self.assertEqual(exp['max_dl'], '250000')
+        self.assertFalse(exp['adjust_ul'])
+
+        inv = by_name['inverted']
+        self.assertIsNone(inv['min_dl'])
+        self.assertIsNone(inv['base_dl'])
+        self.assertIsNone(inv['max_dl'])
+        self.assertIsNone(inv['min_ul'])
+        self.assertIsNone(inv['base_ul'])
+        self.assertIsNone(inv['max_ul'])
+
+    def test_autorate_matches_custom_ifb_pppoe_and_vlan(self):
+        # 1. Custom observed IFB via tc filter (dl_if only, no ul_if) matches status, review, and recovery
+        r = self.fx.run('review', 'enable', {'wan': 'wan', 'download': '90', 'upload': '18'})
+        self.assertTrue(self.fx.run('apply', 'enable', {'wan': 'wan', 'download': '90', 'upload': '18', 'base': r['base'], 'confirm': True})['ok'])
+        self.fx.tc_state.write_text('on eth0 ifb-custom')
+        self.fx.write_autorate_init(running=True, enabled=True)
+        self.fx.write_autorate_config('customifb', 'dl_if=ifb-custom\nmin_dl_shaper_rate_kbps=20000\nmax_dl_shaper_rate_kbps=100000\n')
+
+        st = self.fx.run('status')
+        self.assertEqual(st['configured']['queues'][0]['observed']['ifb'], 'ifb-custom')
+        self.assertEqual(st['configured']['queues'][0]['autorate']['instance'], 'customifb')
+        self.assertFalse(st['recoverable'])
+        self.assertIsNone(st['restore_wan'])
+        rv = self.fx.run('review', 'update', {'wan': 'wan', 'download': '80', 'upload': '15'})
+        self.assertFalse(rv['can_apply'])
+        self.assertTrue(any('cake-autorate (customifb)' in b for b in rv['blockers']), rv)
+        rec = self.fx.run('recover', {'confirm': True})
+        self.assertFalse(rec['ok'])
+        self.assertEqual(rec['error'], 'autorate')
+
+        # 2. PPPoE wan2 (pppoe-wan2) and VLAN wan3 (eth0.10)
+        self.fx.write_network(extra="\nconfig interface 'wan3'\n\toption proto 'dhcp'\n\toption device 'eth0.10'\n")
+        self.fx.write_autorate_config('pppoe', 'dl_if=ifb4pppoe-wan2\nul_if=pppoe-wan2\n')
+        self.fx.write_autorate_config('vlan', 'dl_if=ifb4eth0.10\nul_if=eth0.10\n')
+        r_ppp = self.fx.run('review', 'enable', {'wan': 'wan2', 'download': '90', 'upload': '18'})
+        self.assertFalse(r_ppp['can_apply'])
+        self.assertTrue(any('pppoe-wan2' in b and 'cake-autorate (pppoe)' in b for b in r_ppp['blockers']), r_ppp)
+        r_vlan = self.fx.run('review', 'enable', {'wan': 'wan3', 'download': '90', 'upload': '18'})
+        self.assertFalse(r_vlan['can_apply'])
+        self.assertTrue(any('eth0.10' in b and 'cake-autorate (vlan)' in b for b in r_vlan['blockers']), r_vlan)
+
+    def test_autorate_blocks_apply_and_recover_of_other_queue(self):
+        r = self.fx.run('review', 'enable', {'wan': 'wan', 'download': '90', 'upload': '18'})
+        self.assertTrue(self.fx.run('apply', 'enable', {'wan': 'wan', 'download': '90', 'upload': '18', 'base': r['base'], 'confirm': True})['ok'])
+        r2 = self.fx.run('review', 'enable', {'wan': 'wan2', 'download': '50', 'upload': '10'})
+        self.assertTrue(self.fx.run('apply', 'enable', {'wan': 'wan2', 'download': '50', 'upload': '10', 'base': r2['base'], 'confirm': True})['ok'])
+        before_cfg = self.fx.sqm_config.read_text()
+        before_own = self.fx.ownership()
+
+        self.fx.write_autorate_init(running=True, enabled=True)
+        self.fx.write_autorate_config('primary', 'dl_if=ifb4eth0\nul_if=eth0\nmin_dl_shaper_rate_kbps=20000\nmax_dl_shaper_rate_kbps=120000\n')
+
+        st = self.fx.run('status')
+        self.assertFalse(st['recoverable'])
+        self.assertIsNone(st['restore_wan'])
+
+        rv = self.fx.run('review', 'update', {'wan': 'wan2', 'download': '60', 'upload': '12'})
+        self.assertFalse(rv['can_apply'], rv)
+        self.assertTrue(any('Smart Queue on eth0 is dynamically managed by cake-autorate (primary)' in b and 'restarts SQM' in b for b in rv['blockers']), rv)
+        ap = self.fx.run('apply', 'update', {'wan': 'wan2', 'download': '60', 'upload': '12', 'base': rv['base'], 'confirm': True})
+        self.assertFalse(ap['ok'], ap)
+        self.assertEqual(ap['error'], 'blocked')
+        rec = self.fx.run('recover', {'confirm': True})
+        self.assertFalse(rec['ok'], rec)
+        self.assertEqual(rec['error'], 'autorate')
+        self.assertTrue(any('eth0' in b and 'primary' in b and 'Recovery restarts SQM' in b for b in rec['blockers']), rec)
+        self.assertEqual(self.fx.sqm_config.read_text(), before_cfg)
+        self.assertEqual(self.fx.ownership(), before_own)
+
+    def test_stopped_autorate_does_not_lock_other_queues(self):
+        for wan, down, up in (('wan', '90', '18'), ('wan2', '50', '10')):
+            r = self.fx.run('review', 'enable', {'wan': wan, 'download': down, 'upload': up})
+            self.assertTrue(self.fx.run('apply', 'enable', {'wan': wan, 'download': down, 'upload': up, 'base': r['base'], 'confirm': True})['ok'])
+        self.fx.write_autorate_config('primary', 'dl_if=ifb4eth0\nul_if=eth0\n')
+
+        self.fx.write_autorate_init(running=True, enabled=True)
+        rv = self.fx.run('review', 'update', {'wan': 'wan2', 'download': '60', 'upload': '12'})
+        self.assertTrue(any('Stop cake-autorate first' in b for b in rv['blockers']), rv)
+
+        self.fx.write_autorate_init(running=False, enabled=True)
+        rv = self.fx.run('review', 'update', {'wan': 'wan2', 'download': '60', 'upload': '12'})
+        self.assertTrue(rv['can_apply'], rv)
+        ap = self.fx.run('apply', 'update', {'wan': 'wan2', 'download': '60', 'upload': '12', 'base': rv['base'], 'confirm': True})
+        self.assertTrue(ap['ok'], ap)
+        self.assertTrue(self.fx.run('status')['recoverable'])
+        rec = self.fx.run('recover', {'confirm': True})
+        self.assertTrue(rec['ok'], rec)
+        self.assertFalse(self.fx.run('review', 'update', {'wan': 'wan', 'download': '60', 'upload': '12'})['can_apply'])
+
+    def test_autorate_matches_truncated_ifb_name(self):
+        self.fx.network_config.write_text(
+            "config interface 'wan'\n\toption proto 'dhcp'\n\toption device 'eth0'\n\n"
+            "config interface 'wan_ftth'\n\toption proto 'pppoe'\n\toption device 'eth2'\n")
+        self.fx.firewall_config.write_text(
+            "config zone\n\toption name 'wan'\n\tlist network 'wan'\n\tlist network 'wan_ftth'\n")
+        self.fx.write_queue(sid='wanq', iface='pppoe-wan_ftth', enabled='1')
+        self.fx.write_autorate_init(running=True, enabled=True)
+        self.fx.write_autorate_config('ftth', 'dl_if=ifb4pppoe-wan_f\nmin_dl_shaper_rate_kbps=20000\nmax_dl_shaper_rate_kbps=120000\n')
+
+        # Without an observed filter, the configured truncated dl_if must still match.
+        st = self.fx.run('status')
+        self.assertIsNone(st['configured']['queues'][0]['observed']['ifb'])
+        self.assertEqual(st['configured']['queues'][0]['autorate']['instance'], 'ftth')
+        rv = self.fx.run('review', 'update', {'wan': 'wan_ftth', 'download': '80', 'upload': '15'})
+        self.assertFalse(rv['can_apply'], rv)
+        self.assertTrue(any('pppoe-wan_ftth' in b and 'cake-autorate (ftth)' in b for b in rv['blockers']), rv)
+
+        # An untruncated config also matches the observed truncated IFB.
+        self.fx.tc_state.write_text('on pppoe-wan_ftth ifb4pppoe-wan_f')
+        self.fx.write_autorate_config('ftth', 'dl_if=ifb4pppoe-wan_ftth\nmin_dl_shaper_rate_kbps=20000\nmax_dl_shaper_rate_kbps=120000\n')
+        st2 = self.fx.run('status')
+        self.assertEqual(st2['configured']['queues'][0]['observed']['ifb'], 'ifb4pppoe-wan_f')
+        self.assertEqual(st2['configured']['queues'][0]['autorate']['instance'], 'ftth')
+
+    def test_autorate_init_directory_ignored_and_instance_cap(self):
+        self.fx.autorate_init.mkdir()
+        st = self.fx.run('status')
+        self.assertFalse(st['autorate']['installed'])
+        self.assertFalse(st['autorate']['running'])
+
+        for i in range(40):
+            self.fx.write_autorate_config(f'inst{i:02d}', f'dl_if=ifb4eth{i}\nul_if=eth{i}\n')
+        st2 = self.fx.run('status')
+        self.assertEqual(len(st2['autorate']['instances']), 32)
+        self.assertTrue(st2['autorate']['installed'])
+        self.assertFalse(st2['autorate']['running'])
 
 
 if __name__ == '__main__':

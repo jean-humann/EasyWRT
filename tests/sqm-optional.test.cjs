@@ -585,3 +585,434 @@ test('WAN form drops the sqm helper when present but the sqm config is missing o
   assert.equal(await ctx2.mod.load(), false);
   assert.equal(ctx2.mod.sqm, null);
 });
+
+function autorateInst(overrides = {}) {
+  return Object.assign({
+    instance: 'primary', running: true,
+    dl_if: 'ifb4eth0', ul_if: 'eth0',
+    adjust_dl: true, adjust_ul: true,
+    min_dl: '25000', base_dl: '100000', max_dl: '260000',
+    min_ul: '8000', base_ul: '20000', max_ul: '65000'
+  }, overrides);
+}
+
+test('WAN form shows read-only cake-autorate bounds when running and allows unrelated saves', async () => {
+  const inst = autorateInst();
+  const status = {
+    ok: true,
+    autorate: { installed: true, enabled: true, running: true, instances: [inst] },
+    configured: {
+      queues: [{ id: 'wanq', interface: 'eth0', enabled: true, download: '100000', upload: '20000', owned: false, drifted: false, external: true, autorate: inst }],
+      owned: false, external: true, mixed: false, orphans: []
+    },
+    observed: { tc: true, offload: { sw: false, hw: false, risk: false }, queues: [{ id: 'wanq', interface: 'eth0', root: true, ingress: true, ifb: 'ifb4eth0', ifb_live: true, live: true, traffic: true }] },
+    problem: 'external', recoverable: false, base: 'b'
+  };
+  const ctx = makeContext({ present: true, status });
+  await ctx.mod.load();
+  const { form, before } = ctx.mod.build(wanSection, ctxFor({ speed: { down: 200, up: 40, iface: 'eth0' } }));
+  assert.equal(before.sqm, false);
+  assert.deepEqual(before.autorate, inst);
+  assert.equal(form.rows.some((r) => ['sqm', 'sqmdown', 'sqmup', 'sqmact'].includes(r.key)), false);
+  const infoRow = form.rows.find((r) => r.label === 'Smart Queues');
+  assert.ok(infoRow);
+  const txt = infoRow.ctl.textContent;
+  assert.match(txt, /Managed dynamically by cake-autorate \(primary\) — Running\./);
+  assert.match(txt, /↓ 25–260 Mbit\/s \(base 100\) · ↑ 8–65 Mbit\/s \(base 20\)/);
+  assert.match(txt, /Active CAKE queue on eth0\./);
+  assert.match(txt, /Fixed rates are read-only here while cake-autorate adjusts shaping dynamically\./);
+  assert.match(txt, /Open SQM settings/);
+  assert.doesNotMatch(txt, /Suggested 90%/);
+  const link = infoRow.ctl.querySelector('a');
+  assert.equal(link.getAttribute('href'), '/admin/network/sqm');
+  assert.equal(link.getAttribute('class'), null, 'inline link in .u-sinfo avoids redundant u-link class');
+
+  // unrelated WAN save succeeds cleanly without touching sqm
+  ctx.mod.save('wan', { ...wanSection, advmode: 'manual', mtu: '1492' }, ['eth0'], before);
+  assert.equal(ctx.calls.wanSave.length, 1);
+  assert.equal(ctx.calls.put.some(([conf]) => conf === 'sqm'), false);
+});
+
+test('WAN form shows stopped cake-autorate with fixed upload, missing live queue and offload warning', async () => {
+  const inst = autorateInst({ running: false, adjust_ul: false });
+  const status = {
+    ok: true,
+    autorate: { installed: true, enabled: false, running: false, instances: [inst] },
+    configured: {
+      queues: [{ id: 'ew_wan', interface: 'eth0', enabled: true, download: '100000', upload: '20000', owned: true, drifted: false, external: false, autorate: inst }],
+      owned: true, external: false, mixed: false, orphans: []
+    },
+    observed: { tc: true, offload: { sw: true, hw: false, risk: true }, queues: [{ id: 'ew_wan', interface: 'eth0', live: false, traffic: false }] },
+    problem: 'not_running', recoverable: true, base: 'b'
+  };
+  const ctx = makeContext({ present: true, status });
+  await ctx.mod.load();
+  const { form, before } = ctx.mod.build(wanSection, ctxFor());
+  assert.equal(before.sqm, false);
+  assert.equal(form.rows.some((r) => ['sqm', 'sqmdown', 'sqmup', 'sqmact'].includes(r.key)), false);
+  const infoRow = form.rows.find((r) => r.label === 'Smart Queues');
+  const txt = infoRow.ctl.textContent;
+  assert.match(txt, /Managed dynamically by cake-autorate \(primary\) — Stopped\./);
+  assert.match(txt, /↓ 25–260 Mbit\/s \(base 100\) · ↑ 20 Mbit\/s \(fixed\)/);
+  assert.match(txt, /live queue was not found on eth0/);
+  assert.match(txt, /Firewall offloading is on/);
+  assert.match(txt, /Fixed rates are read-only here while cake-autorate is configured for this interface\./);
+  assert.doesNotMatch(txt, /while cake-autorate adjusts shaping dynamically/);
+  const link = infoRow.ctl.querySelector('a');
+  assert.equal(link.getAttribute('href'), '/admin/network/sqm');
+  assert.equal(link.getAttribute('class'), null);
+  assert.equal('offloadRisk' in before, false);
+
+  // removeExtras must not deadlock when an owned queue is managed by cake-autorate
+  assert.doesNotThrow(() => ctx.mod.removeExtras('wan'));
+});
+
+test('dashboard widget displays cake-autorate dynamic, stopped, missing queue + offload, and queue-less states', async () => {
+  // 1. Running & live with no traffic yet
+  const instLive = autorateInst({ running: true });
+  const liveCtx = makeContext({
+    present: true,
+    status: {
+      ok: true,
+      autorate: { installed: true, enabled: true, running: true, instances: [instLive] },
+      configured: { queues: [{ id: 'wanq', interface: 'eth0', enabled: true, download: '100000', upload: '20000', owned: false, external: true, drifted: false, autorate: instLive }] },
+      observed: { tc: true, offload: { risk: false }, queues: [{ id: 'wanq', interface: 'eth0', live: true, traffic: false }] }
+    }
+  });
+  await liveCtx.sqm.load();
+  const liveCard = liveCtx.sqm.widget({ haveSqm: true });
+  assert.equal(liveCard.querySelector('.u-g, .u-y, .u-r'), null);
+  assert.match(liveCard.querySelector('.u-wspeed-h').textContent, /Dynamic \(cake-autorate\)/);
+  assert.match(liveCard.textContent, /Smart Queues on eth0 \(cake-autorate\): ↓ 25–260 Mbit\/s \(base 100\), ↑ 8–65 Mbit\/s \(base 20\)\./);
+  assert.match(liveCard.textContent, /No traffic observed yet/);
+
+  // 2. Stopped
+  const instStop = autorateInst({ running: false });
+  const stopCtx = makeContext({
+    present: true,
+    status: {
+      ok: true,
+      autorate: { installed: true, enabled: false, running: false, instances: [instStop] },
+      configured: { queues: [{ id: 'wanq', interface: 'eth0', enabled: true, download: '100000', upload: '20000', owned: false, external: true, drifted: false, autorate: instStop }] },
+      observed: { tc: true, offload: { risk: false }, queues: [{ id: 'wanq', interface: 'eth0', live: true, traffic: true }] }
+    }
+  });
+  await stopCtx.sqm.load();
+  const stopCard = stopCtx.sqm.widget({ haveSqm: true });
+  assert.equal(stopCard.querySelector('.u-g, .u-y, .u-r'), null);
+  assert.ok(stopCard.querySelector('.u-warn'));
+  assert.equal(stopCard.querySelector('.u-warn').textContent, 'cake-autorate stopped');
+  assert.match(stopCard.textContent, /cake-autorate is stopped/);
+
+  // 3. Running with missing live queue + offload warning
+  const missCtx = makeContext({
+    present: true,
+    status: {
+      ok: true,
+      autorate: { installed: true, enabled: true, running: true, instances: [instLive] },
+      configured: { queues: [{ id: 'wanq', interface: 'eth0', enabled: true, download: '100000', upload: '20000', owned: false, external: true, drifted: false, autorate: instLive }] },
+      observed: { tc: true, offload: { sw: true, hw: false, risk: true }, queues: [{ id: 'wanq', interface: 'eth0', live: false, traffic: false }] }
+    }
+  });
+  await missCtx.sqm.load();
+  const missCard = missCtx.sqm.widget({ haveSqm: true });
+  assert.equal(missCard.querySelector('.u-g, .u-y, .u-r'), null);
+  assert.ok(missCard.querySelector('.u-bad'));
+  assert.equal(missCard.querySelector('.u-bad').textContent, 'Queue not found');
+  assert.match(missCard.textContent, /live queue was not found/);
+  assert.match(missCard.textContent, /offloading is on/);
+
+  // 4. Running with parsed instances even when configured.queues is empty
+  const emptyQCtx = makeContext({
+    present: true,
+    status: {
+      ok: true,
+      autorate: { installed: true, enabled: true, running: true, instances: [instLive] },
+      configured: { queues: [] },
+      observed: { tc: true, offload: { risk: false }, queues: [] }
+    }
+  });
+  await emptyQCtx.sqm.load();
+  const emptyQCard = emptyQCtx.sqm.widget({ haveSqm: true });
+  assert.equal(emptyQCard.querySelector('.u-g, .u-y, .u-r'), null);
+  assert.match(emptyQCard.querySelector('.u-wspeed-h').textContent, /Dynamic \(cake-autorate\)/);
+  assert.match(emptyQCard.textContent, /Smart Queues on eth0 \(cake-autorate\): ↓ 25–260 Mbit\/s \(base 100\), ↑ 8–65 Mbit\/s \(base 20\)\./);
+
+  // 5. Stopped with no enabled SQM queue must never show Off / Turn on Smart Queues
+  const stopEmptyCtx = makeContext({
+    present: true,
+    status: {
+      ok: true,
+      autorate: { installed: true, enabled: false, running: false, instances: [instStop] },
+      configured: { queues: [] },
+      observed: { tc: true, offload: { risk: false }, queues: [] }
+    }
+  });
+  await stopEmptyCtx.sqm.load();
+  const stopEmptyCard = stopEmptyCtx.sqm.widget({ haveSqm: true });
+  assert.ok(stopEmptyCard.querySelector('.u-warn'));
+  assert.equal(stopEmptyCard.querySelector('.u-warn').textContent, 'cake-autorate stopped');
+  assert.match(stopEmptyCard.textContent, /cake-autorate is stopped/);
+  assert.doesNotMatch(stopEmptyCard.textContent, /Turn on Smart Queues/);
+});
+
+test('dashboard widget isolates LAN/Guest br-guest caps when status is loaded', async () => {
+  const inst = autorateInst({ running: true });
+  // a) br-guest cap enabled + cake-autorate running on WAN with no WAN SQM queue
+  const guestOnly = makeContext({
+    present: true,
+    status: {
+      ok: true,
+      autorate: { installed: true, enabled: true, running: true, instances: [inst] },
+      configured: {
+        queues: [{ id: 'br_guest', interface: 'br-guest', enabled: true, download: '10000', upload: '25000', owned: false, external: true, drifted: false, autorate: null }]
+      },
+      observed: { tc: true, offload: { risk: false }, queues: [{ id: 'br_guest', interface: 'br-guest', live: false, traffic: false }] }
+    }
+  });
+  await guestOnly.sqm.load();
+  const cardA = guestOnly.sqm.widget({ haveSqm: true });
+  assert.match(cardA.querySelector('.u-wspeed-h').textContent, /Dynamic \(cake-autorate\)/);
+  assert.match(cardA.textContent, /Smart Queues on eth0 \(cake-autorate\)/);
+  assert.doesNotMatch(cardA.textContent, /br-guest/);
+
+  // b) WAN cake-autorate queue + br-guest cap (not live) -> hides br-guest and keeps Dynamic (cake-autorate)
+  const wanPlusGuest = makeContext({
+    present: true,
+    status: {
+      ok: true,
+      autorate: { installed: true, enabled: true, running: true, instances: [inst] },
+      configured: {
+        queues: [
+          { id: 'br_guest', interface: 'br-guest', enabled: true, download: '10000', upload: '25000', owned: false, external: true, drifted: false, autorate: null },
+          { id: 'wanq', interface: 'eth0', enabled: true, download: '100000', upload: '20000', owned: false, external: true, drifted: false, autorate: inst }
+        ]
+      },
+      observed: {
+        tc: true,
+        offload: { risk: false },
+        queues: [
+          { id: 'br_guest', interface: 'br-guest', live: false, traffic: false },
+          { id: 'wanq', interface: 'eth0', live: true, traffic: true }
+        ]
+      }
+    }
+  });
+  await wanPlusGuest.sqm.load();
+  const cardB = wanPlusGuest.sqm.widget({ haveSqm: true });
+  assert.equal(cardB.querySelector('.u-bad'), null);
+  assert.match(cardB.querySelector('.u-wspeed-h').textContent, /Dynamic \(cake-autorate\)/);
+  assert.match(cardB.textContent, /Smart Queues on eth0 \(cake-autorate\)/);
+  assert.doesNotMatch(cardB.textContent, /br-guest/);
+  assert.doesNotMatch(cardB.textContent, /Queue not found/);
+});
+
+test('dashboard widget keeps queue-less and stopped autorate instances and hides LAN instances', async () => {
+  // a) queue-less autorate on eth0 survives a normal enabled queue on another WAN (eth1)
+  const instWan = autorateInst({ instance: 'primary', running: true, dl_if: 'ifb4eth0', ul_if: 'eth0' });
+  const ctxA = makeContext({
+    present: true,
+    status: {
+      ok: true,
+      autorate: { installed: true, enabled: true, running: true, instances: [instWan] },
+      configured: { queues: [{ id: 'ew_wan2', interface: 'eth1', enabled: true, download: '50000', upload: '10000', owned: true, external: false, drifted: false, autorate: null }] },
+      observed: { tc: true, offload: { risk: false }, queues: [{ id: 'ew_wan2', interface: 'eth1', live: true, traffic: true }] }
+    }
+  });
+  ctxA.state.network = {
+    wan: { '.name': 'wan', proto: 'dhcp', device: 'eth0' },
+    wan2: { '.name': 'wan2', proto: 'dhcp', device: 'eth1' }
+  };
+  await ctxA.sqm.load();
+  const cardA = ctxA.sqm.widget({ haveSqm: true });
+  assert.match(cardA.querySelector('.u-wspeed-h').textContent, /Dynamic \(cake-autorate\)/);
+  assert.match(cardA.textContent, /Smart Queues on eth0 \(cake-autorate\)/);
+  assert.match(cardA.textContent, /Smart Queues on eth1: ↓ 50, ↑ 10 Mbit\/s\./);
+
+  // b) a stopped instance is not hidden when another instance is running
+  const instStopped = autorateInst({ instance: 'backup', running: false, dl_if: 'ifb4eth0', ul_if: 'eth0' });
+  const instRunning = autorateInst({ instance: 'primary', running: true, dl_if: 'ifb4eth1', ul_if: 'eth1' });
+  const ctxB = makeContext({
+    present: true,
+    status: {
+      ok: true,
+      autorate: { installed: true, enabled: true, running: true, instances: [instStopped, instRunning] },
+      configured: { queues: [] },
+      observed: { tc: true, offload: { risk: false }, queues: [] }
+    }
+  });
+  ctxB.state.network = {
+    wan: { '.name': 'wan', proto: 'dhcp', device: 'eth0' },
+    wan2: { '.name': 'wan2', proto: 'dhcp', device: 'eth1' }
+  };
+  await ctxB.sqm.load();
+  const cardB = ctxB.sqm.widget({ haveSqm: true });
+  assert.equal(cardB.querySelector('.u-warn').textContent, 'cake-autorate stopped');
+  assert.match(cardB.textContent, /Smart Queues on eth0 \(cake-autorate\)/);
+  assert.match(cardB.textContent, /Smart Queues on eth1 \(cake-autorate\)/);
+
+  // c) an instance on br-guest is never shown as a WAN queue
+  const instGuest = autorateInst({ instance: 'guest', running: true, dl_if: 'ifb4br-guest', ul_if: 'br-guest' });
+  const ctxC = makeContext({
+    present: true,
+    status: {
+      ok: true,
+      autorate: { installed: true, enabled: true, running: true, instances: [instGuest] },
+      configured: { queues: [] },
+      observed: { tc: true, offload: { risk: false }, queues: [] }
+    }
+  });
+  ctxC.state.network = {
+    wan: { '.name': 'wan', proto: 'dhcp', device: 'eth0' },
+    guest: { '.name': 'guest', proto: 'static', device: 'br-guest' }
+  };
+  await ctxC.sqm.load();
+  const cardC = ctxC.sqm.widget({ haveSqm: true });
+  assert.doesNotMatch(cardC.textContent, /br-guest/);
+  assert.doesNotMatch(cardC.textContent, /cake-autorate/);
+  assert.match(cardC.querySelector('.u-wspeed-h').textContent, /Off/);
+
+  // d) truncated IFB names still match an autorate instance
+  const instLong = autorateInst({ instance: 'ftth', running: true, dl_if: 'ifb4pppoe-wan_ftth', ul_if: null });
+  const ctxD = makeContext({
+    present: true,
+    status: {
+      ok: true,
+      autorate: { installed: true, enabled: true, running: true, instances: [instLong] },
+      configured: { queues: [{ id: 'wanq', interface: 'pppoe-wan_ftth', enabled: true, download: '100000', upload: '20000', owned: false, external: true, drifted: false, autorate: null, observed: { ifb: 'ifb4pppoe-wan_f' } }] },
+      observed: { tc: true, offload: { risk: false }, queues: [{ id: 'wanq', interface: 'pppoe-wan_ftth', live: true, traffic: true }] }
+    }
+  });
+  ctxD.state.network = { wan_ftth: { '.name': 'wan_ftth', proto: 'pppoe', device: 'eth2' } };
+  await ctxD.sqm.load();
+  const cardD = ctxD.sqm.widget({ haveSqm: true });
+  assert.match(cardD.querySelector('.u-wspeed-h').textContent, /Dynamic \(cake-autorate\)/);
+  assert.match(cardD.textContent, /Smart Queues on pppoe-wan_ftth \(cake-autorate\)/);
+});
+
+test('dashboard widget accepts an explicitly classified WAN bridge and reports unavailable tc as unknown', async () => {
+  const inst = autorateInst({ instance: 'brwan', running: true, dl_if: 'ifb-wan', ul_if: 'br-wan' });
+  const ctx = makeContext({
+    present: true,
+    status: {
+      ok: true,
+      autorate: { installed: true, enabled: true, running: true, instances: [inst] },
+      configured: { queues: [] },
+      observed: { tc: true, offload: { risk: false }, queues: [] }
+    }
+  });
+  ctx.state.network = { wan: { '.name': 'wan', proto: 'dhcp', device: 'br-wan' } };
+  await ctx.sqm.load();
+  const card = ctx.sqm.widget({ haveSqm: true });
+  assert.match(card.querySelector('.u-wspeed-h').textContent, /Dynamic \(cake-autorate\)/);
+  assert.match(card.textContent, /Smart Queues on br-wan \(cake-autorate\)/);
+
+  const noTc = makeContext({
+    present: true,
+    status: {
+      ok: true,
+      autorate: { installed: true, enabled: false, running: false, instances: [] },
+      configured: { queues: [{ id: 'ew_wan', interface: 'eth0', enabled: true, download: '100000', upload: '20000', owned: true, external: false, drifted: false, autorate: null }] },
+      observed: { tc: false, offload: { risk: false }, queues: [{ id: 'ew_wan', interface: 'eth0', live: false, traffic: false }] }
+    }
+  });
+  await noTc.sqm.load();
+  const unknown = noTc.sqm.widget({ haveSqm: true });
+  assert.match(unknown.querySelector('.u-wspeed-h').textContent, /Queue status unavailable/);
+  assert.doesNotMatch(unknown.textContent, /Queue not found/);
+});
+
+test('dashboard widget omits static fallback when bounds are absent and surfaces multi-WAN drift', async () => {
+  const noBounds = autorateInst({
+    min_dl: null, base_dl: null, max_dl: null,
+    min_ul: null, base_ul: null, max_ul: null
+  });
+  const ctx = makeContext({
+    present: true,
+    status: {
+      ok: true,
+      autorate: { installed: true, enabled: true, running: true, instances: [noBounds] },
+      configured: {
+        queues: [
+          { id: 'wanq', interface: 'eth0', enabled: true, download: '100000', upload: '20000', owned: false, external: true, drifted: false, autorate: noBounds },
+          { id: 'ew_wan2', interface: 'eth1', enabled: true, download: '50000', upload: '10000', owned: true, external: false, drifted: true, autorate: null }
+        ]
+      },
+      observed: {
+        tc: true,
+        offload: { risk: false },
+        queues: [
+          { id: 'wanq', interface: 'eth0', live: true, traffic: true },
+          { id: 'ew_wan2', interface: 'eth1', live: true, traffic: true }
+        ]
+      }
+    }
+  });
+  await ctx.sqm.load();
+  const card = ctx.sqm.widget({ haveSqm: true });
+  assert.match(card.textContent, /Smart Queues on eth0 \(cake-autorate\)\./);
+  assert.doesNotMatch(card.textContent, /↓ 100/);
+  assert.match(card.textContent, /The saved queue changed outside EasyWRT\./);
+});
+
+test('formatAutorateDir handles partial bounds, equal bounds, inverted bounds, and unshaped fixed direction', async () => {
+  const renderFormText = async (instOverrides, qOverrides = {}) => {
+    const inst = autorateInst(instOverrides);
+    const q = Object.assign({ id: 'wanq', interface: 'eth0', enabled: true, download: '100000', upload: '20000', owned: false, external: true, drifted: false, autorate: inst }, qOverrides);
+    const ctx = makeContext({
+      present: true,
+      status: {
+        ok: true,
+        autorate: { installed: true, enabled: true, running: true, instances: [inst] },
+        configured: { queues: [q] },
+        observed: { tc: true, offload: { risk: false }, queues: [{ id: 'wanq', interface: 'eth0', live: true, traffic: true }] }
+      }
+    });
+    await ctx.mod.load();
+    const { form } = ctx.mod.build(wanSection, ctxFor());
+    return {
+      formText: form.rows.find((r) => r.label === 'Smart Queues').ctl.textContent,
+      cardText: ctx.sqm.widget({ haveSqm: true }).textContent
+    };
+  };
+
+  // min-only and max-only (with and without base)
+  const partial1 = await renderFormText({ min_dl: '25000', base_dl: null, max_dl: null, min_ul: null, base_ul: '15000', max_ul: '60000' });
+  assert.match(partial1.formText, /↓ min 25 Mbit\/s · ↑ max 60 Mbit\/s \(base 15\)/);
+
+  const partial2 = await renderFormText({ min_dl: '25000', base_dl: '100000', max_dl: null, min_ul: null, base_ul: null, max_ul: '60000' });
+  assert.match(partial2.formText, /↓ min 25 Mbit\/s \(base 100\) · ↑ max 60 Mbit\/s/);
+
+  // min == max (with base == min vs base != min)
+  const equal = await renderFormText({ min_dl: '50000', base_dl: '50000', max_dl: '50000', min_ul: '20000', base_ul: '15000', max_ul: '20000' });
+  assert.match(equal.formText, /↓ 50 Mbit\/s · ↑ 20 Mbit\/s \(base 15\)/);
+  assert.doesNotMatch(equal.formText, /50 Mbit\/s \(base 50\)/);
+
+  // inverted bounds (min > max) ignored cleanly
+  const inverted = await renderFormText({ min_dl: '200000', base_dl: '100000', max_dl: '50000', min_ul: '50000', base_ul: '20000', max_ul: '10000' });
+  assert.doesNotMatch(inverted.formText, /200–50/);
+  assert.doesNotMatch(inverted.cardText, /↓ 100/);
+  assert.match(inverted.cardText, /Smart Queues on eth0 \(cake-autorate\)\./);
+
+  // adjust_ul: false with upload: '0' -> unshaped; upload: null -> fixed
+  const unshaped = await renderFormText({ adjust_ul: false }, { upload: '0' });
+  assert.match(unshaped.formText, /↑ unshaped/);
+  const fixedUnknown = await renderFormText({ adjust_ul: false }, { upload: null });
+  assert.match(fixedUnknown.formText, /↑ fixed/);
+});
+
+test('behavior is unchanged when cake-autorate is absent', async () => {
+  const status = ownedStatus({ autorate: { installed: false, enabled: false, running: false, instances: [] } });
+  status.configured.queues[0].autorate = null;
+  const ctx = makeContext({ present: true, status });
+  await ctx.mod.load();
+  const { form, before } = ctx.mod.build(wanSection, ctxFor());
+  assert.equal(before.autorate, null);
+  assert.equal(before.sqm, true);
+  assert.ok(form.rows.find((r) => r.key === 'sqm'));
+  const card = ctx.sqm.widget({ haveSqm: true });
+  assert.equal(card.querySelector('.u-g'), null);
+  assert.match(card.textContent, /Running/);
+  assert.match(card.textContent, /Smart Queues on eth0: ↓ 100, ↑ 20 Mbit\/s\./);
+  assert.doesNotMatch(card.textContent, /cake-autorate/);
+});
