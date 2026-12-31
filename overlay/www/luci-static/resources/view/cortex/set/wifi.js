@@ -309,8 +309,12 @@ return view.extend({
 				[ _('Clients'), (g) => String(this.clients(g)), 'u-wfc-c' ],
 				/* a station joins another network: the WiFi Internet connection */
 				[ _('Security'), (g) => g.mode == 'ap' ? (SEC_NAME[enc(g.ifaces[0])] || enc(g.ifaces[0])) :
-					g.mode == 'sta' ? (g.ifaces.some((x) => x['.name'] == repeater.find()?.sid) ? _('WiFi Repeater') : _('Internet connection')) : `${_('Mode')}: ${g.mode}`, 'u-wfc-s' ]
-			], groups, this.readOnly ? null : (g) => g.mode == 'ap' ? this.edit(g) : location.href = g.mode == 'sta' ? `${L.url('admin/settings/internet')}#wifi` : L.url('admin/network/wireless'),
+					g.mode == 'sta' ? (g.ifaces.some((x) => x['.name'] == repeater.find()?.sid) ? _('WiFi Repeater') : _('Internet connection')) : `${_('Mode')}: ${g.mode}`, 'u-wfc-s' ],
+				[ _('Schedule'), (g) => {
+					const s = g.mode == 'ap' ? this.scheduleOf(g.ssid) : null;
+					return s && s.enabled ? `${formatScheduleSummary(s)}${s.paused ? ' · ' + _('Paused') : ''}` : '-';
+				}, 'u-wfc-sched' ]
+			], groups, this.readOnly ? (g) => g.mode == 'ap' ? this.view(g) : location.href = g.mode == 'sta' ? `${L.url('admin/settings/internet')}#wifi` : L.url('admin/network/wireless') : (g) => g.mode == 'ap' ? this.edit(g) : location.href = g.mode == 'sta' ? `${L.url('admin/settings/internet')}#wifi` : L.url('admin/network/wireless'),
 			devs.length ? _('No WiFi networks yet.') : _('This router has no WiFi radios.')), [ !this.readOnly && devs.length && [ _('Create New'), () => this.edit(null) ], !this.readOnly && devs.length && set.wanZone() && [ _('Create Guest Network'), () => this.edit(null, 'guest') ], !this.readOnly && devs.some((d) => d.band == '2g') && [ _('Create IoT Network'), () => this.edit(null, 'iot') ], [ _('Manage'), L.url('admin/network/wireless') ] ].filter(Boolean)),
 			devs.length ? this.plan(devs.filter((d) => d.type == 'mac80211' && [ '2g', '5g' ].includes(d.band))) : '',
 			devs.length ? this.globals(devs) : '',
@@ -658,6 +662,31 @@ return view.extend({
 
 		vlan.isolate(vui.io, netName, vlan.zoneName(vui.io, netName, null), { internet: true, v6: false });
 		this.vm = null;
+	},
+
+	/* Read-only details for a WiFi network; the password is never shown. */
+	view(g) {
+		const devs = this.devices();
+		const dev = (x) => devs.find((d) => d['.name'] == x.device);
+		const s = this.scheduleOf(g.ssid);
+		const src = g.ifaces[0] || {};
+		const rows = [
+			[ _('WiFi Name'), g.ssid ],
+			[ _('Local Network'), L.toArray(src.network).map((n) => this.netName(n)).join(', ') || _('Unassigned') ],
+			[ _('Radio Band'), g.ifaces.map((x) => BAND[dev(x)?.band] || x.device).join(', ') ],
+			[ _('Security'), SEC_NAME[enc(src)] || enc(src) ],
+			[ _('Password'), personal(enc(src)) ? (src.key ? _('Set') : _('Not set')) : _('Not needed') ],
+			[ _('Broadcasting'), g.ifaces.some((x) => !on(x.disabled)) ? _('Yes') : _('No') ],
+			[ _('Hide WiFi Name'), on(src.hidden) ? _('Yes') : _('No') ],
+			[ _('Client Device Isolation'), on(src.isolate) ? _('On') : _('Off') ],
+			[ _('Clients'), String(this.clients(g)) ],
+			[ _('Schedule'), s && s.enabled ? `${formatScheduleSummary(s)}${s.paused ? ' · ' + _('Paused') : ''}` : _('Off') ]
+		];
+
+		cui.drawer(g.ssid, () => E('div', { 'class': 'u-editor' }, [
+			typeof set.readOnlyNote == 'function' ? set.readOnlyNote() : '',
+			...rows.map(([ k, v ]) => E('div', { 'class': 'u-kv' }, [ E('span', {}, k), E('span', {}, v) ]))
+		]));
 	},
 
 	/* preset 'iot': 2.4 GHz WPA2 for IoT devices; 'guest': isolated local Guest network + WiFi */

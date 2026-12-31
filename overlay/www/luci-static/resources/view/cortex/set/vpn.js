@@ -64,6 +64,8 @@ return view.extend({
 					[ _('Name'), (s) => set.status(s.disabled != '1' && !!this.live[s['.name']], s['.name']) ],
 					[ _('Subnet'), (s) => wg.net(wg.v4(s)) || '-' ],
 					[ _('UDP Port'), (s) => s.listen_port ],
+					[ _('Endpoint'), (s) => s.cortex_endpoint || this.wanIp || '-' ],
+					[ _('DNS'), (s) => L.toArray(s.cortex_dns).join(', ') || '-' ],
 					[ _('Firewall Zone'), (s) => this.zoneLabel(set.zoneOf(s['.name'])?.name) ],
 					[ _('Clients'), (s) => String(wg.peers(s['.name']).length) ]
 				], servers, this.writable ? (s) => this.editServer(s) : null, _('No VPN servers yet.'))

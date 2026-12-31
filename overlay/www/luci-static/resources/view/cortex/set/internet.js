@@ -391,6 +391,18 @@ return view.extend({
 				[ _('Policy routing'), L.url('admin/settings/policy/table') + '#rules' ],
 				[ _('Routing table'), L.url('admin/settings/policy/routing') ]
 			].filter(Boolean)),
+			this.writable ? '' : set.box(_('Saved WAN settings'), null, set.table([
+				[ _('Name'), (s) => data.netLabel(s['.name']) ],
+				[ _('Protocol'), (s) => TYPE[s.proto] || s.proto ],
+				[ _('Port'), (s) => s.device || '-' ],
+				[ _('IPv4 Address'), (s) => s.ipaddr ? `${s.ipaddr}${s.netmask ? '/' + s.netmask : ''}` : '-' ],
+				[ _('Gateway'), (s) => s.gateway || '-' ],
+				[ _('DNS'), (s) => L.toArray(s.dns).join(', ') || (s.peerdns == '0' ? _('None') : _('Automatic')) ],
+				[ _('IPv6'), (s) => [ s.ip6addr, s.ip6gw ].filter(Boolean).join(' / ') || '-' ],
+				[ _('MTU'), (s) => s.mtu || '-' ],
+				[ _('Username'), (s) => s.username || '-' ],
+				[ _('Metric'), (s) => s.metric || '-' ]
+			], wans)),
 			/* active WAN failover (package easywrt-addon-multiwan): only when installed */
 			this.multiwan && this.mwan ? E('div', { 'id': 'u-multiwan' }, set.box(_('WAN Failover'), 'split',
 				this.multiwan.settings(set, this.mwan, () => this.multiwan.status().then((m) => { this.mwan = m; this.list(); }), { readonly: !this.writable }),

@@ -62,9 +62,9 @@ return view.extend({
 					[ _('Type'), (s) => KNAME[kindOf(s)] ],
 					[ _('Members'), (s) => {
 						const e = list(s.entry);
-						const t = e.slice(0, 3).map((x) => kindOf(s) == 'mac' && host(x) ? `${host(x)} (${x})` : x);
+						const t = (this.writable ? e.slice(0, 3) : e).map((x) => kindOf(s) == 'mac' && host(x) ? `${host(x)} (${x})` : x);
 
-						return s.loadfile ? _('From file %s').format(s.loadfile) : e.length > 3 ? `${t.join(', ')} +${e.length - 3}` : t.join(', ') || '-';
+						return s.loadfile ? _('From file %s').format(s.loadfile) : this.writable && e.length > 3 ? `${t.join(', ')} +${e.length - 3}` : t.join(', ') || '-';
 					} ],
 					[ _('Used By'), (s) => { const u = this.users(s.name); return u.length ? u.map((r) => r.name || r['.name']).join(', ') : '-'; } ],
 					[ _('Status'), (s) => set.status(s.enabled != '0') ]
