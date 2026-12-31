@@ -12,6 +12,21 @@ RPCD = ROOT / 'overlay/usr/share/rpcd/ucode'
 SHARE = ROOT / 'overlay/usr/share/ucode'
 
 
+class LogRedactionSourceTest(unittest.TestCase):
+    def test_log_event_keywords_are_guarded_by_hints(self):
+        source = (RPCD / 'easywrt-logs.uc').read_text()
+        hints_match = re.search(r"const KEYWORD_HINTS = \[([^\]]+)\]", source)
+        self.assertIsNotNone(hints_match)
+        hints = re.findall(r"'([^']+)'", hints_match.group(1))
+        names = []
+        for match in re.finditer(r"\(\^\|\[\^A-Za-z0-9_\]\)\(([^)]+)\)\[", source):
+            names.extend(match.group(1).split('|'))
+        self.assertTrue(names)
+        for name in names:
+            with self.subTest(name=name):
+                self.assertTrue(any(hint in name.lower() for hint in hints), name)
+
+
 @unittest.skipUnless(BUILDS, 'requires local ucode builds')
 class ReadonlyRpcTest(unittest.TestCase):
     def run_logs(self, binary, base, lines, count=None):
@@ -121,19 +136,6 @@ class ReadonlyRpcTest(unittest.TestCase):
                 self.assertIn('NEWEST-AFTER-REDACT', got['ev'])
                 self.assertNotIn('password=x', got['ev'])
                 self.assertIn('password=[redacted]', got['ev'])
-
-    def test_log_event_keywords_are_guarded_by_hints(self):
-        source = (RPCD / 'easywrt-logs.uc').read_text()
-        hints_match = re.search(r"const KEYWORD_HINTS = \[([^\]]+)\]", source)
-        self.assertIsNotNone(hints_match)
-        hints = re.findall(r"'([^']+)'", hints_match.group(1))
-        names = []
-        for match in re.finditer(r"\(\^\|\[\^A-Za-z0-9_\]\)\(([^)]+)\)\[", source):
-            names.extend(match.group(1).split('|'))
-        self.assertTrue(names)
-        for name in names:
-            with self.subTest(name=name):
-                self.assertTrue(any(hint in name.lower() for hint in hints), name)
 
     def test_log_events_keeps_only_newest_1000_lines(self):
         for binary in BUILDS:
