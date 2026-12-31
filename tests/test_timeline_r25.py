@@ -17,8 +17,9 @@ def _discover_bins():
     if env_bin:
         p = Path(env_bin)
         if p.is_file() and (p.parent / 'fs.so').exists():
-            seen.add(p.resolve())
-            found.append(p)
+            rp = p.resolve()
+            seen.add(rp)
+            found.append(rp)
     for pattern in ('.work/ctest*/ucode', '.work/ucode-src/build/ucode'):
         for p in sorted(ROOT.glob(pattern)):
             if p.is_file() and (p.parent / 'fs.so').exists():
@@ -68,6 +69,21 @@ class TimelineTest(unittest.TestCase):
                 [str(binary), '-L', str(binary.parent / '*.so'), '-L', str(base / '*.uc'), '-e', expr],
                 env=dict(os.environ, TZ=tz), timeout=5)
             return json.loads(res), base
+
+    def test_ucode_bin_discovery_keeps_absolute_path(self):
+        old = os.environ.get('UCODE_BIN')
+        try:
+            rel = os.path.relpath(str(BINS[0]), str(ROOT))
+            os.environ['UCODE_BIN'] = rel
+            found = _discover_bins()
+            self.assertTrue(found)
+            self.assertTrue(Path(str(found[0])).is_absolute(), str(found[0]))
+            self.assertEqual(Path(str(found[0])).resolve(), Path(str(BINS[0])).resolve())
+        finally:
+            if old is None:
+                os.environ.pop('UCODE_BIN', None)
+            else:
+                os.environ['UCODE_BIN'] = old
 
     def test_categories_sanitized_and_bounded(self):
         for binary in BINS:
