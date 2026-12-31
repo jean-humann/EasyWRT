@@ -405,6 +405,7 @@ return view.extend({
 			return;
 		if (this.pageStatus) this.pageStatus.textContent = '';
 		this.applyReads(listRes, sessionsRes);
+		this.applySshState(sshRes);
 		this.draw();
 	},
 
