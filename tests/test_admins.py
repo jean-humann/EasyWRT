@@ -134,7 +134,8 @@ function make_store(initial) {
 			commit: (cfg) => {
 				push(committed, cfg);
 				return true;
-			}
+			},
+			revert: (cfg) => true
 		})
 	};
 }
@@ -743,6 +744,128 @@ print(sprintf('%J', { roles, del_narrow, del_shadow, remaining: map(env.store.da
         self.assertTrue(out['del_narrow']['ok'])
         self.assertTrue(out['del_shadow']['ok'])
         self.assertEqual(out['remaining'], [])
+
+    def test_reenable_and_duplicate_login_sections(self):
+        out = self.run_ucode(r'''
+let env = make_env({
+	uci: {
+		rpcd: [
+			{ '.name': 'root_login', '.type': 'login', username: 'root', password: '$p$root', read: [ '*' ], write: [ '*' ] },
+			{ '.name': 'bob_login_1', '.type': 'login', username: 'bob', password: fake_crypt('BobOldPass1!', '$6$bobsalt00000001$'), read: [ '*' ], write: [ '*' ] },
+			{ '.name': 'bob_login_2', '.type': 'login', username: 'bob', password: fake_crypt('BobOldPass1!', '$6$bobsalt00000002$'), read: [ '*' ], write: [ '*' ] }
+		],
+		'easywrt-admins': [
+			{ '.name': 'bob_meta', '.type': 'account', username: 'bob', role: 'viewer', display_name: 'Bob', disabled: '0' }
+		]
+	},
+	sessions: {
+		'sid_root_1': { timeout: 3600, expires: 3400, data: { username: 'root' } },
+		'sid_bob_1': { timeout: 3600, expires: 3100, data: { username: 'bob' } }
+	}
+});
+// Fix meta username typo? No, create separate bob account meta via env edit not needed; set correct:
+env.store.data['easywrt-admins'][0].username = 'bob';
+env.store.data['easywrt-admins'][0].role = 'viewer';
+
+let disable = admins.update({ ubus_rpc_session: 'sid_root_1', current_password: 'RootPass123!', username: 'bob', disabled: true }, env.deps);
+let bob_pws_disabled = map(filter(env.store.data.rpcd, (s) => s.username == 'bob'), (s) => s.password);
+let reset_disabled = admins.reset_password({ ubus_rpc_session: 'sid_root_1', current_password: 'RootPass123!', username: 'bob', new_password: 'BobNewPass2!' }, env.deps);
+let enable = admins.update({ ubus_rpc_session: 'sid_root_1', current_password: 'RootPass123!', username: 'bob', disabled: false }, env.deps);
+let bob_pws_enabled = map(filter(env.store.data.rpcd, (s) => s.username == 'bob'), (s) => s.password);
+let bob_login_ok = admins.verify_password('bob', 'BobNewPass2!', env.store.data.rpcd[1], {}, env.deps);
+let bob_login2_ok = admins.verify_password('bob', 'BobNewPass2!', env.store.data.rpcd[2], {}, env.deps);
+
+let role_change = admins.update({ ubus_rpc_session: 'sid_root_1', current_password: 'RootPass123!', username: 'bob', role: 'network_admin' }, env.deps);
+let bob_reads = map(filter(env.store.data.rpcd, (s) => s.username == 'bob'), (s) => s.read);
+
+env.sessions['sid_bob_new'] = { timeout: 3600, expires: 3100, data: { username: 'bob' } };
+let self_change = admins.change_my_password({ ubus_rpc_session: 'sid_bob_new', current_password: 'BobNewPass2!', new_password: 'BobNewPass3!' }, env.deps);
+let bob_both_new = admins.verify_password('bob', 'BobNewPass3!', env.store.data.rpcd[1], {}, env.deps) &&
+	admins.verify_password('bob', 'BobNewPass3!', env.store.data.rpcd[2], {}, env.deps);
+
+print(sprintf('%J', {
+	disable, bob_pws_disabled, reset_disabled, enable, bob_pws_enabled,
+	bob_login_ok, bob_login2_ok, role_change, bob_reads, self_change, bob_both_new
+}));
+''')
+        self.assertTrue(out['disable']['ok'])
+        self.assertEqual(out['bob_pws_disabled'], ['!', '!'])
+        self.assertTrue(out['reset_disabled']['ok'])
+        self.assertTrue(out['enable']['ok'])
+        self.assertEqual(out['bob_pws_enabled'][0], out['bob_pws_enabled'][1])
+        self.assertNotEqual(out['bob_pws_enabled'][0], '!')
+        self.assertTrue(out['bob_login_ok'])
+        self.assertTrue(out['bob_login2_ok'])
+        self.assertTrue(out['role_change']['ok'])
+        self.assertEqual(out['bob_reads'][0], out['bob_reads'][1])
+        self.assertIn('easywrt-network', out['bob_reads'][0])
+        self.assertNotIn('*', out['bob_reads'][0])
+        self.assertTrue(out['self_change']['ok'], out['self_change'])
+        self.assertTrue(out['bob_both_new'])
+
+    def test_atomic_commits_roll_back_on_second_commit_failure(self):
+        out = self.run_ucode(r'''
+let env = make_env();
+let orig_cursor = env.deps.cursor;
+let fail_cfg = null;
+let fail_once = false;
+env.deps.cursor = () => {
+	let c = orig_cursor();
+	let commit = c.commit;
+	c.commit = (cfg) => {
+		if (fail_once && cfg == fail_cfg) { fail_once = false; return false; }
+		return commit(cfg);
+	};
+	return c;
+};
+function arm(cfg) { fail_cfg = cfg; fail_once = true; }
+function snapshot() {
+	let out = { rpcd: [], admins: [], luci: [] };
+	for (let s in env.store.data.rpcd) push(out.rpcd, [ s['.name'], s.username, s.password, s.read ]);
+	for (let s in env.store.data['easywrt-admins']) push(out.admins, [ s['.name'], s.username, s.role, s.disabled, s.saved_password ]);
+	for (let s in (env.store.data.luci ?? [])) push(out.luci, [ s['.name'], s.sessiontime ]);
+	return sprintf('%J', out);
+}
+
+arm('easywrt-admins');
+let create_fail = admins.create({ ubus_rpc_session: 'sid_root_main_000000000000000001', current_password: 'RootPass123!', username: 'bob', password: 'BobPass123!', role: 'viewer' }, env.deps);
+let after_create = snapshot();
+let reloads_after_create = env.get_reloads();
+
+// Now create bob cleanly for update/remove tests.
+let create_ok = admins.create({ ubus_rpc_session: 'sid_root_main_000000000000000001', current_password: 'RootPass123!', username: 'bob', password: 'BobPass123!', role: 'viewer' }, env.deps);
+let before_update = snapshot();
+arm('easywrt-admins');
+let update_fail = admins.update({ ubus_rpc_session: 'sid_root_main_000000000000000001', current_password: 'RootPass123!', username: 'bob', role: 'network_admin' }, env.deps);
+let after_update = snapshot();
+
+let before_remove = snapshot();
+arm('easywrt-admins');
+let remove_fail = admins.remove_account({ ubus_rpc_session: 'sid_root_main_000000000000000001', current_password: 'RootPass123!', username: 'bob' }, env.deps);
+let after_remove = snapshot();
+
+let before_timeout = snapshot();
+arm('easywrt-admins');
+let timeout_fail = admins.set_timeout({ ubus_rpc_session: 'sid_root_main_000000000000000001', timeout: 1800 }, env.deps);
+let after_timeout = snapshot();
+
+print(sprintf('%J', {
+	create_fail, after_create, reloads_after_create,
+	create_ok, update_fail, update_same: before_update == after_update,
+	remove_fail, remove_same: before_remove == after_remove,
+	timeout_fail: timeout_fail, timeout_same: before_timeout == after_timeout
+}));
+''')
+        self.assertEqual(out['create_fail'], {'ok': False, 'error': 'commit_failed'})
+        self.assertEqual(json.loads(out['after_create']), {'rpcd': [['root_login', 'root', '$p$root', ['*']]], 'admins': [], 'luci': []})
+        self.assertEqual(out['reloads_after_create'], 0)
+        self.assertTrue(out['create_ok']['ok'])
+        self.assertEqual(out['update_fail'], {'ok': False, 'error': 'commit_failed'})
+        self.assertTrue(out['update_same'])
+        self.assertEqual(out['remove_fail'], {'ok': False, 'error': 'commit_failed'})
+        self.assertTrue(out['remove_same'])
+        self.assertEqual(out['timeout_fail'], {'ok': False, 'error': 'commit_failed'})
+        self.assertTrue(out['timeout_same'])
 
     def test_sessions_opaque_refs_revoke_and_timeout(self):
         out = self.run_ucode(r'''

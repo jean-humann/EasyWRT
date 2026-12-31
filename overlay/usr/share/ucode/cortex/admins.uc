@@ -484,13 +484,19 @@ function has_admin_access(username, login, meta, d) {
 
 function load_state(c) {
 	let logins = {};
+	let login_sections = {};
 	let metas = {};
 	let session_timeout = DEFAULT_TIMEOUT;
 
 	c.foreach(RPCD_CONF, 'login', (s) => {
 		let u = s.username;
-		if (type(u) == 'string' && length(u) && !logins[u])
+		if (type(u) != 'string' || !length(u))
+			return;
+		if (!logins[u])
 			logins[u] = s;
+		if (!login_sections[u])
+			login_sections[u] = [];
+		push(login_sections[u], s);
 	});
 	c.foreach(ADMINS_CONF, 'account', (s) => {
 		let u = s.username;
@@ -502,7 +508,68 @@ function load_state(c) {
 		let tv = validate_timeout(main.session_timeout);
 		if (tv.ok) session_timeout = tv.value;
 	}
-	return { logins, metas, session_timeout };
+	return { logins, login_sections, metas, session_timeout };
+}
+
+function login_section_names(state, username) {
+	let out = [];
+	for (let s in (state?.login_sections?.[username] ?? []))
+		push(out, s['.name']);
+	if (!length(out) && state?.logins?.[username]?.['.name'])
+		push(out, state.logins[username]['.name']);
+	return out;
+}
+
+function copy_section(s) {
+	let copy = {};
+	for (let k, v in s)
+		copy[k] = type(v) == 'array' ? [ ...v ] : v;
+	return copy;
+}
+
+function snapshot_config(c, cfg) {
+	let out = [];
+	c.foreach(cfg, null, (s) => push(out, copy_section(s)));
+	return out;
+}
+
+function restore_config(c, cfg, snap) {
+	let names = [];
+	c.foreach(cfg, null, (s) => push(names, s['.name']));
+	for (let n in names)
+		c.delete(cfg, n);
+	for (let s in snap) {
+		let name = s['.name'];
+		let stype = s['.type'] ?? 'section';
+		c.set(cfg, name, stype);
+		for (let k, v in s) {
+			if (k == '.name' || k == '.type')
+				continue;
+			c.set(cfg, name, k, type(v) == 'array' ? [ ...v ] : v);
+		}
+	}
+}
+
+function commit_configs(c, cfgs, snaps) {
+	let done = [];
+	for (let cfg in cfgs) {
+		if (!c.commit(cfg)) {
+			for (let d in done) {
+				c.revert(d);
+				restore_config(c, d, snaps[d]);
+				c.commit(d);
+			}
+			for (let cfg2 in cfgs) {
+				if (list_contains(done, cfg2))
+					continue;
+				c.revert(cfg2);
+				restore_config(c, cfg2, snaps[cfg2]);
+			}
+			return false;
+		}
+		push(done, cfg);
+	}
+	return true;
 }
 
 function build_account(username, login, meta, session_counts, current_user, default_timeout) {
@@ -720,34 +787,55 @@ export function change_my_password(args, overrides) {
 		return { ok: false, error: pre_revoke.error, revoked_sessions: pre_revoke.revoked };
 
 	let stored = login?.password ?? (caller.username == 'root' ? '$p$root' : '');
+	let rpcd_dirty = false;
 	if (caller.username == 'root' || substr(stored, 0, 3) == '$p$') {
 		let sys_user = substr(stored, 0, 3) == '$p$' ? substr(stored, 3) : 'root';
 		if (sys_user == 'root' && caller.username != 'root')
 			return { ok: false, error: 'forbidden_root_reset' };
 		let inline_hash = null;
-		if (sys_user == 'root' && login?.['.name'] && substr(stored, 0, 3) != '$p$') {
+		let inline_secs = [];
+		for (let sec in (state.login_sections?.[caller.username] ?? [])) {
+			let pw = sec.password;
+			if (type(pw) == 'string' && length(pw) && substr(pw, 0, 3) != '$p$' && substr(pw, 0, 1) == '$')
+				push(inline_secs, sec['.name']);
+		}
+		if (sys_user == 'root' && length(inline_secs)) {
 			inline_hash = hash_password(pw_check.value, d);
 			if (!inline_hash)
 				return { ok: false, error: 'hash_failed' };
 		}
-		if (!d.set_system_password(sys_user, pw_check.value))
-			return { ok: false, error: 'password_update_failed' };
+		let snaps = null;
 		if (inline_hash) {
-			c.set(RPCD_CONF, login['.name'], 'password', inline_hash);
-			if (!c.commit(RPCD_CONF))
+			snaps = { rpcd: snapshot_config(c, RPCD_CONF) };
+			for (let sec in inline_secs)
+				c.set(RPCD_CONF, sec, 'password', inline_hash);
+			if (!commit_configs(c, [ RPCD_CONF ], snaps))
 				return { ok: false, error: 'commit_failed' };
-			d.chmod_config(RPCD_PATH);
-			d.reload_rpcd();
+			rpcd_dirty = true;
+		}
+		if (!d.set_system_password(sys_user, pw_check.value)) {
+			if (rpcd_dirty) {
+				c.revert(RPCD_CONF);
+				restore_config(c, RPCD_CONF, snaps.rpcd);
+				c.commit(RPCD_CONF);
+			}
+			return { ok: false, error: 'password_update_failed' };
 		}
 	} else {
-		if (!login?.['.name'])
+		let rpcd_secs = login_section_names(state, caller.username);
+		if (!length(rpcd_secs))
 			return { ok: false, error: 'not_found' };
 		let hashed = hash_password(pw_check.value, d);
 		if (!hashed)
 			return { ok: false, error: 'hash_failed' };
-		c.set(RPCD_CONF, login['.name'], 'password', hashed);
-		if (!c.commit(RPCD_CONF))
+		let snaps = { rpcd: snapshot_config(c, RPCD_CONF) };
+		for (let sec in rpcd_secs)
+			c.set(RPCD_CONF, sec, 'password', hashed);
+		if (!commit_configs(c, [ RPCD_CONF ], snaps))
 			return { ok: false, error: 'commit_failed' };
+		rpcd_dirty = true;
+	}
+	if (rpcd_dirty) {
 		d.chmod_config(RPCD_PATH);
 		d.reload_rpcd();
 	}
@@ -811,10 +899,13 @@ export function create(args, overrides) {
 		return { ok: false, error: 'hash_failed' };
 
 	let now = d.now();
+	let snaps = {
+		rpcd: snapshot_config(c, RPCD_CONF),
+		'easywrt-admins': snapshot_config(c, ADMINS_CONF)
+	};
 	let rpcd_sec = c.add(RPCD_CONF, 'login');
 	c.set(RPCD_CONF, rpcd_sec, 'username', username);
 	c.set(RPCD_CONF, rpcd_sec, 'password', hashed);
-	c.set(RPCD_CONF, rpcd_sec, 'timeout', '' + auth.state.session_timeout);
 	apply_role_acls(c, rpcd_sec, rv.value);
 
 	let meta_sec = c.add(ADMINS_CONF, 'account');
@@ -824,7 +915,7 @@ export function create(args, overrides) {
 	c.set(ADMINS_CONF, meta_sec, 'disabled', '0');
 	c.set(ADMINS_CONF, meta_sec, 'created_at', '' + now);
 
-	if (!c.commit(RPCD_CONF) || !c.commit(ADMINS_CONF))
+	if (!commit_configs(c, [ RPCD_CONF, ADMINS_CONF ], snaps))
 		return { ok: false, error: 'commit_failed' };
 	d.chmod_config(RPCD_PATH);
 	d.chmod_config(ADMINS_PATH);
@@ -907,30 +998,37 @@ export function update(args, overrides) {
 
 	let login = auth.state.logins[username];
 	let meta = auth.state.metas[username];
+	let snaps = {
+		rpcd: snapshot_config(c, RPCD_CONF),
+		'easywrt-admins': snapshot_config(c, ADMINS_CONF)
+	};
 	let meta_sec = ensure_meta_section(c, auth.state, username);
 	let rpcd_dirty = false;
 
 	if (username != 'root') {
-		if (!login?.['.name'])
+		let rpcd_secs = login_section_names(auth.state, username);
+		if (!length(rpcd_secs))
 			return { ok: false, error: 'not_found' };
-		let rpcd_sec = login['.name'];
 
 		if (!cur.disabled && next_disabled) {
 			if (type(login.password) == 'string' && substr(login.password, 0, 1) == '$')
 				c.set(ADMINS_CONF, meta_sec, 'saved_password', login.password);
-			c.set(RPCD_CONF, rpcd_sec, 'password', '!');
+			for (let sec in rpcd_secs)
+				c.set(RPCD_CONF, sec, 'password', '!');
 			rpcd_dirty = true;
 		} else if (cur.disabled && !next_disabled) {
 			let saved = meta?.saved_password;
 			if (type(saved) != 'string' || substr(saved, 0, 1) != '$')
 				return { ok: false, error: 'password_reset_required' };
-			c.set(RPCD_CONF, rpcd_sec, 'password', saved);
+			for (let sec in rpcd_secs)
+				c.set(RPCD_CONF, sec, 'password', saved);
 			c.delete(ADMINS_CONF, meta_sec, 'saved_password');
 			rpcd_dirty = true;
 		}
 
 		if (next_role != cur.role) {
-			apply_role_acls(c, rpcd_sec, next_role);
+			for (let sec in rpcd_secs)
+				apply_role_acls(c, sec, next_role);
 			rpcd_dirty = true;
 		}
 	}
@@ -939,9 +1037,8 @@ export function update(args, overrides) {
 	c.set(ADMINS_CONF, meta_sec, 'display_name', next_display);
 	c.set(ADMINS_CONF, meta_sec, 'disabled', next_disabled ? '1' : '0');
 
-	if (rpcd_dirty && !c.commit(RPCD_CONF))
-		return { ok: false, error: 'commit_failed' };
-	if (!c.commit(ADMINS_CONF))
+	let cfgs = rpcd_dirty ? [ RPCD_CONF, ADMINS_CONF ] : [ ADMINS_CONF ];
+	if (!commit_configs(c, cfgs, snaps))
 		return { ok: false, error: 'commit_failed' };
 	if (rpcd_dirty) {
 		d.chmod_config(RPCD_PATH);
@@ -1008,45 +1105,70 @@ export function reset_password(args, overrides) {
 		return { ok: false, error: 'session_list_failed' };
 
 	let login = auth.state.logins[username];
+	let rpcd_dirty = false;
+	let admins_dirty = false;
 	if (username == 'root' || substr(login?.password ?? '', 0, 3) == '$p$') {
 		let sys_user = substr(login?.password ?? '', 0, 3) == '$p$' ? substr(login.password, 3) : 'root';
 		if (sys_user == 'root' && auth.caller.username != 'root')
 			return { ok: false, error: 'forbidden_root_reset' };
+		let inline_secs = [];
+		for (let sec in (auth.state.login_sections?.[username] ?? [])) {
+			let pw = sec.password;
+			if (type(pw) == 'string' && length(pw) && substr(pw, 0, 3) != '$p$' && substr(pw, 0, 1) == '$')
+				push(inline_secs, sec['.name']);
+		}
 		let inline_hash = null;
-		if (username == 'root' && login?.['.name'] && substr(login?.password ?? '', 0, 3) != '$p$') {
+		if (username == 'root' && length(inline_secs)) {
 			inline_hash = hash_password(pv.value, d);
 			if (!inline_hash)
 				return { ok: false, error: 'hash_failed' };
 		}
-		if (!d.set_system_password(sys_user, pv.value))
-			return { ok: false, error: 'password_update_failed' };
+		let snaps = null;
 		if (inline_hash) {
-			c.set(RPCD_CONF, login['.name'], 'password', inline_hash);
-			if (!c.commit(RPCD_CONF))
+			snaps = { rpcd: snapshot_config(c, RPCD_CONF) };
+			for (let sec in inline_secs)
+				c.set(RPCD_CONF, sec, 'password', inline_hash);
+			if (!commit_configs(c, [ RPCD_CONF ], snaps))
 				return { ok: false, error: 'commit_failed' };
-			d.chmod_config(RPCD_PATH);
-			d.reload_rpcd();
+			rpcd_dirty = true;
+		}
+		if (!d.set_system_password(sys_user, pv.value)) {
+			if (rpcd_dirty) {
+				c.revert(RPCD_CONF);
+				restore_config(c, RPCD_CONF, snaps.rpcd);
+				c.commit(RPCD_CONF);
+			}
+			return { ok: false, error: 'password_update_failed' };
 		}
 	} else {
-		if (!login?.['.name'])
+		let rpcd_secs = login_section_names(auth.state, username);
+		if (!length(rpcd_secs))
 			return { ok: false, error: 'not_found' };
 		let hashed = hash_password(pv.value, d);
 		if (!hashed)
 			return { ok: false, error: 'hash_failed' };
 		if (cur.disabled) {
+			let snaps = { 'easywrt-admins': snapshot_config(c, ADMINS_CONF) };
 			let meta_sec = ensure_meta_section(c, auth.state, username);
 			c.set(ADMINS_CONF, meta_sec, 'saved_password', hashed);
-			if (!c.commit(ADMINS_CONF))
+			if (!commit_configs(c, [ ADMINS_CONF ], snaps))
 				return { ok: false, error: 'commit_failed' };
-			d.chmod_config(ADMINS_PATH);
+			admins_dirty = true;
 		} else {
-			c.set(RPCD_CONF, login['.name'], 'password', hashed);
-			if (!c.commit(RPCD_CONF))
+			let snaps = { rpcd: snapshot_config(c, RPCD_CONF) };
+			for (let sec in rpcd_secs)
+				c.set(RPCD_CONF, sec, 'password', hashed);
+			if (!commit_configs(c, [ RPCD_CONF ], snaps))
 				return { ok: false, error: 'commit_failed' };
-			d.chmod_config(RPCD_PATH);
-			d.reload_rpcd();
+			rpcd_dirty = true;
 		}
 	}
+	if (rpcd_dirty) {
+		d.chmod_config(RPCD_PATH);
+		d.reload_rpcd();
+	}
+	if (admins_dirty)
+		d.chmod_config(ADMINS_PATH);
 
 	let keep_sid = username == auth.caller.username ? auth.caller.sid : null;
 	let revoke_result = revoke_user_sessions(username, keep_sid, d, pre_sessions);
@@ -1089,6 +1211,10 @@ export function remove_account(args, overrides) {
 	if (!pre_sessions)
 		return { ok: false, error: 'session_list_failed' };
 
+	let snaps = {
+		rpcd: snapshot_config(c, RPCD_CONF),
+		'easywrt-admins': snapshot_config(c, ADMINS_CONF)
+	};
 	let rpcd_secs = [];
 	c.foreach(RPCD_CONF, 'login', (s) => {
 		if (s.username == username) push(rpcd_secs, s['.name']);
@@ -1103,9 +1229,10 @@ export function remove_account(args, overrides) {
 	for (let sec in meta_secs)
 		c.delete(ADMINS_CONF, sec);
 
-	if (length(rpcd_secs) && !c.commit(RPCD_CONF))
-		return { ok: false, error: 'commit_failed' };
-	if (length(meta_secs) && !c.commit(ADMINS_CONF))
+	let cfgs = [];
+	if (length(rpcd_secs)) push(cfgs, RPCD_CONF);
+	if (length(meta_secs)) push(cfgs, ADMINS_CONF);
+	if (length(cfgs) && !commit_configs(c, cfgs, snaps))
 		return { ok: false, error: 'commit_failed' };
 	if (length(rpcd_secs)) {
 		d.chmod_config(RPCD_PATH);
@@ -1241,6 +1368,10 @@ export function set_timeout(args, overrides) {
 	if (!tv.ok)
 		return { ok: false, error: tv.error };
 
+	let snaps = {
+		luci: snapshot_config(c, 'luci'),
+		'easywrt-admins': snapshot_config(c, ADMINS_CONF)
+	};
 	if (c.get(ADMINS_CONF, 'main') == null)
 		c.set(ADMINS_CONF, 'main', 'settings');
 	c.set(ADMINS_CONF, 'main', 'session_timeout', '' + tv.value);
@@ -1250,9 +1381,7 @@ export function set_timeout(args, overrides) {
 		c.set('luci', 'sauth', 'internal');
 	c.set('luci', 'sauth', 'sessiontime', '' + tv.value);
 
-	if (!c.commit('luci'))
-		return { ok: false, error: 'commit_failed' };
-	if (!c.commit(ADMINS_CONF))
+	if (!commit_configs(c, [ 'luci', ADMINS_CONF ], snaps))
 		return { ok: false, error: 'commit_failed' };
 	d.chmod_config(ADMINS_PATH);
 
