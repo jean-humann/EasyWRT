@@ -675,7 +675,7 @@ return view.extend({
 			[ _('Local Network'), L.toArray(src.network).map((n) => this.netName(n)).join(', ') || _('Unassigned') ],
 			[ _('Radio Band'), g.ifaces.map((x) => BAND[dev(x)?.band] || x.device).join(', ') ],
 			[ _('Security'), SEC_NAME[enc(src)] || enc(src) ],
-			[ _('Password'), set.isOpen(enc(src)) ? _('Not needed') : (src.key ? _('Set') : _('Not set')) ],
+			[ _('Password'), (set.isOpen(enc(src)) || [ 'wpa', 'wpa2', 'wpa3', 'wpa3-mixed' ].includes(enc(src))) ? _('Not needed') : (src.key ? _('Set') : _('Not set')) ],
 			[ _('Broadcasting'), g.ifaces.some((x) => !on(x.disabled)) ? _('Yes') : _('No') ],
 			[ _('Hide WiFi Name'), on(src.hidden) ? _('Yes') : _('No') ],
 			[ _('Client Device Isolation'), on(src.isolate) ? _('On') : _('Off') ],
