@@ -1089,7 +1089,8 @@ return view.extend({
 		const loadCfg = (name) => Promise.resolve().then(() => uci.load(name)).then(() => name, () => null);
 
 		Promise.all([ loadCfg('dhcp'), loadCfg('firewall'), loadCfg('network') ]).then((loaded) => {
-			if (!loaded.some(Boolean))
+			/* all three or none: without them a VPN client's rule or reservation looks like any other */
+			if (!loaded.every(Boolean))
 				return dom.content(box, cui.section(null, [ E('p', { 'class': 'u-muted' }, [ _('Client network settings are not available for this session.') ]) ]));
 			return dom.content(box, this.actions(c));
 		}, () => dom.content(box, cui.section(null, [ E('p', { 'class': 'u-muted' }, [ _('Client network settings are not available for this session.') ]) ])));

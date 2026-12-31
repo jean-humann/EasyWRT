@@ -861,3 +861,32 @@ test('clients.js hides settings tab in read-only mode, skips UCI load, and handl
 	assert.equal(el.querySelector('.u-bad'), null);
 	assert.match(el.textContent, /not available|unavailable|permission|access/i);
 });
+
+test('clients.js offers no actions when any one of the configs fails to load', async () => {
+	const tree = {
+		children: {
+			admin: {
+				children: {
+					clients: { satisfied: true, readonly: false },
+					network: { children: { dhcp: { satisfied: true, readonly: false } } }
+				}
+			}
+		}
+	};
+	const c = { mac: 'AA:BB:CC:DD:EE:FF', ip: '192.168.1.50', name: 'Laptop', display: 'Laptop', online: true, net: 'lan', rx: 0, tx: 0 };
+	for (const failed of [ 'dhcp', 'firewall', 'network', null ]) {
+		const h = createHarness({
+			menuTree: tree,
+			onUciLoad: async (cfg) => { if (cfg === failed) throw new Error(`cannot load ${cfg}`); }
+		});
+		const clients = h.load('view/cortex/clients', { chart: {} });
+		await clients.load();
+		clients.snap = { clients: [c], board: {}, ifaces: [], dev: {}, radios: [], leases: [] };
+		let offered = 0;
+		clients.actions = () => { offered++; return []; };
+		const el = h.env.E('div', {}, clients.settings(c));
+		await flush();
+		assert.equal(offered, failed ? 0 : 1, `actions with ${failed || 'nothing'} failing`);
+		if (failed) assert.match(el.textContent, /not available/i);
+	}
+});
