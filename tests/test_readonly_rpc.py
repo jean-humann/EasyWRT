@@ -56,6 +56,9 @@ class ReadonlyRpcTest(unittest.TestCase):
                     'Mon Jan 1 daemon.info app[13]: access_token=ACCESSSECRET client_secret: CLIENTSECRET',
                     'Mon Jan 1 daemon.info app[14]: wpa_passphrase=WPASECRET passphrase="PASSPHRASE \\"HIDDEN\\" SECRET"',
                     'Mon Jan 1 daemon.info app[15]: password="ESCAPED \\"TAIL\\" HIDDEN"',
+                    'Mon Jan 1 daemon.info app[16]: Bearer ' + 'A' * 36 + '.SHORTTAIL',
+                    'Mon Jan 1 daemon.info app[17]: Basic dXNlcjpwYXNzL3dvcmQ=',
+                    'Mon Jan 1 daemon.info app[18]: Authorization: Bearer eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c',
                 ]
                 got = self.run_logs(binary, base, lines)
                 self.assertEqual((base / 'args').read_text().strip(), 'args:-l 5000')
@@ -66,7 +69,8 @@ class ReadonlyRpcTest(unittest.TestCase):
                 for secret in ('abc123secret', 'hunter2', 'user:pw', 'SUPERSECRET', 'token=xyz',
                                'eyJhbGciOiJIUzI1NiJ9', 'A' * 64, 'S3CRET1', 'S3CRET2', 'S3CRET3', 'S3CRET4',
                                'ACCESSSECRET', 'CLIENTSECRET', 'WPASECRET', 'PASSPHRASE', 'HIDDEN',
-                               'ESCAPED', 'TAIL'):
+                               'ESCAPED', 'TAIL', 'SHORTTAIL', 'dXNlcjpwYXNzL3dvcmQ=',
+                               'eyJhbGciOiJIUzI1NiJ9', 'SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c'):
                     self.assertNotIn(secret, ev)
                 self.assertIn('aa:bb:cc:dd:ee:ff', ev)
                 self.assertIn('example.com', ev)
