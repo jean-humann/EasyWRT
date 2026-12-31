@@ -740,17 +740,19 @@ return view.extend({
 			'class': 'u-pw-form',
 			'submit': (ev) => {
 				ev.preventDefault();
+				const nextDisplay = String(nameIn.value || '').trim();
+				const roleArg = (!g.roleLock && roleSel.value !== acc.role) ? roleSel.value : undefined;
+				const disabledArg = (!enabledDisabled && (!enabledCb.checked) !== !!acc.disabled) ? !enabledCb.checked : undefined;
+				const displayArg = nextDisplay !== (acc.display_name || '') ? nextDisplay : undefined;
+				if (roleArg === undefined && disabledArg === undefined && displayArg === undefined)
+					return setErr(_('Nothing to save.'));
 				const currentPw = curIn.value;
 				if (!currentPw)
 					return setErr(_('Enter your current password to confirm.'));
 
-				const nextRole = g.roleLock ? acc.role : roleSel.value;
-				const nextDisabled = enabledDisabled ? acc.disabled : !enabledCb.checked;
-				const nextDisplay = String(nameIn.value || '').trim();
-
 				setErr('');
 				saveBtn.disabled = true;
-				Promise.resolve().then(() => callUpdate(acc.username, nextRole, nextDisplay, nextDisabled, currentPw)).then((res) => {
+				Promise.resolve().then(() => callUpdate(acc.username, roleArg, displayArg, disabledArg, currentPw)).then((res) => {
 					if (res?.ok) {
 						if (dlg?.current())
 							dlg.close();

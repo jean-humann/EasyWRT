@@ -370,11 +370,12 @@ test('Account create, edit, disable, reset password, and delete require step-up 
 			update: (args, state) => {
 				const acc = state.accounts.find((a) => a.username === args[0]);
 				if (acc) {
-					if (args[1] != null && args[1] !== '')
+					if (args[1] !== undefined && args[1] != null && args[1] !== '')
 						acc.role = args[1];
 					if (typeof args[2] === 'string')
 						acc.display_name = args[2];
-					acc.disabled = args[3];
+					if (args[3] !== undefined)
+						acc.disabled = args[3];
 				}
 				return { ok: true };
 			},
@@ -440,7 +441,8 @@ test('Account create, edit, disable, reset password, and delete require step-up 
 	await flush();
 	assert.equal(h.getModal(), null);
 	const editCall = h.rpcCalls.find((c) => c.method === 'update');
-	assert.deepEqual(editCall.args, ['alice', 'viewer', 'Alice Net', false, 'RootPass123!']);
+	assert.deepEqual(editCall.sent, { username: 'alice', role: 'viewer', display_name: 'Alice Net', current_password: 'RootPass123!' });
+	assert.equal(editCall.args[3], undefined);
 
 	// 3. Disable alice via row action modal.
 	h.root.querySelector('[data-action="toggle-status"][data-user="alice"]').click();
@@ -721,6 +723,65 @@ test('Password length is checked in UTF-8 bytes and password inputs have no minl
 	assert.equal(modal.querySelector('input[name="confirm_password"]').hasAttribute('minlength'), false);
 });
 
+test('Edit sends only changed fields, keeps locked or stale fields untouched, and reports nothing to save', async () => {
+	const h = await mountAdminsView({
+		accounts: [
+			{ username: 'root', role: 'admin', role_label: 'Administrator', display_name: 'Primary', disabled: false, is_root: true, is_current: true, active_sessions: 1, last_admin: false },
+			{ username: 'alice', role: 'admin', role_label: 'Administrator', display_name: 'Old Name', disabled: false, is_root: false, is_current: false, active_sessions: 1, last_admin: false }
+		],
+		handlers: {
+			update: (args, state) => {
+				const acc = state.accounts.find((a) => a.username === args[0]);
+				if (acc) {
+					if (args[1] !== undefined && args[1] !== '') acc.role = args[1];
+					if (typeof args[2] === 'string') acc.display_name = args[2];
+					if (args[3] !== undefined) acc.disabled = args[3];
+				}
+				return { ok: true };
+			}
+		}
+	});
+	const submit = (form) => form.dispatchEvent(new h.window.Event('submit', { cancelable: true }));
+	// Nothing changed: no RPC and a clear message.
+	h.root.querySelector('[data-action="edit"][data-user="alice"]').click();
+	let modal = h.getModal();
+	modal.querySelector('input[name="current_password"]').value = 'RootPass123!';
+	submit(modal.querySelector('form'));
+	await flush();
+	assert.equal(h.rpcCalls.filter((c) => c.method === 'update').length, 0);
+	assert.equal(modal.querySelector('.u-pw-err').textContent, 'Nothing to save.');
+	modal.querySelector('button[type="button"]').click();
+
+	// Another admin demoted and disabled alice; saving only display_name must not restore them.
+	h.state.accounts = h.state.accounts.map((a) => a.username == 'alice'
+		? Object.assign({}, a, { role: 'viewer', role_label: 'Viewer', disabled: true })
+		: a);
+	h.root.querySelector('[data-action="edit"][data-user="alice"]').click();
+	modal = h.getModal();
+	modal.querySelector('input[name="display_name"]').value = 'New Name';
+	modal.querySelector('input[name="current_password"]').value = 'RootPass123!';
+	submit(modal.querySelector('form'));
+	await flush();
+	const edit = h.rpcCalls.find((c) => c.method === 'update');
+	assert.deepEqual(edit.sent, { username: 'alice', display_name: 'New Name', current_password: 'RootPass123!' });
+	assert.equal('role' in edit.sent, false);
+	assert.equal('disabled' in edit.sent, false);
+	const alice = h.state.accounts.find((a) => a.username === 'alice');
+	assert.equal(alice.role, 'viewer');
+	assert.equal(alice.disabled, true);
+	assert.equal(alice.display_name, 'New Name');
+
+	// Locked fields are never sent when editing root's display name.
+	h.root.querySelector('[data-action="edit"][data-user="root"]').click();
+	modal = h.getModal();
+	modal.querySelector('input[name="display_name"]').value = 'Renamed Root';
+	modal.querySelector('input[name="current_password"]').value = 'RootPass123!';
+	submit(modal.querySelector('form'));
+	await flush();
+	const rootEdit = h.rpcCalls.filter((c) => c.method === 'update')[1];
+	assert.deepEqual(rootEdit.sent, { username: 'root', display_name: 'Renamed Root', current_password: 'RootPass123!' });
+});
+
 test('Account dialogs label their controls, tab focus survives, and stale success does not close a newer dialog', async () => {
 	const h = await mountAdminsView();
 	// Every control in all five dialogs has a programmatic label.
@@ -804,6 +865,7 @@ test('Server last_admin flag locks delete, disable and demote, and last_admin er
 	const modal = h.getModal();
 	assert.equal(modal.querySelector('select[name="role"]').disabled, true);
 	assert.equal(modal.querySelector('input[name="enabled"]').disabled, true);
+	modal.querySelector('input[name="display_name"]').value = 'Renamed';
 	modal.querySelector('input[name="current_password"]').value = 'RootPass123!';
 	modal.querySelector('form').dispatchEvent(new h.window.Event('submit', { cancelable: true }));
 	await flush();
