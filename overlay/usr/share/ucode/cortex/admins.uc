@@ -22,6 +22,7 @@ export const MIN_TIMEOUT = 300;
 export const MAX_TIMEOUT = 86400;
 export const DEFAULT_TIMEOUT = 3600;
 export const MAX_SSH_KEY_BLOB = 16384;
+export const MAX_SSH_KEY_LINE = 4200;
 export const MAX_SSH_COMMENT_LEN = 128;
 export const STEP_UP_MAX_FAILURES = 5;
 export const STEP_UP_LOCK_SECONDS = 30;
@@ -284,8 +285,103 @@ export function validate_ssh_fingerprint(val) {
 	return { ok: true, value: val };
 };
 
+function ssh_wire_string(blob, pos) {
+	if (pos + 4 > length(blob))
+		return null;
+	let n = (ord(blob, pos) << 24) | (ord(blob, pos + 1) << 16) | (ord(blob, pos + 2) << 8) | ord(blob, pos + 3);
+	if (n > length(blob) - pos - 4)
+		return null;
+	return { value: substr(blob, pos + 4, n), next: pos + 4 + n };
+}
+
+function ssh_mpint_ok(s, exponent) {
+	if (type(s) != 'string' || !length(s))
+		return false;
+	let first = ord(s, 0);
+	if (first & 0x80)
+		return false;
+	if (length(s) > 1 && first == 0 && !(ord(s, 1) & 0x80))
+		return false;
+	let nonzero = false;
+	for (let i = 0; i < length(s); i++) {
+		if (ord(s, i) != 0) {
+			nonzero = true;
+			break;
+		}
+	}
+	if (!nonzero)
+		return false;
+	if (exponent) {
+		if (length(s) == 1 && ord(s, 0) <= 1)
+			return false;
+		if ((ord(s, length(s) - 1) & 1) == 0)
+			return false;
+	}
+	return true;
+}
+
+function ssh_point_ok(point, coord_len) {
+	if (type(point) != 'string' || length(point) != 1 + 2 * coord_len || ord(point, 0) != 4)
+		return false;
+	let nonzero = false;
+	for (let i = 1; i < length(point); i++) {
+		if (ord(point, i) != 0) {
+			nonzero = true;
+			break;
+		}
+	}
+	return nonzero;
+}
+
+function ssh_key_blob_ok(key_type, blob) {
+	let r = ssh_wire_string(blob, 0);
+	if (!r || r.value != key_type)
+		return false;
+	let pos = r.next;
+	if (key_type == 'ssh-ed25519') {
+		let key = ssh_wire_string(blob, pos);
+		return !!(key && length(key.value) == 32 && key.next == length(blob));
+	}
+	if (key_type == 'ssh-rsa') {
+		let e = ssh_wire_string(blob, pos);
+		if (!e || !ssh_mpint_ok(e.value, true))
+			return false;
+		let n = ssh_wire_string(blob, e.next);
+		return !!(n && ssh_mpint_ok(n.value, false) && (ord(n.value, length(n.value) - 1) & 1) && n.next == length(blob));
+	}
+	if (match(key_type, /^ecdsa-sha2-nistp(256|384|521)$/)) {
+		let curve = match(key_type, /^ecdsa-sha2-(nistp(256|384|521))$/)[1];
+		let coord = curve == 'nistp256' ? 32 : (curve == 'nistp384' ? 48 : 66);
+		let c = ssh_wire_string(blob, pos);
+		if (!c || c.value != curve)
+			return false;
+		let q = ssh_wire_string(blob, c.next);
+		return !!(q && ssh_point_ok(q.value, coord) && q.next == length(blob));
+	}
+	if (key_type == 'sk-ssh-ed25519@openssh.com') {
+		let key = ssh_wire_string(blob, pos);
+		if (!key || length(key.value) != 32)
+			return false;
+		let app = ssh_wire_string(blob, key.next);
+		return !!(app && length(app.value) > 0 && length(app.value) <= 256 && app.next == length(blob));
+	}
+	if (key_type == 'sk-ecdsa-sha2-nistp256@openssh.com') {
+		let c = ssh_wire_string(blob, pos);
+		if (!c || c.value != 'nistp256')
+			return false;
+		let q = ssh_wire_string(blob, c.next);
+		if (!q || !ssh_point_ok(q.value, 32))
+			return false;
+		let app = ssh_wire_string(blob, q.next);
+		return !!(app && length(app.value) > 0 && length(app.value) <= 256 && app.next == length(blob));
+	}
+	return false;
+}
+
 export function parse_ssh_public_key(raw_line, comment_override) {
 	if (type(raw_line) != 'string' || !length(raw_line) || has_any_ctrl(raw_line))
+		return { ok: false, error: 'invalid_ssh_key' };
+	if (length(raw_line) >= MAX_SSH_KEY_LINE)
 		return { ok: false, error: 'invalid_ssh_key' };
 	let s = trim(raw_line);
 	if (!length(s))
@@ -312,11 +408,7 @@ export function parse_ssh_public_key(raw_line, comment_override) {
 		return { ok: false, error: 'invalid_ssh_key' };
 	if (b64enc(blob) != blob_b64)
 		return { ok: false, error: 'invalid_ssh_key' };
-
-	let tlen = (ord(blob, 0) << 24) | (ord(blob, 1) << 16) | (ord(blob, 2) << 8) | ord(blob, 3);
-	if (tlen != length(key_type) || 4 + tlen + 8 > length(blob))
-		return { ok: false, error: 'invalid_ssh_key' };
-	if (substr(blob, 4, tlen) != key_type)
+	if (!ssh_key_blob_ok(key_type, blob))
 		return { ok: false, error: 'invalid_ssh_key' };
 
 	let comment = (type(comment_override) == 'string' && length(trim(comment_override)))
@@ -324,6 +416,8 @@ export function parse_ssh_public_key(raw_line, comment_override) {
 		: clean_ssh_comment(inline_comment);
 	let fp = ssh_fingerprint(blob);
 	let line = length(comment) ? (key_type + ' ' + blob_b64 + ' ' + comment) : (key_type + ' ' + blob_b64);
+	if (length(line) >= MAX_SSH_KEY_LINE)
+		return { ok: false, error: 'invalid_ssh_key' };
 	return {
 		ok: true,
 		type: key_type,
@@ -499,7 +593,17 @@ function resolve_deps(overrides) {
 		set_system_password: d.set_system_password ?? default_set_system_password,
 		reload_rpcd: d.reload_rpcd ?? default_reload_rpcd,
 		reload_dropbear: d.reload_dropbear ?? default_reload_dropbear,
+		reload_dropbear_async: d.reload_dropbear_async ?? null,
+		dropbear_key_types: (() => {
+			let spec = d.dropbear_key_types;
+			if (type(spec) == 'function')
+				return spec;
+			if (type(spec) == 'object' && spec != null)
+				return () => spec;
+			return () => detect_dropbear_key_types(d.dropbear_path ?? '/usr/sbin/dropbear');
+		})(),
 		authorized_keys_path: d.authorized_keys_path ?? AUTHORIZED_KEYS_PATH,
+		authorized_keys_uid: d.authorized_keys_uid ?? 0,
 		dropbear_installed: type(d.dropbear_installed) == 'function'
 			? d.dropbear_installed
 			: (d.dropbear_installed != null ? (() => !!d.dropbear_installed) : default_dropbear_installed),
@@ -1338,12 +1442,26 @@ function list_uci_values(v) {
 	return [];
 }
 
-function resolve_lan_network(c) {
+function collect_networks(c) {
 	let nets = {};
 	c.foreach('network', 'interface', (s) => {
 		if (type(s) == 'object' && type(s['.name']) == 'string' && length(s['.name']))
 			nets[s['.name']] = s;
 	});
+	return nets;
+}
+
+function network_interface_devices(name, s) {
+	let devices = [];
+	for (let d in [ ...list_uci_values(s?.device), ...list_uci_values(s?.ifname) ])
+		push(devices, d);
+	if (type(s?.type) == 'string' && s.type == 'bridge' && !list_contains(devices, 'br-' + name))
+		push(devices, 'br-' + name);
+	return devices;
+}
+
+function resolve_lan_network(c, nets) {
+	nets ??= collect_networks(c);
 	let name = null;
 	if (nets['lan']) {
 		name = 'lan';
@@ -1356,40 +1474,15 @@ function resolve_lan_network(c) {
 					push(lan_zone, net);
 		});
 		for (let net in lan_zone) {
-			if (nets[net]) {
+			if (nets[net] && length(network_interface_devices(net, nets[net]))) {
 				name = net;
 				break;
 			}
 		}
 		if (!name) {
 			for (let net, s in nets) {
-				let devs = [ ...list_uci_values(s.device), ...list_uci_values(s.ifname) ];
-				for (let d in devs) {
-					if (d == 'br-lan') {
-						name = net;
-						break;
-					}
-				}
-				if (name)
-					break;
-			}
-		}
-		if (!name) {
-			for (let net, s in nets) {
-				if (net == 'loopback' || s.disabled == '1')
-					continue;
-				let lname = lc(net);
-				if (match(lname, /^(wan|wwan|usbwan|pppoe|gpon|modem)/))
-					continue;
-				let proto = lc(type(s.proto) == 'string' ? s.proto : '');
-				if (proto == 'dhcp' || proto == 'dhcpv6' || proto == 'pppoe' || proto == 'ppp')
-					continue;
-				let devs = [ ...list_uci_values(s.device), ...list_uci_values(s.ifname) ];
-				let bridge = false;
-				for (let d in devs)
-					if (match(lc(d), /^br-/))
-						bridge = true;
-				if (bridge) {
+				let devs = network_interface_devices(net, s);
+				if (list_contains(devs, 'br-lan')) {
 					name = net;
 					break;
 				}
@@ -1398,12 +1491,9 @@ function resolve_lan_network(c) {
 	}
 	if (!name)
 		return null;
-	let s = nets[name] ?? {};
-	let devices = [];
-	for (let d in [ ...list_uci_values(s.device), ...list_uci_values(s.ifname) ])
-		push(devices, d);
-	if (type(s.type) == 'string' && s.type == 'bridge' && !list_contains(devices, 'br-' + name))
-		push(devices, 'br-' + name);
+	let devices = network_interface_devices(name, nets[name]);
+	if (!length(devices))
+		return null;
 	return { name: name, devices: devices };
 }
 
@@ -1417,13 +1507,33 @@ function is_lan_restriction(iface, option, lan) {
 	return false;
 }
 
-function read_authorized_keys(path) {
+function parse_authorized_keys_line(line) {
+	if (length(line) >= MAX_SSH_KEY_LINE)
+		return null;
+	let clean = trim(replace(line, /\r$/, ''));
+	if (!length(clean) || substr(clean, 0, 1) == '#')
+		return null;
+	let parsed = parse_ssh_public_key(clean);
+	if (parsed.ok)
+		return parsed;
+	let m = match(clean, /^(.*[ \t])?(ssh-ed25519|ssh-rsa|ecdsa-sha2-nistp256|ecdsa-sha2-nistp384|ecdsa-sha2-nistp521|sk-ssh-ed25519@openssh\.com|sk-ecdsa-sha2-nistp256@openssh\.com)[ \t]+([^ \t]+)([ \t]+.*)?$/);
+	if (!m || !m[1])
+		return null;
+	let key_part = m[2] + ' ' + m[3];
+	let key = parse_ssh_public_key(key_part);
+	return key.ok ? key : null;
+}
+
+function read_authorized_keys(path, d) {
 	if (type(path) != 'string' || !length(path))
 		return [];
 	let st = fs.lstat(path);
 	if (!st)
 		return [];
 	if (st.type != 'file')
+		return null;
+	let expected_uid = d.authorized_keys_uid ?? 0;
+	if (st.uid != expected_uid || (st.mode & 0o022) != 0)
 		return null;
 	let raw = fs.readfile(path);
 	if (type(raw) != 'string')
@@ -1433,13 +1543,7 @@ function read_authorized_keys(path) {
 	if (length(lines) && lines[length(lines) - 1] == '')
 		splice(lines, length(lines) - 1, 1);
 	for (let line in lines) {
-		let clean = trim(replace(line, /\r$/, ''));
-		let key = null;
-		if (length(clean) && substr(clean, 0, 1) != '#') {
-			let parsed = parse_ssh_public_key(clean);
-			if (parsed.ok)
-				key = parsed;
-		}
+		let key = parse_authorized_keys_line(line);
 		push(out, { raw: line, key: key });
 	}
 	return out;
@@ -1454,6 +1558,41 @@ function unique_authorized_keys(entries) {
 		seen[e.key.blob_b64] = true;
 		push(out, e.key);
 	}
+	return out;
+}
+
+function detect_dropbear_key_types(path) {
+	let raw = null;
+	try {
+		raw = fs.readfile(path);
+	} catch (e) {
+		return {};
+	}
+	if (type(raw) != 'string' || !length(raw))
+		return {};
+	let out = {};
+	for (let t in SSH_KEY_TYPES)
+		if (index(raw, t) >= 0)
+			out[t] = true;
+	return out;
+}
+
+function dropbear_key_support(d) {
+	let supported = null;
+	try {
+		supported = d.dropbear_key_types();
+	} catch (e) {
+		supported = null;
+	}
+	return (type(supported) == 'object' && supported != null) ? supported : {};
+}
+
+function usable_authorized_keys(entries, d) {
+	let supported = dropbear_key_support(d);
+	let out = [];
+	for (let k in unique_authorized_keys(entries))
+		if (supported[k.type])
+			push(out, k);
 	return out;
 }
 
@@ -1528,11 +1667,7 @@ function write_authorized_keys(path, entries, d) {
 	return true;
 }
 
-function load_dropbear_settings(c) {
-	let sec = null;
-	c.foreach(DROPBEAR_CONF, 'dropbear', (s) => {
-		if (!sec) sec = s;
-	});
+function dropbear_section_settings(c, sec, lan, nets) {
 	let iface = '';
 	let opt = 'Interface';
 	if (type(sec?.DirectInterface) == 'string' && length(trim(sec.DirectInterface)) && !has_any_ctrl(sec.DirectInterface)) {
@@ -1541,17 +1676,90 @@ function load_dropbear_settings(c) {
 	} else if (type(sec?.Interface) == 'string' && !has_any_ctrl(sec.Interface)) {
 		iface = trim(sec.Interface);
 	}
-	let lan = resolve_lan_network(c);
 	let lan_only = is_lan_restriction(iface, opt, lan);
+	let effective_iface = iface;
+	if (length(iface)) {
+		let net = nets[iface];
+		if (opt == 'Interface') {
+			if (!net || !length(network_interface_devices(iface, net)))
+				effective_iface = '';
+		} else if (net && !length(network_interface_devices(iface, net))) {
+			effective_iface = '';
+		}
+	}
 	return {
 		sec_name: sec?.['.name'] ?? null,
 		enable: parse_uci_bool(sec?.enable, true),
 		password_auth: parse_uci_bool(sec?.PasswordAuth, true),
 		root_password_auth: parse_uci_bool(sec?.RootPasswordAuth, true),
 		lan_only: lan_only,
-		interface: iface,
+		interface: effective_iface,
 		interface_option: opt,
 		port: parse_port(sec?.Port)
+	};
+}
+
+function load_dropbear_settings(c) {
+	let nets = collect_networks(c);
+	let lan = resolve_lan_network(c, nets);
+	let sections = [];
+	c.foreach(DROPBEAR_CONF, 'dropbear', (s) => {
+		if (type(s) == 'object')
+			push(sections, dropbear_section_settings(c, s, lan, nets));
+	});
+	if (!length(sections)) {
+		return {
+			sec_name: null,
+			enable: true,
+			password_auth: true,
+			root_password_auth: true,
+			lan_only: false,
+			interface: '',
+			interface_option: 'Interface',
+			port: 22,
+			sections: []
+		};
+	}
+	let enabled = filter(sections, (s) => s.enable);
+	let active = length(enabled) ? enabled : sections;
+	let first = active[0];
+	let same_iface = true;
+	for (let s in active)
+		if (s.interface != first.interface)
+			same_iface = false;
+	let all_lan = true;
+	let any_pw = false;
+	let any_root_pw = false;
+	for (let s in active) {
+		if (!s.lan_only)
+			all_lan = false;
+		if (s.password_auth)
+			any_pw = true;
+		if (s.root_password_auth)
+			any_root_pw = true;
+	}
+	return {
+		sec_name: first.sec_name,
+		enable: length(enabled) > 0,
+		password_auth: any_pw,
+		root_password_auth: any_root_pw,
+		lan_only: all_lan,
+		interface: same_iface ? first.interface : '',
+		interface_option: first.interface_option,
+		port: first.port,
+		sections: sections
+	};
+}
+
+function public_ssh_section(s) {
+	return {
+		name: s.sec_name,
+		enable: s.enable,
+		password_auth: s.password_auth,
+		root_password_auth: s.root_password_auth,
+		lan_only: s.lan_only,
+		interface: s.interface,
+		port: s.port
 	};
 }
 
@@ -1562,7 +1770,8 @@ function public_ssh_settings(s) {
 		root_password_auth: s.root_password_auth,
 		lan_only: s.lan_only,
 		interface: s.interface,
-		port: s.port
+		port: s.port,
+		sections: map(s.sections ?? [], public_ssh_section)
 	};
 }
 
@@ -1574,6 +1783,33 @@ function public_ssh_key(k) {
 	};
 }
 
+function ssh_password_login_available(settings) {
+	let sections = settings.sections ?? [];
+	if (!length(sections))
+		return !!(settings.enable && settings.password_auth && settings.root_password_auth);
+	for (let s in sections)
+		if (s.enable && s.password_auth && s.root_password_auth)
+			return true;
+	return false;
+}
+
+function run_dropbear_reload(d, cb) {
+	let called = false;
+	let once = (ok) => {
+		if (called) return;
+		called = true;
+		cb(ok);
+	};
+	if (type(d.reload_dropbear_async) == 'function') {
+		let ret = d.reload_dropbear_async(once);
+		if (ret === false && !called)
+			once(false);
+		return false;
+	}
+	once(!!d.reload_dropbear());
+	return true;
+}
+
 export function ssh_get(args, overrides) {
 	let d = resolve_deps(overrides);
 	let c = d.cursor();
@@ -1582,16 +1818,21 @@ export function ssh_get(args, overrides) {
 		return { ok: false, error: auth.error };
 	if (!d.dropbear_installed())
 		return { ok: true, installed: false, available: false, keys: [], settings: null };
-	let entries = read_authorized_keys(d.authorized_keys_path);
+	let entries = read_authorized_keys(d.authorized_keys_path, d);
 	if (entries == null)
 		return { ok: false, error: 'unsafe_authorized_keys' };
 	let keys = unique_authorized_keys(entries);
+	let supported = dropbear_key_support(d);
 	let settings = load_dropbear_settings(c);
 	return {
 		ok: true,
 		installed: true,
 		available: true,
-		keys: map(keys, public_ssh_key),
+		keys: map(keys, (k) => {
+			let out = public_ssh_key(k);
+			out.usable = !!supported[k.type];
+			return out;
+		}),
 		settings: public_ssh_settings(settings)
 	};
 };
@@ -1612,7 +1853,7 @@ export function ssh_key_add(args, overrides) {
 	if (!parsed.ok)
 		return { ok: false, error: parsed.error };
 
-	let entries = read_authorized_keys(d.authorized_keys_path);
+	let entries = read_authorized_keys(d.authorized_keys_path, d);
 	if (entries == null)
 		return { ok: false, error: 'unsafe_authorized_keys' };
 	for (let existing in unique_authorized_keys(entries)) {
@@ -1648,7 +1889,7 @@ export function ssh_key_delete(args, overrides) {
 	if (!fv.ok)
 		return { ok: false, error: fv.error };
 
-	let entries = read_authorized_keys(d.authorized_keys_path);
+	let entries = read_authorized_keys(d.authorized_keys_path, d);
 	if (entries == null)
 		return { ok: false, error: 'unsafe_authorized_keys' };
 	let keys = unique_authorized_keys(entries);
@@ -1660,7 +1901,13 @@ export function ssh_key_delete(args, overrides) {
 		return { ok: false, error: 'not_found' };
 
 	let settings = load_dropbear_settings(c);
-	if (length(keys) <= 1 && settings.enable && (!settings.password_auth || !settings.root_password_auth))
+	let usable = usable_authorized_keys(entries, d);
+	let removed_usable = false;
+	for (let k in usable)
+		if (k.fingerprint == fv.value)
+			removed_usable = true;
+	let remaining_usable = filter(usable, (k) => k.fingerprint != fv.value);
+	if (settings.enable && !ssh_password_login_available(settings) && removed_usable && length(remaining_usable) == 0)
 		return { ok: false, error: 'ssh_lockout_last_key' };
 
 	let kept = [];
@@ -1680,17 +1927,28 @@ export function ssh_key_delete(args, overrides) {
 	};
 };
 
-export function ssh_settings_set(args, overrides) {
+export function ssh_settings_set(args, overrides, done) {
 	let d = resolve_deps(overrides);
 	let c = d.cursor();
+	let has_cb = type(done) == 'function';
+	let sync_result = null;
+	function reply(res) {
+		if (has_cb) {
+			done(res);
+			return null;
+		}
+		sync_result = res;
+		return res;
+	}
+
 	let auth = require_admin(args, d, c);
 	if (!auth.ok)
-		return { ok: false, error: auth.error };
+		return reply({ ok: false, error: auth.error });
 	if (!d.dropbear_installed())
-		return { ok: false, error: 'dropbear_not_installed' };
+		return reply({ ok: false, error: 'dropbear_not_installed' });
 	let step = verify_step_up(auth.caller.username, args?.current_password, auth.login, auth.meta, d);
 	if (!step.ok)
-		return { ok: false, error: step.error };
+		return reply({ ok: false, error: step.error });
 
 	let cur = load_dropbear_settings(c);
 	let next_enable = args?.enable != null ? parse_uci_bool(args.enable, cur.enable) : cur.enable;
@@ -1699,82 +1957,117 @@ export function ssh_settings_set(args, overrides) {
 	let next_lan_only = args?.lan_only != null ? parse_uci_bool(args.lan_only, cur.lan_only) : cur.lan_only;
 	let replace_interface = is_bool_true(args?.replace_interface);
 
-	if (!next_pw || !next_root_pw) {
-		let entries = read_authorized_keys(d.authorized_keys_path);
+	if (next_enable && (!next_pw || !next_root_pw)) {
+		let entries = read_authorized_keys(d.authorized_keys_path, d);
 		if (entries == null)
-			return { ok: false, error: 'unsafe_authorized_keys' };
-		if (length(unique_authorized_keys(entries)) == 0)
-			return { ok: false, error: 'ssh_lockout_no_keys' };
+			return reply({ ok: false, error: 'unsafe_authorized_keys' });
+		if (length(usable_authorized_keys(entries, d)) == 0)
+			return reply({ ok: false, error: 'ssh_lockout_no_keys' });
 	}
 
 	let next_iface = cur.interface;
 	let interface_change = false;
-	if (args?.lan_only != null && next_lan_only != cur.lan_only) {
-		if (next_lan_only) {
-			if (length(cur.interface) && !cur.lan_only && !replace_interface)
-				return { ok: false, error: 'custom_interface_conflict' };
-			let lan = resolve_lan_network(c);
-			if (!lan)
-				return { ok: false, error: 'lan_interface_missing' };
-			next_iface = lan.name;
-		} else {
-			next_iface = '';
-		}
-		interface_change = true;
-	}
-
-	let sec_name = cur.sec_name;
-	let old_sec = sec_name ? c.get_all(DROPBEAR_CONF, sec_name) : null;
-	if (!sec_name)
-		sec_name = c.add(DROPBEAR_CONF, 'dropbear');
-	c.set(DROPBEAR_CONF, sec_name, 'enable', next_enable ? '1' : '0');
-	c.set(DROPBEAR_CONF, sec_name, 'PasswordAuth', next_pw ? 'on' : 'off');
-	c.set(DROPBEAR_CONF, sec_name, 'RootPasswordAuth', next_root_pw ? 'on' : 'off');
-	if (interface_change) {
-		if (length(next_iface)) {
-			c.delete(DROPBEAR_CONF, sec_name, 'DirectInterface');
-			c.set(DROPBEAR_CONF, sec_name, 'Interface', next_iface);
-		} else {
-			c.delete(DROPBEAR_CONF, sec_name, 'Interface');
-			c.delete(DROPBEAR_CONF, sec_name, 'DirectInterface');
+	if (args?.lan_only != null) {
+		let differs = next_lan_only != cur.lan_only;
+		for (let s in (cur.sections ?? []))
+			if (s.lan_only != next_lan_only)
+				differs = true;
+		if (differs) {
+			if (next_lan_only) {
+				let custom = false;
+				for (let s in (cur.sections ?? []))
+					if (length(s.interface) && !s.lan_only)
+						custom = true;
+				if (custom && !replace_interface)
+					return reply({ ok: false, error: 'custom_interface_conflict' });
+				let lan = resolve_lan_network(c);
+				if (!lan)
+					return reply({ ok: false, error: 'lan_interface_missing' });
+				next_iface = lan.name;
+			} else {
+				next_iface = '';
+			}
+			interface_change = true;
 		}
 	}
 
-	if (!c.commit(DROPBEAR_CONF))
-		return { ok: false, error: 'commit_failed' };
-	if (!d.reload_dropbear()) {
-		if (!old_sec) {
-			c.delete(DROPBEAR_CONF, sec_name);
-		} else {
-			for (let opt in [ 'enable', 'PasswordAuth', 'RootPasswordAuth', 'Interface', 'DirectInterface' ]) {
-				if (old_sec[opt] == null)
-					c.delete(DROPBEAR_CONF, sec_name, opt);
-				else
-					c.set(DROPBEAR_CONF, sec_name, opt, old_sec[opt]);
+	let targets = [];
+	for (let s in (cur.sections ?? []))
+		push(targets, { name: s.sec_name, old: c.get_all(DROPBEAR_CONF, s.sec_name) });
+	if (!length(targets)) {
+		let name = c.add(DROPBEAR_CONF, 'dropbear');
+		push(targets, { name: name, old: null });
+	}
+	for (let t in targets) {
+		c.set(DROPBEAR_CONF, t.name, 'enable', next_enable ? '1' : '0');
+		c.set(DROPBEAR_CONF, t.name, 'PasswordAuth', next_pw ? 'on' : 'off');
+		c.set(DROPBEAR_CONF, t.name, 'RootPasswordAuth', next_root_pw ? 'on' : 'off');
+		if (interface_change) {
+			if (length(next_iface)) {
+				c.delete(DROPBEAR_CONF, t.name, 'DirectInterface');
+				c.set(DROPBEAR_CONF, t.name, 'Interface', next_iface);
+			} else {
+				c.delete(DROPBEAR_CONF, t.name, 'Interface');
+				c.delete(DROPBEAR_CONF, t.name, 'DirectInterface');
 			}
 		}
-		if (!c.commit(DROPBEAR_CONF))
-			return { ok: false, error: 'reload_failed_rollback_failed' };
-		if (!d.reload_dropbear())
-			return { ok: false, error: 'reload_failed_not_running' };
-		return { ok: false, error: 'reload_failed_restored' };
 	}
 
-	let final_lan_only = interface_change ? length(next_iface) > 0 : cur.lan_only;
-	d.audit('ssh_settings_updated actor=' + auth.caller.username +
-		' enable=' + (next_enable ? '1' : '0') +
-		' password_auth=' + (next_pw ? '1' : '0') +
-		' root_password_auth=' + (next_root_pw ? '1' : '0') +
-		' lan_only=' + (final_lan_only ? '1' : '0'));
-	return {
-		ok: true,
-		settings: {
-			enable: next_enable,
-			password_auth: next_pw,
-			root_password_auth: next_root_pw,
-			lan_only: final_lan_only,
-			interface: next_iface,
-			port: cur.port
+	if (!c.commit(DROPBEAR_CONF)) {
+		if (type(c.revert) == 'function')
+			c.revert(DROPBEAR_CONF);
+		return reply({ ok: false, error: 'commit_failed' });
+	}
+
+	let finished = false;
+	function finish(res) {
+		if (finished)
+			return;
+		finished = true;
+		reply(res);
+	}
+
+	function restore_sections() {
+		for (let t in targets) {
+			if (!t.old) {
+				c.delete(DROPBEAR_CONF, t.name);
+			} else {
+				for (let opt in [ 'enable', 'PasswordAuth', 'RootPasswordAuth', 'Interface', 'DirectInterface' ]) {
+					if (t.old[opt] == null)
+						c.delete(DROPBEAR_CONF, t.name, opt);
+					else
+						c.set(DROPBEAR_CONF, t.name, opt, t.old[opt]);
+				}
+			}
 		}
-	};
+	}
+
+	function after_reload(ok) {
+		if (ok) {
+			let final = load_dropbear_settings(c);
+			let final_lan_only = final.lan_only;
+			let scope = final_lan_only ? 'lan' : (length(final.interface) ? 'custom' : 'all');
+			d.audit('ssh_settings_updated actor=' + auth.caller.username +
+				' enable=' + (final.enable ? '1' : '0') +
+				' password_auth=' + (final.password_auth ? '1' : '0') +
+				' root_password_auth=' + (final.root_password_auth ? '1' : '0') +
+				' lan_only=' + (final_lan_only ? '1' : '0') +
+				' scope=' + scope);
+			finish({ ok: true, settings: public_ssh_settings(final) });
+			return;
+		}
+		restore_sections();
+		if (!c.commit(DROPBEAR_CONF)) {
+			if (type(c.revert) == 'function')
+				c.revert(DROPBEAR_CONF);
+			finish({ ok: false, error: 'reload_failed_rollback_failed' });
+			return;
+		}
+		run_dropbear_reload(d, (ok2) => {
+			finish({ ok: false, error: ok2 ? 'reload_failed_restored' : 'reload_failed_not_running' });
+		});
+	}
+
+	run_dropbear_reload(d, after_reload);
+	return has_cb ? null : sync_result;
 };

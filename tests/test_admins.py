@@ -72,6 +72,19 @@ function make_store(initial) {
 	}
 	let seq = 100;
 	let committed = [];
+	function copy_cfg(cfg) {
+		let out = [];
+		for (let sec in (data[cfg] ?? [])) {
+			let c = {};
+			for (let k, v in sec)
+				c[k] = type(v) == 'array' ? [ ...v ] : v;
+			push(out, c);
+		}
+		return out;
+	}
+	let snapshot = {};
+	for (let cfg in data)
+		snapshot[cfg] = copy_cfg(cfg);
 	function ensure_cfg(cfg) {
 		data[cfg] ??= [];
 		return data[cfg];
@@ -135,8 +148,19 @@ function make_store(initial) {
 				}
 				return false;
 			},
+			revert: (cfg) => {
+				data[cfg] = [];
+				for (let sec in (snapshot[cfg] ?? [])) {
+					let c = {};
+					for (let k, v in sec)
+						c[k] = type(v) == 'array' ? [ ...v ] : v;
+					push(data[cfg], c);
+				}
+				return true;
+			},
 			commit: (cfg) => {
 				if (fail_commit.cfg == cfg) return false;
+				snapshot[cfg] = copy_cfg(cfg);
 				push(committed, cfg);
 				return true;
 			}
@@ -213,6 +237,12 @@ function make_env(opts) {
 		},
 		dropbear_installed: opts.dropbear_installed ?? true,
 		authorized_keys_path: opts.authorized_keys_path ?? '/nonexistent/authorized_keys',
+		authorized_keys_uid: opts.authorized_keys_uid ?? 0,
+		dropbear_key_types: opts.dropbear_key_types ?? {
+			'ssh-ed25519': true, 'ssh-rsa': true,
+			'ecdsa-sha2-nistp256': true, 'ecdsa-sha2-nistp384': true, 'ecdsa-sha2-nistp521': true,
+			'sk-ssh-ed25519@openssh.com': true, 'sk-ecdsa-sha2-nistp256@openssh.com': true
+		},
 		chmod_config: (path) => { push(chmods, path); },
 		audit: (msg) => { push(audits, msg); },
 		now: () => 1700000000
@@ -1235,11 +1265,14 @@ print(sprintf('%J', res));
             blob = self._ssh_str(key_type) + self._ssh_str(bytes([(seed * 31 + i) & 0xff for i in range(32)]))
         elif key_type == 'ssh-rsa':
             exp = b'\x01\x00\x01'
-            mod = b'\x00' + bytes([(seed * 17 + i) & 0xff for i in range(128)])
+            tail = bytearray((seed * 17 + i) & 0xff for i in range(127))
+            tail[-1] |= 1
+            mod = b'\x00' + bytes([((seed * 17) & 0xff) | 0x80]) + bytes(tail)
             blob = self._ssh_str(key_type) + self._ssh_str(exp) + self._ssh_str(mod)
         elif key_type.startswith('ecdsa-sha2-'):
             curve = key_type.split('-', 2)[2]
-            point = b'\x04' + bytes([(seed * 13 + i) & 0xff for i in range(64)])
+            size = {'nistp256': 32, 'nistp384': 48, 'nistp521': 66}[curve]
+            point = b'\x04' + bytes([(seed * 13 + i) & 0xff for i in range(size * 2)])
             blob = self._ssh_str(key_type) + self._ssh_str(curve) + self._ssh_str(point)
         elif key_type == 'sk-ssh-ed25519@openssh.com':
             blob = self._ssh_str(key_type) + self._ssh_str(bytes([(seed * 23 + i) & 0xff for i in range(32)])) + self._ssh_str('ssh:')
@@ -1344,7 +1377,7 @@ print(sprintf('%J', {{ good_res, bad_res, override_long, override_dirty }}));
 let cfg = json({json.dumps(script_data)});
 
 // 1. Dropbear not installed -> graceful read, error on mutations.
-let env_uninstalled = make_env({{ dropbear_installed: false, authorized_keys_path: cfg.auth_keys_path }});
+let env_uninstalled = make_env({{ dropbear_installed: false, authorized_keys_path: cfg.auth_keys_path, authorized_keys_uid: {os.getuid()} }});
 let get_uninstalled = admins.ssh_get({{ ubus_rpc_session: 'sid_root_main_000000000000000001' }}, env_uninstalled.deps);
 let add_uninstalled = admins.ssh_key_add({{
 	ubus_rpc_session: 'sid_root_main_000000000000000001',
@@ -1366,6 +1399,7 @@ let set_uninstalled = admins.ssh_settings_set({{
 let env = make_env({{
 	dropbear_installed: true,
 	authorized_keys_path: cfg.auth_keys_path,
+	authorized_keys_uid: {os.getuid()},
 	uci: {{
 		rpcd: [
 			{{ '.name': 'root_login', '.type': 'login', username: 'root', password: '$p$root', read: ['*'], write: ['*'] }},
@@ -1506,8 +1540,17 @@ print(sprintf('%J', {{
                 'password_auth': True,
                 'root_password_auth': True,
                 'lan_only': False,
-                'interface': 'mgmt',
+                'interface': '',
                 'port': 2222,
+                'sections': [{
+                    'name': 'db0',
+                    'enable': True,
+                    'password_auth': True,
+                    'root_password_auth': True,
+                    'lan_only': False,
+                    'interface': '',
+                    'port': 2222,
+                }],
             })
 
             self.assertEqual(out['lockout_pw'], {'ok': False, 'error': 'ssh_lockout_no_keys'})
@@ -1550,10 +1593,10 @@ print(sprintf('%J', {{
             # Audit log sanitization: exact expected entries, zero raw key blobs or passwords.
             self.assertEqual(out['audits'], [
                 f"ssh_key_added actor=root type=ssh-ed25519 fp={k1['fp']}",
-                'ssh_settings_updated actor=root enable=1 password_auth=0 root_password_auth=0 lan_only=0',
+                'ssh_settings_updated actor=root enable=1 password_auth=0 root_password_auth=0 lan_only=0 scope=all',
                 f"ssh_key_added actor=root type=ssh-rsa fp={k2['fp']}",
                 f"ssh_key_deleted actor=root type=ssh-ed25519 fp={k1['fp']}",
-                'ssh_settings_updated actor=root enable=1 password_auth=1 root_password_auth=1 lan_only=0',
+                'ssh_settings_updated actor=root enable=1 password_auth=1 root_password_auth=1 lan_only=0 scope=all',
                 f"ssh_key_deleted actor=root type=ssh-rsa fp={k2['fp']}",
             ])
             audit_blob = '\n'.join(out['audits'])
@@ -1588,6 +1631,7 @@ let cfg = json({json.dumps(payload)});
 let root_sid = 'sid_root_main_000000000000000001';
 let env = make_env({{
     authorized_keys_path: cfg.path,
+    authorized_keys_uid: {os.getuid()},
     uci: {{
         rpcd: [ {{ '.name': 'root_login', '.type': 'login', username: 'root', password: '$p$root', read: ['*'], write: ['*'] }} ],
         'easywrt-admins': [],
@@ -1617,6 +1661,7 @@ let db_home = {{ ...env.store.data.dropbear[0] }};
 
 let env_missing = make_env({{
     authorized_keys_path: cfg.path,
+    authorized_keys_uid: {os.getuid()},
     uci: {{
         rpcd: [ {{ '.name': 'root_login', '.type': 'login', username: 'root', password: '$p$root', read: ['*'], write: ['*'] }} ],
         'easywrt-admins': [],
@@ -1634,6 +1679,7 @@ let db_missing = {{ ...env_missing.store.data.dropbear[0] }};
 
 let env_fail = make_env({{
     authorized_keys_path: cfg.path,
+    authorized_keys_uid: {os.getuid()},
     dropbear_reload_ok: false,
     uci: {{
         rpcd: [ {{ '.name': 'root_login', '.type': 'login', username: 'root', password: '$p$root', read: ['*'], write: ['*'] }} ],
@@ -1653,7 +1699,7 @@ let real = cfg.path + '.real';
 fs.writefile(real, cfg.k1_line + '\n');
 fs.unlink(cfg.path);
 fs.symlink(real, cfg.path);
-let env_link = make_env({{ authorized_keys_path: cfg.path }});
+let env_link = make_env({{ authorized_keys_path: cfg.path, authorized_keys_uid: {os.getuid()} }});
 let link_get = admins.ssh_get({{ ubus_rpc_session: root_sid }}, env_link.deps);
 let link_add = admins.ssh_key_add({{
     ubus_rpc_session: root_sid, current_password: 'RootPass123!', key: cfg.k2_line
@@ -1681,7 +1727,7 @@ print(sprintf('%J', {{
         self.assertTrue(out['deleted']['ok'])
         self.assertEqual(out['deleted']['count'], 1)
         self.assertIn(comment_line, out['after_delete'])
-        self.assertIn(option_line, out['after_delete'])
+        self.assertNotIn(option_line, out['after_delete'])
         self.assertNotIn(k1['line'], out['after_delete'].split('\n'))
         self.assertIn(k2['line'], out['after_delete'])
         self.assertEqual([k['fingerprint'] for k in out['after_delete_get']['keys']], [k2['fp']])
@@ -1705,7 +1751,7 @@ print(sprintf('%J', {{
         self.assertEqual(out['audits'], [
             f"ssh_key_added actor=root type=ssh-rsa fp={k2['fp']}",
             f"ssh_key_deleted actor=root type=ssh-ed25519 fp={k1['fp']}",
-            'ssh_settings_updated actor=root enable=1 password_auth=1 root_password_auth=1 lan_only=1',
+            'ssh_settings_updated actor=root enable=1 password_auth=1 root_password_auth=1 lan_only=1 scope=lan',
         ])
 
     def test_ssh_lan_only_detection_custom_restrictions_and_reload_recovery(self):
@@ -1873,6 +1919,309 @@ print(sprintf('%J', {
         self.assertEqual(out['reload_new_restored'], {'ok': False, 'error': 'reload_failed_restored'})
         self.assertEqual(out['db_new_restored_len'], 0)
         self.assertEqual(out['new_restored_reloads'], 2)
+
+    def test_ssh_wire_format_line_limit_and_unusable_keys(self):
+        ed = self._make_ssh_key('ssh-ed25519', seed=41)
+        rsa = self._make_ssh_key('ssh-rsa', seed=42)
+        p256 = self._make_ssh_key('ecdsa-sha2-nistp256', seed=43)
+        p384 = self._make_ssh_key('ecdsa-sha2-nistp384', seed=44)
+        p521 = self._make_ssh_key('ecdsa-sha2-nistp521', seed=45)
+        sk_ed = self._make_ssh_key('sk-ssh-ed25519@openssh.com', seed=46)
+        sk_ec = self._make_ssh_key('sk-ecdsa-sha2-nistp256@openssh.com', seed=47)
+
+        def b64(blob):
+            return base64.b64encode(blob).decode('ascii')
+
+        def wire(*parts):
+            return b''.join(self._ssh_str(p) for p in parts)
+
+        bad = {
+            'ed_trailing': 'ssh-ed25519 ' + b64(ed['blob'] + b'\x00'),
+            'ed_short': 'ssh-ed25519 ' + b64(wire('ssh-ed25519', b'\x01' * 31)),
+            'rsa_trailing': 'ssh-rsa ' + b64(rsa['blob'] + b'\x00'),
+            'rsa_even_exp': 'ssh-rsa ' + b64(wire('ssh-rsa', b'\x02', b'\x00' + b'\x81' + b'\x00' * 126)),
+            'rsa_leading_zero': 'ssh-rsa ' + b64(wire('ssh-rsa', b'\x01\x00\x01', b'\x00\x01' + b'\x00' * 126)),
+            'p256_trailing': 'ecdsa-sha2-nistp256 ' + b64(p256['blob'] + b'\x00'),
+            'p384_bad_point_len': 'ecdsa-sha2-nistp384 ' + b64(wire('ecdsa-sha2-nistp384', 'nistp384', b'\x04' + b'\x01' * 64)),
+            'p521_bad_point_len': 'ecdsa-sha2-nistp521 ' + b64(wire('ecdsa-sha2-nistp521', 'nistp521', b'\x04' + b'\x01' * 130)),
+            'ecdsa_wrong_curve': 'ecdsa-sha2-nistp256 ' + b64(wire('ecdsa-sha2-nistp256', 'nistp384', b'\x04' + b'\x01' * 64)),
+            'sk_ed_trailing': 'sk-ssh-ed25519@openssh.com ' + b64(sk_ed['blob'] + b'\x00'),
+            'sk_ec_trailing': 'sk-ecdsa-sha2-nistp256@openssh.com ' + b64(sk_ec['blob'] + b'\x00'),
+        }
+        good = [ed, rsa, p256, p384, p521, sk_ed, sk_ec]
+        base = ed['line']
+        line_4199 = base + ' ' + 'A' * (4199 - len(base) - 1)
+        line_4200 = base + ' ' + 'A' * (4200 - len(base) - 1)
+        self.assertEqual(len(line_4199), 4199)
+        self.assertEqual(len(line_4200), 4200)
+        with tempfile.TemporaryDirectory() as tmp:
+            auth = Path(tmp) / 'authorized_keys'
+            auth.write_text(line_4199 + '\n' + line_4200 + '\n')
+            auth.chmod(0o600)
+            payload = json.dumps({
+                'good': [k['line'] for k in good],
+                'bad': bad,
+                'line_4199': line_4199,
+                'line_4200': line_4200,
+                'auth': str(auth),
+            })
+            out = self.run_ucode(f"""
+let cfg = json({json.dumps(payload)});
+let good = [];
+for (let line in cfg.good)
+    push(good, admins.parse_ssh_public_key(line).ok);
+let bad = {{}};
+for (let name, line in cfg.bad)
+    bad[name] = admins.parse_ssh_public_key(line);
+let limit = {{
+    ok_4199: admins.parse_ssh_public_key(cfg.line_4199).ok,
+    ok_4200: admins.parse_ssh_public_key(cfg.line_4200).ok
+}};
+let env = make_env({{
+    authorized_keys_path: cfg.auth,
+    authorized_keys_uid: {os.getuid()},
+    uci: {{
+        rpcd: [ {{ '.name': 'root_login', '.type': 'login', username: 'root', password: '$p$root', read: ['*'], write: ['*'] }} ],
+        'easywrt-admins': [],
+        dropbear: [ {{ '.name': 'db0', '.type': 'dropbear', PasswordAuth: 'on', RootPasswordAuth: 'on' }} ]
+    }}
+}});
+let got = admins.ssh_get({{ ubus_rpc_session: 'sid_root_main_000000000000000001' }}, env.deps);
+let add_long = admins.ssh_key_add({{
+    ubus_rpc_session: 'sid_root_main_000000000000000001',
+    current_password: 'RootPass123!',
+    key: cfg.line_4200
+}}, env.deps);
+print(sprintf('%J', {{ good, bad, limit, got, add_long }}));
+""")
+            self.assertTrue(all(out['good']), out['good'])
+            for name, res in out['bad'].items():
+                self.assertFalse(res['ok'], f'expected rejection for {name}: {res}')
+                self.assertEqual(res['error'], 'invalid_ssh_key', name)
+            self.assertTrue(out['limit']['ok_4199'])
+            self.assertFalse(out['limit']['ok_4200'])
+            self.assertTrue(out['got']['ok'])
+            self.assertEqual(len(out['got']['keys']), 1)
+            self.assertEqual(out['got']['keys'][0]['fingerprint'], ed['fp'])
+            self.assertEqual(out['add_long'], {'ok': False, 'error': 'invalid_ssh_key'})
+
+    def test_ssh_key_type_detection_multi_section_lockout_and_disable(self):
+        ed = self._make_ssh_key('ssh-ed25519', seed=51, comment='ed@host')
+        ec = self._make_ssh_key('ecdsa-sha2-nistp256', seed=52, comment='ec@host')
+        sk = self._make_ssh_key('sk-ssh-ed25519@openssh.com', seed=53, comment='sk@host')
+        with tempfile.TemporaryDirectory() as tmp:
+            auth = Path(tmp) / 'authorized_keys'
+            auth.write_text(ed['line'] + '\n' + ec['line'] + '\n' + sk['line'] + '\n')
+            auth.chmod(0o600)
+            payload = json.dumps({
+                'auth': str(auth), 'ed': ed['line'], 'ec': ec['line'], 'sk': sk['line'],
+                'ed_fp': ed['fp'], 'ec_fp': ec['fp'], 'sk_fp': sk['fp'],
+            })
+            out = self.run_ucode(f"""
+import * as fs from 'fs';
+let cfg = json({json.dumps(payload)});
+let sid = 'sid_root_main_000000000000000001';
+let root_login = {{ '.name': 'root_login', '.type': 'login', username: 'root', password: '$p$root', read: ['*'], write: ['*'] }};
+let env = make_env({{
+    authorized_keys_path: cfg.auth,
+    authorized_keys_uid: {os.getuid()},
+    dropbear_key_types: {{ 'ssh-ed25519': true }},
+    uci: {{
+        rpcd: [ root_login ], 'easywrt-admins': [],
+        dropbear: [
+            {{ '.name': 'db0', '.type': 'dropbear', enable: '1', PasswordAuth: 'off', RootPasswordAuth: 'off' }},
+            {{ '.name': 'db1', '.type': 'dropbear', enable: '0', PasswordAuth: 'on', RootPasswordAuth: 'on' }}
+        ]
+    }}
+}});
+let got = admins.ssh_get({{ ubus_rpc_session: sid }}, env.deps);
+let del_ec = admins.ssh_key_delete({{ ubus_rpc_session: sid, current_password: 'RootPass123!', fingerprint: cfg.ec_fp }}, env.deps);
+let del_sk = admins.ssh_key_delete({{ ubus_rpc_session: sid, current_password: 'RootPass123!', fingerprint: cfg.sk_fp }}, env.deps);
+let del_ed_locked = admins.ssh_key_delete({{ ubus_rpc_session: sid, current_password: 'RootPass123!', fingerprint: cfg.ed_fp }}, env.deps);
+let disable = admins.ssh_settings_set({{ ubus_rpc_session: sid, current_password: 'RootPass123!', enable: false }}, env.deps);
+let db_after_disable = map(env.store.data.dropbear, (s) => s.enable);
+let enable_again = admins.ssh_settings_set({{ ubus_rpc_session: sid, current_password: 'RootPass123!', enable: true }}, env.deps);
+
+fs.writefile(cfg.auth, cfg.ec + '\\n' + cfg.sk + '\\n');
+let unsupported_pw_off = admins.ssh_settings_set({{ ubus_rpc_session: sid, current_password: 'RootPass123!', password_auth: false }}, env.deps);
+let unsupported_off = admins.ssh_settings_set({{ ubus_rpc_session: sid, current_password: 'RootPass123!', enable: false }}, env.deps);
+let after_off = map(env.store.data.dropbear, (s) => s.enable);
+
+let env_fail = make_env({{
+    authorized_keys_path: cfg.auth,
+    authorized_keys_uid: {os.getuid()},
+    dropbear_key_types: {{ 'ssh-ed25519': true }},
+    uci: {{
+        rpcd: [ root_login ], 'easywrt-admins': [],
+        dropbear: [ {{ '.name': 'db0', '.type': 'dropbear', enable: '1', PasswordAuth: 'on', RootPasswordAuth: 'on' }} ]
+    }}
+}});
+env_fail.deps.dropbear_key_types = () => null;
+let detect_fail_pw_off = admins.ssh_settings_set({{ ubus_rpc_session: sid, current_password: 'RootPass123!', password_auth: false }}, env_fail.deps);
+
+print(sprintf('%J', {{
+    got, del_ec, del_sk, del_ed_locked, disable, db_after_disable, enable_again,
+    unsupported_pw_off, unsupported_off, after_off, detect_fail_pw_off
+}}));
+""")
+            keys = {k['fingerprint']: k for k in out['got']['keys']}
+            self.assertTrue(keys[ed['fp']]['usable'])
+            self.assertFalse(keys[ec['fp']]['usable'])
+            self.assertFalse(keys[sk['fp']]['usable'])
+            self.assertEqual(out['del_ec'], {'ok': True, 'deleted': ec['fp'], 'count': 2})
+            self.assertEqual(out['del_sk'], {'ok': True, 'deleted': sk['fp'], 'count': 1})
+            self.assertEqual(out['del_ed_locked'], {'ok': False, 'error': 'ssh_lockout_last_key'})
+            self.assertTrue(out['disable']['ok'])
+            self.assertEqual(out['db_after_disable'], ['0', '0'])
+            self.assertFalse(out['disable']['settings']['enable'])
+            self.assertTrue(out['enable_again']['ok'])
+            self.assertEqual(out['unsupported_pw_off'], {'ok': False, 'error': 'ssh_lockout_no_keys'})
+            self.assertTrue(out['unsupported_off']['ok'])
+            self.assertEqual(out['after_off'], ['0', '0'])
+            self.assertEqual(out['detect_fail_pw_off'], {'ok': False, 'error': 'ssh_lockout_no_keys'})
+
+    def test_ssh_lan_detection_refuses_missing_and_preserves_restricted_listener(self):
+        out = self.run_ucode(r"""
+let sid = 'sid_root_main_000000000000000001';
+let root_login = { '.name': 'root_login', '.type': 'login', username: 'root', password: '$p$root', read: ['*'], write: ['*'] };
+let env = make_env({
+    uci: {
+        rpcd: [ root_login ], 'easywrt-admins': [],
+        dropbear: [ { '.name': 'db0', '.type': 'dropbear', PasswordAuth: 'on', RootPasswordAuth: 'on', Interface: 'wan' } ],
+        network: [
+            { '.name': 'wan', '.type': 'interface', device: 'br-wan', proto: 'dhcp' },
+            { '.name': 'guest', '.type': 'interface', device: 'br-guest', proto: 'static' }
+        ]
+    }
+});
+let res = admins.ssh_settings_set({
+    ubus_rpc_session: sid, current_password: 'RootPass123!', lan_only: true, replace_interface: true
+}, env.deps);
+let db = { ...env.store.data.dropbear[0] };
+let env_empty_lan = make_env({
+    uci: {
+        rpcd: [ root_login ], 'easywrt-admins': [],
+        dropbear: [ { '.name': 'db0', '.type': 'dropbear', PasswordAuth: 'on', RootPasswordAuth: 'on' } ],
+        network: [ { '.name': 'lan', '.type': 'interface', proto: 'static' } ]
+    }
+});
+let res_empty = admins.ssh_settings_set({
+    ubus_rpc_session: sid, current_password: 'RootPass123!', lan_only: true
+}, env_empty_lan.deps);
+print(sprintf('%J', { res, db, res_empty }));
+""")
+        self.assertEqual(out['res'], {'ok': False, 'error': 'lan_interface_missing'})
+        self.assertEqual(out['db']['Interface'], 'wan')
+        self.assertEqual(out['res_empty'], {'ok': False, 'error': 'lan_interface_missing'})
+
+    def test_ssh_multi_section_aggregates_and_enabled_section_guards(self):
+        ed = self._make_ssh_key('ssh-ed25519', seed=71)
+        with tempfile.TemporaryDirectory() as tmp:
+            auth = Path(tmp) / 'authorized_keys'
+            auth.write_text(ed['line'] + '\n')
+            auth.chmod(0o600)
+            payload = json.dumps({'auth': str(auth), 'ed_fp': ed['fp']})
+            out = self.run_ucode(f"""
+import * as fs from 'fs';
+let cfg = json({json.dumps(payload)});
+let sid = 'sid_root_main_000000000000000001';
+let root_login = {{ '.name': 'root_login', '.type': 'login', username: 'root', password: '$p$root', read: ['*'], write: ['*'] }};
+function make(sections) {{
+    return make_env({{
+        authorized_keys_path: cfg.auth,
+        authorized_keys_uid: {os.getuid()},
+        uci: {{ rpcd: [ root_login ], 'easywrt-admins': [], dropbear: sections }}
+    }});
+}}
+let all_disabled = make([
+    {{ '.name': 'db0', '.type': 'dropbear', enable: '0', PasswordAuth: 'on', RootPasswordAuth: 'on' }},
+    {{ '.name': 'db1', '.type': 'dropbear', enable: '0', PasswordAuth: 'on', RootPasswordAuth: 'on' }}
+]);
+let disabled_get = admins.ssh_get({{ ubus_rpc_session: sid }}, all_disabled.deps);
+
+// Split password auth across two enabled sections must not count as password login available.
+let split = make([
+    {{ '.name': 'db0', '.type': 'dropbear', enable: '1', PasswordAuth: 'on', RootPasswordAuth: 'off' }},
+    {{ '.name': 'db1', '.type': 'dropbear', enable: '1', PasswordAuth: 'off', RootPasswordAuth: 'on' }}
+]);
+let split_get = admins.ssh_get({{ ubus_rpc_session: sid }}, split.deps);
+let split_delete = admins.ssh_key_delete({{ ubus_rpc_session: sid, current_password: 'RootPass123!', fingerprint: cfg.ed_fp }}, split.deps);
+
+// One enabled section with both password logins on allows deleting the last key.
+let available = make([
+    {{ '.name': 'db0', '.type': 'dropbear', enable: '1', PasswordAuth: 'on', RootPasswordAuth: 'off' }},
+    {{ '.name': 'db1', '.type': 'dropbear', enable: '1', PasswordAuth: 'on', RootPasswordAuth: 'on' }}
+]);
+let available_delete = admins.ssh_key_delete({{ ubus_rpc_session: sid, current_password: 'RootPass123!', fingerprint: cfg.ed_fp }}, available.deps);
+
+print(sprintf('%J', {{ disabled_get, split_get, split_delete, available_delete }}));
+""")
+            self.assertFalse(out['disabled_get']['settings']['enable'])
+            self.assertEqual(len(out['disabled_get']['settings']['sections']), 2)
+            self.assertTrue(out['split_get']['settings']['enable'])
+            self.assertTrue(out['split_get']['settings']['password_auth'])
+            self.assertTrue(out['split_get']['settings']['root_password_auth'])
+            self.assertEqual(out['split_delete'], {'ok': False, 'error': 'ssh_lockout_last_key'})
+            self.assertEqual(out['available_delete'], {'ok': True, 'deleted': ed['fp'], 'count': 0})
+
+    def test_ssh_settings_commit_failure_removes_new_section(self):
+        out = self.run_ucode(r"""
+let sid = 'sid_root_main_000000000000000001';
+let root_login = { '.name': 'root_login', '.type': 'login', username: 'root', password: '$p$root', read: ['*'], write: ['*'] };
+let env = make_env({
+    uci: { rpcd: [ root_login ], 'easywrt-admins': [], dropbear: [] }
+});
+env.store.fail_commit_box.cfg = 'dropbear';
+let res = admins.ssh_settings_set({
+    ubus_rpc_session: sid, current_password: 'RootPass123!', enable: false
+}, env.deps);
+print(sprintf('%J', { res, sections: env.store.data.dropbear ?? [] }));
+""")
+        self.assertEqual(out['res'], {'ok': False, 'error': 'commit_failed'})
+        self.assertEqual(out['sections'], [])
+
+    def test_ssh_settings_commit_revert_and_authorized_keys_owner_mode(self):
+        k = self._make_ssh_key('ssh-ed25519', seed=61)
+        with tempfile.TemporaryDirectory() as tmp:
+            auth = Path(tmp) / 'authorized_keys'
+            auth.write_text(k['line'] + '\n')
+            auth.chmod(0o600)
+            payload = json.dumps({'auth': str(auth)})
+            out = self.run_ucode(f"""
+import * as fs from 'fs';
+let cfg = json({json.dumps(payload)});
+let sid = 'sid_root_main_000000000000000001';
+let root_login = {{ '.name': 'root_login', '.type': 'login', username: 'root', password: '$p$root', read: ['*'], write: ['*'] }};
+let env = make_env({{
+    authorized_keys_path: cfg.auth,
+    authorized_keys_uid: {os.getuid()},
+    uci: {{
+        rpcd: [ root_login ], 'easywrt-admins': [],
+        dropbear: [ {{ '.name': 'db0', '.type': 'dropbear', enable: '1', PasswordAuth: 'on', RootPasswordAuth: 'on' }} ]
+    }}
+}});
+env.store.fail_commit_box.cfg = 'dropbear';
+let commit_fail = admins.ssh_settings_set({{ ubus_rpc_session: sid, current_password: 'RootPass123!', enable: false }}, env.deps);
+let after = {{ ...env.store.data.dropbear[0] }};
+env.store.fail_commit_box.cfg = null;
+let good = admins.ssh_get({{ ubus_rpc_session: sid }}, env.deps);
+fs.chmod(cfg.auth, 0o666);
+let writable = admins.ssh_get({{ ubus_rpc_session: sid }}, env.deps);
+fs.chmod(cfg.auth, 0o644);
+let readable = admins.ssh_get({{ ubus_rpc_session: sid }}, env.deps);
+fs.chmod(cfg.auth, 0o600);
+let wrong_owner = make_env({{ authorized_keys_path: cfg.auth, authorized_keys_uid: {os.getuid() + 1}, uci: env.store.data }});
+let owner_bad = admins.ssh_get({{ ubus_rpc_session: sid }}, wrong_owner.deps);
+print(sprintf('%J', {{ commit_fail, after, good, writable, readable, owner_bad }}));
+""")
+            self.assertEqual(out['commit_fail'], {'ok': False, 'error': 'commit_failed'})
+            self.assertEqual(out['after']['PasswordAuth'], 'on')
+            self.assertEqual(out['after']['RootPasswordAuth'], 'on')
+            self.assertNotEqual(out['after'].get('enable'), '0')
+            self.assertTrue(out['good']['ok'])
+            self.assertEqual(out['writable'], {'ok': False, 'error': 'unsafe_authorized_keys'})
+            self.assertTrue(out['readable']['ok'])
+            self.assertEqual(out['owner_bad'], {'ok': False, 'error': 'unsafe_authorized_keys'})
 
     def test_ucode_2410_and_2512_export_function_syntax(self):
         for rel in ('admins.uc', 'timeline.uc'):
