@@ -1132,7 +1132,7 @@ return view.extend({
 		]);
 		this.atBox = E('section', { class: 'ew-tl-at', hidden: '' });
 		this.usbNote = E('p', { class: 'ew-tl-nohistory', role: 'status', hidden: '' }, [
-			_('The approved drive is missing. New history is kept on the router and saved to the drive when it returns. A power cut before then can lose up to a day of it.')
+			_('The approved drive is missing. New history is kept on the router, if there is room, and saved to the drive when it returns. A power cut before then can lose a day or more of it.')
 		]);
 		this.noHistory = E('p', { class: 'ew-tl-nohistory', hidden: '' }, [
 			_('To see past device states, turn on Keep timeline events in '),

@@ -142,7 +142,7 @@ function collectionSettings(status, refresh) {
 		} else if (missing) {
 			if (!s.running) message = _('The approved drive is missing and nothing is being recorded.');
 			else if (typeof s.pending !== 'boolean') message = _('The approved drive is missing. History is not being saved.');
-			else message = _('The approved drive is missing. New history is kept on the router and saved to the drive when it returns. A power cut before then can lose up to a day of it.');
+			else message = _('The approved drive is missing. New history is kept on the router, if there is room, and saved to the drive when it returns. A power cut before then can lose a day or more of it.');
 		} else if (s.running && s.usb && s.pending === true) {
 			message = _('Waiting to add history kept in memory to the drive.');
 		} else if (s.running) {

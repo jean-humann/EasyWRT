@@ -309,7 +309,7 @@ test('collection settings describe missing drive, pending and last save', async 
 	assert.match(copy, /approved drive is missing/);
 	assert.match(copy, /kept on the router/);
 	assert.match(copy, /saved to the drive when it returns/);
-	assert.match(copy, /power cut before then can lose up to a day/);
+	assert.match(copy, /power cut before then can lose a day or more/);
 	assert.doesNotMatch(copy, /Collection is running/);
 
 	copy = read({ ...base, events: false, regions: true });
