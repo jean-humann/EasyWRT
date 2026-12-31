@@ -794,7 +794,7 @@ return view.extend({
 					return setErr(_('Enter your current password to confirm.'));
 				setErr('');
 				actionBtn.disabled = true;
-				Promise.resolve().then(() => callUpdate(acc.username, null, null, disabling, currentPw)).then((res) => {
+				Promise.resolve().then(() => callUpdate(acc.username, undefined, undefined, disabling, currentPw)).then((res) => {
 					if (res?.ok) {
 						if (dlg?.current())
 							dlg.close();

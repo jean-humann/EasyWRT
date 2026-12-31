@@ -122,9 +122,39 @@ async function mountAdminsView({
 		}
 	};
 
+	const RPC_ARGS = {
+		whoami: {},
+		change_my_password: { current_password: '', new_password: '' },
+		list: {},
+		create: { username: '', password: '', role: '', display_name: '', current_password: '' },
+		update: { username: '', role: '', display_name: '', disabled: false, current_password: '' },
+		reset_password: { username: '', new_password: '', current_password: '' },
+		delete: { username: '', current_password: '' },
+		sessions: {},
+		revoke_session: { session_ref: '', allow_current: false },
+		revoke_other_sessions: {},
+		set_timeout: { timeout: 0 }
+	};
 	const rpc = {
-		declare: ({ object, method }) => async (...args) => {
-			rpcCalls.push({ object, method, args });
+		declare: ({ object, method, params = [] }) => async (...args) => {
+			const sent = {};
+			const spec = RPC_ARGS[method];
+			if (spec) {
+				params.forEach((name, i) => {
+					const value = args[i];
+					if (value === undefined)
+						return;
+					if (value === null)
+						throw new Error(`rpc ${method}.${name}: null is invalid`);
+					if (!(name in spec))
+						throw new Error(`rpc ${method}: unexpected argument ${name}`);
+					const expected = typeof spec[name];
+					if (typeof value !== expected || (expected === 'number' && !Number.isInteger(value)))
+						throw new Error(`rpc ${method}.${name}: expected ${expected}`);
+					sent[name] = value;
+				});
+			}
+			rpcCalls.push({ object, method, args, sent });
 			if (handlers[method]) return handlers[method](args, state);
 			if (method === 'list') {
 				return {
@@ -421,8 +451,10 @@ test('Account create, edit, disable, reset password, and delete require step-up 
 	assert.equal(h.getModal(), null);
 	const toggleCall = h.rpcCalls.filter((c) => c.method === 'update')[1];
 	assert.equal(toggleCall.args[0], 'alice');
-	assert.equal(toggleCall.args[1], null);
-	assert.equal(toggleCall.args[2], null);
+	assert.equal(toggleCall.args[1], undefined);
+	assert.equal(toggleCall.args[2], undefined);
+	assert.equal('role' in toggleCall.sent, false);
+	assert.equal('display_name' in toggleCall.sent, false);
 	assert.equal(toggleCall.args[3], true);
 
 	// 4. Reset password for alice.
@@ -583,7 +615,9 @@ test('Enable/disable sends only enabled state and cannot restore a stale role or
 	modal.querySelector('form').dispatchEvent(new h.window.Event('submit', { cancelable: true }));
 	await flush();
 	const call = h.rpcCalls.find((c) => c.method === 'update');
-	assert.deepEqual(call.args, ['bob', null, null, false, 'RootPass123!']);
+	assert.deepEqual(call.sent, { username: 'bob', disabled: false, current_password: 'RootPass123!' });
+	assert.equal('role' in call.sent, false);
+	assert.equal('display_name' in call.sent, false);
 	const bob = h.state.accounts.find((a) => a.username === 'bob');
 	assert.equal(bob.role, 'viewer');
 	assert.equal(bob.display_name, 'New Name');
