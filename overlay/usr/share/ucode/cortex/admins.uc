@@ -442,11 +442,44 @@ function infer_role(username, login, meta) {
 	let w = as_list(login?.write);
 	if (list_contains(r, '*') && list_contains(w, '*'))
 		return 'admin';
-	if (type(meta?.role) == 'string' && ROLE_ACLS[meta.role])
+	if (type(meta?.role) == 'string' && ROLE_ACLS[meta.role] && meta.role != 'admin')
 		return meta.role;
 	if (length(w) == 0 || (length(w) == 1 && w[0] == 'easywrt-self'))
 		return 'viewer';
 	return 'network_admin';
+}
+
+function has_usable_password(username, login, meta, d) {
+	if (type(login) != 'object' || login == null)
+		return false;
+	let disabled = username == 'root' ? (login.password == '!')
+		: (is_bool_true(meta?.disabled) || login.password == '!');
+	if (disabled)
+		return false;
+	let stored = login.password;
+	if (stored == null && username == 'root')
+		stored = '$p$root';
+	if (type(stored) != 'string' || !length(stored))
+		return false;
+	if (stored == '!' || stored == '*' || stored == 'x' || substr(stored, 0, 1) == '!')
+		return false;
+	if (substr(stored, 0, 3) == '$p$') {
+		let shadow_user = substr(stored, 3);
+		if (!validate_username(shadow_user, true).ok)
+			return false;
+		let pwdp = d.getspnam(shadow_user)?.pwdp;
+		return type(pwdp) == 'string' && length(pwdp) && pwdp != '!' && pwdp != '*' &&
+			substr(pwdp, 0, 1) != '!';
+	}
+	return substr(stored, 0, 1) == '$';
+}
+
+function has_admin_access(username, login, meta, d) {
+	if (!has_usable_password(username, login, meta, d))
+		return false;
+	let r = as_list(login?.read);
+	let w = as_list(login?.write);
+	return list_contains(r, '*') && list_contains(w, '*');
 }
 
 function load_state(c) {
@@ -513,13 +546,12 @@ function all_accounts(state, session_counts, current_user) {
 	return out;
 }
 
-function active_admin_count(accounts, state) {
+function active_admin_count(accounts, state, d) {
 	let n = 0;
-	let has_logins = length(keys(state?.logins ?? {})) > 0;
 	for (let a in accounts) {
-		if (a.role != 'admin' || a.disabled)
+		if (a.role != 'admin')
 			continue;
-		if (a.username == 'root' && has_logins && !state.logins['root'])
+		if (!has_admin_access(a.username, state?.logins?.[a.username], state?.metas?.[a.username], d))
 			continue;
 		n++;
 	}
@@ -858,8 +890,9 @@ export function update(args, overrides) {
 		if (next_role != 'admin')
 			return { ok: false, error: 'cannot_demote_self' };
 	}
-	if (cur.role == 'admin' && !cur.disabled && (next_role != 'admin' || next_disabled)) {
-		if (active_admin_count(accounts, auth.state) <= 1)
+	if (has_admin_access(username, auth.state.logins[username], auth.state.metas[username], d) &&
+	    (next_role != 'admin' || next_disabled)) {
+		if (active_admin_count(accounts, auth.state, d) <= 1)
 			return { ok: false, error: 'last_admin' };
 	}
 
@@ -1048,7 +1081,8 @@ export function remove_account(args, overrides) {
 	let cur = find_account(accounts, username);
 	if (!cur)
 		return { ok: false, error: 'not_found' };
-	if (cur.role == 'admin' && !cur.disabled && active_admin_count(accounts, auth.state) <= 1)
+	if (has_admin_access(username, auth.state.logins[username], auth.state.metas[username], d) &&
+	    active_admin_count(accounts, auth.state, d) <= 1)
 		return { ok: false, error: 'last_admin' };
 
 	let pre_sessions = list_all_sessions(d);

@@ -714,6 +714,36 @@ print(sprintf('%J', { locked_root_list, add_dis, dis_backup, self_dem, dem_ok })
         self.assertEqual(out['self_dem'], {'ok': False, 'error': 'cannot_demote_self'})
         self.assertTrue(out['dem_ok']['ok'])
 
+    def test_last_admin_guard_uses_real_rpcd_access(self):
+        out = self.run_ucode(r'''
+let env = make_env({
+	uci: {
+		rpcd: [
+			{ '.name': 'narrow_login', '.type': 'login', username: 'narrow', password: fake_crypt('NarrowPass123!', '$6$narrowsalt0000001$'), read: [ 'easywrt-self' ], write: [ 'easywrt-self' ] },
+			{ '.name': 'shadow_login', '.type': 'login', username: 'shadow', password: '$p$ghost', read: [ '*' ], write: [ '*' ] }
+		],
+		'easywrt-admins': [
+			{ '.name': 'narrow_meta', '.type': 'account', username: 'narrow', role: 'admin', disabled: '0' },
+			{ '.name': 'shadow_meta', '.type': 'account', username: 'shadow', role: 'admin', disabled: '0' }
+		]
+	},
+	sessions: {
+		'sid_root': { timeout: 3600, expires: 3500, data: { username: 'root' } }
+	},
+	shadow: { root: { pwdp: fake_crypt('RootPass123!', '$6$rootsalt00000001$') }, ghost: { pwdp: '!' } }
+});
+let listed = admins.list({ ubus_rpc_session: 'sid_root' }, env.deps);
+let del_narrow = admins.remove_account({ ubus_rpc_session: 'sid_root', current_password: 'RootPass123!', username: 'narrow' }, env.deps);
+let del_shadow = admins.remove_account({ ubus_rpc_session: 'sid_root', current_password: 'RootPass123!', username: 'shadow' }, env.deps);
+let roles = {};
+for (let a in listed.accounts) roles[a.username] = a.role;
+print(sprintf('%J', { roles, del_narrow, del_shadow, remaining: map(env.store.data.rpcd, (s) => s.username) }));
+''')
+        self.assertEqual(out['roles']['narrow'], 'viewer')
+        self.assertTrue(out['del_narrow']['ok'])
+        self.assertTrue(out['del_shadow']['ok'])
+        self.assertEqual(out['remaining'], [])
+
     def test_sessions_opaque_refs_revoke_and_timeout(self):
         out = self.run_ucode(r'''
 let secret_sid_1 = 'a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4';
@@ -957,7 +987,7 @@ let env = make_env({
 	uci: {
 		rpcd: [
 			{ '.name': 'root_login', '.type': 'login', username: 'root', password: root_hash, read: [ '*' ], write: [ '*' ] },
-			{ '.name': 'bob_login', '.type': 'login', username: 'bob', password: '$p$root', read: [ 'easywrt-read' ], write: [] }
+			{ '.name': 'bob_login', '.type': 'login', username: 'bob', password: '$p$root', read: [ '*' ], write: [ '*' ] }
 		],
 		'easywrt-admins': [
 			{ '.name': 'root_meta', '.type': 'account', username: 'root', role: 'admin', display_name: 'Root', disabled: '0' },
