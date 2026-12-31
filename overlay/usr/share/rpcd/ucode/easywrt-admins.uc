@@ -47,7 +47,7 @@ function dispatch(req, fn) {
 					return null;
 				},
 				reload_rpcd: () => { need_reload = true; },
-				reload_dropbear: () => system('/etc/init.d/dropbear reload >/dev/null 2>&1 </dev/null') == 0
+				reload_dropbear: () => system([ '/bin/sh', '-c', 'exec /etc/init.d/dropbear reload >/dev/null 2>&1 </dev/null' ], 10000) == 0
 			};
 
 			let result = fn(a, deps);
@@ -124,7 +124,7 @@ return { 'easywrt.admins': {
 		call: (req) => dispatch(req, (a, d) => admins.ssh_key_delete(a, d))
 	},
 	ssh_settings_set: {
-		args: { enable: true, password_auth: true, root_password_auth: true, lan_only: false, current_password: '' },
+		args: { enable: true, password_auth: true, root_password_auth: true, lan_only: false, current_password: '', replace_interface: false },
 		call: (req) => dispatch(req, (a, d) => admins.ssh_settings_set(a, d))
 	}
 } };

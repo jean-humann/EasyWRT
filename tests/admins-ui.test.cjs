@@ -641,7 +641,7 @@ test('SSH Access tab manages keys, enforces 0-key and last-key anti-lockout guar
 	submit(sshForm);
 	await flush();
 	const setCall = h.rpcCalls.find((c) => c.method === 'ssh_settings_set');
-	assert.deepEqual(setCall.args, [true, false, false, true, 'RootPass123!']);
+	assert.deepEqual(setCall.args, [true, false, false, true, 'RootPass123!', false]);
 
 	// Now with 1 key + password auth off: Remove button is disabled with anti-lockout note!
 	const delBtnLocked = h.root.querySelector(`[data-action="delete-ssh-key"][data-fp="${fp1}"]`);
@@ -700,6 +700,48 @@ test('SSH Access tab reports unsafe authorized keys and missing LAN interface er
 	assert.match(form.querySelector('.ew-adm-timeout-msg').textContent, /No LAN network interface was found/);
 });
 
+test('SSH Access tab shows custom restrictions, requires explicit replacement, and reports reload recovery states', async () => {
+	const fp1 = 'SHA256:0123456789abcdefghijklmnopqrstuvwxyzABCDEFG';
+	const h = await mountAdminsView({
+		url: 'https://router.test/cgi-bin/luci/admin/admins#ssh',
+		ssh: {
+			installed: true,
+			available: true,
+			keys: [ { type: 'ssh-ed25519', comment: 'work@laptop', fingerprint: fp1 } ],
+			settings: { enable: true, password_auth: true, root_password_auth: true, lan_only: false, interface: 'wan', port: 22 }
+		},
+		handlers: {
+			ssh_settings_set: (args) => ({ ok: false, error: args[5] ? 'reload_failed_not_running' : 'custom_interface_conflict' })
+		}
+	});
+	const note = h.root.querySelector('[data-custom-restriction="1"]');
+	assert.ok(note);
+	assert.match(note.textContent, /Custom restriction.*wan/);
+	const form = h.root.querySelector('form[data-form="ssh-settings"]');
+	const lanCb = form.querySelector('input[name="lan_only"]');
+	const replaceWrap = form.querySelector('[data-replace-interface="1"]');
+	const replaceCb = form.querySelector('input[name="replace_interface"]');
+	assert.equal(lanCb.checked, false);
+	assert.equal(replaceWrap.hidden, true);
+	lanCb.checked = true;
+	lanCb.dispatchEvent(new h.window.Event('change'));
+	assert.equal(replaceWrap.hidden, false);
+	form.querySelector('input[name="current_password"]').value = 'RootPass123!';
+	form.dispatchEvent(new h.window.Event('submit', { cancelable: true }));
+	await flush();
+	assert.equal(h.rpcCalls.filter((c) => c.method === 'ssh_settings_set').length, 0);
+	assert.match(form.querySelector('.ew-adm-timeout-msg').textContent, /custom interface/i);
+	replaceCb.checked = true;
+	form.dispatchEvent(new h.window.Event('submit', { cancelable: true }));
+	await flush();
+	const call = h.rpcCalls.find((c) => c.method === 'ssh_settings_set');
+	assert.deepEqual(call.args, [true, true, true, true, 'RootPass123!', true]);
+	const msg = form.querySelector('.ew-adm-timeout-msg').textContent;
+	assert.match(msg, /restored on disk/);
+	assert.match(msg, /still did not reload/);
+	assert.doesNotMatch(msg, /reloaded successfully/);
+});
+
 test('Read-only ACL mode shows read-only notice and hides all mutators across Accounts, Sessions, and SSH Access tabs', async () => {
 	const fp1 = 'SHA256:0123456789abcdefghijklmnopqrstuvwxyzABCDEFG';
 	const h = await mountAdminsView({
@@ -732,7 +774,7 @@ test('Read-only ACL mode shows read-only notice and hides all mutators across Ac
 	assert.equal(h.root.querySelector('[data-action="delete-ssh-key"]'), null);
 	assert.equal(h.root.querySelector('[data-action="save-ssh-settings"]'), null);
 	assert.equal(h.root.querySelector('input[name="current_password"]'), null);
-	for (const name of ['enable', 'password_auth', 'root_password_auth', 'lan_only'])
+	for (const name of ['enable', 'password_auth', 'root_password_auth', 'lan_only', 'replace_interface'])
 		assert.equal(h.root.querySelector(`input[name="${name}"]`).disabled, true);
 });
 

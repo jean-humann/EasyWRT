@@ -444,7 +444,7 @@ function default_dropbear_installed() {
 function default_reload_dropbear() {
 	if (!fs.access('/etc/init.d/dropbear', 'x'))
 		return false;
-	return system('/etc/init.d/dropbear reload >/dev/null 2>&1 </dev/null') == 0;
+	return system([ '/bin/sh', '-c', 'exec /etc/init.d/dropbear reload >/dev/null 2>&1 </dev/null' ], 10000) == 0;
 }
 
 function clean_audit_line(val) {
@@ -1338,49 +1338,83 @@ function list_uci_values(v) {
 	return [];
 }
 
-function resolve_lan_interface(c) {
+function resolve_lan_network(c) {
 	let nets = {};
 	c.foreach('network', 'interface', (s) => {
 		if (type(s) == 'object' && type(s['.name']) == 'string' && length(s['.name']))
 			nets[s['.name']] = s;
 	});
-	if (nets['lan'])
-		return 'lan';
-	let lan_zone = [];
-	c.foreach('firewall', 'zone', (z) => {
-		let n = lc(type(z?.name) == 'string' ? z.name : '');
-		if (n == 'lan' || match(n, /^lan/))
-			for (let net in list_uci_values(z.network))
-				push(lan_zone, net);
-	});
-	for (let name in lan_zone)
-		if (nets[name])
-			return name;
-	for (let name, s in nets) {
-		let devs = [ ...list_uci_values(s.device), ...list_uci_values(s.ifname) ];
-		for (let d in devs)
-			if (d == 'br-lan')
-				return name;
+	let name = null;
+	if (nets['lan']) {
+		name = 'lan';
+	} else {
+		let lan_zone = [];
+		c.foreach('firewall', 'zone', (z) => {
+			let n = lc(type(z?.name) == 'string' ? z.name : '');
+			if (n == 'lan' || match(n, /^lan/))
+				for (let net in list_uci_values(z.network))
+					push(lan_zone, net);
+		});
+		for (let net in lan_zone) {
+			if (nets[net]) {
+				name = net;
+				break;
+			}
+		}
+		if (!name) {
+			for (let net, s in nets) {
+				let devs = [ ...list_uci_values(s.device), ...list_uci_values(s.ifname) ];
+				for (let d in devs) {
+					if (d == 'br-lan') {
+						name = net;
+						break;
+					}
+				}
+				if (name)
+					break;
+			}
+		}
+		if (!name) {
+			for (let net, s in nets) {
+				if (net == 'loopback' || s.disabled == '1')
+					continue;
+				let lname = lc(net);
+				if (match(lname, /^(wan|wwan|usbwan|pppoe|gpon|modem)/))
+					continue;
+				let proto = lc(type(s.proto) == 'string' ? s.proto : '');
+				if (proto == 'dhcp' || proto == 'dhcpv6' || proto == 'pppoe' || proto == 'ppp')
+					continue;
+				let devs = [ ...list_uci_values(s.device), ...list_uci_values(s.ifname) ];
+				let bridge = false;
+				for (let d in devs)
+					if (match(lc(d), /^br-/))
+						bridge = true;
+				if (bridge) {
+					name = net;
+					break;
+				}
+			}
+		}
 	}
-	let candidate = null;
-	for (let name, s in nets) {
-		if (name == 'loopback' || s.disabled == '1')
-			continue;
-		let lname = lc(name);
-		if (match(lname, /^(wan|wwan|usbwan|pppoe|gpon|modem|modem)/))
-			continue;
-		let proto = lc(type(s.proto) == 'string' ? s.proto : '');
-		if (proto == 'dhcp' || proto == 'dhcpv6' || proto == 'pppoe' || proto == 'ppp')
-			continue;
-		let devs = [ ...list_uci_values(s.device), ...list_uci_values(s.ifname) ];
-		let bridge = false;
-		for (let d in devs)
-			if (match(lc(d), /^br-/))
-				bridge = true;
-		if (bridge && !candidate)
-			candidate = name;
-	}
-	return candidate;
+	if (!name)
+		return null;
+	let s = nets[name] ?? {};
+	let devices = [];
+	for (let d in [ ...list_uci_values(s.device), ...list_uci_values(s.ifname) ])
+		push(devices, d);
+	if (type(s.type) == 'string' && s.type == 'bridge' && !list_contains(devices, 'br-' + name))
+		push(devices, 'br-' + name);
+	return { name: name, devices: devices };
+}
+
+function is_lan_restriction(iface, option, lan) {
+	if (!lan || type(iface) != 'string' || !length(iface))
+		return false;
+	if (iface == lan.name)
+		return true;
+	if (option == 'DirectInterface')
+		return list_contains(lan.devices, iface);
+	return false;
 }
 
 function read_authorized_keys(path) {
@@ -1507,12 +1541,14 @@ function load_dropbear_settings(c) {
 	} else if (type(sec?.Interface) == 'string' && !has_any_ctrl(sec.Interface)) {
 		iface = trim(sec.Interface);
 	}
+	let lan = resolve_lan_network(c);
+	let lan_only = is_lan_restriction(iface, opt, lan);
 	return {
 		sec_name: sec?.['.name'] ?? null,
 		enable: parse_uci_bool(sec?.enable, true),
 		password_auth: parse_uci_bool(sec?.PasswordAuth, true),
 		root_password_auth: parse_uci_bool(sec?.RootPasswordAuth, true),
-		lan_only: length(iface) > 0,
+		lan_only: lan_only,
 		interface: iface,
 		interface_option: opt,
 		port: parse_port(sec?.Port)
@@ -1661,6 +1697,7 @@ export function ssh_settings_set(args, overrides) {
 	let next_pw = args?.password_auth != null ? parse_uci_bool(args.password_auth, cur.password_auth) : cur.password_auth;
 	let next_root_pw = args?.root_password_auth != null ? parse_uci_bool(args.root_password_auth, cur.root_password_auth) : cur.root_password_auth;
 	let next_lan_only = args?.lan_only != null ? parse_uci_bool(args.lan_only, cur.lan_only) : cur.lan_only;
+	let replace_interface = is_bool_true(args?.replace_interface);
 
 	if (!next_pw || !next_root_pw) {
 		let entries = read_authorized_keys(d.authorized_keys_path);
@@ -1671,15 +1708,19 @@ export function ssh_settings_set(args, overrides) {
 	}
 
 	let next_iface = cur.interface;
+	let interface_change = false;
 	if (args?.lan_only != null && next_lan_only != cur.lan_only) {
 		if (next_lan_only) {
-			let lan_iface = resolve_lan_interface(c);
-			if (!lan_iface)
+			if (length(cur.interface) && !cur.lan_only && !replace_interface)
+				return { ok: false, error: 'custom_interface_conflict' };
+			let lan = resolve_lan_network(c);
+			if (!lan)
 				return { ok: false, error: 'lan_interface_missing' };
-			next_iface = lan_iface;
+			next_iface = lan.name;
 		} else {
 			next_iface = '';
 		}
+		interface_change = true;
 	}
 
 	let sec_name = cur.sec_name;
@@ -1689,8 +1730,9 @@ export function ssh_settings_set(args, overrides) {
 	c.set(DROPBEAR_CONF, sec_name, 'enable', next_enable ? '1' : '0');
 	c.set(DROPBEAR_CONF, sec_name, 'PasswordAuth', next_pw ? 'on' : 'off');
 	c.set(DROPBEAR_CONF, sec_name, 'RootPasswordAuth', next_root_pw ? 'on' : 'off');
-	if (args?.lan_only != null && next_lan_only != cur.lan_only) {
-		if (next_lan_only) {
+	if (interface_change) {
+		if (length(next_iface)) {
+			c.delete(DROPBEAR_CONF, sec_name, 'DirectInterface');
 			c.set(DROPBEAR_CONF, sec_name, 'Interface', next_iface);
 		} else {
 			c.delete(DROPBEAR_CONF, sec_name, 'Interface');
@@ -1711,22 +1753,26 @@ export function ssh_settings_set(args, overrides) {
 					c.set(DROPBEAR_CONF, sec_name, opt, old_sec[opt]);
 			}
 		}
-		c.commit(DROPBEAR_CONF);
-		return { ok: false, error: 'reload_failed' };
+		if (!c.commit(DROPBEAR_CONF))
+			return { ok: false, error: 'reload_failed_rollback_failed' };
+		if (!d.reload_dropbear())
+			return { ok: false, error: 'reload_failed_not_running' };
+		return { ok: false, error: 'reload_failed_restored' };
 	}
 
+	let final_lan_only = interface_change ? length(next_iface) > 0 : cur.lan_only;
 	d.audit('ssh_settings_updated actor=' + auth.caller.username +
 		' enable=' + (next_enable ? '1' : '0') +
 		' password_auth=' + (next_pw ? '1' : '0') +
 		' root_password_auth=' + (next_root_pw ? '1' : '0') +
-		' lan_only=' + (next_iface ? '1' : '0'));
+		' lan_only=' + (final_lan_only ? '1' : '0'));
 	return {
 		ok: true,
 		settings: {
 			enable: next_enable,
 			password_auth: next_pw,
 			root_password_auth: next_root_pw,
-			lan_only: length(next_iface) > 0,
+			lan_only: final_lan_only,
 			interface: next_iface,
 			port: cur.port
 		}

@@ -81,9 +81,11 @@ function make_store(initial) {
 			if (s['.name'] == name) return s;
 		return null;
 	}
-	return {
+	let fail_commit = { cfg: null };
+	let api = {
 		data,
 		committed,
+		fail_commit_box: fail_commit,
 		cursor: () => ({
 			foreach: (cfg, stype, cb) => {
 				for (let s in [ ...ensure_cfg(cfg) ])
@@ -134,11 +136,13 @@ function make_store(initial) {
 				return false;
 			},
 			commit: (cfg) => {
+				if (fail_commit.cfg == cfg) return false;
 				push(committed, cfg);
 				return true;
 			}
 		})
 	};
+	return api;
 }
 
 function make_env(opts) {
@@ -199,7 +203,14 @@ function make_env(opts) {
 			return true;
 		},
 		reload_rpcd: () => { reloads++; },
-		reload_dropbear: () => { dropbear_reloads++; return opts.dropbear_reload_ok !== false; },
+		reload_dropbear: () => {
+			dropbear_reloads++;
+			if (opts.dropbear_reload_results) {
+				let idx = dropbear_reloads - 1;
+				return idx < length(opts.dropbear_reload_results) ? opts.dropbear_reload_results[idx] !== false : true;
+			}
+			return opts.dropbear_reload_ok !== false;
+		},
 		dropbear_installed: opts.dropbear_installed ?? true,
 		authorized_keys_path: opts.authorized_keys_path ?? '/nonexistent/authorized_keys',
 		chmod_config: (path) => { push(chmods, path); },
@@ -1035,6 +1046,144 @@ print(sprintf('%J', {
             'ssh_get', 'ssh_key_add', 'ssh_key_delete', 'ssh_settings_set',
         })
 
+    def test_plugin_reply_is_not_blocked_by_hanging_dropbear_reload(self):
+        import time
+        fake_ubus = r"""
+'use strict';
+let sessions = {
+    'sid_root_a': { timeout: 3600, expires: 3500, data: { username: 'root' } }
+};
+function connect() {
+    return {
+        call: () => null,
+        defer: (obj, method, params, cb) => {
+            if (obj == 'session' && method == 'get') {
+                let s = sessions[params?.ubus_rpc_session];
+                cb(s ? 0 : 4, s ? { values: { username: s.data.username } } : null);
+                return true;
+            }
+            if (obj == 'session' && method == 'list') {
+                cb(0, { ...sessions });
+                return true;
+            }
+            cb(1, null);
+            return false;
+        },
+        disconnect: () => {}
+    };
+}
+return { connect };
+"""
+        fake_uci = r"""
+'use strict';
+let db = {
+    rpcd: [ { '.name': 'root_login', '.type': 'login', username: 'root', password: '$p$root', read: ['*'], write: ['*'] } ],
+    dropbear: [ { '.name': 'db0', '.type': 'dropbear', PasswordAuth: 'on', RootPasswordAuth: 'on', Interface: 'mgmt' } ],
+    network: [ { '.name': 'lan', '.type': 'interface', device: 'br-lan', proto: 'static' } ],
+    'easywrt-admins': []
+};
+function find_sec(cfg, name) {
+    for (let s in (db[cfg] ?? []))
+        if (s['.name'] == name) return s;
+    return null;
+}
+function cursor() {
+    return {
+        foreach: (cfg, stype, cb) => {
+            for (let s in (db[cfg] ?? []))
+                if (!stype || s['.type'] == stype)
+                    cb({ ...s });
+        },
+        get: (cfg, name, opt) => {
+            let s = find_sec(cfg, name);
+            if (!s) return null;
+            return opt != null ? s[opt] : s['.type'];
+        },
+        get_all: (cfg, name) => {
+            let s = find_sec(cfg, name);
+            return s ? { ...s } : null;
+        },
+        add: (cfg, stype) => {
+            let n = 'cfg' + ((db[cfg] ??= []).length + 100);
+            push(db[cfg], { '.name': n, '.type': stype });
+            return n;
+        },
+        set: (cfg, name, opt, val) => {
+            let s = find_sec(cfg, name);
+            if (!s) return false;
+            s[opt] = val;
+            return true;
+        },
+        delete: (cfg, name, opt) => {
+            let arr = db[cfg] ?? [];
+            for (let i = 0; i < length(arr); i++) {
+                if (arr[i]['.name'] != name) continue;
+                if (opt != null) delete arr[i][opt];
+                else splice(arr, i, 1);
+                return true;
+            }
+            return false;
+        },
+        commit: () => true
+    };
+}
+return { cursor };
+"""
+        fake_luci = r"""
+'use strict';
+return {
+    crypt: (pw, salt) => (pw == 'RootPass123!' && salt == 'stored') ? 'stored' : null,
+    getspnam: (u) => u == 'root' ? { pwdp: 'stored' } : null
+};
+"""
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            mod_dir = tmp / 'modules'
+            (mod_dir / 'cortex').mkdir(parents=True)
+            admins_src = CORTEX_DIR.joinpath('admins.uc').read_text().replace(
+                "return !!(fs.access('/etc/init.d/dropbear', 'x') || fs.access('/usr/sbin/dropbear', 'x'));",
+                "return true;"
+            )
+            (mod_dir / 'cortex/admins.uc').write_text(admins_src)
+            (mod_dir / 'ubus.uc').write_text(fake_ubus)
+            (mod_dir / 'uci.uc').write_text(fake_uci)
+            (mod_dir / 'luci').mkdir()
+            (mod_dir / 'luci/core.uc').write_text(fake_luci)
+            fake_init = tmp / 'dropbear-init'
+            fake_init.write_text('#!/bin/sh\nexec sleep 5\n')
+            fake_init.chmod(0o755)
+            plugin_src = RPCD_PLUGIN.read_text().replace(
+                '/etc/init.d/dropbear', str(fake_init)
+            ).replace('], 10000) == 0', '], 150) == 0')
+            plugin_path = tmp / 'plugin.uc'
+            plugin_path.write_text(plugin_src)
+            script = tmp / 'run.uc'
+            script.write_text(r"""
+let plugin = loadfile(__plugin_path__)();
+let obj = plugin['easywrt.admins'];
+let reply = null;
+obj.ssh_settings_set.call({
+    args: {
+        ubus_rpc_session: 'sid_root_a',
+        current_password: 'RootPass123!',
+        enable: false
+    },
+    reply: (r) => { reply = r; }
+});
+print(sprintf('%J', { reply }));
+""".replace('__plugin_path__', json.dumps(str(plugin_path))))
+            exe = BUILDS[0]
+            cmd = [str(exe)]
+            if (exe.parent / 'fs.so').exists():
+                cmd += ['-L', str(exe.parent / '*.so')]
+            cmd += ['-L', str(mod_dir / '*.uc'), '--', str(script)]
+            started = time.monotonic()
+            res = subprocess.run(cmd, capture_output=True, text=True, timeout=10)
+            elapsed = time.monotonic() - started
+            self.assertEqual(res.returncode, 0, f'{res.stdout}\n{res.stderr}')
+            self.assertEqual(json.loads(res.stdout), {'reply': {'ok': False, 'error': 'reload_failed_not_running'}})
+            self.assertLess(elapsed, 4.0)
+
     def test_root_password_stdin_pipe_never_leaks_argv(self):
         with tempfile.TemporaryDirectory() as tmp:
             tmp = Path(tmp)
@@ -1275,14 +1424,13 @@ let add1_dup = admins.ssh_key_add({{
 	key: cfg.k1_dup
 }}, env.deps);
 
-// With >= 1 key, CAN disable password_auth, root_password_auth, and set lan_only.
+// With >= 1 key, CAN disable password_auth and root_password_auth; custom Interface stays untouched.
 let harden_ok = admins.ssh_settings_set({{
 	ubus_rpc_session: 'sid_root',
 	current_password: 'RootPass123!',
 	enable: true,
 	password_auth: false,
-	root_password_auth: false,
-	lan_only: true
+	root_password_auth: false
 }}, env.deps);
 let uci_after_harden = {{ ...env.store.data.dropbear[0] }};
 
@@ -1357,7 +1505,7 @@ print(sprintf('%J', {{
                 'enable': True,
                 'password_auth': True,
                 'root_password_auth': True,
-                'lan_only': True,
+                'lan_only': False,
                 'interface': 'mgmt',
                 'port': 2222,
             })
@@ -1388,7 +1536,7 @@ print(sprintf('%J', {{
             self.assertTrue(out['relax_ok']['ok'])
             self.assertEqual(out['uci_after_relax']['PasswordAuth'], 'on')
             self.assertEqual(out['uci_after_relax']['RootPasswordAuth'], 'on')
-            self.assertNotIn('Interface', out['uci_after_relax'])
+            self.assertEqual(out['uci_after_relax']['Interface'], 'mgmt')
             self.assertEqual(out['del2_ok'], {'ok': True, 'deleted': k2['fp'], 'count': 0})
             self.assertEqual(out['final_get']['keys'], [])
             self.assertEqual(out['dropbear_reloads'], 2)
@@ -1402,7 +1550,7 @@ print(sprintf('%J', {{
             # Audit log sanitization: exact expected entries, zero raw key blobs or passwords.
             self.assertEqual(out['audits'], [
                 f"ssh_key_added actor=root type=ssh-ed25519 fp={k1['fp']}",
-                'ssh_settings_updated actor=root enable=1 password_auth=0 root_password_auth=0 lan_only=1',
+                'ssh_settings_updated actor=root enable=1 password_auth=0 root_password_auth=0 lan_only=0',
                 f"ssh_key_added actor=root type=ssh-rsa fp={k2['fp']}",
                 f"ssh_key_deleted actor=root type=ssh-ed25519 fp={k1['fp']}",
                 'ssh_settings_updated actor=root enable=1 password_auth=1 root_password_auth=1 lan_only=0',
@@ -1543,12 +1691,12 @@ print(sprintf('%J', {{
         self.assertTrue(out['lan_home']['settings']['lan_only'])
         self.assertEqual(out['lan_missing'], {'ok': False, 'error': 'lan_interface_missing'})
         self.assertNotIn('Interface', out['db_missing'])
-        self.assertEqual(out['reload_fail'], {'ok': False, 'error': 'reload_failed'})
+        self.assertEqual(out['reload_fail'], {'ok': False, 'error': 'reload_failed_not_running'})
         self.assertEqual(out['db_fail']['PasswordAuth'], 'on')
         self.assertEqual(out['db_fail']['RootPasswordAuth'], 'on')
         self.assertEqual(out['db_fail']['Interface'], 'mgmt')
         self.assertNotIn('enable', out['db_fail'])
-        self.assertEqual(out['fail_reloads'], 1)
+        self.assertEqual(out['fail_reloads'], 2)
         self.assertEqual(out['link_get'], {'ok': False, 'error': 'unsafe_authorized_keys'})
         self.assertEqual(out['link_add'], {'ok': False, 'error': 'unsafe_authorized_keys'})
         self.assertEqual(out['target_after'], k1['line'] + '\n')
@@ -1559,6 +1707,172 @@ print(sprintf('%J', {{
             f"ssh_key_deleted actor=root type=ssh-ed25519 fp={k1['fp']}",
             'ssh_settings_updated actor=root enable=1 password_auth=1 root_password_auth=1 lan_only=1',
         ])
+
+    def test_ssh_lan_only_detection_custom_restrictions_and_reload_recovery(self):
+        out = self.run_ucode(r"""
+let sid = 'sid_root_main_000000000000000001';
+let root_login = { '.name': 'root_login', '.type': 'login', username: 'root', password: '$p$root', read: ['*'], write: ['*'] };
+function uci(db, network, firewall) {
+    let u = { rpcd: [ root_login ], 'easywrt-admins': [], dropbear: db ? [ db ] : [], network: network };
+    if (firewall) u.firewall = firewall;
+    return u;
+}
+let lan_net = [ { '.name': 'lan', '.type': 'interface', device: 'br-lan', proto: 'static' } ];
+let wan_net = [
+    { '.name': 'lan', '.type': 'interface', device: 'br-lan', proto: 'static' },
+    { '.name': 'wan', '.type': 'interface', device: 'eth0', proto: 'dhcp' }
+];
+let renamed_net = [ { '.name': 'home', '.type': 'interface', device: 'br-lan', proto: 'static' } ];
+
+let env_lan = make_env({ uci: uci({ '.name': 'db0', '.type': 'dropbear', PasswordAuth: 'on', RootPasswordAuth: 'on', Interface: 'lan' }, lan_net) });
+let get_lan = admins.ssh_get({ ubus_rpc_session: sid }, env_lan.deps);
+
+let env_renamed = make_env({ uci: uci({ '.name': 'db0', '.type': 'dropbear', PasswordAuth: 'on', RootPasswordAuth: 'on', Interface: 'home' }, renamed_net) });
+let get_renamed = admins.ssh_get({ ubus_rpc_session: sid }, env_renamed.deps);
+
+let env_renamed_direct = make_env({ uci: uci({ '.name': 'db0', '.type': 'dropbear', PasswordAuth: 'on', RootPasswordAuth: 'on', DirectInterface: 'br-lan' }, renamed_net) });
+let get_renamed_direct = admins.ssh_get({ ubus_rpc_session: sid }, env_renamed_direct.deps);
+let env_renamed_direct_logical = make_env({ uci: uci({ '.name': 'db0', '.type': 'dropbear', PasswordAuth: 'on', RootPasswordAuth: 'on', DirectInterface: 'home' }, renamed_net) });
+let get_renamed_direct_logical = admins.ssh_get({ ubus_rpc_session: sid }, env_renamed_direct_logical.deps);
+
+let env_wan = make_env({ uci: uci({ '.name': 'db0', '.type': 'dropbear', PasswordAuth: 'on', RootPasswordAuth: 'on', Interface: 'wan' }, wan_net) });
+let get_wan = admins.ssh_get({ ubus_rpc_session: sid }, env_wan.deps);
+let save_wan_false = admins.ssh_settings_set({
+    ubus_rpc_session: sid, current_password: 'RootPass123!',
+    enable: true, password_auth: true, root_password_auth: true, lan_only: false
+}, env_wan.deps);
+let db_wan_false = { ...env_wan.store.data.dropbear[0] };
+let wan_on_no_replace = admins.ssh_settings_set({
+    ubus_rpc_session: sid, current_password: 'RootPass123!', lan_only: true
+}, env_wan.deps);
+let db_wan_conflict = { ...env_wan.store.data.dropbear[0] };
+let wan_on_replace = admins.ssh_settings_set({
+    ubus_rpc_session: sid, current_password: 'RootPass123!', lan_only: true, replace_interface: true
+}, env_wan.deps);
+let db_wan_replace = { ...env_wan.store.data.dropbear[0] };
+
+let env_wan_direct = make_env({ uci: uci({ '.name': 'db0', '.type': 'dropbear', PasswordAuth: 'on', RootPasswordAuth: 'on', DirectInterface: 'wan' }, wan_net) });
+let get_wan_direct = admins.ssh_get({ ubus_rpc_session: sid }, env_wan_direct.deps);
+let save_wan_direct_false = admins.ssh_settings_set({
+    ubus_rpc_session: sid, current_password: 'RootPass123!', lan_only: false
+}, env_wan_direct.deps);
+let db_wan_direct_false = { ...env_wan_direct.store.data.dropbear[0] };
+let wan_direct_conflict = admins.ssh_settings_set({
+    ubus_rpc_session: sid, current_password: 'RootPass123!', lan_only: true
+}, env_wan_direct.deps);
+let wan_direct_replace = admins.ssh_settings_set({
+    ubus_rpc_session: sid, current_password: 'RootPass123!', lan_only: true, replace_interface: true
+}, env_wan_direct.deps);
+let db_wan_direct_replace = { ...env_wan_direct.store.data.dropbear[0] };
+
+let env_direct_lan = make_env({ uci: uci({ '.name': 'db0', '.type': 'dropbear', PasswordAuth: 'on', RootPasswordAuth: 'on', DirectInterface: 'br-lan' }, lan_net) });
+let get_direct_lan = admins.ssh_get({ ubus_rpc_session: sid }, env_direct_lan.deps);
+let direct_lan_off = admins.ssh_settings_set({
+    ubus_rpc_session: sid, current_password: 'RootPass123!', lan_only: false
+}, env_direct_lan.deps);
+let db_direct_lan_off = { ...env_direct_lan.store.data.dropbear[0] };
+
+let env_restored = make_env({
+    dropbear_reload_results: [ false, true ],
+    uci: uci({ '.name': 'db0', '.type': 'dropbear', PasswordAuth: 'on', RootPasswordAuth: 'on', Interface: 'mgmt' }, lan_net)
+});
+let reload_restored = admins.ssh_settings_set({
+    ubus_rpc_session: sid, current_password: 'RootPass123!', enable: false
+}, env_restored.deps);
+let db_restored = { ...env_restored.store.data.dropbear[0] };
+
+let env_not_running = make_env({
+    dropbear_reload_results: [ false, false ],
+    uci: uci({ '.name': 'db0', '.type': 'dropbear', PasswordAuth: 'on', RootPasswordAuth: 'on', Interface: 'mgmt' }, lan_net)
+});
+let reload_not_running = admins.ssh_settings_set({
+    ubus_rpc_session: sid, current_password: 'RootPass123!', enable: false
+}, env_not_running.deps);
+let db_not_running = { ...env_not_running.store.data.dropbear[0] };
+
+let env_rollback_fail = make_env({
+    dropbear_reload_results: [ false, false ],
+    uci: uci({ '.name': 'db0', '.type': 'dropbear', PasswordAuth: 'on', RootPasswordAuth: 'on', Interface: 'mgmt' }, lan_net)
+});
+let orig_reload = env_rollback_fail.deps.reload_dropbear;
+env_rollback_fail.deps.reload_dropbear = () => {
+    env_rollback_fail.store.fail_commit_box.cfg = 'dropbear';
+    return orig_reload();
+};
+let reload_rollback_failed = admins.ssh_settings_set({
+    ubus_rpc_session: sid, current_password: 'RootPass123!', enable: false
+}, env_rollback_fail.deps);
+
+let env_new_restored = make_env({
+    dropbear_reload_results: [ false, true ],
+    uci: uci(null, lan_net)
+});
+let reload_new_restored = admins.ssh_settings_set({
+    ubus_rpc_session: sid, current_password: 'RootPass123!', enable: false
+}, env_new_restored.deps);
+let db_new_restored_len = length(env_new_restored.store.data.dropbear);
+
+print(sprintf('%J', {
+    get_lan, get_renamed, get_renamed_direct, get_renamed_direct_logical, get_wan,
+    save_wan_false, db_wan_false, wan_on_no_replace, db_wan_conflict, wan_on_replace, db_wan_replace,
+    get_wan_direct, save_wan_direct_false, db_wan_direct_false,
+    wan_direct_conflict, wan_direct_replace, db_wan_direct_replace,
+    get_direct_lan, direct_lan_off, db_direct_lan_off,
+    reload_restored, db_restored, restored_reloads: env_restored.get_dropbear_reloads(),
+    reload_not_running, db_not_running, not_running_reloads: env_not_running.get_dropbear_reloads(),
+    reload_rollback_failed, rollback_reloads: env_rollback_fail.get_dropbear_reloads(),
+    reload_new_restored, db_new_restored_len, new_restored_reloads: env_new_restored.get_dropbear_reloads()
+}));
+""")
+        self.assertEqual(out['get_lan']['settings']['lan_only'], True)
+        self.assertEqual(out['get_lan']['settings']['interface'], 'lan')
+        self.assertEqual(out['get_renamed']['settings']['lan_only'], True)
+        self.assertEqual(out['get_renamed']['settings']['interface'], 'home')
+        self.assertEqual(out['get_renamed_direct']['settings']['lan_only'], True)
+        self.assertEqual(out['get_renamed_direct']['settings']['interface'], 'br-lan')
+        self.assertEqual(out['get_renamed_direct_logical']['settings']['lan_only'], True)
+        self.assertEqual(out['get_renamed_direct_logical']['settings']['interface'], 'home')
+        self.assertEqual(out['get_wan']['settings']['lan_only'], False)
+        self.assertEqual(out['get_wan']['settings']['interface'], 'wan')
+        self.assertTrue(out['save_wan_false']['ok'])
+        self.assertEqual(out['save_wan_false']['settings']['lan_only'], False)
+        self.assertEqual(out['save_wan_false']['settings']['interface'], 'wan')
+        self.assertEqual(out['db_wan_false']['Interface'], 'wan')
+        self.assertEqual(out['wan_on_no_replace'], {'ok': False, 'error': 'custom_interface_conflict'})
+        self.assertEqual(out['db_wan_conflict']['Interface'], 'wan')
+        self.assertTrue(out['wan_on_replace']['ok'])
+        self.assertEqual(out['wan_on_replace']['settings']['lan_only'], True)
+        self.assertEqual(out['wan_on_replace']['settings']['interface'], 'lan')
+        self.assertEqual(out['db_wan_replace']['Interface'], 'lan')
+        self.assertNotIn('DirectInterface', out['db_wan_replace'])
+        self.assertEqual(out['get_wan_direct']['settings']['lan_only'], False)
+        self.assertEqual(out['get_wan_direct']['settings']['interface'], 'wan')
+        self.assertTrue(out['save_wan_direct_false']['ok'])
+        self.assertEqual(out['db_wan_direct_false']['DirectInterface'], 'wan')
+        self.assertEqual(out['wan_direct_conflict'], {'ok': False, 'error': 'custom_interface_conflict'})
+        self.assertTrue(out['wan_direct_replace']['ok'])
+        self.assertEqual(out['db_wan_direct_replace']['Interface'], 'lan')
+        self.assertNotIn('DirectInterface', out['db_wan_direct_replace'])
+        self.assertEqual(out['get_direct_lan']['settings']['lan_only'], True)
+        self.assertTrue(out['direct_lan_off']['ok'])
+        self.assertEqual(out['direct_lan_off']['settings']['lan_only'], False)
+        self.assertEqual(out['direct_lan_off']['settings']['interface'], '')
+        self.assertNotIn('Interface', out['db_direct_lan_off'])
+        self.assertNotIn('DirectInterface', out['db_direct_lan_off'])
+
+        self.assertEqual(out['reload_restored'], {'ok': False, 'error': 'reload_failed_restored'})
+        self.assertEqual(out['restored_reloads'], 2)
+        self.assertNotIn('enable', out['db_restored'])
+        self.assertEqual(out['db_restored']['Interface'], 'mgmt')
+        self.assertEqual(out['db_restored']['PasswordAuth'], 'on')
+        self.assertEqual(out['reload_not_running'], {'ok': False, 'error': 'reload_failed_not_running'})
+        self.assertEqual(out['not_running_reloads'], 2)
+        self.assertEqual(out['db_not_running']['Interface'], 'mgmt')
+        self.assertEqual(out['reload_rollback_failed'], {'ok': False, 'error': 'reload_failed_rollback_failed'})
+        self.assertEqual(out['rollback_reloads'], 1)
+        self.assertEqual(out['reload_new_restored'], {'ok': False, 'error': 'reload_failed_restored'})
+        self.assertEqual(out['db_new_restored_len'], 0)
+        self.assertEqual(out['new_restored_reloads'], 2)
 
     def test_ucode_2410_and_2512_export_function_syntax(self):
         for rel in ('admins.uc', 'timeline.uc'):

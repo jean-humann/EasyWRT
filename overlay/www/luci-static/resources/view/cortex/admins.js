@@ -31,7 +31,7 @@ const callSshKeyAdd = rpc.declare({ object: 'easywrt.admins', method: 'ssh_key_a
 const callSshKeyDelete = rpc.declare({ object: 'easywrt.admins', method: 'ssh_key_delete', reject: true,
 	params: [ 'fingerprint', 'current_password' ] });
 const callSshSettingsSet = rpc.declare({ object: 'easywrt.admins', method: 'ssh_settings_set', reject: true,
-	params: [ 'enable', 'password_auth', 'root_password_auth', 'lan_only', 'current_password' ] });
+	params: [ 'enable', 'password_auth', 'root_password_auth', 'lan_only', 'current_password', 'replace_interface' ] });
 
 const MIN_PASSWORD_LEN = 8;
 const MAX_PASSWORD_LEN = 128;
@@ -104,7 +104,10 @@ const ERRORS = {
 	write_failed: _('Could not write authorized keys.'),
 	unsafe_authorized_keys: _('The authorized keys file is not a regular file. Fix its permissions or symlink first.'),
 	lan_interface_missing: _('No LAN network interface was found. Restricting SSH to LAN is not available.'),
-	reload_failed: _('SSH settings were not applied because Dropbear failed to reload. The previous settings were restored.'),
+	custom_interface_conflict: _('SSH is restricted to a custom interface. Confirm replacing it with LAN only.'),
+	reload_failed_restored: _('Dropbear failed to reload. The previous settings were restored and Dropbear reloaded successfully.'),
+	reload_failed_not_running: _('Dropbear failed to reload. The previous settings were restored on disk, but Dropbear still did not reload. Check SSH access before closing this session.'),
+	reload_failed_rollback_failed: _('Dropbear failed to reload and the previous settings could not be saved back. Check /etc/config/dropbear and restart Dropbear immediately.'),
 	commit_failed: _('Could not save configuration.'),
 	unauthenticated: _('Session expired. Sign in again.'),
 	forbidden: _('Administrator access is required.')
@@ -602,11 +605,29 @@ return view.extend({
 			'checked': s.root_password_auth ? '' : null,
 			'disabled': rootPwDisabled ? '' : null
 		});
+		const customRestriction = !!(s.interface && !s.lan_only);
 		const lanOnlyCb = E('input', {
 			'type': 'checkbox',
 			'name': 'lan_only',
 			'checked': s.lan_only ? '' : null,
 			'disabled': this.writable ? null : ''
+		});
+		const replaceCb = E('input', {
+			'type': 'checkbox',
+			'name': 'replace_interface',
+			'checked': null,
+			'disabled': this.writable ? null : ''
+		});
+		const replaceWrap = E('label', {
+			'class': `ew-adm-check${!this.writable ? ' dis' : ''}`,
+			'data-replace-interface': '1',
+			'hidden': ''
+		}, [ replaceCb, E('span', {}, [ _('Replace custom restriction with LAN only') ]) ]);
+		lanOnlyCb.addEventListener('change', () => {
+			const show = customRestriction && !!lanOnlyCb.checked;
+			replaceWrap.hidden = !show;
+			if (!show)
+				replaceCb.checked = false;
 		});
 
 		const curPwIn = E('input', {
@@ -634,7 +655,13 @@ return view.extend({
 				const nextPw = !!pwCb.checked;
 				const nextRootPw = !!rootPwCb.checked;
 				const nextLanOnly = !!lanOnlyCb.checked;
+				const replaceInterface = customRestriction && nextLanOnly && !!replaceCb.checked;
 
+				if (customRestriction && nextLanOnly && !replaceInterface) {
+					msgEl.className = 'ew-adm-timeout-msg u-bad';
+					msgEl.textContent = ERRORS.custom_interface_conflict;
+					return;
+				}
 				if (noKeys && (!nextPw || !nextRootPw)) {
 					msgEl.className = 'ew-adm-timeout-msg u-bad';
 					msgEl.textContent = ERRORS.ssh_lockout_no_keys;
@@ -650,7 +677,7 @@ return view.extend({
 				msgEl.className = 'ew-adm-timeout-msg';
 				msgEl.textContent = _('Saving…');
 				saveBtn.disabled = true;
-				Promise.resolve().then(() => callSshSettingsSet(nextEnable, nextPw, nextRootPw, nextLanOnly, currentPw)).then((res) => {
+				Promise.resolve().then(() => callSshSettingsSet(nextEnable, nextPw, nextRootPw, nextLanOnly, currentPw, replaceInterface)).then((res) => {
 					saveBtn.disabled = false;
 					if (res?.ok) {
 						curPwIn.value = '';
@@ -681,8 +708,11 @@ return view.extend({
 			E('label', { 'class': `ew-adm-check${!this.writable ? ' dis' : ''}` }, [
 				lanOnlyCb, E('span', {}, [ _('Restrict SSH to LAN only') ])
 			]),
-			(s.interface && s.interface != 'lan') ? E('p', { 'class': 'ew-adm-note' }, [
-				_('Currently bound to interface “%s”.').format(s.interface)
+			replaceWrap,
+			customRestriction ? E('p', { 'class': 'ew-adm-note', 'data-custom-restriction': '1' }, [
+				_('Custom restriction: SSH is bound to interface “%s”. Saving other settings keeps it.').format(s.interface)
+			]) : (s.lan_only && s.interface && s.interface != 'lan') ? E('p', { 'class': 'ew-adm-note' }, [
+				_('Restricted to LAN interface “%s”.').format(s.interface)
 			]) : '',
 			E('p', { 'class': 'ew-adm-note' }, [
 				_('Listening on port %d.').format(Number(s.port) || 22)
