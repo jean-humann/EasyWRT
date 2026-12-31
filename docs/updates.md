@@ -4,7 +4,7 @@
 
 **For r28**, use the [SSH installer](../README.md#install-or-upgrade). The signed feed remains on r26.
 
-**From r28 to a newer release:** use the [SSH installer](../README.md#install-or-upgrade) to receive modules introduced after r28, including Parental Controls and Admins. The signed feed omits new modules while a listed older set does not know them.
+**From r28 to a newer release:** once a newer release is published, use its [SSH installer](../README.md#install-or-upgrade) to receive modules introduced after r28, including Parental Controls and Admins. The r28 installer cannot bring those modules before such a release exists. The signed feed omits new modules while a listed older set does not know them.
 
 **Modular r23 and r24:** select **Check now**, then **Update now** to install r26. Only installed modules are upgraded. Install Network Analytics separately in Add-ons if wanted.
 
