@@ -144,6 +144,8 @@ test('header displays username and role and runs self-service password modal for
   const cur = modal.querySelector('#u-pw-cur');
   const next = modal.querySelector('#u-pw-new');
   const cfm = modal.querySelector('#u-pw-confirm');
+  assert.equal(next.hasAttribute('minlength'), false);
+  assert.equal(cfm.hasAttribute('minlength'), false);
   const err = modal.querySelector('.u-pw-err');
   const form = modal.querySelector('form');
 

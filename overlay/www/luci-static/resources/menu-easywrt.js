@@ -328,8 +328,8 @@ return baseclass.extend({
 			return;
 
 		const curInput = E('input', { 'type': 'password', 'id': 'u-pw-cur', 'name': 'current_password', 'autocomplete': 'current-password', 'required': '' });
-		const newInput = E('input', { 'type': 'password', 'id': 'u-pw-new', 'name': 'new_password', 'autocomplete': 'new-password', 'minlength': '8', 'maxlength': '128', 'required': '' });
-		const cfmInput = E('input', { 'type': 'password', 'id': 'u-pw-confirm', 'name': 'confirm_password', 'autocomplete': 'new-password', 'minlength': '8', 'maxlength': '128', 'required': '' });
+		const newInput = E('input', { 'type': 'password', 'id': 'u-pw-new', 'name': 'new_password', 'autocomplete': 'new-password', 'maxlength': '128', 'required': '' });
+		const cfmInput = E('input', { 'type': 'password', 'id': 'u-pw-confirm', 'name': 'confirm_password', 'autocomplete': 'new-password', 'maxlength': '128', 'required': '' });
 		const errEl = E('p', { 'class': 'u-pw-err', 'role': 'alert', 'hidden': '' });
 
 		const setErr = (msg) => {
