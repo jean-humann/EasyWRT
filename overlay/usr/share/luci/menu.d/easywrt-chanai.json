@@ -6,7 +6,6 @@
 		},
 		"depends": {
 			"acl": [
-				"luci-app-cortex",
 				"easywrt-wifi",
 				"cortex-chanai"
 			],

@@ -127,9 +127,11 @@ function cmd_start(o) {
 	return { ok: true, job: job };
 }
 
-/* egress for a destination address: { iface, gateway, src } */
-function route(addr) {
-	const p = fs.popen(`ip ${index(addr, ':') >= 0 ? '-6' : '-4'} route get ${shq(addr)} 2>/dev/null`);
+/* egress for a connection: { iface, gateway, src }. The source matters: OpenWrt's
+ * IPv6 default route only matches the delegated prefix. */
+function route(addr, src) {
+	const from = src ? ` from ${shq(src)}` : '';
+	const p = fs.popen(`ip ${index(addr, ':') >= 0 ? '-6' : '-4'} route get ${shq(addr)}${from} 2>/dev/null`);
 	const l = p ? p.read('all') : '';
 
 	p?.close();
@@ -137,7 +139,7 @@ function route(addr) {
 	return {
 		iface: match(l, /dev ([^ \n]+)/)?.[1],
 		gateway: match(l, /via ([^ \n]+)/)?.[1],
-		src: match(l, /src ([^ \n]+)/)?.[1]
+		src: match(l, /src ([^ \n]+)/)?.[1] ?? src
 	};
 }
 
@@ -157,6 +159,7 @@ function cmd_run(o) {
 	const S = {
 		job: o.job, state: 'running', phase: 'select', progress: 0, trigger: o.trigger ?? 'manual',
 		started: time(), mbps: null, down: null, up: null, latency: null, jitter: null,
+		downLatency: null, upLatency: null,
 		server: null, iface: null, gateway: null, src: null, live: { down: [], up: [] }, error: null,
 		engine: null, engines: {}, nic: null
 	};
@@ -179,6 +182,7 @@ function cmd_run(o) {
 			const saved = st.history_append(HISTORY, {
 				id: S.job, time: S.started, trigger: S.trigger,
 				down: S.down, up: S.up, latency: S.latency, jitter: S.jitter,
+				downLatency: S.downLatency, upLatency: S.upLatency,
 				server: S.server, iface: S.iface, gateway: S.gateway, src: S.src,
 				streams: S.streams, bytes: S.bytes, engine: S.engine, engines: S.engines, nic: S.nic, error: err
 			}, st.HISTORY_MAX);
@@ -237,7 +241,7 @@ function cmd_run(o) {
 	S.server = { id: best.s.id, name: best.s.name, sponsor: best.s.sponsor, country: best.s.country, cc: best.s.cc, distance: best.s.distance };
 
 	const peer = sock.peername();
-	const r = peer?.address ? route(peer.address) : {};
+	const r = peer?.address ? route(peer.address, sock.sockname()?.address) : {};
 
 	S.iface = r.iface;
 	S.gateway = r.gateway;
@@ -288,10 +292,12 @@ function cmd_run(o) {
 		if (!length(conns))
 			return finish('failed', `could not open ${S.phase} connections`);
 
+		const probe = st.probe_open(best.s.host, 3000);
 		const base = kind == 'down' ? 0.1 : 0.55;
 		const tick = (samples) => {
 			const t = samples[length(samples) - 1][0];
 
+			st.probe_tick(probe);
 			S.mbps = st.live_rate(samples, 1000);
 			push(S.live[kind], S.mbps);
 			S.progress = st.round1((base + 0.45 * min(1, t / dur)) * 100) / 100;
@@ -299,7 +305,10 @@ function cmd_run(o) {
 
 			return !cancelled();
 		};
-		const res = st.transfer(kind, conns, dur, tick);
+		const res = st.transfer(kind, conns, dur, tick, null, probe);
+		const loaded = st.load_latency(probe);
+
+		st.probe_close(probe);
 
 		for (let c in conns) c.close();
 
@@ -312,6 +321,7 @@ function cmd_run(o) {
 			return finish('failed', `${S.phase}: ${res.error}`);
 
 		S[kind] = st.throughput(res.samples);
+		S[kind == 'down' ? 'downLatency' : 'upLatency'] = loaded;
 		S.bytes[kind] = res.bytes;
 		S.streams = length(conns);
 	}

@@ -214,8 +214,8 @@ return baseclass.extend({
 			}
 		}, []);
 		const sortBar = E('div', { class: 'ew-conn-sortbar', hidden: true }, [ sortSelect, sortDirBtn ]);
-		const listHost = E('div', { class: 'ew-conn-list-host' });
-		const footHost = E('div', { class: 'ew-conn-foot-host' });
+		const listHost = E('div');
+		const footHost = E('div');
 		const main = E('section', { class: 'ew-conn-main' }, [
 			head, sortBar, listHost, footHost,
 			E('p', { class: 'ew-conn-note' }, [ _('Refreshes every 10 seconds.'), ' ',

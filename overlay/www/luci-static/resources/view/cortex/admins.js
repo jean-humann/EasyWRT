@@ -77,6 +77,8 @@ const ERRORS = {
 	not_found: _('The account or session was not found.'),
 	cannot_revoke_current: _('Use Log out in the user menu to end your current session.'),
 	invalid_timeout: _('Enter a timeout between 5 and 1440 minutes.'),
+	session_list_failed: _('The change was saved, but the router could not check active sessions. Some sessions may still be signed in.'),
+	session_destroy_failed: _('The change was saved, but some sessions could not be signed out and may still be signed in.'),
 	request_failed: _('The router did not answer. Try again.'),
 	unauthenticated: _('Session expired. Sign in again.'),
 	forbidden: _('Administrator access is required.')
@@ -151,8 +153,21 @@ function fmtRemaining(sec) {
 	return _('%dh %02dm').format(h, m);
 }
 
-function activeAdminCount(accounts) {
-	return (accounts || []).filter((a) => a.role == 'admin' && !a.disabled).length;
+function readErrorText(res, fallback) {
+	if (res && (res.error == 'session_list_failed' || res.error == 'session_destroy_failed'))
+		return fallback;
+	return errorText(res, fallback);
+}
+
+function isPartialSessionError(res) {
+	return !!(res && (res.error == 'session_list_failed' || res.error == 'session_destroy_failed'));
+}
+
+function stepUpErrorText(res, fallback, isRoot) {
+	let text = errorText(res, fallback);
+	if (isRoot && res?.error == 'invalid_password')
+		text += ' ' + _('If root has no password yet, set one first under System.');
+	return text;
 }
 
 function readTabHash() {
@@ -210,7 +225,7 @@ return view.extend({
 				this.sessionTimeout = Number(listRes.session_timeout);
 		} else {
 			this.accounts = null;
-			this.accountsError = errorText(listRes, _('Could not load administrator accounts.'));
+			this.accountsError = readErrorText(listRes, _('Could not load administrator accounts.'));
 		}
 		if (sessionsRes?.ok === true) {
 			this.sessions = Array.isArray(sessionsRes.sessions) ? sessionsRes.sessions : [];
@@ -219,7 +234,7 @@ return view.extend({
 				this.sessionTimeout = Number(sessionsRes.session_timeout);
 		} else {
 			this.sessions = null;
-			this.sessionsError = errorText(sessionsRes, _('Could not load active sessions.'));
+			this.sessionsError = readErrorText(sessionsRes, _('Could not load active sessions.'));
 		}
 	},
 
@@ -231,10 +246,10 @@ return view.extend({
 		this.applyReads(listRes, sessionsRes);
 
 		this.root = E('div', { 'class': 'u-set ew-adm' });
-		this.headAction = E('div', { 'class': 'ew-adm-head-act' });
+		this.headAction = E('div', {});
 		this.tabBar = E('div', { 'class': 'u-cap u-stabs ew-adm-tabs', 'role': 'tablist', 'aria-label': _('Admin sections') });
 		this.banner = E('div', { 'class': 'ew-adm-status', 'role': 'alert' });
-		this.panel = E('div', { 'class': 'ew-adm-panel' });
+		this.panel = E('div', {});
 
 		this.root.appendChild(E('div', { 'class': 'ew-adm-head' }, [
 			E('h1', {}, [ _('Admins') ]),
@@ -334,8 +349,7 @@ return view.extend({
 	},
 
 	guardReasons(acc) {
-		const adminCount = activeAdminCount(this.accounts || []);
-		const isLastActiveAdmin = acc.role == 'admin' && !acc.disabled && adminCount <= 1;
+		const isLastActiveAdmin = acc.last_admin === true;
 
 		const roleLock = acc.is_root
 			? _('The root account always has the Administrator role.')
@@ -524,8 +538,12 @@ return view.extend({
 				this.notify(_('Session signed out.'));
 				return this.refresh();
 			}
+			if (isPartialSessionError(res)) {
+				this.showBanner(errorText(res));
+				return this.refresh();
+			}
 			if (btn) btn.disabled = false;
-			dom.content(this.banner, errorText(res));
+			this.showBanner(errorText(res));
 		}).catch(() => {
 			if (btn) btn.disabled = false;
 			dom.content(this.banner, _('Could not sign out session.'));
@@ -543,8 +561,12 @@ return view.extend({
 				this.notify(n == 1 ? _('Signed out 1 other session.') : _('Signed out %d other sessions.').format(n));
 				return this.refresh();
 			}
+			if (isPartialSessionError(res)) {
+				this.showBanner(errorText(res));
+				return this.refresh();
+			}
 			if (btn) btn.disabled = false;
-			dom.content(this.banner, errorText(res));
+			this.showBanner(errorText(res));
 		}).catch(() => {
 			if (btn) btn.disabled = false;
 			dom.content(this.banner, _('Could not sign out other sessions.'));
@@ -554,6 +576,11 @@ return view.extend({
 	notify(text) {
 		if (typeof ui.addNotification == 'function')
 			ui.addNotification(null, E('p', {}, [ text ]), 'info');
+	},
+
+	showBanner(text) {
+		if (this.banner)
+			dom.content(this.banner, text || '');
 	},
 
 	roleSelect(selected, disabled, id) {
@@ -626,8 +653,14 @@ return view.extend({
 						this.notify(_('Account created.'));
 						return this.refresh();
 					}
+					if (isPartialSessionError(res)) {
+						if (dlg?.current())
+							dlg.close();
+						this.showBanner(errorText(res));
+						return this.refresh();
+					}
 					saveBtn.disabled = false;
-					setErr(errorText(res, _('Could not create account.')));
+					setErr(stepUpErrorText(res, _('Could not create account.'), this.currentUser == 'root'));
 				}).catch(() => {
 					saveBtn.disabled = false;
 					setErr(_('Could not create account.'));
@@ -698,8 +731,14 @@ return view.extend({
 						this.notify(_('Account updated.'));
 						return this.refresh();
 					}
+					if (isPartialSessionError(res)) {
+						if (dlg?.current())
+							dlg.close();
+						this.showBanner(errorText(res));
+						return this.refresh();
+					}
 					saveBtn.disabled = false;
-					setErr(errorText(res, _('Could not update account.')));
+					setErr(stepUpErrorText(res, _('Could not update account.'), this.currentUser == 'root'));
 				}).catch(() => {
 					saveBtn.disabled = false;
 					setErr(_('Could not update account.'));
@@ -762,8 +801,14 @@ return view.extend({
 						this.notify(disabling ? _('Account disabled.') : _('Account enabled.'));
 						return this.refresh();
 					}
+					if (isPartialSessionError(res)) {
+						if (dlg?.current())
+							dlg.close();
+						this.showBanner(errorText(res));
+						return this.refresh();
+					}
 					actionBtn.disabled = false;
-					setErr(errorText(res, _('Could not update account.')));
+					setErr(stepUpErrorText(res, _('Could not update account.'), this.currentUser == 'root'));
 				}).catch(() => {
 					actionBtn.disabled = false;
 					setErr(_('Could not update account.'));
@@ -831,8 +876,14 @@ return view.extend({
 						this.notify(_('Password updated.'));
 						return this.refresh();
 					}
+					if (isPartialSessionError(res)) {
+						if (dlg?.current())
+							dlg.close();
+						this.showBanner(errorText(res));
+						return this.refresh();
+					}
 					saveBtn.disabled = false;
-					setErr(errorText(res, _('Could not reset password.')));
+					setErr(stepUpErrorText(res, _('Could not reset password.'), this.currentUser == 'root'));
 				}).catch(() => {
 					saveBtn.disabled = false;
 					setErr(_('Could not reset password.'));
@@ -882,8 +933,14 @@ return view.extend({
 						this.notify(_('Account deleted.'));
 						return this.refresh();
 					}
+					if (isPartialSessionError(res)) {
+						if (dlg?.current())
+							dlg.close();
+						this.showBanner(errorText(res));
+						return this.refresh();
+					}
 					delBtn.disabled = false;
-					setErr(errorText(res, _('Could not delete account.')));
+					setErr(stepUpErrorText(res, _('Could not delete account.'), this.currentUser == 'root'));
 				}).catch(() => {
 					delBtn.disabled = false;
 					setErr(_('Could not delete account.'));

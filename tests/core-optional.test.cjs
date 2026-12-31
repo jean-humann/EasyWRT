@@ -663,7 +663,7 @@ function devicesView(copy, modules, routes = {}) {
   Form.prototype.check = () => {};
   Form.prototype.text = () => {};
   Form.prototype.head = () => {};
-  const set = { useStyles: async () => {}, radios: async () => [], MTU_MIN: 576, MTU_MAX: 9000, Form, editor: () => E('div'), put() {}, delete() {}, has() {}, add() {}, cidr: () => '' };
+  const set = { useStyles: async () => {}, canWrite: async () => true, radios: async () => [], MTU_MIN: 576, MTU_MAX: 9000, Form, editor: () => E('div'), put() {}, delete() {}, has() {}, add() {}, cidr: () => '' };
   const env = {
     view: { extend: o => o }, ui: { menu: { load: async () => tree }, showModal() {}, hideModal() {} },
     dom: { content: (el, c) => el.replaceChildren(...[c].flat(Infinity).filter(x => x != null && x !== false)) },

@@ -1,6 +1,7 @@
 """Exercise lifecycle hooks for the expanded optional pilot modules."""
 from pathlib import Path
 import os
+import runpy
 import shutil
 import subprocess
 import tempfile
@@ -19,6 +20,7 @@ HOOKS = {
     'cloud': PILOT / 'cloud-hook.sh',
     'storage': PILOT / 'storage-hook.sh',
     'sqm': PILOT / 'sqm-hook.sh',
+    'parental': PILOT / 'parental-hook.sh',
     'vpn': PILOT / 'vpn-hook.sh',
     'multiwan': PILOT / 'multiwan-hook.sh',
     'notify': PILOT / 'notify-hook.sh',
@@ -332,6 +334,22 @@ class DnsActivityHookTest(ModuleHookBase):
 
 
 class ReloadOnlyHookTest(ModuleHookBase):
+    def test_history_packages_install_the_same_guarded_uplink_hook_as_the_installer(self):
+        build = runpy.run_path(str(ROOT / 'packaging/build-pilot.py'))
+        scripts = (build['ipk_hook']('install', 'upgrade', HOOKS['history']),
+                   build['fixed_hook']('upgrade', HOOKS['history']))
+        expected = (ROOT / 'install.sh').read_text().split("<<'HISTORY' || return 1\n")[1].split('\nHISTORY\n')[0] + '\n'
+        for script in scripts:
+            root, _, env, _ = self.make_root('history')
+            hook = root / 'etc/hotplug.d/iface/95-easywrt-history'
+            subprocess.run(['sh'], input=script, env=dict(env, IPKG_INSTROOT=str(root)), check=True)
+            self.assertFalse(hook.exists())
+            subprocess.run(['sh'], input=script, env=env, check=True)
+            self.assertEqual(hook.read_text(), expected)
+            hook.write_text('# local hook\n')
+            subprocess.run(['sh'], input=script, env=env, check=True)
+            self.assertEqual(hook.read_text(), '# local hook\n')
+
     def test_history_never_takes_over_collectd_or_rrdtool(self):
         root, log, env, _ = self.make_root(
             'history', extra_commands=('collectd', 'rrdtool'))
@@ -365,6 +383,32 @@ class ReloadOnlyHookTest(ModuleHookBase):
             self.assertEqual(self.snapshot(root, names), before)
             self.assertFalse((log / 'init.log').exists())
             self.assertFalse((log / 'mutation.log').exists())
+        self.assertIn('reload', self.read_log(log, 'rpcd.log'))
+
+    def test_parental_only_stops_on_removal_and_retains_profiles(self):
+        root, log, env, _ = self.make_root('parental', init_names=('easywrt-parental',))
+        (root / 'usr/libexec/easywrt-parental').symlink_to(root / 'etc/init.d/easywrt-parental')
+        config = root / 'etc/config/easywrt_parental'
+        config.write_text("config profile 'homework'\n")
+        for action in ('install', 'pre-upgrade', 'upgrade'):
+            self.assertEqual(self.run_hook('parental', action, env).returncode, 0)
+        self.assertNotIn('easywrt-parental enable', self.read_log(log, 'init.log').splitlines())
+        self.assertEqual(self.read_log(log, 'init.log').count('easywrt-parental reload'), 2)
+        self.assertEqual(self.run_hook('parental', 'remove', env).returncode, 0)
+        self.assertIn('easywrt-parental stop', self.read_log(log, 'init.log'))
+        self.assertIn('easywrt-parental disable', self.read_log(log, 'init.log'))
+        self.assertEqual(config.read_text(), "config profile 'homework'\n")
+
+    def test_parental_failed_reload_still_refreshes_luci(self):
+        root, log, env, _ = self.make_root('parental', init_names=('easywrt-parental',))
+        init = root / 'etc/init.d/easywrt-parental'
+        init.write_text('#!/bin/sh\n'
+                        'echo "easywrt-parental $*" >> "$PILOT_TEST_LOG/init.log"\n'
+                        'case "$1" in enabled) exit 0;; reload) exit 1;; esac\n')
+        init.chmod(0o755)
+        result = self.run_hook('parental', 'upgrade', env)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn('easywrt-parental reload', self.read_log(log, 'init.log'))
         self.assertIn('reload', self.read_log(log, 'rpcd.log'))
 
     def test_sqm_has_no_daemon_and_only_reloads_luci(self):

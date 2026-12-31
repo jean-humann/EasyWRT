@@ -51,6 +51,7 @@ const SPLIT_MODULES = [
 	{ id: 'cloud', pkg: 'easywrt-addon-cloud', depends: [ 'storage' ] },
 	{ id: 'storage', pkg: 'easywrt-addon-storage', depends: [] },
 	{ id: 'sqm', pkg: 'easywrt-addon-sqm', depends: [] },
+	{ id: 'parental', pkg: 'easywrt-addon-parental', depends: [] },
 	{ id: 'vpn', pkg: 'easywrt-addon-vpn', depends: [] },
 	{ id: 'multiwan', pkg: 'easywrt-addon-multiwan', depends: [] },
 	{ id: 'notify', pkg: 'easywrt-addon-notify', depends: [] },
@@ -814,6 +815,16 @@ export function view(cfg, ownToken) {
 		if (mismatch) why = 'split_mismatch';
 		else if (newer && (type(state.sets) != 'array' || index(state.sets, current) < 0 || index(state.sets, latest) < 0))
 			why = 'split_update';
+		else if (newer && type(state.set_modules) == 'object' && state.set_modules) {
+			let fromKeys = state.set_modules[current];
+			let toKeys = state.set_modules[latest];
+			let missing = false;
+			for (let m in split) {
+				if (type(fromKeys) != 'array' || index(fromKeys, m.id) < 0 ||
+				    type(toKeys) != 'array' || index(toKeys, m.id) < 0) { missing = true; break; }
+			}
+			if (missing) why = 'split_preflight';
+		}
 		else if (!newer) why = 'no_update';
 		else if (type(state.available) == 'array' && index(state.available, current) < 0) why = 'no_current';
 	}
@@ -832,7 +843,7 @@ function fail_check(cfg, old, now, error) {
 	let state = {
 		schema: SCHEMA, status: 'error', error, tried: now, checked: old.checked,
 		latest: old.latest, changelog: old.changelog, available: old.available,
-		sets: old.sets
+		sets: old.sets, set_modules: old.set_modules
 	};
 	write_state(cfg, state);
 	return view(cfg);
@@ -870,6 +881,11 @@ export function run_check(cfg) {
 		latest: doc.latest, changelog: doc.changelog, available: keys(doc.releases),
 		sets: doc.sets ? keys(doc.sets) : []
 	};
+	if (doc.sets) {
+		let set_modules = {};
+		for (let ver in keys(doc.sets)) set_modules[ver] = keys(doc.sets[ver]);
+		state.set_modules = set_modules;
+	}
 	if (!write_state(cfg, state)) return fail_check(cfg, old, now, 'storage');
 	return view(cfg);
 };

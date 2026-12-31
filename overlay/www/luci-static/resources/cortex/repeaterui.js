@@ -174,12 +174,13 @@ return baseclass.extend({
 				[ _('Router Address'), () => a ? link(a.address) : null ],
 				[ _('LAN Address'), () => lan ? set.cidr(lan) : null ],
 				[ 'IPv6', () => repeater.v6(r) ? _('Passed through') : _('IPv4 only') ]
-			], [ r ], () => edit()),
+			], [ r ], edit ? () => edit() : null),
 			a ? '' : warn(_('This router is not connected to %s (wrong password, main router off or out of range). Devices on its LAN ports and WiFi have no Internet until it connects. It still answers at %s from a computer with a fixed address in that network.').format(ssid, lan ? set.cidr(lan) : '-')),
 			c?.why == 'clash' ? warn(_('The main router now uses %s, the same addresses as this router\'s network %s. Change this router\'s LAN address, or stop extending the network.').format(c.upNet, data.netLabel(c.clash))) : '',
 			r.ours ? '' : set.info(_('This repeater was set up outside this page. Stopping it turns the LAN\'s DHCP server back on as OpenWrt sets it up.')),
+			edit ? '' : set.readOnlyNote(),
 			limits()
-		], [ [ _('Edit WiFi'), () => edit() ], [ _('Stop Extending'), () => this.undo(r, live, true) ], [ _('Remove'), () => this.undo(r, live, false) ] ]);
+		], edit ? [ [ _('Edit WiFi'), () => edit() ], [ _('Stop Extending'), () => this.undo(r, live, true) ], [ _('Remove'), () => this.undo(r, live, false) ] ] : null);
 	},
 
 	/*

@@ -7,3 +7,4 @@ cloudflare/.wrangler/
 cloudflare/.dev.vars*
 cloudflare/.env*
 cloudflare/node_modules/
+tests/node_modules

@@ -20,6 +20,11 @@ esac
 # Match the existing activation guard; offline roots do not activate.
 [ -x "$ROOT/sbin/uci" ] || exit 0
 
+migrate="$ROOT/etc/uci-defaults/97-easywrt-menu-acl"
+if [ -f "$migrate" ]; then
+    /bin/sh "$migrate" || exit 1
+    rm -f "$migrate"
+fi
 defaults="$ROOT/etc/uci-defaults/99-easywrt"
 defaults_ran=0
 if [ -f "$defaults" ]; then

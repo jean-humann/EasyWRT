@@ -92,6 +92,13 @@
 				],
 				"easywrt.backup": [
 					"list"
+				],
+				"easywrt.logs": [
+					"read",
+					"events"
+				],
+				"easywrt.wireless": [
+					"status"
 				]
 			},
 			"file": {
@@ -115,9 +122,6 @@
 				],
 				"/sys/devices/*/brport/port_no": [
 					"read"
-				],
-				"/sbin/logread": [
-					"exec"
 				],
 				"/sbin/ip -[46] route show table all": [
 					"exec"
@@ -172,7 +176,9 @@
 					"delete",
 					"order",
 					"rename",
-					"revert"
+					"revert",
+					"apply",
+					"confirm"
 				],
 				"cortex.isp": [
 					"set_settings"

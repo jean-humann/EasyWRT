@@ -123,9 +123,11 @@ return view.extend({
 		this.isp = isp;
 		this.speedtest = speedtest;
 		this.mwan = mwan;
-		const speed = !!speedtest && location.hash == '#speedtest';
-		const latHash = location.hash == '#latency';
-		const mwanHash = !!this.multiwan && !!mwan && location.hash == '#multiwan';
+		const hash = location.hash;
+		let target = null;
+		if (hash === '#speedtest' && speedtest && sched) target = 'speedtest';
+		else if (hash === '#latency' && this.latency && lat) target = 'latency';
+		else if (hash === '#multiwan' && this.multiwan && mwan) target = 'multiwan';
 
 		this.lat = lat;
 		this.sched = sched;
@@ -134,15 +136,37 @@ return view.extend({
 		ifaces.forEach((i) => this.live[i.interface] = i);
 		this.ports = ports.map((p) => p.device).filter(Boolean);
 		this.snap = snap;
+		this.advanced = !!target;
 		this.root = E('div', { 'class': 'u-set' });
-		if (this.writable && location.hash == '#new') this.edit(null);
-		else if (this.writable && location.hash == '#wifi' && this.wifi) { this.list(); this.wifi.repeater.find() ? this.editWifi(this.wifi.repeater.find(), true) : this.editWifi(this.wifi.wifiwan.uplink()); }
+		if (!this.hashBound) {
+			this.hashBound = true;
+			window.addEventListener('hashchange', () => this.reveal());
+		}
+		if (this.writable && hash == '#new') this.edit(null);
+		else if (this.writable && hash == '#wifi' && this.wifi) { this.list(); this.wifi.repeater.find() ? this.editWifi(this.wifi.repeater.find(), true) : this.editWifi(this.wifi.wifiwan.uplink()); }
 		else this.list();
 
-		if (speed || (latHash && this.lat) || mwanHash)
-			requestAnimationFrame(() => document.getElementById(speed ? 'u-speedtest' : mwanHash ? 'u-multiwan' : 'u-latency')?.scrollIntoView());
+		if (target) this.show(target);
 
 		return this.root;
+	},
+
+	show(target) {
+		if (!this.adv) return;
+		this.advanced = true;
+		this.adv.hidden = false;
+		this.fold?.setAttribute('aria-expanded', 'true');
+		requestAnimationFrame(() => document.getElementById(target == 'speedtest' ? 'u-speedtest' : target == 'multiwan' ? 'u-multiwan' : 'u-latency')?.scrollIntoView({ block: 'start' }));
+	},
+
+	reveal() {
+		let target = null;
+		if (location.hash === '#speedtest' && this.speedtest && this.sched) target = 'speedtest';
+		else if (location.hash === '#latency' && this.latency && this.lat) target = 'latency';
+		else if (location.hash === '#multiwan' && this.multiwan && this.mwan) target = 'multiwan';
+		if (!target) return;
+		this.show(target);
+		history.replaceState(null, '', location.pathname);
 	},
 
 	wanZone: () => wan.wanZone(),
@@ -323,10 +347,18 @@ return view.extend({
 		];
 		const wanOf = (dev) => wans.filter((s) => wan.baseDev(s.device).split('.')[0] == dev).map((s) => data.netLabel(s['.name']));
 		const portRows = (this.snap?.ports || []);
+		const speedWan = (r) => wans.filter((s) => {
+			const n = s['.name'];
+			const iface = s.proto == 'pppoe' ? `pppoe-${n}` : (s.device || '');
+
+			return r?.iface && iface == r.iface;
+		})[0] || null;
 		const adv = E('div', { 'class': 'u-it-adv', 'hidden': advanced ? null : '' }, [
 			/* speed test (package cortex-speedtest): only when it is installed */
 			this.speedtest && this.sched ? E('div', { 'id': 'u-speedtest' }, set.box(_('Speed Test'), 'gauge',
-				this.speedtest.settings(set, this.sched, this.hist, () => ui.changes.init(), { readonly: !this.writable }), null, 'internet-speedtest')) : '',
+				this.speedtest.settings(set, this.sched, this.hist, () => ui.changes.init(),
+					{ sqm: wanform.have?.sqm ? wanform.sqm : null, wan: speedWan, edit: (s) => this.edit(s) },
+					{ readonly: !this.writable }), null, 'internet-speedtest')) : '',
 			/* internet latency targets (package cortex-latency): applied at once, no Save & Apply */
 			this.latency && this.lat ? E('div', { 'id': 'u-latency' }, set.box(_('Internet Latency'), 'activity',
 				this.latency.settings(set, this.lat, { readonly: !this.writable }), [ [ _('Dashboard'), L.url('admin/dashboard') ] ], 'internet-latency')) : '',
@@ -337,14 +369,20 @@ return view.extend({
 			adv.hidden = !adv.hidden;
 			ev.currentTarget.setAttribute('aria-expanded', String(!adv.hidden));
 		} }, [ _('Advanced'), data.icon('chevron-down') ]);
+		this.adv = adv;
+		this.fold = fold;
+		const tools = [
+			this.speedtest && this.sched ? [ _('Speed Test'), () => this.show('speedtest') ] : null,
+			this.latency && this.lat ? [ _('Internet Latency'), () => this.show('latency') ] : null
+		].filter(Boolean);
 		const wifi = this.wifi;
 		const rp = wifi ? wifi.repeater.find() : null;
 
 		dom.content(this.root, [
 			this.writable ? '' : (typeof set.readOnlyNote == 'function' ? set.readOnlyNote() : ''),
 			/* the WiFi repeater: not a WAN, so above the WAN list */
-			rp ? wifi.rpui.box(rp, Object.values(this.live), this.writable ? () => this.editWifi(rp, true) : null) : wifi ? wifi.rpui.pending(wifi.wifiwan.uplink(), Object.values(this.live)) : '',
-			...(wifi ? wifi.wwui.clashBoxes(Object.values(this.live)) : []),
+			rp ? wifi.rpui.box(rp, Object.values(this.live), this.writable ? () => this.editWifi(rp, true) : null) : wifi && this.writable ? wifi.rpui.pending(wifi.wifiwan.uplink(), Object.values(this.live)) : '',
+			...(wifi ? wifi.wwui.clashBoxes(Object.values(this.live), this.writable) : []),
 			set.box(wans.length > 1 ? _('Multi-WAN') : _('Internet connections'), null, [
 				set.table(cols, wans, this.writable ? (s) => this.edit(s) : null),
 				wans.length > 1 ? set.info(_('Lower numbers take priority within the same routing table. Priority alone cannot detect an ISP outage.')) : ''
@@ -353,6 +391,18 @@ return view.extend({
 				[ _('Policy routing'), L.url('admin/settings/policy/table') + '#rules' ],
 				[ _('Routing table'), L.url('admin/settings/policy/routing') ]
 			].filter(Boolean)),
+			this.writable ? '' : set.box(_('Saved WAN settings'), null, set.table([
+				[ _('Name'), (s) => data.netLabel(s['.name']) ],
+				[ _('Protocol'), (s) => TYPE[s.proto] || s.proto ],
+				[ _('Port'), (s) => s.device || '-' ],
+				[ _('IPv4 Address'), (s) => s.ipaddr ? `${s.ipaddr}${s.netmask ? '/' + s.netmask : ''}` : '-' ],
+				[ _('Gateway'), (s) => s.gateway || '-' ],
+				[ _('DNS'), (s) => L.toArray(s.dns).join(', ') || (s.peerdns == '0' ? _('None') : _('Automatic')) ],
+				[ _('IPv6'), (s) => [ s.ip6addr, s.ip6gw ].filter(Boolean).join(' / ') || '-' ],
+				[ _('MTU'), (s) => s.mtu || '-' ],
+				[ _('Username'), (s) => s.username || '-' ],
+				[ _('Metric'), (s) => s.metric || '-' ]
+			], wans)),
 			/* active WAN failover (package easywrt-addon-multiwan): only when installed */
 			this.multiwan && this.mwan ? E('div', { 'id': 'u-multiwan' }, set.box(_('WAN Failover'), 'split',
 				this.multiwan.settings(set, this.mwan, () => this.multiwan.status().then((m) => { this.mwan = m; this.list(); }), { readonly: !this.writable }),
@@ -364,9 +414,10 @@ return view.extend({
 					[ _('Speed'), (p) => p.up ? data.linkSpeed(p.speed) : null ],
 					[ _('Connection'), (p) => p.up ? _('Connected') : _('Not Connected') ]
 				], portRows)) : '',
-			this.speedtest && this.sched?.enabled ? set.info(_('Automatic speed tests are on. See Advanced → Speed Test.')) : '',
+			this.speedtest && this.sched?.enabled ? set.info(_('Automatic speed tests are on.')) : '',
 			wans.length || rp ? '' : set.info([ _('No Internet connection is configured on this router.'),
 				gw ? _('It reaches the Internet through %s on %s.').format(gw.gateway, data.netLabel(gw.iface.interface)) : '' ].filter(Boolean).join(' ')),
+			set.links(tools),
 			fold,
 			adv
 		]);
@@ -402,11 +453,12 @@ return view.extend({
 		const ports = new Set(this.ports);
 		if (port) ports.add(port);
 
+		const iface = s?.proto === 'pppoe' ? `pppoe-${n}` : s?.device;
 		const { form: f, before } = wanform.build(s, {
 			ports, br: br.length > 0,
 			live: this.live,
-			/* the newest speed test, for the Smart Queues rates */
-			speed: (this.hist || []).filter((r) => r.down > 0 && r.up > 0).sort((a, b) => b.time - a.time)[0],
+			/* Use only tests from this link. */
+			speed: (this.hist || []).filter((r) => iface && r.iface === iface && r.down > 0 && r.up > 0).sort((a, b) => b.time - a.time)[0],
 			up: (p) => this.snap?.ports?.find((x) => x.device === p)?.up,
 			guarded: (p) => p && p !== port ? vui.wanGuard(this.snap, p) : null
 		});

@@ -139,11 +139,11 @@ return view.extend({
 		const admin = tree?.children?.admin?.children;
 		const viewPerm = !(typeof L != 'undefined' && typeof L.hasViewPermission == 'function' && L.hasViewPermission() === false);
 		const devNode = admin?.devices;
-		this.devicesWritable = viewPerm && (!tree || !devNode || (devNode.satisfied !== false && devNode.readonly !== true));
+		this.devicesWritable = viewPerm && await set.canWrite([ 'admin', 'devices' ]);
 		this.flash = admin?.system?.children?.flash;
 		const wifi = admin?.settings?.children?.wifi;
 		this.wifiRoute = !!wifi && wifi.satisfied !== false;
-		this.wifiWritable = viewPerm && this.wifiRoute && wifi.readonly !== true;
+		this.wifiWritable = viewPerm && this.wifiRoute && await set.canWrite([ 'admin', 'settings', 'wifi' ]);
 		const chanaiNode = wifi?.children?.chanai;
 		const hasChildren = !!wifi && Object.prototype.hasOwnProperty.call(wifi, 'children');
 		this.chanaiRoute = this.wifiRoute && (hasChildren
@@ -163,7 +163,7 @@ return view.extend({
 		const activityMod = this.activityRoute ? await optionalModule('cortex.activity', (m) => m && typeof m.snapshot == 'function') : null;
 		this.activityAvailable = !!activityMod || (typeof dnsActivity !== 'undefined' && dnsActivity && typeof dnsActivity.snapshot == 'function');
 		this.apRoute = !!apModule && !!aps && aps.satisfied !== false;
-		this.manageAPs = this.apRoute && !aps.readonly;
+		this.manageAPs = this.apRoute && await set.canWrite([ 'admin', 'settings', 'accesspoints' ]);
 		if (!this.apRoute) apModule = null;
 		return Promise.all([ data.useStyles(), snapshot(false) ]).then(([, snap]) => snap);
 	},
@@ -214,7 +214,7 @@ return view.extend({
 			{ key: 'uptime', title: _('Uptime'), hidden: true, render: (d) => d.uptime != null ? data.fmtDuration(d.uptime) : null }
 		], { id: 'devices', rowKey: 'id', noun: _('Devices'), onclick: (d) => this.open(d.id) });
 
-		this.panel = new cui.Panel({ onclose: () => { this.table.select(null); history.replaceState(null, '', location.pathname); } });
+		this.panel = new cui.Panel({ onclose: () => { this.table.select(null); history.replaceState(null, '', location.pathname + (location.search || '')); } });
 		this.groupsBox = E('div');
 		this.filters = {};
 		/* The range groups are built once (and on Clear Filters), so a
@@ -305,7 +305,7 @@ return view.extend({
 			type: _('Gateway'),
 			name: b.hostname || '?',
 			model: b.model,
-			app: b.release ? `${b.release.distribution} ${b.release.version}` : 'OpenWrt',
+			app: b.release ? [ b.release.distribution || 'OpenWrt', b.release.version ].filter(Boolean).join(' ') : 'OpenWrt',
 			version: b.release ? b.release.description : null,
 			current: b.release?.distribution === 'OpenWrt' ? b.release.version : null, target: b.release?.target, board: b.board_name,
 			ip: lan ? (lan['ipv4-address'] || [])[0]?.address : null,
@@ -1309,7 +1309,7 @@ return view.extend({
 			loadRadio ? Promise.resolve().then(() => set.radios()).catch(() => ({})) : null,
 			ai
 		]).then(([ , coreCfgs, wifiCfgs, rinfo, ai ]) => {
-			if (!coreCfgs.some(Boolean))
+			if (coreCfgs[0] !== 'system' || coreCfgs[1] !== 'network')
 				return dom.content(box, cui.section(null, [ E('p', { 'class': 'u-muted' }, [ _('Device settings are not available for this session.') ]) ]));
 			if (!loadRadio || !Array.isArray(wifiCfgs) || wifiCfgs.indexOf('wireless') < 0)
 				return dom.content(box, this.settingsForm(null));

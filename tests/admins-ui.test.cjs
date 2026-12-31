@@ -85,9 +85,9 @@ async function mountAdminsView({
 
 	const state = {
 		accounts: accounts || [
-			{ username: 'root', role: 'admin', role_label: 'Administrator', display_name: 'Primary', disabled: false, is_root: true, is_current: currentUser === 'root', active_sessions: 1 },
-			{ username: 'alice', role: 'network_admin', role_label: 'Network Admin', display_name: 'Alice Ops', disabled: false, is_root: false, is_current: currentUser === 'alice', active_sessions: 2 },
-			{ username: 'bob', role: 'viewer', role_label: 'Viewer', display_name: '', disabled: true, is_root: false, is_current: currentUser === 'bob', active_sessions: 0 }
+			{ username: 'root', role: 'admin', role_label: 'Administrator', display_name: 'Primary', disabled: false, is_root: true, is_current: currentUser === 'root', active_sessions: 1, last_admin: false },
+			{ username: 'alice', role: 'network_admin', role_label: 'Network Admin', display_name: 'Alice Ops', disabled: false, is_root: false, is_current: currentUser === 'alice', active_sessions: 2, last_admin: false },
+			{ username: 'bob', role: 'viewer', role_label: 'Viewer', display_name: '', disabled: true, is_root: false, is_current: currentUser === 'bob', active_sessions: 0, last_admin: false }
 		],
 		sessions: sessions || [
 			{ session_ref: 's_0123456789abcdef', username: currentUser, role: 'admin', role_label: 'Administrator', timeout: sessionTimeout, expires: 3540, is_current: true },
@@ -302,8 +302,8 @@ test('Anti-lockout UI guards protect root, self, non-root root-reset, and last a
 	const h2 = await mountAdminsView({
 		currentUser: 'root',
 		accounts: [
-			{ username: 'soleadmin', role: 'admin', role_label: 'Administrator', display_name: '', disabled: false, is_root: false, is_current: false, active_sessions: 1 },
-			{ username: 'viewer1', role: 'viewer', role_label: 'Viewer', display_name: '', disabled: false, is_root: false, is_current: false, active_sessions: 0 }
+			{ username: 'soleadmin', role: 'admin', role_label: 'Administrator', display_name: '', disabled: false, is_root: false, is_current: false, active_sessions: 1, last_admin: true },
+			{ username: 'viewer1', role: 'viewer', role_label: 'Viewer', display_name: '', disabled: false, is_root: false, is_current: false, active_sessions: 0, last_admin: false }
 		]
 	});
 	const soleDel = h2.root.querySelector('[data-action="delete"][data-user="soleadmin"]');
@@ -381,7 +381,8 @@ test('Account create, edit, disable, reset password, and delete require step-up 
 	submit(form);
 	await flush();
 	assert.ok(h.getModal());
-	assert.equal(err.textContent, 'Current password is incorrect.');
+	assert.match(err.textContent, /Current password is incorrect\./);
+	assert.match(err.textContent, /If root has no password yet, set one first under System\./);
 
 	// Rate-limited step-up shows a clear wait message and keeps the modal open.
 	modal.querySelector('input[name="current_password"]').value = 'RateLimited!';
@@ -702,6 +703,95 @@ test('Account dialogs label their controls, tab focus survives, and stale succes
 	await flush();
 	assert.equal(h2.getModal(), editModal);
 	assert.match(h2.getModal().dataset.title, /Edit account/);
+});
+
+test('Server last_admin flag locks delete, disable and demote, and last_admin errors are shown', async () => {
+	const h = await mountAdminsView({
+		accounts: [
+			{ username: 'root', role: 'admin', role_label: 'Administrator', display_name: '', disabled: true, is_root: true, is_current: true, active_sessions: 0, last_admin: false },
+			{ username: 'bob', role: 'admin', role_label: 'Administrator', display_name: '', disabled: false, is_root: false, is_current: false, active_sessions: 1, last_admin: true }
+		],
+		handlers: {
+			update: () => ({ ok: false, error: 'last_admin' })
+		}
+	});
+	const del = h.root.querySelector('[data-action="delete"][data-user="bob"]');
+	const toggle = h.root.querySelector('[data-action="toggle-status"][data-user="bob"]');
+	assert.equal(del.disabled, true);
+	assert.match(del.title, /last active Administrator/i);
+	assert.equal(toggle.disabled, true);
+	assert.match(toggle.title, /At least one active Administrator/i);
+	h.root.querySelector('[data-action="edit"][data-user="bob"]').click();
+	const modal = h.getModal();
+	assert.equal(modal.querySelector('select[name="role"]').disabled, true);
+	assert.equal(modal.querySelector('input[name="enabled"]').disabled, true);
+	modal.querySelector('input[name="current_password"]').value = 'RootPass123!';
+	modal.querySelector('form').dispatchEvent(new h.window.Event('submit', { cancelable: true }));
+	await flush();
+	assert.match(modal.querySelector('.u-pw-err').textContent, /At least one active Administrator must remain/);
+});
+
+test('Partial session errors report the saved change and reload the list', async () => {
+	let listCalls = 0;
+	const h = await mountAdminsView({
+		handlers: {
+			list: (_, state) => {
+				listCalls++;
+				return { ok: true, current_user: state.currentUser, session_timeout: state.sessionTimeout, accounts: state.accounts };
+			},
+			update: () => ({ ok: false, error: 'session_destroy_failed', revoked_sessions: 1 }),
+			revoke_other_sessions: () => ({ ok: false, error: 'session_list_failed', revoked: 0 })
+		}
+	});
+	const before = listCalls;
+	h.root.querySelector('[data-action="toggle-status"][data-user="alice"]').click();
+	const modal = h.getModal();
+	modal.querySelector('input[name="current_password"]').value = 'RootPass123!';
+	modal.querySelector('form').dispatchEvent(new h.window.Event('submit', { cancelable: true }));
+	await flush();
+	assert.equal(h.getModal(), null);
+	assert.match(h.root.querySelector('.ew-adm-status').textContent, /change was saved.*could not be signed out/i);
+	assert.ok(listCalls > before);
+
+	h.root.querySelector('[data-tab="sessions"]').click();
+	await flush();
+	const afterToggle = listCalls;
+	h.root.querySelector('[data-action="revoke-others"]').click();
+	await flush();
+	assert.match(h.root.querySelector('.ew-adm-status').textContent, /change was saved.*could not check active sessions/i);
+	assert.ok(listCalls > afterToggle);
+});
+
+test('Root step-up password errors mention setting a root password first', async () => {
+	const handlers = { create: () => ({ ok: false, error: 'invalid_password' }) };
+	const h = await mountAdminsView({ currentUser: 'root', handlers });
+	h.root.querySelector('[data-action="add-admin"]').click();
+	let modal = h.getModal();
+	modal.querySelector('input[name="username"]').value = 'charlie';
+	modal.querySelector('input[name="password"]').value = 'CharPass123!';
+	modal.querySelector('input[name="confirm_password"]').value = 'CharPass123!';
+	modal.querySelector('input[name="current_password"]').value = 'x';
+	modal.querySelector('form').dispatchEvent(new h.window.Event('submit', { cancelable: true }));
+	await flush();
+	assert.match(modal.querySelector('.u-pw-err').textContent, /If root has no password yet, set one first under System\./);
+
+	const h2 = await mountAdminsView({
+		currentUser: 'alice',
+		accounts: [
+			{ username: 'root', role: 'admin', role_label: 'Administrator', display_name: '', disabled: false, is_root: true, is_current: false, active_sessions: 1, last_admin: false },
+			{ username: 'alice', role: 'admin', role_label: 'Administrator', display_name: '', disabled: false, is_root: false, is_current: true, active_sessions: 1, last_admin: false }
+		],
+		handlers
+	});
+	h2.root.querySelector('[data-action="add-admin"]').click();
+	modal = h2.getModal();
+	modal.querySelector('input[name="username"]').value = 'charlie';
+	modal.querySelector('input[name="password"]').value = 'CharPass123!';
+	modal.querySelector('input[name="confirm_password"]').value = 'CharPass123!';
+	modal.querySelector('input[name="current_password"]').value = 'WrongPass1!';
+	modal.querySelector('form').dispatchEvent(new h2.window.Event('submit', { cancelable: true }));
+	await flush();
+	assert.doesNotMatch(modal.querySelector('.u-pw-err').textContent, /If root has no password yet/);
 });
 
 async function mountMenu({ includeAdminsRoute, dispatchpath = ['admin', 'admins'] }) {

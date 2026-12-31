@@ -7,14 +7,15 @@
 				"iwinfo": [ "info", "assoclist", "freqlist", "txpowerlist", "countrylist" ],
 				"luci-rpc": [ "getWirelessDevices" ],
 				"uci": [ "get", "changes" ],
-				"easywrt.wifi": [ "schedules" ]
+				"easywrt.wifi": [ "schedules" ],
+				"easywrt.wireless": [ "status" ]
 			},
 			"uci": [ "wireless", "network", "firewall" ]
 		},
 		"write": {
 			"ubus": {
 				"iwinfo": [ "scan" ],
-				"uci": [ "add", "set", "delete", "order", "rename", "revert" ],
+				"uci": [ "add", "set", "delete", "order", "rename", "revert", "apply", "confirm" ],
 				"easywrt.wifi": [ "set_schedule", "delete_schedule" ]
 			},
 			"uci": [ "wireless" ]

@@ -33,7 +33,7 @@ const FEATURE_NAMES = {
 	live: _('Live traffic stream'), clients: _('Client identification'), activity: _('Traffic accounting'),
 	history: _('Historical throughput'), measurements: _('Speed tests and latency'), channels: _('Channel AI'),
 	protection: _('AdGuard Home connection'), protection_pairing: _('AdGuard Home router sign-in'),
-	vpn: _('VPN server')
+	vpn: _('VPN server'), wifi_qr: _('WiFi QR codes')
 };
 
 const RELOAD_HINT = _('Run /etc/init.d/rpcd reload in a router terminal, or restart the router, then refresh this page.');
@@ -50,6 +50,18 @@ function uiMode(value) {
 	if (value === 'core') return 'router';
 	if (value === 'wifi') return 'single';
 	return null;
+}
+
+function versionParts(value) {
+	const m = /^([0-9]{1,5})\.([0-9]{1,5})\.([0-9]{1,5})-r([0-9]{1,5})$/.exec(String(value || '').trim());
+	return m ? m.slice(1).map(Number) : null;
+}
+
+function cmpVersion(a, b) {
+	const x = versionParts(a), y = versionParts(b);
+	if (!x || !y) return null;
+	for (let i = 0; i < 4; i++) if (x[i] !== y[i]) return x[i] < y[i] ? -1 : 1;
+	return 0;
 }
 
 function cleanText(value) {
@@ -231,7 +243,11 @@ return view.extend({
 		this.showPassword(location.hash == '#password' || (!!this.warning && !location.hash));
 
 		this.root = E('div', { class: 'u-set u-mgmt' }, [
-			E('div', { class: 'u-mgmt-title' }, [ E('h2', {}, [ _('Management') ]), this.board.model ? E('span', {}, [ this.board.model ]) : '' ]),
+			E('div', { class: 'u-mgmt-title' }, [
+				E('h2', {}, [ _('Management') ]),
+				this.onboardingWritable !== false ? E('a', { class: 'btn cbi-button-action u-mgmt-setup', href: L.url('admin/settings/onboarding') }, [ _('Guided setup') ]) : '',
+				this.board.model ? E('span', {}, [ this.board.model ]) : ''
+			]),
 			E('div', { class: 'u-mgmt-grid' }, [
 				E('div', { class: 'u-mgmt-settings' }, [
 					E('section', { 'data-sec': 'password' }, [
@@ -413,7 +429,7 @@ return view.extend({
 	clientidHidden() {
 		const pkgs = Array.isArray(this.inv?.packages) ? this.inv.packages : null;
 		if (!pkgs || !pkgs.length) return false;
-		const newIds = [ 'traffic', 'latency', 'storage', 'cloud', 'history', 'sqm', 'clientid', 'chanai', 'dns-activity', 'analytics' ];
+		const newIds = [ 'traffic', 'latency', 'storage', 'cloud', 'history', 'sqm', 'parental', 'clientid', 'chanai', 'dns-activity', 'analytics' ];
 		if (!pkgs.some((p) => p && newIds.includes(p.id))) return false;
 		const p = pkgs.find((x) => x && x.id === 'clientid');
 		return !(p && (p.installed === true || p.state === 'installed' || p.action === 'open' ||
@@ -435,7 +451,7 @@ return view.extend({
 		for (const [ id, name ] of Object.entries(FEATURE_NAMES)) {
 			if (!this.featureVisible(id))
 				continue;
-			if ((id === 'protection' || id === 'protection_pairing' || id === 'vpn') && !Object.prototype.hasOwnProperty.call(missing, id))
+			if ((id === 'protection' || id === 'protection_pairing' || id === 'vpn' || id === 'wifi_qr') && !Object.prototype.hasOwnProperty.call(missing, id))
 				continue;
 			const absent = missing[id];
 			const hasMissing = Array.isArray(absent) && absent.length > 0;
@@ -461,7 +477,7 @@ return view.extend({
 					extras.push(this.featureAlternative());
 				}
 			}
-			rows.push(E('div', { class: 'u-feat' }, [ row, ...extras ]));
+			rows.push(E('div', {}, [ row, ...extras ]));
 		}
 		if (this.featureNotice) {
 			rows.push(E('p', { class: this.featureNotice.tone, role: this.featureNotice.tone === 'u-warn' ? 'alert' : 'status' }, [ this.featureNotice.text ]));
@@ -1088,7 +1104,7 @@ return view.extend({
 	},
 
 	networkSetup() {
-		this.modeBody = E('div', { class: 'u-mgmt-mode' });
+		this.modeBody = E('div');
 		const box = set.box(_('Network setup'), null, [ this.modeBody ]);
 		box.dataset.sec = 'network';
 		this.drawNetwork();
@@ -1550,6 +1566,7 @@ return view.extend({
 			cleanup_pending: _('Temporary update files could not be removed. Retry cleanup to finish.'),
 			split_update: _('This release cannot update the installed package set directly. Restore the previous version or use a compatible release.'),
 			split_mismatch: _('The installed EasyWRT packages are from different versions. Restore a matching set before updating.'),
+			split_preflight: _('This release does not include a compatible package set for the installed add-ons. Restore the previous version or wait for a compatible release.'),
 			recovery: _('The previous version could not be restored. Check the router before trying again.')
 		};
 		return text[code] || _('The update failed.');
@@ -1594,6 +1611,7 @@ return view.extend({
 		const st = this.upd.status, job = st?.job || null;
 		const running = !!(job && !job.done);
 		const newer = !!(st && st.newer);
+		const newerThanChannel = !!(st && !newer && cmpVersion(st.current, st.latest) === 1);
 		const rows = [];
 
 		rows.push(E('p', { class: 'u-muted' }, [ _('EasyWRT web interface. OpenWrt firmware is updated separately.') ]));
@@ -1636,6 +1654,8 @@ return view.extend({
 			if (st.status == 'error') return _('Could not check');
 			if (st.status == 'never') return _('Not checked yet');
 			if (newer) return _('%s available').format(st.latest);
+			if (!st.current || !st.latest) return _('Update status is unknown');
+			if (newerThanChannel) return _('Installed version is newer than the release channel (%s > %s).').format(st.current, st.latest);
 			return _('Up to date');
 		};
 		const statusClass = running ? '' : st.status == 'error' || [ 'interrupted', 'cleanup_pending' ].includes(st.why) ? 'u-warn' : newer ? 'u-upd-new' : 'u-ok';
@@ -1650,7 +1670,7 @@ return view.extend({
 
 		if (st.status == 'error')
 			rows.push(E('p', { class: 'u-warn' }, [ this.updError(st.error) ]));
-		if ([ 'interrupted', 'cleanup_pending', 'split_update', 'split_mismatch' ].includes(st.why))
+		if ([ 'interrupted', 'cleanup_pending', 'split_update', 'split_mismatch', 'split_preflight' ].includes(st.why))
 			rows.push(E('p', { class: 'u-warn' }, [ this.updError(st.why) ]));
 		else if (newer && st.can_install === false && st.why && st.why != 'running' && st.why != 'no_update')
 			rows.push(E('p', { class: 'u-warn' }, [ this.updError(st.why) ]));

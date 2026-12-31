@@ -1,0 +1,866 @@
+"""Host tests for the Smart Queues ownership, review, apply and recovery RPC."""
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+
+from tests.test_usteer_lifecycle import FAKE_CURSOR
+
+ROOT = Path(__file__).resolve().parents[1]
+OVERLAY = ROOT / 'overlay'
+SQM = OVERLAY / 'usr/share/ucode/cortex/sqm.uc'
+OWNERSHIP = OVERLAY / 'usr/share/ucode/cortex/service_ownership.uc'
+RPCD = OVERLAY / 'usr/share/rpcd/ucode/easywrt-sqm.uc'
+ACL = OVERLAY / 'usr/share/rpcd/acl.d/easywrt-sqm.json'
+
+BINS = [p / 'ucode' for p in [*sorted((ROOT / '.work').glob('ctest*')), ROOT / '.work/ucode-src/build']
+        if (p / 'ucode').is_file() and (p / 'fs.so').is_file()]
+BIN = BINS[-1] if BINS else None
+
+
+def rewrite(src, mapping):
+    ordered = sorted(mapping.items(), key=lambda kv: -len(kv[0]))
+    for i, (old, _) in enumerate(ordered):
+        src = src.replace(old, f'__EWPATH_{i}__')
+    for i, (_, new) in enumerate(ordered):
+        src = src.replace(f'__EWPATH_{i}__', new)
+    return src
+
+
+class Fixture:
+    def __init__(self, tmp):
+        self.root = Path(tmp)
+        self.etc = self.root / 'etc'
+        self.config = self.etc / 'config'
+        self.initd = self.etc / 'init.d'
+        self.rcd = self.etc / 'rc.d'
+        self.mod = self.root / 'mod'
+        for d in (self.config, self.initd, self.rcd, self.mod / 'cortex', self.etc / 'easywrt'):
+            d.mkdir(parents=True, exist_ok=True)
+        self.sqm_config = self.config / 'sqm'
+        self.network_config = self.config / 'network'
+        self.firewall_config = self.config / 'firewall'
+        self.sqm_init = self.initd / 'sqm'
+        self.autorate_init = self.initd / 'cake-autorate'
+        self.autorate_root_dir = self.root / 'root/cake-autorate'
+        self.autorate_etc_dir = self.etc / 'cake-autorate'
+        self.autorate_lib_dir = self.root / 'usr/lib/cake-autorate'
+        self.autorate_run_dir = self.root / 'var/run/cake-autorate'
+        self.tc_state = self.root / 'tc-state'
+        self.tc_log = self.root / 'tc.log'
+        self.init_log = self.root / 'init.log'
+        self.fail_tc = self.root / 'fail-tc'
+        self.tc = self.root / 'bin/tc'
+        self.tc.parent.mkdir(parents=True, exist_ok=True)
+        self.write_scripts()
+        self.write_network()
+        self.write_modules()
+        self.harness = self.root / 'harness.uc'
+        self.harness.write_text("""'use strict';
+import * as sqm from 'cortex.sqm';
+const op = ARGV[0];
+const args = [];
+for (let i = 1; i < length(ARGV); i++) push(args, json(ARGV[i]));
+let r;
+if (op == 'status') r = sqm.status();
+else if (op == 'review') r = sqm.review(args[0], args[1]);
+else if (op == 'apply') r = sqm.apply(args[0], args[1]);
+else if (op == 'disable') r = sqm.disable(args[0]);
+else if (op == 'recover') r = sqm.recover(args[0]);
+else { print('{"error":"op"}\\n'); exit(1); }
+print(sprintf('%J\\n', r));
+""")
+        self.exe = BIN
+
+    def write_scripts(self):
+        self.sqm_init.write_text(f"""#!{sys.executable}
+import sys
+from pathlib import Path
+root = Path({str(self.root)!r})
+action = sys.argv[1] if len(sys.argv) > 1 else ''
+with open({str(self.init_log)!r}, 'a') as f:
+    f.write(action + '\\n')
+if action == 'enable':
+    Path({str(self.rcd)!r}, 'S95sqm').write_text('')
+elif action == 'disable':
+    p = Path({str(self.rcd)!r}, 'S95sqm')
+    if p.exists(): p.unlink()
+elif action == 'restart':
+    cfg = Path({str(self.sqm_config)!r})
+    text = cfg.read_text() if cfg.exists() else ''
+    iface = ''
+    enabled = ''
+    for line in text.splitlines():
+        line = line.strip()
+        if line.startswith("option interface '"):
+            iface = line.split("'")[1]
+        if line.startswith("option enabled '"):
+            enabled = line.split("'")[1]
+    state = root / 'tc-state'
+    if enabled == '1' and iface:
+        state.write_text('on ' + iface + ' ifb4' + iface)
+    else:
+        state.write_text('off')
+sys.exit(0)
+""")
+        self.sqm_init.chmod(0o755)
+        self.tc.write_text(f"""#!{sys.executable}
+import sys
+from pathlib import Path
+args = sys.argv[1:]
+root = Path({str(self.root)!r})
+with open({str(self.tc_log)!r}, 'a') as f:
+    f.write(' '.join(args) + '\\n')
+state = (root / 'tc-state').read_text().strip().split() if (root / 'tc-state').exists() else []
+if (root / 'fail-tc').exists():
+    state = []
+if 'qdisc' in args:
+    dev = args[-1]
+    if state and state[0] == 'on' and dev == state[1]:
+        print('qdisc cake 8001: root refcnt 2 bandwidth 90Mbit besteffort')
+        print('qdisc ingress ffff: parent ffff:fff1 ----------------')
+        print('Sent 1234 bytes 10 pkt (dropped 0, overlimits 0 requeues 0)')
+    elif state and state[0] == 'on' and dev == state[2]:
+        print('qdisc cake 8002: root refcnt 2 bandwidth 18Mbit besteffort')
+        print('Sent 100 bytes 1 pkt')
+    else:
+        print('qdisc noqueue 0: root refcnt 2')
+elif 'filter' in args:
+    dev = args[args.index('dev') + 1] if 'dev' in args else ''
+    if state and state[0] == 'on' and dev == state[1]:
+        print('filter protocol all pref 49152 u32 chain 0')
+        print('\\taction order 1: mirred (Egress Redirect to device ' + state[2] + ') stolen')
+""")
+        self.tc.chmod(0o755)
+
+    def write_network(self, extra=''):
+        self.network_config.write_text(
+            "config interface 'wan'\n\toption proto 'dhcp'\n\toption device 'eth0'\n\n"
+            "config interface 'wan2'\n\toption proto 'pppoe'\n\toption device 'eth1'\n"
+            + extra)
+        self.firewall_config.write_text(
+            "config defaults\n\toption flow_offloading '0'\n\toption flow_offloading_hw '0'\n"
+            "config zone\n\toption name 'wan'\n\tlist network 'wan'\n\tlist network 'wan2'\n\tlist network 'wan3'\n")
+
+    def ownership_paths(self):
+        return {
+            '/etc/easywrt/service-ownership.json': str(self.etc / 'easywrt/service-ownership.json'),
+            '/etc/easywrt/backups': str(self.etc / 'easywrt/backups'),
+            '/etc/easywrt/transactions': str(self.etc / 'easywrt/transactions'),
+            '/etc/config/': str(self.config) + '/',
+            '/etc/adguardhome/': str(self.etc / 'adguardhome') + '/',
+            '/etc/easywrt-protection': str(self.etc / 'easywrt-protection'),
+            '/etc/init.d/adguardhome': str(self.etc / 'init.d/adguardhome'),
+            '/usr/bin/AdGuardHome': str(self.root / 'usr/bin/AdGuardHome'),
+            '/etc/init.d/usteer': str(self.etc / 'init.d/usteer'),
+            '/usr/sbin/usteer': str(self.root / 'usr/sbin/usteer'),
+        }
+
+    def write_modules(self):
+        own = rewrite(OWNERSHIP.read_text(), self.ownership_paths())
+        (self.mod / 'cortex/service_ownership.uc').write_text(own)
+        tx_dir = str(self.etc / 'easywrt/transactions')
+        cursor_src = FAKE_CURSOR.replace(
+            'function cursor(dir) {',
+            'function cursor(dir, savedir) {\n'
+            f'\tif (dir == {json.dumps(tx_dir)}) {{\n'
+            "\t\tlet st = savedir ? require('fs').lstat(savedir) : null;\n"
+            "\t\tif (!savedir || substr(savedir, 0, length(dir) + 1) != dir + '/' || !st ||\n"
+            "\t\t    st.type != 'directory' || (st.mode & 0o077)) die('private savedir required');\n"
+            '\t}\n')
+        mapping = {
+            "import { cursor } from 'uci';": cursor_src,
+            "const CONFIG_DIR = '/etc/config';": f"const CONFIG_DIR = {str(self.config)!r};",
+            "const RPCD_UCI_DIR = '/var/run/rpcd';": f"const RPCD_UCI_DIR = {str(self.root / 'var/run/rpcd')!r};",
+            "const SQM_CONFIG = '/etc/config/sqm';": f"const SQM_CONFIG = {str(self.sqm_config)!r};",
+            "const NETWORK_CONFIG = '/etc/config/network';": f"const NETWORK_CONFIG = {str(self.network_config)!r};",
+            "const FIREWALL_CONFIG = '/etc/config/firewall';": f"const FIREWALL_CONFIG = {str(self.firewall_config)!r};",
+            "const SQM_INIT = '/etc/init.d/sqm';": f"const SQM_INIT = {str(self.sqm_init)!r};",
+            "const RC_DIR = '/etc/rc.d';": f"const RC_DIR = {str(self.rcd)!r};",
+            "const AUTORATE_INIT = '/etc/init.d/cake-autorate';": f"const AUTORATE_INIT = {str(self.autorate_init)!r};",
+            "const AUTORATE_DIRS = [ '/root/cake-autorate', '/etc/cake-autorate', '/usr/lib/cake-autorate' ];": f"const AUTORATE_DIRS = [ {str(self.autorate_root_dir)!r}, {str(self.autorate_etc_dir)!r}, {str(self.autorate_lib_dir)!r} ];",
+            "const AUTORATE_RUN_DIR = '/var/run/cake-autorate';": f"const AUTORATE_RUN_DIR = {str(self.autorate_run_dir)!r};",
+            "const TC_PATHS = [ '/sbin/tc', '/usr/sbin/tc', '/usr/bin/tc', '/bin/tc' ];": f"const TC_PATHS = [ {str(self.tc)!r} ];",
+        }
+        src = rewrite(SQM.read_text(), mapping)
+        (self.mod / 'cortex/sqm.uc').write_text(src)
+
+    def write_autorate_init(self, running=True, enabled=True):
+        code = 0 if running else 1
+        self.autorate_init.write_text(f"#!{sys.executable}\nimport sys\nsys.exit({code} if (len(sys.argv) > 1 and sys.argv[1] == 'running') else 0)\n")
+        self.autorate_init.chmod(0o755)
+        rc = self.rcd / 'S99cake-autorate'
+        if enabled:
+            rc.write_text('')
+        elif rc.exists():
+            rc.unlink()
+
+    def write_autorate_config(self, instance='primary', content='', where='root'):
+        d = { 'root': self.autorate_root_dir, 'etc': self.autorate_etc_dir, 'lib': self.autorate_lib_dir }[where]
+        d.mkdir(parents=True, exist_ok=True)
+        p = d / f'config.{instance}.sh'
+        p.write_text(content)
+        return p
+
+    def make_autorate_run_dir(self, instance='primary'):
+        d = self.autorate_run_dir / instance
+        d.mkdir(parents=True, exist_ok=True)
+        return d
+
+    def write_queue(self, sid='ew_wan', iface='eth0', enabled='1', download='90000', upload='18000', extra=''):
+        self.sqm_config.write_text(
+            f"config queue '{sid}'\n\toption interface '{iface}'\n\toption enabled '{enabled}'\n"
+            f"\toption download '{download}'\n\toption upload '{upload}'\n"
+            f"\toption qdisc 'cake'\n\toption script 'piece_of_cake.qos'\n{extra}\n")
+
+    def ownership(self):
+        p = self.etc / 'easywrt/service-ownership.json'
+        return json.loads(p.read_text()) if p.exists() else None
+
+    def start(self, op, *args):
+        cmd = [str(self.exe), '-L', str(self.exe.parent / '*.so'),
+               '-L', str(self.mod / '*.uc'), str(self.harness), op]
+        cmd += [json.dumps(a) for a in args]
+        proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        return proc
+
+    def run(self, op, *args):
+        proc = self.start(op, *args)
+        out, err = proc.communicate(timeout=20)
+        if proc.returncode != 0:
+            raise AssertionError(f'{op} failed rc={proc.returncode}: {err}\n{out}')
+        return json.loads(out.strip().splitlines()[-1])
+
+
+@unittest.skipUnless(BIN, 'requires local ucode with fs.so')
+class SqmRpcTest(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.fx = Fixture(tmp.name)
+
+    def test_acl_and_rpcd_are_narrow(self):
+        acl = json.loads(ACL.read_text())['easywrt-sqm']
+        self.assertEqual(acl['read']['ubus']['easywrt.sqm'], ['status'])
+        self.assertEqual(acl['read']['uci'], ['sqm'])
+        self.assertEqual(acl['write']['uci'], ['sqm'])
+        self.assertEqual(acl['write']['ubus']['easywrt.sqm'],
+                         ['review', 'apply', 'disable', 'recover'])
+        src = RPCD.read_text()
+        for fn in ('status', 'review', 'apply', 'disable', 'recover'):
+            self.assertIn(fn, src)
+
+    def test_enable_decimal_rates_ownership_live_and_recover(self):
+        r = self.fx.run('review', 'enable', {'wan': 'wan', 'download': '0.5', 'upload': '0.25'})
+        self.assertTrue(r['can_apply'], r)
+        self.assertEqual(r['after']['download'], '500')
+        self.assertEqual(r['after']['upload'], '250')
+        a = self.fx.run('apply', 'enable', {'wan': 'wan', 'download': '0.5', 'upload': '0.25',
+                                            'base': r['base'], 'confirm': True})
+        self.assertTrue(a['ok'], a)
+        self.assertIn("option download '500'", self.fx.sqm_config.read_text())
+        self.assertIn("option upload '250'", self.fx.sqm_config.read_text())
+        self.assertIn("option qdisc 'cake'", self.fx.sqm_config.read_text())
+        self.assertIn("option script 'piece_of_cake.qos'", self.fx.sqm_config.read_text())
+        own = self.fx.ownership()['services']['sqm']
+        self.assertEqual(own['mode'], 'managed')
+        self.assertTrue(own['enabled_by_us'])
+        self.assertIn('ew_wan', own['queues'])
+        self.assertRegex(own['queues']['ew_wan'], r'^[0-9a-f]{64}$')
+        self.assertEqual(self.fx.sqm_config.stat().st_mode & 0o777, 0o600)
+        delta = self.fx.etc / 'easywrt/transactions/sqm-uci'
+        self.assertEqual(delta.stat().st_mode & 0o777, 0o700)
+        st = self.fx.run('status')
+        self.assertTrue(st['configured']['owned'])
+        self.assertFalse(st['configured']['external'])
+        q = st['configured']['queues'][0]
+        self.assertTrue(q['owned'])
+        self.assertFalse(q['drifted'])
+        self.assertTrue(q['observed']['live'])
+        self.assertTrue(q['observed']['traffic'])
+        self.assertTrue(st['recoverable'])
+
+        # update keeps the same section and snapshots the prior state
+        r2 = self.fx.run('review', 'update', {'wan': 'wan', 'download': '90.5', 'upload': '18.25'})
+        self.assertTrue(r2['can_apply'], r2)
+        self.assertEqual(r2['before']['download'], '500')
+        a2 = self.fx.run('apply', 'update', {'wan': 'wan', 'download': '90.5', 'upload': '18.25',
+                                             'base': r2['base'], 'confirm': True})
+        self.assertTrue(a2['ok'], a2)
+        self.assertIn("option download '90500'", self.fx.sqm_config.read_text())
+
+        # recovery restores the snapshot and previous ownership only when unchanged
+        rec = self.fx.run('recover', {'confirm': True})
+        self.assertTrue(rec['ok'], rec)
+        self.assertIn("option download '500'", self.fx.sqm_config.read_text())
+        self.assertEqual(self.fx.run('status')['configured']['queues'][0]['download'], '500')
+
+    def test_first_enable_recover_removes_new_config(self):
+        r = self.fx.run('review', 'enable', {'wan': 'wan', 'download': '90', 'upload': '18'})
+        a = self.fx.run('apply', 'enable', {'wan': 'wan', 'download': '90', 'upload': '18',
+                                            'base': r['base'], 'confirm': True})
+        self.assertTrue(a['ok'], a)
+        self.assertTrue(self.fx.sqm_config.exists())
+        rec = self.fx.run('recover', {'confirm': True})
+        self.assertTrue(rec['ok'], rec)
+        self.assertFalse(self.fx.sqm_config.exists())
+        self.assertFalse(self.fx.run('status')['configured']['owned'])
+
+    def test_external_queue_is_read_only_and_never_written(self):
+        self.fx.write_queue(sid='wanq', iface='eth0', enabled='1')
+        before = self.fx.sqm_config.read_text()
+        st = self.fx.run('status')
+        self.assertTrue(st['configured']['external'])
+        self.assertFalse(st['configured']['owned'])
+        for action, opts in [
+            ('enable', {'wan': 'wan', 'download': '90', 'upload': '18'}),
+            ('update', {'wan': 'wan', 'download': '80', 'upload': '15'}),
+            ('disable', {'wan': 'wan'}),
+        ]:
+            r = self.fx.run('review', action, opts)
+            self.assertFalse(r['can_apply'], r)
+            a = self.fx.run('apply', action, dict(opts, confirm=True))
+            self.assertFalse(a['ok'], a)
+        self.assertEqual(self.fx.sqm_config.read_text(), before)
+        self.assertIsNone(self.fx.ownership())
+
+    def test_duplicate_interface_is_rejected(self):
+        self.fx.write_network(extra="\nconfig interface 'wan3'\n\toption proto 'dhcp'\n\toption device 'eth0'\n")
+        r = self.fx.run('review', 'enable', {'wan': 'wan', 'download': '90', 'upload': '18'})
+        self.assertTrue(r['can_apply'])
+        a = self.fx.run('apply', 'enable', {'wan': 'wan', 'download': '90', 'upload': '18', 'base': r['base'], 'confirm': True})
+        self.assertTrue(a['ok'], a)
+        before = self.fx.sqm_config.read_text()
+        r2 = self.fx.run('review', 'enable', {'wan': 'wan3', 'download': '50', 'upload': '10'})
+        self.assertFalse(r2['can_apply'])
+        self.assertTrue(any('already uses eth0' in b for b in r2['blockers']), r2)
+        self.assertEqual(self.fx.sqm_config.read_text(), before)
+
+    def test_staged_rpcd_changes_block_review_and_apply(self):
+        opts = {'wan': 'wan', 'download': '90', 'upload': '18'}
+        r = self.fx.run('review', 'enable', opts)
+        self.assertTrue(r['can_apply'], r)
+        session = self.fx.root / 'var/run/rpcd/uci-test'
+        session.mkdir(parents=True)
+        (session / 'network').write_text("network.wan.proto='pppoe'\n")
+        r2 = self.fx.run('review', 'enable', opts)
+        self.assertFalse(r2['can_apply'])
+        self.assertTrue(any('pending' in b for b in r2['blockers']), r2)
+        a = self.fx.run('apply', 'enable', dict(opts, base=r['base'], confirm=True))
+        self.assertFalse(a['ok'])
+        self.assertFalse(self.fx.sqm_config.exists())
+
+    def test_transaction_preserves_secret_like_queue_ids(self):
+        self.fx.network_config.write_text(
+            "config interface 'wan'\n\toption proto 'dhcp'\n\toption device 'eth0'\n\n"
+            "config interface 'wan2'\n\toption proto 'pppoe'\n\toption device 'eth1'\n\n"
+            "config interface 'tokenwan'\n\toption proto 'dhcp'\n\toption device 'eth2'\n")
+        self.fx.firewall_config.write_text(
+            "config defaults\n\toption flow_offloading '0'\n\toption flow_offloading_hw '0'\n"
+            "config zone\n\toption name 'wan'\n\tlist network 'wan'\n"
+            "\tlist network 'wan2'\n\tlist network 'tokenwan'\n")
+        opts = {'wan': 'tokenwan', 'download': '90', 'upload': '18'}
+        r = self.fx.run('review', 'enable', opts)
+        self.assertTrue(r['can_apply'], r)
+        a = self.fx.run('apply', 'enable', dict(opts, base=r['base'], confirm=True))
+        self.assertTrue(a['ok'], a)
+        self.assertIn("config queue 'ew_tokenwan'", self.fx.sqm_config.read_text())
+        r2 = self.fx.run('review', 'update', {'wan': 'tokenwan', 'download': '80', 'upload': '15'})
+        self.assertTrue(r2['can_apply'], r2)
+        a2 = self.fx.run('apply', 'update', {'wan': 'tokenwan', 'download': '80', 'upload': '15',
+                                             'base': r2['base'], 'confirm': True})
+        self.assertTrue(a2['ok'], a2)
+        tx = json.loads((self.fx.etc / 'easywrt/transactions/sqm.json').read_text())
+        self.assertIn('ew_tokenwan', tx['prev_ownership']['queues'])
+        self.assertIn('ew_tokenwan', tx['after_queues'])
+        rec = self.fx.run('recover', {'confirm': True})
+        self.assertTrue(rec['ok'], rec)
+        self.assertEqual(self.fx.run('status')['configured']['queues'][0]['download'], '90000')
+
+    def test_disable_and_verify_rollback(self):
+        r = self.fx.run('review', 'enable', {'wan': 'wan', 'download': '90', 'upload': '18'})
+        self.assertTrue(self.fx.run('apply', 'enable', {'wan': 'wan', 'download': '90', 'upload': '18', 'base': r['base'], 'confirm': True})['ok'])
+        d = self.fx.run('review', 'disable', {'wan': 'wan'})
+        self.assertTrue(d['can_apply'], d)
+        a = self.fx.run('disable', {'wan': 'wan', 'base': d['base'], 'confirm': True})
+        self.assertTrue(a['ok'], a)
+        self.assertIn("option enabled '0'", self.fx.sqm_config.read_text())
+        own = self.fx.ownership()['services']['sqm']
+        self.assertFalse(own['enabled_by_us'])
+        self.assertIn('ew_wan', own['queues'])
+        self.assertFalse(self.fx.run('status')['configured']['queues'][0]['observed']['live'])
+
+        # verification failure restores the previous enabled section
+        self.fx.fail_tc.write_text('1')
+        r2 = self.fx.run('review', 'update', {'wan': 'wan', 'download': '50', 'upload': '10'})
+        # currently disabled, so use enable
+        r2 = self.fx.run('review', 'enable', {'wan': 'wan', 'download': '50', 'upload': '10'})
+        self.assertTrue(r2['can_apply'], r2)
+        before_text = self.fx.sqm_config.read_text()
+        a2 = self.fx.run('apply', 'enable', {'wan': 'wan', 'download': '50', 'upload': '10',
+                                             'base': r2['base'], 'confirm': True})
+        self.assertFalse(a2['ok'], a2)
+        self.assertFalse(a2['partial'])
+        self.assertEqual(self.fx.sqm_config.read_text(), before_text)
+        self.assertFalse(self.fx.ownership()['services']['sqm']['enabled_by_us'])
+
+    def test_interrupted_change_can_be_recovered_on_both_sides_of_rename(self):
+        mod = self.fx.mod / 'cortex/sqm.uc'
+        src = mod.read_text()
+        for marker, changed in [('tx.after_hash = file_state(path);', False),
+                                ('let after_hash = tx.after_hash;', True)]:
+            with self.subTest(changed=changed):
+                opts = {'wan': 'wan', 'download': '90', 'upload': '18'}
+                review = self.fx.run('review', 'enable', opts)
+                mod.write_text(src.replace(marker, 'exit(91); ' + marker))
+                child = self.fx.start('apply', 'enable', dict(opts, confirm=True, base=review['base']))
+                _, err = child.communicate(timeout=20)
+                self.assertEqual(child.returncode, 91, err)
+                mod.write_text(src)
+                self.assertEqual(self.fx.sqm_config.exists(), changed)
+                self.assertTrue(self.fx.run('status')['recoverable'])
+                self.assertTrue(self.fx.run('recover', {'confirm': True})['ok'])
+                self.assertFalse(self.fx.sqm_config.exists())
+
+    def test_retry_restored_queue_after_verification_or_cleanup_failure(self):
+        for action, rate in [('enable', '90'), ('update', '75')]:
+            opts = {'wan': 'wan', 'download': rate, 'upload': '18'}
+            review = self.fx.run('review', action, opts)
+            self.assertTrue(self.fx.run('apply', action, dict(opts, confirm=True, base=review['base']))['ok'])
+        self.fx.fail_tc.touch()
+        self.assertEqual(self.fx.run('recover', {'confirm': True})['error'], 'verify')
+        self.fx.fail_tc.unlink()
+        self.assertTrue(self.fx.run('status')['recoverable'])
+        before = self.fx.sqm_config.read_text()
+        self.assertIn("option download '90000'", before)
+        self.fx.sqm_config.write_text(before + '# external edit\\n')
+        self.assertEqual(self.fx.run('recover', {'confirm': True})['error'], 'drift')
+        self.fx.sqm_config.write_text(before)
+        mod = self.fx.mod / 'cortex/service_ownership.uc'
+        src = mod.read_text()
+        marker = 'export function finish_tx(name) {'
+        mod.write_text(src.replace(marker, marker + ' return { ok: false };'))
+        self.assertEqual(self.fx.run('recover', {'confirm': True})['error'], 'transaction')
+        tx = json.loads((self.fx.etc / 'easywrt/transactions/sqm.json').read_text())
+        self.assertTrue((self.fx.etc / 'easywrt/backups/sqm' / tx['snapshot']).is_dir())
+        mod.write_text(src)
+        self.assertTrue(self.fx.run('recover', {'confirm': True})['ok'])
+        self.assertFalse(self.fx.run('status')['recoverable'])
+
+    def test_drift_and_recovery_refuse_to_overwrite_external_edits(self):
+        r = self.fx.run('review', 'enable', {'wan': 'wan', 'download': '90', 'upload': '18'})
+        self.assertTrue(self.fx.run('apply', 'enable', {'wan': 'wan', 'download': '90', 'upload': '18', 'base': r['base'], 'confirm': True})['ok'])
+        self.fx.write_queue(sid='ew_wan', iface='eth0', enabled='1', download='50', upload='10')
+        edited = self.fx.sqm_config.read_text()
+        st = self.fx.run('status')
+        self.assertTrue(st['configured']['queues'][0]['drifted'])
+        self.assertEqual(st['problem'], 'drift')
+        r2 = self.fx.run('review', 'update', {'wan': 'wan', 'download': '80', 'upload': '15'})
+        self.assertFalse(r2['can_apply'])
+        rec = self.fx.run('recover', {'confirm': True})
+        self.assertFalse(rec['ok'])
+        self.assertEqual(rec['error'], 'drift')
+        self.assertEqual(self.fx.sqm_config.read_text(), edited)
+
+    def test_confirmation_and_stale_base_are_required(self):
+        r = self.fx.run('review', 'enable', {'wan': 'wan', 'download': '90', 'upload': '18'})
+        no = self.fx.run('apply', 'enable', {'wan': 'wan', 'download': '90', 'upload': '18', 'base': r['base']})
+        self.assertFalse(no['ok'])
+        self.assertEqual(no['error'], 'confirmation_required')
+        self.assertFalse(self.fx.sqm_config.exists())
+        stale = self.fx.run('apply', 'enable', {'wan': 'wan', 'download': '90', 'upload': '18',
+                                                'base': '0' * 64, 'confirm': True})
+        self.assertFalse(stale['ok'])
+        self.assertEqual(stale['error'], 'stale')
+        self.assertFalse(self.fx.sqm_config.exists())
+
+    def test_inactive_example_survives_and_review_binds_rates_and_zone(self):
+        self.fx.write_queue(sid='example', enabled='0')
+        opts = {'wan': 'wan', 'download': '90', 'upload': '18'}
+        reviewed = self.fx.run('review', 'enable', opts)
+        self.assertTrue(reviewed['can_apply'], reviewed)
+        self.assertEqual(self.fx.run('apply', 'enable', dict(opts, confirm=True))['error'], 'stale')
+        args = dict(opts, confirm=True, base=reviewed['base'])
+        self.assertEqual(self.fx.run('apply', 'enable', dict(args, upload='20'))['error'], 'stale')
+        res = self.fx.run('apply', 'enable', args)
+        self.assertTrue(res['ok'], res)
+        self.assertIn("config queue 'example'", self.fx.sqm_config.read_text())
+        self.assertTrue(res['status']['configured']['queues'][0]['external'])
+        self.fx.firewall_config.write_text("config zone\n\toption name 'lan'\n\tlist network 'wan'\n")
+        self.assertFalse(self.fx.run('review', 'update', opts)['can_apply'])
+
+    def test_invalid_rates_and_zero_rejected(self):
+        for down, up in [('', '18'), ('1.2345', '18'), ('10001', '18'), ('abc', '18'), ('0', '0'), ('-1', '18')]:
+            r = self.fx.run('review', 'enable', {'wan': 'wan', 'download': down, 'upload': up})
+            self.assertFalse(r['can_apply'], (down, up, r))
+
+    def test_wan_move_updates_owned_interface_only_after_review(self):
+        r = self.fx.run('review', 'enable', {'wan': 'wan', 'download': '90', 'upload': '18'})
+        self.assertTrue(self.fx.run('apply', 'enable', {'wan': 'wan', 'download': '90', 'upload': '18', 'base': r['base'], 'confirm': True})['ok'])
+        # change the committed WAN device, as LuCI Apply would
+        self.fx.network_config.write_text(
+            "config interface 'wan'\n\toption proto 'dhcp'\n\toption device 'eth2'\n\n"
+            "config interface 'wan2'\n\toption proto 'pppoe'\n\toption device 'eth1'\n")
+        st = self.fx.run('status')
+        self.assertEqual(st['configured']['queues'][0]['interface'], 'eth0')
+        self.assertEqual(st['configured']['queues'][0]['download'], '90000')
+        r2 = self.fx.run('review', 'update', {'wan': 'wan', 'download': '90', 'upload': '18'})
+        self.assertTrue(r2['can_apply'], r2)
+        self.assertEqual(r2['before']['interface'], 'eth0')
+        self.assertEqual(r2['after']['interface'], 'eth2')
+        a2 = self.fx.run('apply', 'update', {'wan': 'wan', 'download': '90', 'upload': '18',
+                                             'base': r2['base'], 'confirm': True})
+        self.assertTrue(a2['ok'], a2)
+        self.assertIn("option interface 'eth2'", self.fx.sqm_config.read_text())
+        self.assertTrue(self.fx.run('status')['configured']['queues'][0]['observed']['live'])
+
+    def test_offload_risk_and_pppoe_interface(self):
+        self.fx.firewall_config.write_text(
+            "config defaults\n\toption flow_offloading '1'\n\toption flow_offloading_hw '1'\n"
+            "config zone\n\toption name 'wan'\n\tlist network 'wan'\n\tlist network 'wan2'\n\tlist network 'wan3'\n")
+        r = self.fx.run('review', 'enable', {'wan': 'wan2', 'download': '90', 'upload': '18'})
+        self.assertTrue(r['can_apply'], r)
+        self.assertTrue(any('offloading' in w for w in r['warnings']))
+        self.assertEqual(r['interface'], 'pppoe-wan2')
+        a = self.fx.run('apply', 'enable', {'wan': 'wan2', 'download': '90', 'upload': '18',
+                                            'base': r['base'], 'confirm': True})
+        self.assertTrue(a['ok'], a)
+        st = self.fx.run('status')
+        self.assertTrue(st['observed']['offload']['risk'])
+        self.assertTrue(st['configured']['queues'][0]['observed']['live'])
+
+    def test_autorate_absent_baseline(self):
+        self.fx.write_queue(sid='wanq', iface='eth0', enabled='1')
+        st = self.fx.run('status')
+        self.assertEqual(st['autorate'], {
+            'installed': False, 'enabled': False, 'running': False, 'instances': []
+        })
+        self.assertIsNone(st['configured']['queues'][0]['autorate'])
+
+    def test_autorate_running_detected_and_blocks_all_writes(self):
+        self.fx.write_queue(sid='wanq', iface='eth0', enabled='1', download='100000', upload='20000')
+        self.fx.write_autorate_init(running=True, enabled=True)
+        self.fx.write_autorate_config('primary', (
+            '# cake-autorate primary config\n'
+            '  dl_if="ifb4eth0" # download ifb\n'
+            "ul_if='eth0'   # upload wan\n"
+            'adjust_dl_shaper_rate=1\n'
+            'adjust_ul_shaper_rate="0" # keep upload fixed\n'
+            'min_dl_shaper_rate_kbps=025000 # 25 Mbit/s\n'
+            'base_dl_shaper_rate_kbps="100000"\n'
+            'max_dl_shaper_rate_kbps=260000\n'
+            'min_ul_shaper_rate_kbps=8000\n'
+            'base_ul_shaper_rate_kbps=20000\n'
+            'max_ul_shaper_rate_kbps=65000\n'
+        ), where='root')
+        # duplicate in /etc/cake-autorate must lose to /root/cake-autorate
+        self.fx.write_autorate_config('primary', (
+            'dl_if=ifb4eth9\nul_if=eth9\nmin_dl_shaper_rate_kbps=1000\n'
+        ), where='etc')
+        self.fx.make_autorate_run_dir('primary')
+        before_cfg = self.fx.sqm_config.read_text()
+
+        st = self.fx.run('status')
+        ar = st['autorate']
+        self.assertTrue(ar['installed'])
+        self.assertTrue(ar['enabled'])
+        self.assertTrue(ar['running'])
+        self.assertEqual(len(ar['instances']), 1)
+        inst = ar['instances'][0]
+        self.assertEqual(inst, {
+            'instance': 'primary', 'running': True,
+            'dl_if': 'ifb4eth0', 'ul_if': 'eth0',
+            'adjust_dl': True, 'adjust_ul': False,
+            'min_dl': '25000', 'base_dl': '100000', 'max_dl': '260000',
+            'min_ul': '8000', 'base_ul': '20000', 'max_ul': '65000',
+        })
+        self.assertEqual(st['configured']['queues'][0]['autorate'], inst)
+
+        expected_blocker = (
+            'The Smart Queue on eth0 is dynamically managed by cake-autorate (primary). '
+            'Manage rate bounds in cake-autorate instead of setting fixed rates here.'
+        )
+        for action, opts in [
+            ('enable', {'wan': 'wan', 'download': '90', 'upload': '18'}),
+            ('update', {'wan': 'wan', 'download': '80', 'upload': '15'}),
+            ('disable', {'wan': 'wan'}),
+        ]:
+            r = self.fx.run('review', action, opts)
+            self.assertFalse(r['can_apply'], r)
+            self.assertIn(expected_blocker, r['blockers'])
+            a = self.fx.run('apply', action, dict(opts, confirm=True))
+            self.assertFalse(a['ok'], a)
+        self.assertEqual(self.fx.sqm_config.read_text(), before_cfg)
+        self.assertIsNone(self.fx.ownership())
+
+    def test_autorate_stopped_ignores_stale_run_dir_and_still_blocks(self):
+        self.fx.write_autorate_init(running=False, enabled=False)
+        self.fx.write_autorate_config('primary', 'dl_if=ifb4eth0\nul_if=eth0\nmin_dl_shaper_rate_kbps=10000\n')
+        self.fx.make_autorate_run_dir('primary')
+        st = self.fx.run('status')
+        self.assertTrue(st['autorate']['installed'])
+        self.assertFalse(st['autorate']['enabled'])
+        self.assertFalse(st['autorate']['running'])
+        self.assertFalse(st['autorate']['instances'][0]['running'])
+        r = self.fx.run('review', 'enable', {'wan': 'wan', 'download': '90', 'upload': '18'})
+        self.assertFalse(r['can_apply'], r)
+        self.assertTrue(any('cake-autorate (primary)' in b for b in r['blockers']), r)
+
+        # multi-instance when init is running: run-dir selects active instance, empty run-dir falls back to all
+        self.fx.write_autorate_init(running=True, enabled=True)
+        self.fx.write_autorate_config('secondary', 'dl_if=ifb4eth1\nul_if=eth1\n')
+        st2 = self.fx.run('status')
+        by_name = {i['instance']: i['running'] for i in st2['autorate']['instances']}
+        self.assertEqual(by_name, {'primary': True, 'secondary': False})
+        shutil.rmtree(self.fx.autorate_run_dir)
+        st3 = self.fx.run('status')
+        by_name3 = {i['instance']: i['running'] for i in st3['autorate']['instances']}
+        self.assertEqual(by_name3, {'primary': True, 'secondary': True})
+
+    def test_autorate_blocks_owned_queue_update_disable_and_recover(self):
+        r = self.fx.run('review', 'enable', {'wan': 'wan', 'download': '90', 'upload': '18'})
+        self.assertTrue(self.fx.run('apply', 'enable', {'wan': 'wan', 'download': '90', 'upload': '18', 'base': r['base'], 'confirm': True})['ok'])
+        before_cfg = self.fx.sqm_config.read_text()
+        before_own = self.fx.ownership()
+
+        st0 = self.fx.run('status')
+        self.assertTrue(st0['recoverable'])
+        self.assertEqual(st0['restore_wan'], 'wan')
+
+        self.fx.write_autorate_init(running=True, enabled=True)
+        self.fx.write_autorate_config('primary', 'dl_if=ifb4eth0\nul_if=eth0\nmin_dl_shaper_rate_kbps=20000\nmax_dl_shaper_rate_kbps=120000\n')
+        st = self.fx.run('status')
+        self.assertFalse(st['recoverable'])
+        self.assertIsNone(st['restore_wan'])
+
+        for action, opts in [
+            ('update', {'wan': 'wan', 'download': '80', 'upload': '15'}),
+            ('disable', {'wan': 'wan'}),
+        ]:
+            rv = self.fx.run('review', action, opts)
+            self.assertFalse(rv['can_apply'], rv)
+            self.assertTrue(any('The Smart Queue on eth0 is dynamically managed by cake-autorate (primary).' in b for b in rv['blockers']), rv)
+            ap = self.fx.run('apply', action, dict(opts, confirm=True))
+            self.assertFalse(ap['ok'], ap)
+        rec = self.fx.run('recover', {'confirm': True})
+        self.assertFalse(rec['ok'], rec)
+        self.assertEqual(rec['error'], 'autorate')
+        self.assertIn(
+            'The Smart Queue on eth0 is dynamically managed by cake-autorate (primary). '
+            'Recovery was refused so fixed rates do not overwrite dynamic shaping.',
+            rec['blockers'],
+        )
+        self.assertEqual(self.fx.sqm_config.read_text(), before_cfg)
+        self.assertEqual(self.fx.ownership(), before_own)
+
+    def test_autorate_security_hardening_and_unrelated_iface(self):
+        marker = self.fx.root / 'pwned'
+        self.fx.write_autorate_config('malicious', (
+            f'dl_if="$(touch {marker})"\n'
+            f'ul_if=`touch {marker}`\n'
+            f'min_dl_shaper_rate_kbps=100;touch {marker}\n'
+            'base_dl_shaper_rate_kbps="10000" extra\n'
+            'max_dl_shaper_rate_kbps=999999999999\n'
+            'min_ul_shaper_rate_kbps=000\n'
+        ), where='root')
+        # symlink must be ignored
+        target = self.fx.root / 'real.sh'
+        target.write_text('dl_if=ifb4eth0\nul_if=eth0\n')
+        (self.fx.autorate_root_dir / 'config.symlinked.sh').symlink_to(target)
+        # oversized (>64 KiB) must be ignored
+        self.fx.write_autorate_config('oversized', 'dl_if=ifb4eth0\n' + ('# ' + 'x' * 70 + '\n') * 1000)
+        # NUL byte file must be ignored
+        (self.fx.autorate_root_dir / 'config.nulbyte.sh').write_bytes(b'dl_if=ifb4eth0\x00\nul_if=eth0\n')
+        # unrelated interface eth9 must be parsed but must not block wan (eth0)
+        self.fx.write_autorate_config('other', 'dl_if=ifb4eth9\nul_if=eth9\nmin_dl_shaper_rate_kbps=10000\nmax_dl_shaper_rate_kbps=50000\n', where='etc')
+
+        st = self.fx.run('status')
+        self.assertFalse(marker.exists(), 'config .sh must never be executed')
+        by_name = {i['instance']: i for i in st['autorate']['instances']}
+        self.assertEqual(set(by_name.keys()), {'malicious', 'other'})
+        bad = by_name['malicious']
+        self.assertIsNone(bad['dl_if'])
+        self.assertIsNone(bad['ul_if'])
+        self.assertIsNone(bad['min_dl'])
+        self.assertIsNone(bad['base_dl'])
+        self.assertIsNone(bad['max_dl'])
+        self.assertEqual(bad['min_ul'], '0')
+        # wan (eth0) is NOT blocked by eth9 autorate or rejected malicious config
+        r = self.fx.run('review', 'enable', {'wan': 'wan', 'download': '90', 'upload': '18'})
+        self.assertTrue(r['can_apply'], r)
+        a = self.fx.run('apply', 'enable', {'wan': 'wan', 'download': '90', 'upload': '18', 'base': r['base'], 'confirm': True})
+        self.assertTrue(a['ok'], a)
+
+    def test_autorate_usr_lib_config_dir_is_detected(self):
+        self.fx.write_autorate_init(running=True, enabled=True)
+        self.fx.write_autorate_config('libdir', 'dl_if=ifb4eth0\nul_if=eth0\n', where='lib')
+        st = self.fx.run('status')
+        by_name = { i['instance']: i for i in st['autorate']['instances'] }
+        self.assertIn('libdir', by_name)
+        self.assertEqual(by_name['libdir']['ul_if'], 'eth0')
+        r = self.fx.run('review', 'enable', { 'wan': 'wan', 'download': '90', 'upload': '18' })
+        self.assertFalse(r['ok'], r)
+        self.assertIn('autorate', r['blockers'][0].lower())
+
+    def test_autorate_export_prefix_and_inverted_bounds(self):
+        self.fx.write_autorate_init(running=True, enabled=True)
+        self.fx.write_autorate_config('exported', (
+            'export dl_if=ifb4eth0\n'
+            "  export   ul_if='eth0'\n"
+            'export min_dl_shaper_rate_kbps=25000\n'
+            'export base_dl_shaper_rate_kbps="100000"\n'
+            'export max_dl_shaper_rate_kbps=250000\n'
+            'export adjust_ul_shaper_rate=0\n'
+        ))
+        self.fx.write_autorate_config('inverted', (
+            'dl_if=ifb4eth1\n'
+            'ul_if=eth1\n'
+            'min_dl_shaper_rate_kbps=200000\n'
+            'base_dl_shaper_rate_kbps=100000\n'
+            'max_dl_shaper_rate_kbps=50000\n'
+            'min_ul_shaper_rate_kbps=60000\n'
+            'base_ul_shaper_rate_kbps=30000\n'
+            'max_ul_shaper_rate_kbps=10000\n'
+        ))
+        st = self.fx.run('status')
+        by_name = {i['instance']: i for i in st['autorate']['instances']}
+        exp = by_name['exported']
+        self.assertEqual(exp['dl_if'], 'ifb4eth0')
+        self.assertEqual(exp['ul_if'], 'eth0')
+        self.assertEqual(exp['min_dl'], '25000')
+        self.assertEqual(exp['base_dl'], '100000')
+        self.assertEqual(exp['max_dl'], '250000')
+        self.assertFalse(exp['adjust_ul'])
+
+        inv = by_name['inverted']
+        self.assertIsNone(inv['min_dl'])
+        self.assertIsNone(inv['base_dl'])
+        self.assertIsNone(inv['max_dl'])
+        self.assertIsNone(inv['min_ul'])
+        self.assertIsNone(inv['base_ul'])
+        self.assertIsNone(inv['max_ul'])
+
+    def test_autorate_matches_custom_ifb_pppoe_and_vlan(self):
+        # 1. Custom observed IFB via tc filter (dl_if only, no ul_if) matches status, review, and recovery
+        r = self.fx.run('review', 'enable', {'wan': 'wan', 'download': '90', 'upload': '18'})
+        self.assertTrue(self.fx.run('apply', 'enable', {'wan': 'wan', 'download': '90', 'upload': '18', 'base': r['base'], 'confirm': True})['ok'])
+        self.fx.tc_state.write_text('on eth0 ifb-custom')
+        self.fx.write_autorate_init(running=True, enabled=True)
+        self.fx.write_autorate_config('customifb', 'dl_if=ifb-custom\nmin_dl_shaper_rate_kbps=20000\nmax_dl_shaper_rate_kbps=100000\n')
+
+        st = self.fx.run('status')
+        self.assertEqual(st['configured']['queues'][0]['observed']['ifb'], 'ifb-custom')
+        self.assertEqual(st['configured']['queues'][0]['autorate']['instance'], 'customifb')
+        self.assertFalse(st['recoverable'])
+        self.assertIsNone(st['restore_wan'])
+        rv = self.fx.run('review', 'update', {'wan': 'wan', 'download': '80', 'upload': '15'})
+        self.assertFalse(rv['can_apply'])
+        self.assertTrue(any('cake-autorate (customifb)' in b for b in rv['blockers']), rv)
+        rec = self.fx.run('recover', {'confirm': True})
+        self.assertFalse(rec['ok'])
+        self.assertEqual(rec['error'], 'autorate')
+
+        # 2. PPPoE wan2 (pppoe-wan2) and VLAN wan3 (eth0.10)
+        self.fx.write_network(extra="\nconfig interface 'wan3'\n\toption proto 'dhcp'\n\toption device 'eth0.10'\n")
+        self.fx.write_autorate_config('pppoe', 'dl_if=ifb4pppoe-wan2\nul_if=pppoe-wan2\n')
+        self.fx.write_autorate_config('vlan', 'dl_if=ifb4eth0.10\nul_if=eth0.10\n')
+        r_ppp = self.fx.run('review', 'enable', {'wan': 'wan2', 'download': '90', 'upload': '18'})
+        self.assertFalse(r_ppp['can_apply'])
+        self.assertTrue(any('pppoe-wan2' in b and 'cake-autorate (pppoe)' in b for b in r_ppp['blockers']), r_ppp)
+        r_vlan = self.fx.run('review', 'enable', {'wan': 'wan3', 'download': '90', 'upload': '18'})
+        self.assertFalse(r_vlan['can_apply'])
+        self.assertTrue(any('eth0.10' in b and 'cake-autorate (vlan)' in b for b in r_vlan['blockers']), r_vlan)
+
+    def test_autorate_blocks_apply_and_recover_of_other_queue(self):
+        r = self.fx.run('review', 'enable', {'wan': 'wan', 'download': '90', 'upload': '18'})
+        self.assertTrue(self.fx.run('apply', 'enable', {'wan': 'wan', 'download': '90', 'upload': '18', 'base': r['base'], 'confirm': True})['ok'])
+        r2 = self.fx.run('review', 'enable', {'wan': 'wan2', 'download': '50', 'upload': '10'})
+        self.assertTrue(self.fx.run('apply', 'enable', {'wan': 'wan2', 'download': '50', 'upload': '10', 'base': r2['base'], 'confirm': True})['ok'])
+        before_cfg = self.fx.sqm_config.read_text()
+        before_own = self.fx.ownership()
+
+        self.fx.write_autorate_init(running=True, enabled=True)
+        self.fx.write_autorate_config('primary', 'dl_if=ifb4eth0\nul_if=eth0\nmin_dl_shaper_rate_kbps=20000\nmax_dl_shaper_rate_kbps=120000\n')
+
+        st = self.fx.run('status')
+        self.assertFalse(st['recoverable'])
+        self.assertIsNone(st['restore_wan'])
+
+        rv = self.fx.run('review', 'update', {'wan': 'wan2', 'download': '60', 'upload': '12'})
+        self.assertFalse(rv['can_apply'], rv)
+        self.assertTrue(any('Smart Queue on eth0 is dynamically managed by cake-autorate (primary)' in b and 'restarts SQM' in b for b in rv['blockers']), rv)
+        ap = self.fx.run('apply', 'update', {'wan': 'wan2', 'download': '60', 'upload': '12', 'base': rv['base'], 'confirm': True})
+        self.assertFalse(ap['ok'], ap)
+        self.assertEqual(ap['error'], 'blocked')
+        rec = self.fx.run('recover', {'confirm': True})
+        self.assertFalse(rec['ok'], rec)
+        self.assertEqual(rec['error'], 'autorate')
+        self.assertTrue(any('eth0' in b and 'primary' in b and 'Recovery restarts SQM' in b for b in rec['blockers']), rec)
+        self.assertEqual(self.fx.sqm_config.read_text(), before_cfg)
+        self.assertEqual(self.fx.ownership(), before_own)
+
+    def test_stopped_autorate_does_not_lock_other_queues(self):
+        for wan, down, up in (('wan', '90', '18'), ('wan2', '50', '10')):
+            r = self.fx.run('review', 'enable', {'wan': wan, 'download': down, 'upload': up})
+            self.assertTrue(self.fx.run('apply', 'enable', {'wan': wan, 'download': down, 'upload': up, 'base': r['base'], 'confirm': True})['ok'])
+        self.fx.write_autorate_config('primary', 'dl_if=ifb4eth0\nul_if=eth0\n')
+
+        self.fx.write_autorate_init(running=True, enabled=True)
+        rv = self.fx.run('review', 'update', {'wan': 'wan2', 'download': '60', 'upload': '12'})
+        self.assertTrue(any('Stop cake-autorate first' in b for b in rv['blockers']), rv)
+
+        self.fx.write_autorate_init(running=False, enabled=True)
+        rv = self.fx.run('review', 'update', {'wan': 'wan2', 'download': '60', 'upload': '12'})
+        self.assertTrue(rv['can_apply'], rv)
+        ap = self.fx.run('apply', 'update', {'wan': 'wan2', 'download': '60', 'upload': '12', 'base': rv['base'], 'confirm': True})
+        self.assertTrue(ap['ok'], ap)
+        self.assertTrue(self.fx.run('status')['recoverable'])
+        rec = self.fx.run('recover', {'confirm': True})
+        self.assertTrue(rec['ok'], rec)
+        self.assertFalse(self.fx.run('review', 'update', {'wan': 'wan', 'download': '60', 'upload': '12'})['can_apply'])
+
+    def test_autorate_matches_truncated_ifb_name(self):
+        self.fx.network_config.write_text(
+            "config interface 'wan'\n\toption proto 'dhcp'\n\toption device 'eth0'\n\n"
+            "config interface 'wan_ftth'\n\toption proto 'pppoe'\n\toption device 'eth2'\n")
+        self.fx.firewall_config.write_text(
+            "config zone\n\toption name 'wan'\n\tlist network 'wan'\n\tlist network 'wan_ftth'\n")
+        self.fx.write_queue(sid='wanq', iface='pppoe-wan_ftth', enabled='1')
+        self.fx.write_autorate_init(running=True, enabled=True)
+        self.fx.write_autorate_config('ftth', 'dl_if=ifb4pppoe-wan_f\nmin_dl_shaper_rate_kbps=20000\nmax_dl_shaper_rate_kbps=120000\n')
+
+        # Without an observed filter, the configured truncated dl_if must still match.
+        st = self.fx.run('status')
+        self.assertIsNone(st['configured']['queues'][0]['observed']['ifb'])
+        self.assertEqual(st['configured']['queues'][0]['autorate']['instance'], 'ftth')
+        rv = self.fx.run('review', 'update', {'wan': 'wan_ftth', 'download': '80', 'upload': '15'})
+        self.assertFalse(rv['can_apply'], rv)
+        self.assertTrue(any('pppoe-wan_ftth' in b and 'cake-autorate (ftth)' in b for b in rv['blockers']), rv)
+
+        # An untruncated config also matches the observed truncated IFB.
+        self.fx.tc_state.write_text('on pppoe-wan_ftth ifb4pppoe-wan_f')
+        self.fx.write_autorate_config('ftth', 'dl_if=ifb4pppoe-wan_ftth\nmin_dl_shaper_rate_kbps=20000\nmax_dl_shaper_rate_kbps=120000\n')
+        st2 = self.fx.run('status')
+        self.assertEqual(st2['configured']['queues'][0]['observed']['ifb'], 'ifb4pppoe-wan_f')
+        self.assertEqual(st2['configured']['queues'][0]['autorate']['instance'], 'ftth')
+
+    def test_autorate_init_directory_ignored_and_instance_cap(self):
+        self.fx.autorate_init.mkdir()
+        st = self.fx.run('status')
+        self.assertFalse(st['autorate']['installed'])
+        self.assertFalse(st['autorate']['running'])
+
+        for i in range(40):
+            self.fx.write_autorate_config(f'inst{i:02d}', f'dl_if=ifb4eth{i}\nul_if=eth{i}\n')
+        st2 = self.fx.run('status')
+        self.assertEqual(len(st2['autorate']['instances']), 32)
+        self.assertTrue(st2['autorate']['installed'])
+        self.assertFalse(st2['autorate']['running'])
+
+
+if __name__ == '__main__':
+    unittest.main()
