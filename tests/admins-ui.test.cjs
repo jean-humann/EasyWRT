@@ -742,6 +742,83 @@ test('SSH Access tab shows custom restrictions, requires explicit replacement, a
 	assert.doesNotMatch(msg, /reloaded successfully/);
 });
 
+test('SSH Access tab clears stale keys and settings when a refresh read fails', async () => {
+	const fp1 = 'SHA256:0123456789abcdefghijklmnopqrstuvwxyzABCDEFG';
+	const fp2 = 'SHA256:AbCdEfGhIjKlMnOpQrStUvWxYz0123456789+/ABCDE';
+	const sampleKey2 = 'ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAAAgQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA backup@host';
+	let reads = 0;
+	const h = await mountAdminsView({
+		url: 'https://router.test/cgi-bin/luci/admin/admins#ssh',
+		handlers: {
+			ssh_get: () => {
+				reads++;
+				if (reads > 1) return { ok: false, error: 'unsafe_authorized_keys' };
+				return {
+					ok: true, installed: true, available: true,
+					keys: [ { type: 'ssh-ed25519', comment: 'work@laptop', fingerprint: fp1 } ],
+					settings: { enable: true, password_auth: true, root_password_auth: true, lan_only: false, interface: '', port: 22 }
+				};
+			},
+			ssh_key_add: (args, state) => {
+				const entry = { type: 'ssh-rsa', comment: args[1] || '', fingerprint: fp2 };
+				state.ssh.keys.push(entry);
+				return { ok: true, key: entry, count: state.ssh.keys.length };
+			}
+		}
+	});
+	const submit = (form) => form.dispatchEvent(new h.window.Event('submit', { cancelable: true }));
+	assert.ok(h.root.textContent.includes(fp1));
+	h.root.querySelector('[data-action="add-ssh-key"]').click();
+	const modal = h.getModal();
+	modal.querySelector('textarea[name="key"]').value = sampleKey2;
+	modal.querySelector('input[name="current_password"]').value = 'RootPass123!';
+	submit(modal.querySelector('form'));
+	await flush();
+	await flush();
+	assert.ok(h.root.querySelector('[data-ssh-unavailable="1"]'));
+	assert.equal(h.root.textContent.includes(fp1), false);
+	assert.equal(h.root.querySelector('form[data-form="ssh-settings"]'), null);
+});
+
+test('SSH Access tab shows every Dropbear section and does not lock deletion of unusable keys', async () => {
+	const fp1 = 'SHA256:0123456789abcdefghijklmnopqrstuvwxyzABCDEFG';
+	const fp2 = 'SHA256:AbCdEfGhIjKlMnOpQrStUvWxYz0123456789+/ABCDE';
+	const h = await mountAdminsView({
+		url: 'https://router.test/cgi-bin/luci/admin/admins#ssh',
+		handlers: {
+			ssh_get: () => ({
+				ok: true, installed: true, available: true,
+				keys: [
+					{ type: 'ecdsa-sha2-nistp256', comment: 'old@host', fingerprint: fp1, usable: false },
+					{ type: 'sk-ssh-ed25519@openssh.com', comment: 'sk@host', fingerprint: fp2, usable: false }
+				],
+				settings: {
+					enable: true, password_auth: false, root_password_auth: false,
+					lan_only: true, interface: 'lan', port: 22,
+					sections: [
+						{ name: 'db0', enable: true, password_auth: false, root_password_auth: false, lan_only: true, interface: 'lan', port: 22 },
+						{ name: 'db1', enable: false, password_auth: true, root_password_auth: true, lan_only: false, interface: 'wan', port: 2222 }
+					]
+				}
+			})
+		}
+	});
+	const sectionsNote = h.root.querySelector('[data-ssh-sections="1"]');
+	assert.ok(sectionsNote);
+	assert.match(sectionsNote.textContent, /db0/);
+	assert.match(sectionsNote.textContent, /db1/);
+	assert.match(sectionsNote.textContent, /disabled/);
+	assert.match(sectionsNote.textContent, /wan/);
+	assert.ok(h.root.querySelector('[data-custom-restriction="1"]'));
+	assert.match(h.root.querySelector('[data-custom-restriction="1"]').textContent, /wan/);
+	assert.ok(h.root.querySelector('[data-lockout-note="no-keys"]'));
+	for (const fp of [fp1, fp2]) {
+		const btn = h.root.querySelector(`[data-action="delete-ssh-key"][data-fp="${fp}"]`);
+		assert.ok(btn);
+		assert.equal(btn.disabled, false);
+	}
+});
+
 test('Read-only ACL mode shows read-only notice and hides all mutators across Accounts, Sessions, and SSH Access tabs', async () => {
 	const fp1 = 'SHA256:0123456789abcdefghijklmnopqrstuvwxyzABCDEFG';
 	const h = await mountAdminsView({

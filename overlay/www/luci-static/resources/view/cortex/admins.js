@@ -187,6 +187,17 @@ function fmtRemaining(sec) {
 	return _('%dh %02dm').format(h, m);
 }
 
+function sshPasswordLoginAvailable(s) {
+	const sections = Array.isArray(s?.sections) ? s.sections : [];
+	if (!sections.length)
+		return !!(s?.enable && s?.password_auth && s?.root_password_auth);
+	return sections.some((sec) => sec.enable && sec.password_auth && sec.root_password_auth);
+}
+
+function sshKeyUsable(k) {
+	return k?.usable !== false;
+}
+
 function activeAdminCount(accounts) {
 	return (accounts || []).filter((a) => a.role == 'admin' && !a.disabled).length;
 }
@@ -291,8 +302,7 @@ return view.extend({
 			if (Number(sessionsRes.session_timeout))
 				this.sessionTimeout = Number(sessionsRes.session_timeout);
 		}
-		if (sshRes?.ok)
-			this.applySshState(sshRes);
+		this.applySshState(sshRes);
 		this.draw();
 	},
 
@@ -555,8 +565,11 @@ return view.extend({
 			port: 22
 		};
 		const keys = this.sshKeys || [];
-		const noKeys = keys.length === 0;
-		const lastKeyLocked = keys.length <= 1 && !!s.enable && (!s.password_auth || !s.root_password_auth);
+		const usableCount = keys.filter(sshKeyUsable).length;
+		const noKeys = usableCount === 0;
+		const passwordLogin = sshPasswordLoginAvailable(s);
+		const lastKeyLocked = usableCount <= 1 && !!s.enable && !passwordLogin;
+		const sections = Array.isArray(s.sections) ? s.sections : [];
 
 		const cols = [
 			[ _('Key Type'), (k) => E('span', { 'class': 'ew-adm-static' }, [ k.type ]) ],
@@ -565,17 +578,20 @@ return view.extend({
 		];
 
 		if (this.writable) {
-			cols.push([ _('Actions'), (k) => E('div', { 'class': 'u-slinks' }, [
-				E('button', {
-					'type': 'button',
-					'class': 'u-link u-bad',
-					'data-action': 'delete-ssh-key',
-					'data-fp': k.fingerprint,
-					'disabled': lastKeyLocked ? '' : null,
-					'title': lastKeyLocked ? ERRORS.ssh_lockout_last_key : null,
-					'click': () => this.openDeleteSshKeyModal(k)
-				}, [ _('Remove') ])
-			]), 'ew-adm-act' ]);
+			cols.push([ _('Actions'), (k) => {
+				const locked = lastKeyLocked && sshKeyUsable(k);
+				return E('div', { 'class': 'u-slinks' }, [
+					E('button', {
+						'type': 'button',
+						'class': 'u-link u-bad',
+						'data-action': 'delete-ssh-key',
+						'data-fp': k.fingerprint,
+						'disabled': locked ? '' : null,
+						'title': locked ? ERRORS.ssh_lockout_last_key : null,
+						'click': () => this.openDeleteSshKeyModal(k)
+					}, [ _('Remove') ])
+				]);
+			}, 'ew-adm-act' ]);
 		}
 
 		const keysBox = set.box(_('Authorized SSH Keys'), null, [
@@ -605,7 +621,9 @@ return view.extend({
 			'checked': s.root_password_auth ? '' : null,
 			'disabled': rootPwDisabled ? '' : null
 		});
-		const customRestriction = !!(s.interface && !s.lan_only);
+		const customSection = sections.find((sec) => sec.interface && !sec.lan_only);
+		const customRestriction = !!customSection || !!(s.interface && !s.lan_only);
+		const customInterface = customSection ? customSection.interface : s.interface;
 		const lanOnlyCb = E('input', {
 			'type': 'checkbox',
 			'name': 'lan_only',
@@ -662,7 +680,7 @@ return view.extend({
 					msgEl.textContent = ERRORS.custom_interface_conflict;
 					return;
 				}
-				if (noKeys && (!nextPw || !nextRootPw)) {
+				if (nextEnable && noKeys && (!nextPw || !nextRootPw)) {
 					msgEl.className = 'ew-adm-timeout-msg u-bad';
 					msgEl.textContent = ERRORS.ssh_lockout_no_keys;
 					return;
@@ -710,10 +728,18 @@ return view.extend({
 			]),
 			replaceWrap,
 			customRestriction ? E('p', { 'class': 'ew-adm-note', 'data-custom-restriction': '1' }, [
-				_('Custom restriction: SSH is bound to interface “%s”. Saving other settings keeps it.').format(s.interface)
+				_('Custom restriction: SSH is bound to interface “%s”. Saving other settings keeps it.').format(customInterface)
 			]) : (s.lan_only && s.interface && s.interface != 'lan') ? E('p', { 'class': 'ew-adm-note' }, [
 				_('Restricted to LAN interface “%s”.').format(s.interface)
 			]) : '',
+			sections.length > 1 ? E('div', { 'class': 'ew-adm-note', 'data-ssh-sections': '1' }, sections.map((sec) => E('p', {}, [
+				_('Section %s: %s, %s, %s.').format(
+					sec.name || '?',
+					sec.enable ? _('enabled') : _('disabled'),
+					sec.interface ? _('interface %s').format(sec.interface) : _('all interfaces'),
+					(sec.password_auth && sec.root_password_auth) ? _('password login on') : _('password login off')
+				)
+			]))) : '',
 			E('p', { 'class': 'ew-adm-note' }, [
 				_('Listening on port %d.').format(Number(s.port) || 22)
 			]),
@@ -810,7 +836,8 @@ return view.extend({
 			return;
 		const keys = this.sshKeys || [];
 		const s = this.sshSettings || {};
-		if (keys.length <= 1 && s.enable && (!s.password_auth || !s.root_password_auth))
+		const usableCount = keys.filter(sshKeyUsable).length;
+		if (sshKeyUsable(keyObj) && usableCount <= 1 && s.enable && !sshPasswordLoginAvailable(s))
 			return;
 
 		const curIn = E('input', { 'type': 'password', 'name': 'current_password', 'autocomplete': 'current-password', 'required': '' });
