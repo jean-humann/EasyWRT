@@ -271,7 +271,7 @@ return view.extend({
 		for (const h of uci.sections('dhcp', 'host')) {
 			const mac = L.toArray(h.mac).map((m) => String(m).toUpperCase())[0];
 			if (!mac) continue;
-			map.set(mac, { mac, name: h.name || mac, ip: h.ip || '', reserved: true });
+			map.set(mac, { mac, name: h.name || '', ip: h.ip || '', reserved: true });
 		}
 		for (const c of this.known) {
 			const mac = String(c.mac || '').toUpperCase();
@@ -281,6 +281,7 @@ return view.extend({
 			map.set(mac, { mac, name: cur?.name || c.display || c.name || mac,
 				ip: cur?.ip || ip, reserved: !!cur?.reserved });
 		}
+		for (const d of map.values()) d.name ||= d.mac;
 		return [ ...map.values() ].filter((d) => data.IP4.test(d.ip)).sort((a, b) => a.name.localeCompare(b.name));
 	},
 
