@@ -1309,7 +1309,7 @@ return view.extend({
 			loadRadio ? Promise.resolve().then(() => set.radios()).catch(() => ({})) : null,
 			ai
 		]).then(([ , coreCfgs, wifiCfgs, rinfo, ai ]) => {
-			if (!coreCfgs.some(Boolean))
+			if (coreCfgs[0] !== 'system')
 				return dom.content(box, cui.section(null, [ E('p', { 'class': 'u-muted' }, [ _('Device settings are not available for this session.') ]) ]));
 			if (!loadRadio || !Array.isArray(wifiCfgs) || wifiCfgs.indexOf('wireless') < 0)
 				return dom.content(box, this.settingsForm(null));

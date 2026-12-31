@@ -745,7 +745,7 @@ return view.extend({
 		});
 		f.refresh();
 		if (this.writable === false)
-			f.node.querySelectorAll('input, select, textarea, button').forEach((el) => { el.disabled = true; });
+			f.node.querySelectorAll('input, select, textarea, button:not(.u-fold)').forEach((el) => { el.disabled = true; });
 
 		return E('details', { class: 'ew-ai-settings', id: 'chanai-settings', open: c.enabled ? null : '' }, [
 			E('summary', {}, [_('Configure scan settings')]), f.node,

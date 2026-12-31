@@ -93,7 +93,8 @@
 					"uploaded"
 				],
 				"easywrt.cloud": [
-					"usage"
+					"usage",
+					"status"
 				],
 				"easywrt.sqm": [
 					"status"

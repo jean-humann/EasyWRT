@@ -771,6 +771,64 @@ test('storage.js and cortex/storage.js enforce read-only UI and block location/s
 	for (const ctrl of root.querySelectorAll('input[type="radio"]'))
 		assert.equal(ctrl.disabled, true);
 	assert.equal(h.rpcMutations.length, 0);
+
+	// Read-only cloud branch shows saved status through the permitted read
+	const cloudCalls = [];
+	const hCloud = createHarness({
+		menuTree: makeMenuTree(['admin', 'settings', 'storage'], { satisfied: true, readonly: true }),
+		rpcHandler: (object, method) => async (...args) => {
+			if (object === 'easywrt.storage' && method === 'status')
+				return { mode: 'cloud', active: 'cloud', configured: 'cloud', choices: { cloud: true }, retention_days: 30, drives: [], flash_free_kb: 8192 };
+			if (object === 'easywrt.cloud' && method === 'status') {
+				cloudCalls.push(method);
+				return { configured: true, provider: 'cloudflare', interval: 15, lastUpload: 1700000000, lastError: 'timeout', curl: true };
+			}
+			hCloud.rpcMutations.push([object, method, args]);
+			return { ok: true };
+		}
+	});
+	const cloudMod = {
+		status: () => hCloud.env.rpc.declare({ object: 'easywrt.cloud', method: 'status' })(),
+		render: () => { throw new Error('write renderer must not be used'); }
+	};
+	const hCloud2 = createHarness({
+		menuTree: makeMenuTree(['admin', 'settings', 'storage'], { satisfied: true, readonly: true }),
+		optionalModules: { 'cortex.cloud': cloudMod },
+		rpcHandler: (object, method) => async (...args) => {
+			if (object === 'easywrt.storage' && method === 'status')
+				return { mode: 'cloud', active: 'cloud', configured: 'cloud', choices: { cloud: true }, retention_days: 30, drives: [], flash_free_kb: 8192 };
+			if (object === 'easywrt.cloud' && method === 'status') {
+				cloudCalls.push(method);
+				return { configured: true, provider: 'cloudflare', interval: 15, lastUpload: 1700000000, lastError: 'timeout', curl: true };
+			}
+			hCloud2.rpcMutations.push([object, method, args]);
+			return { ok: true };
+		}
+	});
+	const storageCloudMod = hCloud2.load('cortex/storage');
+	const cloudEditor = storageCloudMod.editor({ mode: 'cloud', active: 'cloud', configured: 'cloud', choices: { cloud: true }, retention_days: 30, drives: [], flash_free_kb: 8192 }, false, { readonly: true });
+	await flush(10);
+	assert.ok(cloudCalls.includes('status'));
+	assert.match(cloudEditor.textContent, /Upload every 15 minutes/);
+	assert.match(cloudEditor.textContent, /Last upload:/);
+	assert.match(cloudEditor.textContent, /last upload failed/i);
+	for (const ctrl of cloudEditor.querySelectorAll('input, select, button:not(.u-fold)'))
+		assert.equal(ctrl.disabled, true, `enabled control: ${ctrl.tagName} ${ctrl.name || ctrl.textContent}`);
+	assert.equal(hCloud2.rpcMutations.length, 0);
+
+	// First-run prompt stays closed for read-only sessions
+	let modalShown = 0;
+	const hPrompt = createHarness({
+		menuTree: makeMenuTree(['admin', 'settings', 'storage'], { satisfied: true, readonly: true }),
+		ui: { showModal: () => { modalShown++; } },
+		rpcHandler: (object, method) => async () => {
+			if (object === 'easywrt.storage' && method === 'status') return { first: true, mode: 'tmpfs', active: 'tmpfs', configured: 'tmpfs', choices: {} };
+			return {};
+		}
+	});
+	hPrompt.load('cortex/storage').prompt();
+	await flush();
+	assert.equal(modalShown, 0);
 });
 
 test('chanai.js enforces read-only UI and blocks scan/apply/save operations', async () => {
@@ -822,6 +880,13 @@ test('chanai.js enforces read-only UI and blocks scan/apply/save operations', as
 		assert.equal(labels.includes(forbidden), false, `unexpected button: ${forbidden}`);
 	for (const ctrl of root.querySelectorAll('input, select'))
 		assert.equal(ctrl.disabled, true);
+	const fold = root.querySelector('.u-fold');
+	assert.ok(fold, 'advanced disclosure should stay usable');
+	assert.equal(fold.disabled, false);
+	// Expanding the disclosure reveals saved thresholds, still disabled
+	fold.click();
+	const adv = root.querySelector('input[name="min_gain"]');
+	if (adv) assert.equal(adv.disabled, true);
 
 	await view.send('scan', { radio: 'radio0' });
 	await view.scanNetwork();
@@ -868,6 +933,19 @@ test('devices.js hides settings tab in read-only mode and handles denied UCI loa
 	assert.ok(el);
 	assert.equal(el.querySelector('.u-bad'), null);
 	assert.match(el.textContent, /not available|unavailable|permission|access/i);
+
+	// Network loading is not enough: without the system config the editor stays closed
+	const hPartial = createHarness({
+		onUciLoad: async (cfg) => { if (cfg === 'system') throw new Error('Access denied for system'); }
+	});
+	const devPartial = hPartial.load('view/cortex/devices', { releases: {}, chart: {}, vui: {} });
+	devPartial.devicesWritable = true;
+	devPartial.wifiWritable = false;
+	devPartial.snap = { board: { hostname: 'router', model: 'Router' }, lan: null, clients: [], radios: [], ports: [], ifaces: [], dev: {}, health: {}, aps: [] };
+	const partialEl = hPartial.env.E('div', {}, devPartial.settings());
+	await flush();
+	assert.match(partialEl.textContent, /not available/i);
+	assert.equal(partialEl.querySelector('input'), null);
 });
 
 test('devices.js fails closed when the menu tree cannot be loaded or the node is missing', async () => {
