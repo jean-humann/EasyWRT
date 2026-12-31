@@ -1594,6 +1594,101 @@ print(sprintf('%J', { result, destroyed: fake_ubus.destroy_calls }));
         self.assertEqual(out['result'], {'ok': True, 'revoked_sessions': 2})
         self.assertEqual(sorted(out['destroyed']), ['sid_expired', 'sid_old'])
 
+    def test_rpcd_plugin_relists_after_commit_and_reports_list_failure(self):
+        fake_ubus = r'''
+'use strict';
+let sessions;
+let destroy_calls = [];
+let list_calls = 0;
+let fail_second_list = false;
+let add_race_on_destroy = false;
+function reset() {
+	sessions = {
+		'sid_root': { data: { username: 'root' } },
+		'sid_me': { data: { username: 'bob' } },
+		'sid_old': { data: { username: 'bob' } }
+	};
+	destroy_calls = [];
+	list_calls = 0;
+}
+reset();
+function connect() {
+	return {
+		defer: (obj, method, params, cb, data_cb) => {
+			let sid = params?.ubus_rpc_session;
+			if (method == 'get') {
+				cb(0, { values: { username: 'bob' } });
+			} else if (method == 'list') {
+				list_calls++;
+				if (fail_second_list && list_calls > 1) { cb(5, null); return true; }
+				for (let id, s in sessions) data_cb({ ubus_rpc_session: id, ...s });
+				cb(0, null);
+			} else if (method == 'destroy') {
+				push(destroy_calls, sid);
+				delete sessions[sid];
+				if (add_race_on_destroy && sid == 'sid_old')
+					sessions.sid_race = { data: { username: 'bob' } };
+				cb(sid in sessions ? 5 : 0, null);
+			}
+			return true;
+		}
+	};
+}
+return { connect, reset, destroy_calls: () => destroy_calls, set_fail: (v) => { fail_second_list = v; }, set_race: (v) => { add_race_on_destroy = v; } };
+'''
+        fake_admins = r'''
+export function reset_password(args, d) {
+	let list = d.ubus_call('session', 'list', {});
+	let n = 0;
+	for (let sid, sess in list)
+		if (sess.data?.username == 'bob') {
+			d.ubus_call('session', 'destroy', { ubus_rpc_session: sid });
+			n++;
+		}
+	d.after_revoke = { username: 'bob', keep_sid: null };
+	return { ok: true, revoked_sessions: n };
+}
+export function change_my_password(args, d) {
+	let list = d.ubus_call('session', 'list', {});
+	let n = 0;
+	for (let sid, sess in list)
+		if (sid != 'sid_me' && sess.data?.username == 'bob') {
+			d.ubus_call('session', 'destroy', { ubus_rpc_session: sid });
+			n++;
+		}
+	d.after_revoke = { username: 'bob', keep_sid: 'sid_me' };
+	return { ok: true, revoked_sessions: n };
+}
+'''
+        out = self.run_ucode(
+            r'''
+let fake_ubus = require('ubus');
+let obj = loadfile(__plugin_path__)()['easywrt.admins'];
+let race_reply = null;
+fake_ubus.set_race(true);
+obj.reset_password.call({ args: { ubus_rpc_session: 'sid_root' }, reply: (r) => { race_reply = r; } });
+let race_destroyed = fake_ubus.destroy_calls();
+
+fake_ubus.reset();
+fake_ubus.set_race(true);
+let change_reply = null;
+obj.change_my_password.call({ args: { ubus_rpc_session: 'sid_me' }, reply: (r) => { change_reply = r; } });
+let change_destroyed = fake_ubus.destroy_calls();
+
+fake_ubus.reset();
+fake_ubus.set_fail(true);
+let fail_reply = null;
+obj.reset_password.call({ args: { ubus_rpc_session: 'sid_root' }, reply: (r) => { fail_reply = r; } });
+print(sprintf('%J', { race_reply, race_destroyed, change_reply, change_destroyed, fail_reply }));
+'''.replace('__plugin_path__', json.dumps(str(RPCD_PLUGIN))),
+            extra_modules={'ubus.uc': fake_ubus, 'cortex/admins.uc': fake_admins},
+        )
+        self.assertEqual(out['race_reply'], {'ok': True, 'revoked_sessions': 3})
+        self.assertEqual(out['race_destroyed'], ['sid_me', 'sid_old', 'sid_race'])
+        self.assertEqual(out['change_reply'], {'ok': True, 'revoked_sessions': 2})
+        self.assertEqual(out['change_destroyed'], ['sid_old', 'sid_race'])
+        self.assertEqual(out['fail_reply'], {'ok': False, 'error': 'session_list_failed', 'revoked_sessions': 2})
+
     def test_root_password_stdin_pipe_never_leaks_argv(self):
         with tempfile.TemporaryDirectory() as tmp:
             tmp = Path(tmp)

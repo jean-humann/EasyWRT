@@ -1034,6 +1034,8 @@ export function change_my_password(args, overrides) {
 		d.reload_rpcd();
 	}
 
+	if (type(d) == 'object' && d != null)
+		d.after_revoke = { username: caller.username, keep_sid: caller.sid };
 	let post = list_all_sessions(d);
 	let post_revoke = post ? revoke_user_sessions(caller.username, caller.sid, d, post)
 		: { ok: false, error: 'session_list_failed', revoked: 0 };
@@ -1237,6 +1239,8 @@ export function update(args, overrides) {
 	}
 	d.chmod_config(ADMINS_PATH);
 
+	if (will_revoke && type(d) == 'object' && d != null)
+		d.after_revoke = { username: username, keep_sid: null };
 	let revoke_result = will_revoke
 		? revoke_user_sessions(username, null, d, pre_sessions)
 		: { ok: true, revoked: 0 };
@@ -1361,6 +1365,8 @@ export function reset_password(args, overrides) {
 		d.chmod_config(ADMINS_PATH);
 
 	let keep_sid = username == auth.caller.username ? auth.caller.sid : null;
+	if (type(d) == 'object' && d != null)
+		d.after_revoke = { username: username, keep_sid: keep_sid };
 	let revoke_result = revoke_user_sessions(username, keep_sid, d, pre_sessions);
 	let revoked = revoke_result.revoked;
 	d.audit('password_reset actor=' + auth.caller.username + ' target=' + username + ' revoked=' + revoked);
@@ -1430,6 +1436,8 @@ export function remove_account(args, overrides) {
 	if (length(meta_secs))
 		d.chmod_config(ADMINS_PATH);
 
+	if (type(d) == 'object' && d != null)
+		d.after_revoke = { username: username, keep_sid: null };
 	let revoke_result = revoke_user_sessions(username, null, d, pre_sessions);
 	let revoked = revoke_result.revoked;
 	d.audit('account_deleted actor=' + auth.caller.username + ' target=' + username + ' revoked=' + revoked);
