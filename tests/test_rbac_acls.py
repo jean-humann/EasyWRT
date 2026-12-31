@@ -94,6 +94,16 @@ class RbacAclTest(unittest.TestCase):
         self.assertNotIn('wake', ubus['easywrt'])
         self.assertEqual(set(ubus['cortex.fw']), {'counters'})
         self.assertEqual(set(ubus['file']), {'read', 'list', 'exec'})
+        self.assertEqual(set(ubus['cortex.clientid']), {'list', 'history'})
+        self.assertEqual(set(ubus['cortex.latency']), {'status', 'history'})
+        self.assertEqual(set(ubus['cortex.speedtest']), {'status', 'history', 'get_schedule'})
+        self.assertEqual(set(ubus['easywrt.timeline']), {'events', 'state', 'changes'})
+        self.assertEqual(
+            set(ubus['easywrt.analytics']),
+            {'status', 'routes', 'lookup', 'flows', 'summary', 'geoip_status'},
+        )
+        self.assertEqual(set(ubus['easywrt.activity']), {'snapshot', 'uploaded'})
+        self.assertEqual(set(ubus['easywrt.cloud']), {'usage'})
 
         files = read['file']
         allowed_file_prefixes = (
@@ -156,7 +166,7 @@ class RbacAclTest(unittest.TestCase):
             for forbidden in SECRET_UCI_CONFIGS | {'dhcp', 'firewall'}:
                 self.assertNotIn(forbidden, acl[section]['uci'])
 
-        self.assertEqual(acl['read']['cgi-io'], ['exec'])
+        self.assertNotIn('cgi-io', acl['read'])
         self.assertNotIn('cgi-io', acl['write'])
         self.assertEqual(acl['write']['file'], {'/usr/libexec/easywrt-backup': ['exec']})
         self.assertEqual(set(acl['read']['ubus']['easywrt.update']), {'status'})
@@ -180,6 +190,20 @@ class RbacAclTest(unittest.TestCase):
         serialized = json.dumps(acl)
         for forbidden in ('uci', 'cgi-io', 'file'):
             self.assertNotIn(f'"{forbidden}"', serialized)
+
+    def test_activity_and_parental_reads_cover_read_only_pages(self):
+        activity = load_acl('easywrt-activity.json')
+        self.assertEqual(set(activity['read']['ubus']['easywrt.activity']), {'snapshot', 'uploaded'})
+        self.assertEqual(set(activity['write']['ubus']['easywrt.activity']), {'configure'})
+        parental = load_acl('easywrt-parental.json')
+        self.assertEqual(
+            set(parental['read']['ubus']['easywrt.parental']), {'status', 'review'},
+        )
+        self.assertEqual(set(parental['read']['ubus']['luci-rpc']), {'getDHCPLeases'})
+        self.assertEqual(
+            set(parental['write']['ubus']['easywrt.parental']),
+            {'apply', 'pause', 'resume', 'disable', 'recover'},
+        )
 
     def test_legacy_luci_app_cortex_acl_preserved(self):
         acl = load_acl('luci-app-cortex.json')

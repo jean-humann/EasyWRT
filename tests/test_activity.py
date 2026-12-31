@@ -17,8 +17,8 @@ if binary := shutil.which('ucode'):
 class ActivityTest(unittest.TestCase):
     def test_acl_and_catalog(self):
         acl = json.loads((USR / 'share/rpcd/acl.d/easywrt-activity.json').read_text())['easywrt-activity']
-        self.assertEqual(acl['read'], {'ubus': {'easywrt.activity': ['snapshot']}})
-        self.assertEqual(acl['write'], {'ubus': {'easywrt.activity': ['configure', 'uploaded']}})
+        self.assertEqual(acl['read'], {'ubus': {'easywrt.activity': ['snapshot', 'uploaded']}})
+        self.assertEqual(acl['write'], {'ubus': {'easywrt.activity': ['configure']}})
         subprocess.run(['python3', 'packaging/activity_catalog.py', '--check'], cwd=ROOT, check=True)
 
     @unittest.skipUnless(BINS, 'ucode required')

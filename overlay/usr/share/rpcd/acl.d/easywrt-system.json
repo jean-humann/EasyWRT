@@ -23,9 +23,6 @@
 			"uci": [
 				"system",
 				"luci"
-			],
-			"cgi-io": [
-				"exec"
 			]
 		},
 		"write": {

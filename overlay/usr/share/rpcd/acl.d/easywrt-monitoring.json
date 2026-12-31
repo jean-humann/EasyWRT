@@ -65,6 +65,39 @@
 					"read",
 					"list",
 					"exec"
+				],
+				"cortex.clientid": [
+					"list",
+					"history"
+				],
+				"cortex.latency": [
+					"status",
+					"history"
+				],
+				"cortex.speedtest": [
+					"status",
+					"history",
+					"get_schedule"
+				],
+				"easywrt.timeline": [
+					"events",
+					"state",
+					"changes"
+				],
+				"easywrt.analytics": [
+					"status",
+					"routes",
+					"lookup",
+					"flows",
+					"summary",
+					"geoip_status"
+				],
+				"easywrt.activity": [
+					"snapshot",
+					"uploaded"
+				],
+				"easywrt.cloud": [
+					"usage"
 				]
 			},
 			"file": {
