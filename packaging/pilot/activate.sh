@@ -22,7 +22,11 @@ esac
 
 migrate="$ROOT/etc/uci-defaults/97-easywrt-menu-acl"
 if [ -f "$migrate" ]; then
-    /bin/sh "$migrate" || exit 1
+    IFS= read -r shebang < "$migrate"
+    case "$shebang" in
+        *ucode*) ucode "$migrate" || exit 1 ;;
+        *) /bin/sh "$migrate" || exit 1 ;;
+    esac
     rm -f "$migrate"
 fi
 defaults="$ROOT/etc/uci-defaults/99-easywrt"

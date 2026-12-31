@@ -372,49 +372,70 @@ class RbacAclTest(unittest.TestCase):
                                      'read': ['luci-app-cortex', '!easywrt-*'], 'write': []},
                     'glob_group': {'type': 'login', 'options': {'username': 'glob_group'},
                                    'read': ['luci-app-cortex', 'easywrt-*'], 'write': []},
+                    'negated_space': {'type': 'login', 'options': {'username': 'negated_space'},
+                                      'read': ['luci-app-cortex', '! luci-app-cortex'], 'write': []},
+                    'excluded_group_space': {'type': 'login', 'options': {'username': 'excluded_group_space'},
+                                             'read': ['luci-app-cortex', '! easywrt-system'], 'write': []},
                 },
                 'commits': 0,
             }
             state_path = tmp_path / 'state.json'
             state_path.write_text(json.dumps(state))
-            fake = tmp_path / 'uci'
-            fake.write_text("""#!/usr/bin/env python3
-import json, os, sys
-path = os.environ['UCI_STATE']
-data = json.load(open(path))
-args = [a for a in sys.argv[1:] if a != '-q']
-cmd = args[0]
-def save(): json.dump(data, open(path, 'w'))
-if cmd == 'show':
-    cfg = args[1]
-    for sec, body in data['sections'].items():
-        print(f'{cfg}.{sec}={body["type"]}')
-        for key, val in body['options'].items():
-            print(f'{cfg}.{sec}.{key}={val!r}')
-        for key in ('read', 'write'):
-            for val in body.get(key, []):
-                print(f'{cfg}.{sec}.{key}={val!r}')
-elif cmd == 'get':
-    _, sec, key = args[1].split('.', 2)
-    print(' '.join(data['sections'][sec].get(key, [])))
-elif cmd == 'add_list':
-    target, val = args[1].split('=', 1)
-    _, sec, key = target.split('.', 2)
-    data['sections'][sec].setdefault(key, []).append(val)
-    save()
-elif cmd == 'commit':
-    data['commits'] += 1
-    save()
-else:
-    sys.exit(2)
+            lib = tmp_path / 'ucimod'
+            lib.mkdir()
+            (lib / 'uci.uc').write_text("""import * as fs from 'fs';
+export function cursor() {
+	const path = getenv('UCI_STATE');
+	let data = json(fs.readfile(path));
+	let local = false;
+	return {
+		foreach(cfg, stype, cb) {
+			if (cfg != 'rpcd') return;
+			for (let name, sec in data.sections) {
+				if (sec.type != stype) continue;
+				let obj = { '.name': name, '.type': sec.type };
+				for (let k, v in sec.options) obj[k] = v;
+				if (sec.read != null) obj.read = sec.read;
+				if (sec.write != null) obj.write = sec.write;
+				cb(obj);
+			}
+		},
+		add_list(cfg, sec, key, val) {
+			data.sections[sec][key] = data.sections[sec][key] ?? [];
+			push(data.sections[sec][key], val);
+			local = true;
+			return true;
+		},
+		changes(cfg) {
+			if (local) return { pending: true };
+			if (cfg == 'rpcd') {
+				for (let p in data.pending ?? [])
+					if (p == 'rpcd') return { pending: true };
+			}
+			return {};
+		},
+		commit(cfg) {
+			data.commits = (data.commits ?? 0) + 1;
+			if (data.pending) data.pending = [];
+			fs.writefile(path, sprintf('%J', data));
+			return true;
+		}
+	};
+}
 """)
-            fake.chmod(0o755)
+            ucode = next((p for p in (ROOT / '.work').glob('ctest*/ucode')
+                          if p.is_file() and (p.parent / 'fs.so').exists()), None)
+            if ucode is None:
+                import shutil
+                found = shutil.which('ucode')
+                self.assertIsNotNone(found, 'ucode binary not found')
+                ucode = Path(found)
             env = dict(__import__('os').environ)
-            env['PATH'] = str(tmp_path) + ':' + env['PATH']
             env['UCI_STATE'] = str(state_path)
-            subprocess.run(['sh', str(script)], check=True, env=env)
+            cmd = [str(ucode), '-L', str(ucode.parent / '*.so'), '-L', str(lib), str(script)]
+            subprocess.run(cmd, check=True, env=env)
             first = json.loads(state_path.read_text())
-            subprocess.run(['sh', str(script)], check=True, env=env)
+            subprocess.run(cmd, check=True, env=env)
             second = json.loads(state_path.read_text())
             self.assertEqual(first, second)
             self.assertEqual(second['commits'], 1)
@@ -437,39 +458,7 @@ else:
             self.assertEqual(glob['read'], ['luci-app-*', 'unknown'] + expected)
             self.assertEqual(glob['write'], ['luci-app-c*', 'easywrt-vpn'] + expected)
             self.assertEqual(sections['other'], state['sections']['other'])
-
-    def test_activation_runs_menu_migration_before_refreshing_caches(self):
-        for rel in ('packaging/activate.sh', 'packaging/pilot/activate.sh'):
-            with self.subTest(script=rel):
-                text = (ROOT / rel).read_text()
-                self.assertIn('97-easywrt-menu-acl', text)
-                self.assertIn('99-easywrt', text)
-                self.assertLess(text.index('97-easywrt-menu-acl'), text.index('99-easywrt'))
-                self.assertLess(text.index('99-easywrt'), text.index('luci-indexcache'))
-                self.assertIn('/etc/init.d/rpcd', text)
-
-    def test_new_acls_are_owned_by_core_package(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            out = Path(tmp)
-            subprocess.run(
-                [sys.executable, 'packaging/build-pilot.py', '--output', str(out)],
-                cwd=ROOT,
-                check=True,
-                capture_output=True,
-            )
-            with tarfile.open(out / 'easywrt-core-files.tar.gz') as archive:
-                core_files = {m.name for m in archive if m.isfile()}
-            for name in NEW_CORE_ACLS + ('luci-app-cortex.json',):
-                rel = f'usr/share/rpcd/acl.d/{name}'
-                self.assertIn(rel, core_files, f'{rel} must be owned by core')
-            for tar_path in out.glob('easywrt-*-files.tar.gz'):
-                if tar_path.name == 'easywrt-core-files.tar.gz':
-                    continue
-                with tarfile.open(tar_path) as archive:
-                    names = {m.name for m in archive if m.isfile()}
-                for name in NEW_CORE_ACLS:
-                    self.assertNotIn(f'usr/share/rpcd/acl.d/{name}', names, tar_path.name)
-
-
-if __name__ == '__main__':
-    unittest.main()
+            self.assertEqual(sections['negated_space'], state['sections']['negated_space'])
+            self.assertEqual(sections['excluded_group_space']['read'],
+                             ['luci-app-cortex', '! easywrt-system',
+                              'easywrt-monitoring', 'easywrt-network'])

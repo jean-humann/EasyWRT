@@ -1,60 +1,118 @@
-#!/bin/sh
-# Preserve page access for existing rpcd logins after menu ACLs moved from
-# luci-app-cortex to scoped easywrt-* groups. Idempotent.
-LEGACY=luci-app-cortex
-MENU_GROUPS="easywrt-monitoring easywrt-network easywrt-system"
+#!/usr/bin/ucode
+// Preserve page access for existing rpcd logins after menu ACLs moved from
+// luci-app-cortex to scoped easywrt-* groups. Idempotent.
+import { cursor } from 'uci';
 
-set -f
+const LEGACY = 'luci-app-cortex';
+const GROUPS = [ 'easywrt-monitoring', 'easywrt-network', 'easywrt-system' ];
 
-matches() {
-	case "$1" in
-		$2) return 0 ;;
-	esac
-	return 1
+function glob_to_regex(pattern) {
+	let out = '^';
+	let chars = split(pattern, '');
+	for (let i = 0; i < length(chars); i++) {
+		let ch = chars[i];
+		if (ch == '*') {
+			out += '.*';
+		} else if (ch == '?') {
+			out += '.';
+		} else if (ch == '[') {
+			let j = i + 1, cls = '[';
+			if (j < length(chars) && (chars[j] == '!' || chars[j] == '^')) {
+				cls += '^';
+				j++;
+			}
+			let closed = false;
+			for (; j < length(chars); j++) {
+				if (chars[j] == ']') {
+					cls += ']';
+					closed = true;
+					break;
+				}
+				if (chars[j] == '\\')
+					cls += '\\\\';
+				else
+					cls += chars[j];
+			}
+			if (closed) {
+				out += cls;
+				i = j;
+				continue;
+			}
+			out += '\\[';
+		} else if (ch == '\\') {
+			if (i + 1 < length(chars)) {
+				i++;
+				out += match(chars[i], /[\\^$.*+?(){}|\[\]]/) ? '\\' + chars[i] : chars[i];
+			} else {
+				out += '\\\\';
+			}
+		} else {
+			out += match(ch, /[\\^$.*+?(){}|\[\]]/) ? '\\' + ch : ch;
+		}
+	}
+	return regexp(out + '$');
 }
 
-changed=0
-sections=$(uci -q show rpcd | sed -n 's/^rpcd\.\([^.]*\)=login$/\1/p')
-for sec in $sections; do
-	for dir in read write; do
-		vals=$(uci -q get "rpcd.$sec.$dir") || vals=
-		granted=0
-		denied=0
-		skip=0
-		for val in $vals; do
-			[ "$val" = "*" ] && skip=1 && break
-			case "$val" in
-				!*)
-					matches "$LEGACY" "${val#!}" && denied=1
-					;;
-				*)
-					matches "$LEGACY" "$val" && granted=1
-					;;
-			esac
-		done
-		[ "$skip" = 1 ] && continue
-		[ "$granted" = 1 ] && [ "$denied" = 0 ] || continue
-		for group in $MENU_GROUPS; do
-			present=0
-			for val in $vals; do
-				case "$val" in
-					!*)
-						matches "$group" "${val#!}" && present=1 && break
-						;;
-					*)
-						matches "$group" "$val" && present=1 && break
-						;;
-				esac
-			done
-			[ "$present" = 1 ] && continue
-			uci add_list "rpcd.$sec.$dir=$group" || exit 1
-			vals="$vals $group"
-			changed=1
-		done
-	done
-done
+function matches(pattern, value) {
+	return match(value, glob_to_regex(pattern)) != null;
+}
 
-if [ "$changed" = 1 ]; then
-	uci commit rpcd || exit 1
-fi
-exit 0
+function entries(value) {
+	if (type(value) == 'array')
+		return value;
+	if (type(value) == 'string' && length(value))
+		return [ value ];
+	return [];
+}
+
+let c = cursor();
+let changed = false;
+
+c.foreach('rpcd', 'login', (sec) => {
+	let name = sec['.name'];
+	for (let dir in [ 'read', 'write' ]) {
+		let vals = entries(sec[dir]);
+		let granted = false, denied = false, skip = false;
+		for (let raw in vals) {
+			if (type(raw) != 'string')
+				continue;
+			let val = trim(raw);
+			if (val == '*') {
+				skip = true;
+				break;
+			}
+			if (substr(val, 0, 1) == '!') {
+				if (matches(trim(substr(val, 1)), LEGACY))
+					denied = true;
+			} else if (matches(val, LEGACY)) {
+				granted = true;
+			}
+		}
+		if (skip || !granted || denied)
+			continue;
+		for (let group in GROUPS) {
+			let present = false;
+			for (let raw in vals) {
+				if (type(raw) != 'string')
+					continue;
+				let val = trim(raw);
+				let neg = substr(val, 0, 1) == '!';
+				let pat = neg ? trim(substr(val, 1)) : val;
+				if (matches(pat, group)) {
+					present = true;
+					break;
+				}
+			}
+			if (present)
+				continue;
+			if (!c.add_list('rpcd', name, dir, group))
+				exit(1);
+			changed = true;
+		}
+	}
+});
+
+if (changed)
+	if (!c.commit('rpcd'))
+		exit(1);
+exit(0);
