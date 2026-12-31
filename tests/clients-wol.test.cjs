@@ -602,8 +602,8 @@ test('a device used by a VPN client keeps its reserved address', async () => {
 	const mac = '02:AA:BB:CC:DD:EE';
 	const host = { '.name': 'h1', mac, ip: '192.168.1.50' };
 	const nodes = (root) => root == null || typeof root !== 'object' ? [] : [ root, ...[].concat(root.children || []).flat(Infinity).flatMap(nodes) ];
-	const run = async (netIfaces) => {
-		const ctx = await setupView({ dhcpHosts: [ host ], netIfaces });
+	const run = async (netIfaces, macs = mac) => {
+		const ctx = await setupView({ dhcpHosts: [ { ...host, mac: macs } ], netIfaces });
 		ctx.view.panel = { draw() {} };
 		const all = [].concat(ctx.view.actions({ mac, display: 'Phone', ip: host.ip })).flat(Infinity).flatMap(nodes);
 		const input = all.find((n) => n.attrs?.['aria-label'] === 'Fixed IP Address');
@@ -621,6 +621,11 @@ test('a device used by a VPN client keeps its reserved address', async () => {
 	assert.match(vpn.why, /uses the VPN client "Provider"/);
 	assert.equal(vpn.target.checked, true);
 	vpn.cleanup();
+	/* the reservation also lists the address the VPN client selected */
+	const other = '02:AA:BB:CC:DD:FF';
+	const shared = await run([ { '.name': 'ewvpn_1', cortex_vpn: 'ewvpn_1', cortex_name: 'Provider', cortex_devices: [ other ] } ], [ mac, other ]);
+	assert.deepEqual(shared.calls, []);
+	shared.cleanup();
 	const plain = await run([]);
 	assert.ok(plain.calls.some((c) => c[0] === 'set' && c[3] === 'ip' && c[4] === '192.168.1.77'));
 	assert.ok(plain.calls.some((c) => c[0] === 'remove'));

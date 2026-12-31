@@ -256,7 +256,9 @@ test('IPv6 is blocked for a network in a mixed zone by an incoming-interface rul
 	assert.ok(r6.length === 2 && r6.every((r) => r.in === 'lan'));
 	assert.equal(r6[0].suppress_prefixlength, '0');
 	assert.equal(r6[1].action, 'unreachable');
-	assert.ok(!w.confs.firewall.some((x) => x['.type'] === 'rule' && x.cortex_vpn === id && x.family === 'ipv6' && x.src === 'lan'));
+	/* routes to the WAN other than the default need the firewall; only this network's device matches */
+	const fw6 = w.confs.firewall.filter((x) => x['.type'] === 'rule' && x.cortex_vpn === id && x.family === 'ipv6');
+	assert.deepEqual(fw6.map((r) => [ r.src, r.dest, r.device, r.direction, r.target ]), [ [ 'lan', 'wan', 'br-lan', 'in', 'REJECT' ] ]);
 });
 
 test('IPv6 is left alone when both the client and its kill switch are off', () => {
@@ -478,4 +480,71 @@ test('rules left without their tunnel are kept when another client is imported',
 	const left = w.owned(id).length;
 	assert.equal(save(w, { devices: [ { mac: MAC2, ip: '192.168.7.61' } ] }), 'ewvpn_2');
 	assert.equal(w.owned(id).length, left);
+});
+
+test('a new client takes over leftover rules of a deleted client for the same device', () => {
+	const w = world({ ...base(), dhcp: [] });
+	const dev = { mac: MAC, ip: '192.168.7.60', name: 'Phone' }, dev2 = { mac: MAC2, ip: '192.168.7.61' };
+	const id = save(w, { devices: [ dev, dev2 ] });
+	w.confs.network = w.confs.network.filter((s) => s['.name'] !== id);
+	assert.equal(save(w, { devices: [ dev ] }), 'ewvpn_2');
+	const old = w.owned(id);
+	assert.ok(!old.some((s) => s.src === '192.168.7.60/32' || s.src_mac === MAC || s.mac === MAC));
+	assert.ok(old.some((s) => s.src === '192.168.7.61/32') && old.some((s) => s.src_mac === MAC2) && old.some((s) => s.mac === MAC2));
+	assert.equal(w.confs.dhcp.filter((h) => h.mac === MAC).length, 1);
+	assert.equal(w.confs.dhcp.find((h) => h.mac === MAC).networkid, 'ewvpn_2');
+});
+
+test('one reserved address cannot be in two VPN clients', () => {
+	const confs = base();
+	confs.dhcp[0].mac = [ MAC, MAC2 ];
+	const w = world(confs);
+	save(w, { devices: [ { mac: MAC } ] });
+	assert.throws(() => save(w, { devices: [ { mac: MAC2 } ] }), /already used by a device in another VPN client/);
+});
+
+test('a reservation without a name shows the known device name', async () => {
+	const confs = base();
+	delete confs.dhcp[0].name;
+	const w = world(confs, { known: [ { mac: MAC, display: 'Living room TV', ipaddrs: [ '192.168.7.50' ] } ] });
+	await w.open();
+	await w.click('Import VPN');
+	assert.match(w.document.querySelector('#drawer').textContent, /Living room TV — 192\.168\.7\.50/);
+});
+
+test('taking over a leftover reservation keeps the other devices it lists', () => {
+	const confs = base();
+	confs.dhcp = [ { '.name': 'old', '.type': 'host', mac: [ MAC, MAC2 ], ip: '192.168.7.60', cortex_vpn: 'ewvpn_1' } ];
+	const w = world(confs);
+	assert.equal(save(w, { devices: [ { mac: MAC } ] }), 'ewvpn_2');
+	assert.deepEqual(w.confs.dhcp.map((h) => [ h['.name'], h.mac, h.ip ]), [ [ 'old', [ MAC, MAC2 ], '192.168.7.60' ] ]);
+	assert.ok(w.confs.network.some((r) => r.cortex_vpn === 'ewvpn_2' && r.src === '192.168.7.60/32'));
+});
+
+test('editing a client does not name an unnamed reservation', () => {
+	const w = world({ ...base(), dhcp: [] });
+	const dev = { mac: MAC, ip: '192.168.7.60', name: 'Phone' };
+	const id = save(w, { devices: [ dev ] });
+	assert.equal(w.confs.dhcp[0].name, 'Phone');
+	w.confs.dhcp[0].name = null;
+	w.wg.saveClient({ id, name: 'Provider', networks: [], devices: [ dev ], enabled: true, killswitch: true });
+	assert.equal(w.confs.dhcp.length, 1);
+	assert.equal(w.confs.dhcp[0].name, undefined);
+});
+
+test('taking over a network removes the leftover IPv6 block of that network only', () => {
+	for (const shared of [ true, false ]) {
+		const confs = base();
+		confs.network.push({ '.name': 'iot', '.type': 'interface', proto: 'static', device: 'br-iot', ipaddr: '192.168.8.1', netmask: '255.255.255.0' });
+		if (shared) confs.firewall[0].network = [ 'lan', 'iot' ];
+		else confs.firewall.push({ '.name': 'ziot', '.type': 'zone', name: 'iot', network: [ 'iot' ] });
+		const w = world(confs);
+		save(w, { networks: [ 'lan' ] });
+		save(w, { networks: [ 'iot' ] });
+		w.confs.network = w.confs.network.filter((s) => s['.name'] !== 'ewvpn_1' && s['.name'] !== 'ewvpn_2');
+		const id = save(w, { networks: [ 'lan' ] });
+		w.wg.saveClient({ id, name: 'Provider', networks: [ 'lan' ], enabled: false, killswitch: false });
+		const v6 = w.confs.firewall.filter((r) => r['.type'] === 'rule' && r.family === 'ipv6');
+		assert.deepEqual(v6.map((r) => [ r.cortex_vpn, r.src, r.device ]), [ [ 'ewvpn_2', shared ? 'lan' : 'iot', shared ? 'br-iot' : undefined ] ]);
+	}
 });

@@ -48,11 +48,11 @@ flush() {
 	printf %s "$1" 2>/dev/null > "$CT" || :
 }
 
-# end_mac <mac> <nft list arguments> <pattern the address must match>
+# end_mac <mac> <nft list arguments> <pattern the address must match> <pattern of the rule>
 end_mac() {
 	local a
 	# the firewall reloads on the same event: wait for the rule
-	while ! nft list $2 2>/dev/null | grep -iF "$1" | grep -qE 'reject|drop'; do
+	while ! nft list $2 2>/dev/null | grep -iF "$1" | grep -qE "$4"; do
 		n=$((n + 1)); [ "$n" -le 20 ] || return 0
 		sleep 1
 	done
@@ -69,11 +69,12 @@ end_open() {
 	config_load firewall
 	config_foreach blocked rule
 	for mac in $macs; do
-		end_mac "$mac" 'chain inet fw4 forward' '*'
+		end_mac "$mac" 'chain inet fw4 forward' '*' 'reject|drop'
 	done
-	# these rules name a source zone, so they sit in that zone's own chain
+	# these rules name a source zone, so they sit in that zone's own chain; another
+	# rule for the device, even the VPN client's IPv4 one, must not end the wait
 	for mac in $macs6; do
-		end_mac "$mac" 'table inet fw4' '*:*'
+		end_mac "$mac" 'table inet fw4' '*:*' 'nfproto ipv6 .*(reject|drop).*ewvpn_'
 	done
 }
 
