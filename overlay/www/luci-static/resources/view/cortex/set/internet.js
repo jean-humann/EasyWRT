@@ -345,10 +345,17 @@ return view.extend({
 		];
 		const wanOf = (dev) => wans.filter((s) => wan.baseDev(s.device).split('.')[0] == dev).map((s) => data.netLabel(s['.name']));
 		const portRows = (this.snap?.ports || []);
+		const speedWan = (r) => wans.filter((s) => {
+			const n = s['.name'];
+			const iface = s.proto == 'pppoe' ? `pppoe-${n}` : (s.device || '');
+
+			return r?.iface && iface == r.iface;
+		})[0] || null;
 		const adv = E('div', { 'class': 'u-it-adv', 'hidden': advanced ? null : '' }, [
 			/* speed test (package cortex-speedtest): only when it is installed */
 			this.speedtest && this.sched ? E('div', { 'id': 'u-speedtest' }, set.box(_('Speed Test'), 'gauge',
-				this.speedtest.settings(set, this.sched, this.hist, () => ui.changes.init()), null, 'internet-speedtest')) : '',
+				this.speedtest.settings(set, this.sched, this.hist, () => ui.changes.init(),
+					{ sqm: wanform.have?.sqm ? wanform.sqm : null, wan: speedWan, edit: (s) => this.edit(s) }), null, 'internet-speedtest')) : '',
 			/* internet latency targets (package cortex-latency): applied at once, no Save & Apply */
 			this.latency && this.lat ? E('div', { 'id': 'u-latency' }, set.box(_('Internet Latency'), 'activity',
 				this.latency.settings(set, this.lat), [ [ _('Dashboard'), L.url('admin/dashboard') ] ], 'internet-latency')) : '',

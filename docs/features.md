@@ -27,6 +27,8 @@ Install the Smart Queue add-on and OpenWrt’s **sqm-scripts** for your exact fi
 
 Active external queues and changed EasyWRT queues are read-only. Turn off an owned queue before removing its connection. Turning it off keeps its rates. **Restore previous settings** undoes the last change if the saved configuration still matches. Removing the add-on leaves SQM running as configured.
 
+A speed test also probes latency while downloading and uploading, on the same path as its idle latency. The history shows idle, download and upload latency and the added delay (the slower loaded direction minus idle): under 10 ms is **Low**, 10 to under 30 ms is **Some**, and 30 ms or more is **High**. High added delay points to Smart Queues with the 90% rate suggestion when the add-on is installed, but never changes settings. It says when Smart Queues is already on for that connection, and warns that firewall offloading may let traffic skip Smart Queues. Router CPU can also add delay on slow devices, so check CPU load as well as the line.
+
 ## Parental controls (development build)
 
 Install the Parental controls add-on on the routing gateway. It needs firewall4, nftables and cron. Check the router’s time and time zone. Turn off software and hardware flow offloading before enabling controls. Installing the add-on does not activate any rules.
