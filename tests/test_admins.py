@@ -26,14 +26,14 @@ def discover_ucode_builds():
         if p.is_file():
             rp = p.resolve()
             seen.add(rp)
-            found.append(p)
+            found.append(rp)
     for pattern in ('.work/ctest*/ucode', '.work/ucode-src/build/ucode'):
         for p in sorted(ROOT.glob(pattern)):
             if p.is_file() and (p.parent / 'fs.so').exists():
                 rp = p.resolve()
                 if rp not in seen:
                     seen.add(rp)
-                    found.append(p)
+                    found.append(rp)
     sys_ucode = shutil.which('ucode')
     if sys_ucode:
         p = Path(sys_ucode)
