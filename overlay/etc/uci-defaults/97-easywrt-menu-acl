@@ -1,4 +1,6 @@
-#!/usr/bin/ucode
+#!/bin/sh
+# First boot sources this file in sh, and activation runs it with /bin/sh.
+ucode - <<'UCODE'
 // Preserve page access for existing rpcd logins after menu ACLs moved from
 // luci-app-cortex to scoped easywrt-* groups. Idempotent.
 import { cursor } from 'uci';
@@ -116,3 +118,4 @@ if (changed || length(c.changes('rpcd') ?? {}))
 	if (!c.commit('rpcd'))
 		exit(1);
 exit(0);
+UCODE

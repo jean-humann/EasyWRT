@@ -432,7 +432,13 @@ export function cursor() {
                 ucode = Path(found)
             env = dict(__import__('os').environ)
             env['UCI_STATE'] = str(state_path)
-            cmd = [str(ucode), '-L', str(ucode.parent / '*.so'), '-L', str(lib), str(script)]
+            # Run it as OpenWrt's boot script does: sourced by sh, with ucode in PATH.
+            shim = tmp_path / 'bin/ucode'
+            shim.parent.mkdir()
+            shim.write_text(f'#!/bin/sh\nexec "{ucode}" -L "{ucode.parent}/*.so" -L "{lib}" "$@"\n')
+            shim.chmod(0o755)
+            env['PATH'] = f"{shim.parent}:{env['PATH']}"
+            cmd = ['/bin/sh', '-c', f'( . "{script}" )']
             subprocess.run(cmd, check=True, env=env)
             first = json.loads(state_path.read_text())
             subprocess.run(cmd, check=True, env=env)
@@ -529,7 +535,13 @@ export function cursor() {
                 ucode = Path(found)
             env = dict(__import__('os').environ)
             env['UCI_STATE'] = str(state_path)
-            cmd = [str(ucode), '-L', str(ucode.parent / '*.so'), '-L', str(lib), str(script)]
+            # Run it as OpenWrt's boot script does: sourced by sh, with ucode in PATH.
+            shim = tmp_path / 'bin/ucode'
+            shim.parent.mkdir()
+            shim.write_text(f'#!/bin/sh\nexec "{ucode}" -L "{ucode.parent}/*.so" -L "{lib}" "$@"\n')
+            shim.chmod(0o755)
+            env['PATH'] = f"{shim.parent}:{env['PATH']}"
+            cmd = ['/bin/sh', '-c', f'( . "{script}" )']
             subprocess.run(cmd, check=True, env=env)
             first = json.loads(state_path.read_text())
             subprocess.run(cmd, check=True, env=env)
