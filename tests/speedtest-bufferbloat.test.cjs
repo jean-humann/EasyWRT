@@ -14,7 +14,7 @@ function load() {
   const { document } = window;
   const E = (tag, attrs, children = []) => {
     const el = document.createElement(tag);
-    for (const [k, v] of Object.entries(attrs || {})) if (v != null) el.setAttribute(k, v);
+    for (const [k, v] of Object.entries(attrs || {})) if (typeof v === 'function') el.addEventListener(k, v); else if (v != null) el.setAttribute(k, v);
     el.append(...[children].flat(Infinity).filter((x) => x != null && x !== false));
     return el;
   };
@@ -102,15 +102,18 @@ test('history shows idle, download and upload latency and keeps old results work
   assert.match(oldText, /Added delay -/);
 });
 
-test('high added delay suggests Smart Queues with the 90% rates and a link', () => {
-  const { nodes } = settings([ base ], { sqm: sqm(), wan: () => wan });
+test('high added delay suggests Smart Queues with the 90% rates and opens the connection', () => {
+  const opened = [];
+  const { nodes } = settings([ base ], { sqm: sqm(), wan: () => wan, edit: (s) => opened.push(s) });
   const text = textOf(nodes);
   assert.match(text, /High added delay: 50 ms/);
   assert.match(text, /Suggested 90% of the measured rates: ↓ 90 \/ ↑ 18 Mbit\/s/);
   assert.doesNotMatch(text, /will fix/);
-  const links = nodes.flatMap((n) => n?.querySelectorAll ? [ ...n.querySelectorAll('a') ] : []);
-  assert.equal(links.length, 1);
-  assert.match(links[0].getAttribute('href'), /admin\/network\/sqm$/);
+  const buttons = nodes.flatMap((n) => n?.querySelectorAll ? [ ...n.querySelectorAll('button') ] : [])
+    .filter((x) => x.textContent === 'Set up Smart Queues');
+  assert.equal(buttons.length, 1);
+  buttons[0].click();
+  assert.deepEqual(opened, [ wan ]);
 });
 
 test('low or moderate added delay does not suggest Smart Queues', () => {
@@ -120,7 +123,7 @@ test('low or moderate added delay does not suggest Smart Queues', () => {
   ]) {
     const text = textOf(settings([ rec ], { sqm: sqm(), wan: () => wan }).nodes);
     assert.doesNotMatch(text, /Smart Queues/);
-    assert.doesNotMatch(text, /Open Smart Queues/);
+    assert.doesNotMatch(text, /Set up Smart Queues/);
   }
 });
 
@@ -129,7 +132,7 @@ test('Smart Queues already on is not told to turn on again', () => {
   assert.match(text, /Smart Queues is already on for this connection/);
   assert.doesNotMatch(text, /can reduce delays/);
   assert.doesNotMatch(text, /Suggested 90%/);
-  assert.doesNotMatch(text, /Open Smart Queues/);
+  assert.doesNotMatch(text, /Set up Smart Queues/);
 });
 
 test('firewall offloading warns that traffic may skip Smart Queues', () => {

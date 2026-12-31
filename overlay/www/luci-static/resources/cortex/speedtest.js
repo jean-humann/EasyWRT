@@ -262,8 +262,8 @@ function delayAdvice(r, advice, set) {
 			if (safe && sqm.nine)
 				parts.push(_('Suggested 90%% of the measured rates: ↓ %s / ↑ %s Mbit/s.').format(sqm.nine(safe.down), sqm.nine(safe.up)));
 		}
-		if (sqm && typeof L != 'undefined' && L && typeof L.url == 'function')
-			parts.push(E('a', { href: L.url('admin/network/sqm') }, [ _('Open Smart Queues') ]));
+		if (sqm && wan && n && advice.edit)
+			parts.push(E('button', { 'type': 'button', 'class': 'u-link', 'click': () => advice.edit(wan) }, [ _('Set up Smart Queues') ]));
 	}
 	if (x?.offload)
 		parts.push(_('Firewall offloading is on, so some traffic may skip Smart Queues.'));
