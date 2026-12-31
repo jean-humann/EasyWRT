@@ -2643,6 +2643,7 @@ export function ssh_settings_set(args, overrides, done) {
 	}
 
 	let wrote_any = false;
+	let dropbear_snap = snapshot_config(c, DROPBEAR_CONF);
 	for (let p in plans) {
 		let has_writes = false;
 		for (let opt, w in p.writes)
@@ -2664,9 +2665,13 @@ export function ssh_settings_set(args, overrides, done) {
 	if (!wrote_any)
 		return reply({ ok: true, settings: public_ssh_settings(load_dropbear_settings(c)) });
 
-	if (!c.commit(DROPBEAR_CONF)) {
+	function restore_dropbear_snapshot() {
 		if (type(c.revert) == 'function')
 			c.revert(DROPBEAR_CONF);
+		restore_config(c, DROPBEAR_CONF, dropbear_snap);
+	}
+	if (!c.commit(DROPBEAR_CONF)) {
+		restore_dropbear_snapshot();
 		return reply({ ok: false, error: 'commit_failed' });
 	}
 
@@ -2679,18 +2684,7 @@ export function ssh_settings_set(args, overrides, done) {
 	}
 
 	function restore_sections() {
-		for (let p in plans) {
-			if (p.created) {
-				c.delete(DROPBEAR_CONF, p.name);
-				continue;
-			}
-			for (let opt, w in p.writes) {
-				if (w.old == null)
-					c.delete(DROPBEAR_CONF, p.name, opt);
-				else
-					c.set(DROPBEAR_CONF, p.name, opt, w.old);
-			}
-		}
+		restore_dropbear_snapshot();
 	}
 
 	function after_reload(ok) {
@@ -2709,8 +2703,7 @@ export function ssh_settings_set(args, overrides, done) {
 		}
 		restore_sections();
 		if (!c.commit(DROPBEAR_CONF)) {
-			if (type(c.revert) == 'function')
-				c.revert(DROPBEAR_CONF);
+			restore_dropbear_snapshot();
 			finish({ ok: false, error: 'reload_failed_rollback_failed' });
 			return;
 		}
