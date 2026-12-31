@@ -102,8 +102,8 @@ test('Devices filters by OpenWrt availability and submits just the confirmed APs
   const calls = [];
   const accesspoints = { snapshot: async () => ({ready:true, aps}), upgrade: async (...args) => { calls.push(args); return {ok:args[0] === 'a0'}; } };
   const releases = {openwrt: async rows => ({updates: new Map(rows.filter(d => d.current === '25.12.6').map(d => [d.id, {...d,latest:'25.12.7'}]))})};
-  const view = window.Function('view','ui','L','dom','data','cui','E','_','accesspoints','releases', read('www/luci-static/resources/view/cortex/devices.js'))(
-    {extend},ui,L,dom,data,cui,E,s=>s,accesspoints,releases);
+  const view = window.Function('view','ui','L','dom','data','cui','E','_','accesspoints','releases','set', read('www/luci-static/resources/view/cortex/devices.js'))(
+    {extend},ui,L,dom,data,cui,E,s=>s,accesspoints,releases,{ canWrite: async () => true });
   window.document.body.append(view.render(await view.load()));
   await new Promise(resolve => setImmediate(resolve));
   const labels = () => [...view.groupsBox.querySelectorAll('label')];
@@ -369,7 +369,7 @@ test('Devices only loads and calls Channel AI when the wifi/chanai routes are pe
     const dom = { content: (node, children) => node.replaceChildren(...[children].flat()) };
     const data = { icon: () => E('i'), deviceArt: () => E('i'), store() {}, useStyles: async () => {}, poll() {}, BAND: {}, loadOpt: async () => [],
       load: async () => ({ board: { hostname: 'Gateway' }, clients: [], radios: [] }) };
-    const set = { useStyles: async () => null, radios: async () => ({}) };
+    const set = { useStyles: async () => null, radios: async () => ({}), canWrite: async () => true };
     const uci = { load: async () => null, sections: () => [], get: () => null };
     const extend = obj => obj.__init__ ? class { constructor(...args) { Object.assign(this, obj); this.__init__(...args); } } : obj;
     const cui = window.Function('baseclass','dom','data','E','_', read('www/luci-static/resources/cortex/ui.js'))({extend},dom,data,E,s=>s);
