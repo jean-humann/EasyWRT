@@ -38,6 +38,20 @@ assert(p.dead, 'probe times out');
 probe_tick(p);
 assert(sock.sent == 1, 'dead probe sends nothing');
 
+// a PONG that arrives after the limit fails the probe instead of counting
+sock = fake('PONG 1\n');
+p = { sock: sock, buf: '', sent: now() - PROBE_TMO - 1, next: 0, rtts: [], dead: false };
+probe_ready(p);
+assert(p.dead && !length(p.rtts), 'late PONG is a failed probe');
+
+// a server that never stops sending cannot hold the loop
+let reads = 0;
+sock = fake(null);
+sock.recv = function(n, flags) { if (++reads > 1000) die('unbounded read'); return 'x'; };
+p = { sock: sock, buf: '', sent: 0, next: 0, rtts: [], dead: false };
+probe_ready(p);
+assert(reads == 16 && !p.dead, 'reads per call are bounded');
+
 // EOF fails the probe
 sock = fake('');
 p = { sock: sock, buf: '', sent: 0, next: 0, rtts: [], dead: false };

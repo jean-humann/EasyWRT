@@ -397,7 +397,8 @@ export function probe_tick(p) {
 export function probe_ready(p) {
 	if (!p || !p.sock) return;
 
-	for (;;) {
+	/* bounded, so a server that keeps sending cannot hold up cancel or the deadline */
+	for (let k = 0; k < 16; k++) {
 		const d = p.sock.recv(4096, NB);
 
 		if (d == null) break;
@@ -413,7 +414,10 @@ export function probe_ready(p) {
 		p.buf = substr(p.buf, i + 1);
 
 		if (p.sent && substr(line, 0, 5) == 'PONG ') {
-			push(p.rtts, now() - p.sent);
+			const rtt = now() - p.sent;
+
+			if (rtt >= PROBE_TMO) { p.dead = true; break; }
+			push(p.rtts, rtt);
 			p.sent = 0;
 		}
 	}
