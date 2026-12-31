@@ -232,6 +232,19 @@ test('Accounts tab renders accounts, display names, roles, status, session count
 	assert.ok(root.querySelector('[data-action="add-admin"]'));
 });
 
+test('Admins view renders HTML-like display names as text without injecting markup', async () => {
+	const evil = '<img src=x onerror="window.__xss=1">';
+	const h = await mountAdminsView({
+		accounts: [
+			{ username: 'root', role: 'admin', role_label: 'Administrator', display_name: '', disabled: false, is_root: true, is_current: true, active_sessions: 1 },
+			{ username: 'alice', role: 'viewer', role_label: 'Viewer', display_name: evil, disabled: false, is_root: false, is_current: false, active_sessions: 0 }
+		]
+	});
+	assert.equal(h.root.querySelector('img'), null);
+	assert.equal(h.window.__xss, undefined);
+	assert.ok(h.root.textContent.includes(evil));
+});
+
 test('Anti-lockout UI guards protect root, self, non-root root-reset, and last active admin', async () => {
 	// Case 1: non-root admin (admin2) viewing root, self, and alice.
 	const h = await mountAdminsView({
@@ -303,6 +316,7 @@ test('Account create, edit, disable, reset password, and delete require step-up 
 		handlers: {
 			create: (args, state) => {
 				if (args[4] === 'WrongPass!') return { ok: false, error: 'invalid_password' };
+				if (args[4] === 'RateLimited!') return { ok: false, error: 'rate_limited' };
 				if (args[0] === 'alice') return { ok: false, error: 'user_exists' };
 				state.accounts.push({
 					username: args[0],
@@ -360,6 +374,13 @@ test('Account create, edit, disable, reset password, and delete require step-up 
 	assert.ok(h.getModal());
 	assert.equal(err.textContent, 'Current password is incorrect.');
 
+	// Rate-limited step-up shows a clear wait message and keeps the modal open.
+	modal.querySelector('input[name="current_password"]').value = 'RateLimited!';
+	submit(form);
+	await flush();
+	assert.ok(h.getModal());
+	assert.match(err.textContent, /Too many wrong password attempts/);
+
 	// Valid step-up creates charlie and refreshes list.
 	modal.querySelector('input[name="current_password"]').value = 'RootPass123!';
 	submit(form);
@@ -367,7 +388,7 @@ test('Account create, edit, disable, reset password, and delete require step-up 
 	assert.equal(h.getModal(), null);
 	assert.ok(h.root.textContent.includes('charlie'));
 	const createCalls = h.rpcCalls.filter((c) => c.method === 'create');
-	assert.deepEqual(createCalls[1].args, ['charlie', 'CharPass123!', 'viewer', 'Charlie', 'RootPass123!']);
+	assert.deepEqual(createCalls[createCalls.length - 1].args, ['charlie', 'CharPass123!', 'viewer', 'Charlie', 'RootPass123!']);
 
 	// 2. Edit alice role and display name.
 	h.root.querySelector('[data-action="edit"][data-user="alice"]').click();

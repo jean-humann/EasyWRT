@@ -60,6 +60,7 @@ const ROLES = [
 
 const ERRORS = {
 	invalid_password: _('Current password is incorrect.'),
+	rate_limited: _('Too many wrong password attempts. Wait 30 seconds and try again.'),
 	invalid_username: _('Use 2–32 lowercase letters, digits, hyphens, or underscores, starting with a letter.'),
 	reserved_username: _('That username is reserved by the system.'),
 	user_exists: _('An account with that username already exists.'),
