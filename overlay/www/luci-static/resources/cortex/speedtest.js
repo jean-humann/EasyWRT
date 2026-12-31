@@ -251,7 +251,11 @@ function delayAdvice(r, advice, set) {
 	const x = sqm && wan && n ? sqm.extras(wan, n) : null;
 	const parts = [];
 
-	if (x?.configuredEnabled) {
+	if (x?.autorate) {
+		parts.push(x.autorate.running
+			? _('Smart Queues is managed dynamically by cake-autorate for this connection.')
+			: _('Smart Queues is configured for cake-autorate on this connection. Rates are adjusted dynamically when it runs.'));
+	} else if (x?.configuredEnabled) {
 		parts.push(_('Smart Queues is already on for this connection.'));
 	} else {
 		parts.push(_('High added delay: %s ms. Smart Queues can reduce delays when the line is busy.').format(d.ms));
