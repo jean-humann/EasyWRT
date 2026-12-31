@@ -89,7 +89,7 @@ function world(confs, opts = {}) {
 		hideModal: () => document.querySelector('#modal')?.remove(), addNotification: () => {}, changes: { init: async () => {}, apply: () => {} } };
 	const cui = { drawer: (title, build) => { document.querySelector('#drawer')?.remove(); document.body.append(E('div', { id: 'drawer' }, build(() => document.querySelector('#drawer')?.remove()))); } };
 	const baseclass = { extend: (o) => { const C = function (...a) { this.__init__?.(...a); }; C.prototype = o; return Object.assign(C, o); } };
-	const env = { L, E, _: (s) => s, dom, uci, rpc, ui, cui, baseclass, view: { extend: (o) => o }, poll: {}, window, document,
+	const env = { fs: { read: async () => opts.tables || '' }, L, E, _: (s) => s, dom, uci, rpc, ui, cui, baseclass, view: { extend: (o) => o }, poll: {}, window, document,
 		navigator: window.navigator, location: window.location, HTMLElement: window.HTMLElement, Event: window.Event, TextEncoder,
 		console: { warn: () => {} } };
 	const load = (file) => Function(...Object.keys(env), fs.readFileSync(path.join(resources, file), 'utf8'))(...Object.values(env));
@@ -453,4 +453,29 @@ test('moving the LAN moves the VPN rules with the reservations', () => {
 	assert.equal(w.confs.dhcp[0].ip, '192.168.8.60');
 	const src = w.confs.network.filter((r) => r['.type'] === 'rule' && r.cortex_vpn === id).map((r) => r.src);
 	assert.ok(src.length >= 3 && src.every((s) => s === '192.168.8.60/32'));
+});
+
+test('named routing tables count as used', async () => {
+	const w = world(base(), { tables: '# reserved\n254\tmain\n300 custom\n #302 off\n301\tother # note\n' });
+	await w.wg.loadTables();
+	assert.equal(w.wg.allocTable('ewvpn_1'), 302);
+});
+
+test('a full priority range ends with a message, and gaps are found', () => {
+	const w = world(base());
+	const rule = (p) => w.confs.network.push({ '.name': `r${p}`, '.type': 'rule', priority: String(p) });
+	for (let p = 31000; p < 32600; p += 10) rule(p);
+	assert.equal(w.wg.allocPrio('ewvpn_1'), 31001);
+	for (let p = 31001; p < 32600; p += 2) rule(p);
+	assert.throws(() => save(w, { networks: [ 'lan' ] }), /no free routing rule priority/);
+	assert.equal(w.owned('ewvpn_1').length, 0);
+});
+
+test('rules left without their tunnel are kept when another client is imported', () => {
+	const w = world(base());
+	const id = save(w, { devices: [ { mac: MAC } ] });
+	w.confs.network = w.confs.network.filter((s) => s['.name'] !== id);
+	const left = w.owned(id).length;
+	assert.equal(save(w, { devices: [ { mac: MAC2, ip: '192.168.7.61' } ] }), 'ewvpn_2');
+	assert.equal(w.owned(id).length, left);
 });

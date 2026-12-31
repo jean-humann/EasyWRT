@@ -6,6 +6,9 @@
 				"luci.wireguard": [ "getWgInstances" ],
 				"network": [ "get_proto_handlers" ]
 			},
+			"file": {
+				"/etc/iproute2/rt_tables": [ "read" ]
+			},
 			"uci": [ "network", "firewall", "dhcp" ]
 		},
 		"write": {

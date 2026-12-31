@@ -1,6 +1,7 @@
 'use strict';
 'require baseclass';
 'require dom';
+'require fs';
 'require rpc';
 'require uci';
 'require cortex.set as set';
@@ -277,8 +278,15 @@ function isCovered(ip, cidrs) {
 	return cidrs.some((c) => data.inCidr(ip, c));
 }
 
+/* every table with a name in rt_tables counts as used: rules may name it instead of
+ * its number */
+let namedTables = [];
+const loadTables = () => Promise.resolve().then(() => fs.read('/etc/iproute2/rt_tables')).then((t) => {
+	namedTables = String(t || '').split('\n').map((l) => /^\s*(\d+)\s+[^\s#]/.exec(l)?.[1]).filter(Boolean).map((n) => String(+n));
+}, () => {});
+
 function usedTables(self) {
-	const used = new Set(RESERVED_TABLES.map(String));
+	const used = new Set(RESERVED_TABLES.map(String).concat(namedTables));
 	const add = (v) => { list(v).forEach((t) => { if (/^\d+$/.test(String(t))) used.add(String(+t)); }); };
 	for (const s of uci.sections('network')) {
 		if (s.cortex_vpn === self) continue;
@@ -319,9 +327,10 @@ function allocPrio(self, prefer) {
 		return !used.has(p) && !used.has(p + 1) && !used.has(p + 2);
 	};
 	if (ok(prefer)) return +prefer;
-	let p = 31000;
-	while (!ok(p)) p += 10;
-	return p;
+	for (const step of [ 10, 1 ])
+		for (let p = 31000; p < FAILOVER_PRIO[0]; p += step)
+			if (ok(p)) return p;
+	return fail(_('There is no free routing rule priority for this VPN client. Remove unused routing rules first.'));
 }
 
 function removeClient(id) {
@@ -334,7 +343,9 @@ function removeClient(id) {
 }
 
 function nextId() {
-	const taken = new Set(uci.sections('network', 'interface').map((s) => s['.name']));
+	/* also skip an id whose interface is gone but whose rules still protect its devices */
+	const taken = new Set([ 'network', 'firewall', 'dhcp' ].flatMap((c) => uci.sections(c))
+		.flatMap((s) => [ s['.name'], s.cortex_vpn, s['.type'].replace(/^wireguard_/, '') ]));
 	for (let n = 1; ; n++)
 		if (!taken.has(`ewvpn_${n}`)) return `ewvpn_${n}`;
 }
@@ -619,7 +630,7 @@ function saveClient(o) {
 return baseclass.extend({
 	KEY, PORT, SUBNET_FIRST, range, subnetAt, RULE,
 	parseConfig, v4Subnets, clientIfaces, peersOf: peersOf, hostFor, hostsOf,
-	removeClient, nextId, saveClient, allocTable, allocPrio,
+	loadTables, removeClient, nextId, saveClient, allocTable, allocPrio,
 	clientNetworks: () => set.lans().map((s) => ({ name: s['.name'], subnets: v4Subnets(s), zone: set.zoneOf(s['.name']) })),
 	dnsNote: _('Selected devices receive the VPN DNS server from DHCP when EasyWRT creates their address reservation. Whole-network selection and existing reservations leave the router\'s DNS as it is, so dnsmasq still forwards DNS over WAN. Browser DNS-over-HTTPS and AdGuard are separate.'),
 

@@ -20,7 +20,7 @@
 return view.extend({
 	load() {
 		return Promise.all([ set.useStyles(), uci.load([ 'network', 'firewall', 'dhcp' ]), wg.missing(), wg.instances(), set.ifaces(),
-			data.knownClients ? data.knownClients().catch(() => []) : [], wg.needsRestart ? wg.needsRestart() : false ]);
+			data.knownClients ? data.knownClients().catch(() => []) : [], wg.needsRestart ? wg.needsRestart() : false, wg.loadTables ? wg.loadTables() : null ]);
 	},
 
 	render([ , , missing, live, ifaces, known, restart ]) {
