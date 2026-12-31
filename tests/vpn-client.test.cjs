@@ -256,7 +256,9 @@ test('IPv6 is blocked for a network in a mixed zone by an incoming-interface rul
 	assert.ok(r6.length === 2 && r6.every((r) => r.in === 'lan'));
 	assert.equal(r6[0].suppress_prefixlength, '0');
 	assert.equal(r6[1].action, 'unreachable');
-	assert.ok(!w.confs.firewall.some((x) => x['.type'] === 'rule' && x.cortex_vpn === id && x.family === 'ipv6' && x.src === 'lan'));
+	/* routes to the WAN other than the default need the firewall; only this network's device matches */
+	const fw6 = w.confs.firewall.filter((x) => x['.type'] === 'rule' && x.cortex_vpn === id && x.family === 'ipv6');
+	assert.deepEqual(fw6.map((r) => [ r.src, r.dest, r.device, r.direction, r.target ]), [ [ 'lan', 'wan', 'br-lan', 'in', 'REJECT' ] ]);
 });
 
 test('IPv6 is left alone when both the client and its kill switch are off', () => {
@@ -478,4 +480,34 @@ test('rules left without their tunnel are kept when another client is imported',
 	const left = w.owned(id).length;
 	assert.equal(save(w, { devices: [ { mac: MAC2, ip: '192.168.7.61' } ] }), 'ewvpn_2');
 	assert.equal(w.owned(id).length, left);
+});
+
+test('a new client takes over leftover rules of a deleted client for the same device', () => {
+	const w = world({ ...base(), dhcp: [] });
+	const dev = { mac: MAC, ip: '192.168.7.60', name: 'Phone' }, dev2 = { mac: MAC2, ip: '192.168.7.61' };
+	const id = save(w, { devices: [ dev, dev2 ] });
+	w.confs.network = w.confs.network.filter((s) => s['.name'] !== id);
+	assert.equal(save(w, { devices: [ dev ] }), 'ewvpn_2');
+	const old = w.owned(id);
+	assert.ok(!old.some((s) => s.src === '192.168.7.60/32' || s.src_mac === MAC || s.mac === MAC));
+	assert.ok(old.some((s) => s.src === '192.168.7.61/32') && old.some((s) => s.src_mac === MAC2) && old.some((s) => s.mac === MAC2));
+	assert.equal(w.confs.dhcp.filter((h) => h.mac === MAC).length, 1);
+	assert.equal(w.confs.dhcp.find((h) => h.mac === MAC).networkid, 'ewvpn_2');
+});
+
+test('one reserved address cannot be in two VPN clients', () => {
+	const confs = base();
+	confs.dhcp[0].mac = [ MAC, MAC2 ];
+	const w = world(confs);
+	save(w, { devices: [ { mac: MAC } ] });
+	assert.throws(() => save(w, { devices: [ { mac: MAC2 } ] }), /already used by a device in another VPN client/);
+});
+
+test('a reservation without a name shows the known device name', async () => {
+	const confs = base();
+	delete confs.dhcp[0].name;
+	const w = world(confs, { known: [ { mac: MAC, display: 'Living room TV', ipaddrs: [ '192.168.7.50' ] } ] });
+	await w.open();
+	await w.click('Import VPN');
+	assert.match(w.document.querySelector('#drawer').textContent, /Living room TV — 192\.168\.7\.50/);
 });
