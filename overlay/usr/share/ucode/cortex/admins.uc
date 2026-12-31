@@ -598,11 +598,30 @@ function build_account(username, login, meta, session_counts, current_user, defa
 		is_current: username == current_user,
 		created_at: created,
 		timeout: timeout,
-		active_sessions: session_counts[username] ?? 0
+		active_sessions: session_counts[username] ?? 0,
+		last_admin: false
 	};
 }
 
-function all_accounts(state, session_counts, current_user) {
+function active_admin_count(accounts, state, d) {
+	let n = 0;
+	for (let a in accounts) {
+		if (a.role != 'admin')
+			continue;
+		if (!has_admin_access(a.username, state?.logins?.[a.username], state?.metas?.[a.username], d))
+			continue;
+		n++;
+	}
+	return n;
+}
+
+function is_last_admin(username, state, accounts, d) {
+	if (!has_admin_access(username, state?.logins?.[username], state?.metas?.[username], d))
+		return false;
+	return active_admin_count(accounts, state, d) <= 1;
+}
+
+function all_accounts(state, session_counts, current_user, d) {
 	let seen = {};
 	let names = [ 'root' ];
 	seen['root'] = true;
@@ -618,19 +637,9 @@ function all_accounts(state, session_counts, current_user) {
 	let out = [];
 	for (let u in ordered)
 		push(out, build_account(u, state.logins[u], state.metas[u], session_counts, current_user, state.session_timeout));
+	for (let a in out)
+		a.last_admin = is_last_admin(a.username, state, out, d);
 	return out;
-}
-
-function active_admin_count(accounts, state, d) {
-	let n = 0;
-	for (let a in accounts) {
-		if (a.role != 'admin')
-			continue;
-		if (!has_admin_access(a.username, state?.logins?.[a.username], state?.metas?.[a.username], d))
-			continue;
-		n++;
-	}
-	return n;
 }
 
 function find_account(accounts, username) {
@@ -868,7 +877,7 @@ export function list(args, overrides) {
 	if (!sessions_map)
 		return { ok: false, error: 'session_list_failed' };
 	let counts = count_sessions_by_user(sessions_map);
-	let accounts = all_accounts(auth.state, counts, auth.caller.username);
+	let accounts = all_accounts(auth.state, counts, auth.caller.username, d);
 	return {
 		ok: true,
 		accounts: accounts,
@@ -962,7 +971,7 @@ export function update(args, overrides) {
 		return { ok: false, error: uv.error };
 	let username = uv.value;
 
-	let accounts = all_accounts(auth.state, {}, auth.caller.username);
+	let accounts = all_accounts(auth.state, {}, auth.caller.username, d);
 	let cur = find_account(accounts, username);
 	if (!cur)
 		return { ok: false, error: 'not_found' };
@@ -989,11 +998,8 @@ export function update(args, overrides) {
 		if (next_role != 'admin')
 			return { ok: false, error: 'cannot_demote_self' };
 	}
-	if (has_admin_access(username, auth.state.logins[username], auth.state.metas[username], d) &&
-	    (next_role != 'admin' || next_disabled)) {
-		if (active_admin_count(accounts, auth.state, d) <= 1)
-			return { ok: false, error: 'last_admin' };
-	}
+	if ((next_role != 'admin' || next_disabled) && is_last_admin(username, auth.state, accounts, d))
+		return { ok: false, error: 'last_admin' };
 
 	let downgraded = (ROLE_RANK[next_role] ?? 0) < (ROLE_RANK[cur.role] ?? 0);
 	let will_revoke = next_disabled || downgraded;
@@ -1103,7 +1109,7 @@ export function reset_password(args, overrides) {
 	if (!pv.ok)
 		return { ok: false, error: pv.error };
 
-	let accounts = all_accounts(auth.state, {}, auth.caller.username);
+	let accounts = all_accounts(auth.state, {}, auth.caller.username, d);
 	let cur = find_account(accounts, username);
 	if (!cur)
 		return { ok: false, error: 'not_found' };
@@ -1207,12 +1213,11 @@ export function remove_account(args, overrides) {
 	if (username == auth.caller.username)
 		return { ok: false, error: 'cannot_delete_self' };
 
-	let accounts = all_accounts(auth.state, {}, auth.caller.username);
+	let accounts = all_accounts(auth.state, {}, auth.caller.username, d);
 	let cur = find_account(accounts, username);
 	if (!cur)
 		return { ok: false, error: 'not_found' };
-	if (has_admin_access(username, auth.state.logins[username], auth.state.metas[username], d) &&
-	    active_admin_count(accounts, auth.state, d) <= 1)
+	if (is_last_admin(username, auth.state, accounts, d))
 		return { ok: false, error: 'last_admin' };
 
 	let pre_sessions = list_all_sessions(d);

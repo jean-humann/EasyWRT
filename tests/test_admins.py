@@ -745,6 +745,63 @@ print(sprintf('%J', { roles, del_narrow, del_shadow, remaining: map(env.store.da
         self.assertTrue(out['del_shadow']['ok'])
         self.assertEqual(out['remaining'], [])
 
+    def test_list_reports_last_admin_from_real_rpcd_access(self):
+        out = self.run_ucode(r'''
+let env = make_env({
+	uci: {
+		rpcd: [
+			{ '.name': 'root_login', '.type': 'login', username: 'root', password: '$p$root', read: [ '*' ], write: [ '*' ] },
+			{ '.name': 'bob_login', '.type': 'login', username: 'bob', password: fake_crypt('BobPass123!', '$6$bobsalt000000001$'), read: [ '*' ], write: [ '*' ] },
+			{ '.name': 'carol_login', '.type': 'login', username: 'carol', password: '!', read: [ '*' ], write: [ '*' ] },
+			{ '.name': 'narrow_login', '.type': 'login', username: 'narrow', password: fake_crypt('NarrowPass123!', '$6$narrowsalt0000001$'), read: [ 'easywrt-self' ], write: [ 'easywrt-self' ] }
+		],
+		'easywrt-admins': [
+			{ '.name': 'bob_meta', '.type': 'account', username: 'bob', role: 'admin', disabled: '0' },
+			{ '.name': 'carol_meta', '.type': 'account', username: 'carol', role: 'admin', disabled: '1' },
+			{ '.name': 'narrow_meta', '.type': 'account', username: 'narrow', role: 'admin', disabled: '0' }
+		]
+	},
+	sessions: {
+		'sid_bob': { timeout: 3600, expires: 3500, data: { username: 'bob' } }
+	},
+	shadow: { root: { pwdp: '!' } }
+});
+let first = admins.list({ ubus_rpc_session: 'sid_bob' }, env.deps);
+let flags = {};
+for (let a in first.accounts) flags[a.username] = a.last_admin;
+let env2 = make_env({
+	uci: {
+		rpcd: [
+			{ '.name': 'root_login', '.type': 'login', username: 'root', password: '$p$root', read: [ '*' ], write: [ '*' ] },
+			{ '.name': 'bob_login', '.type': 'login', username: 'bob', password: fake_crypt('BobPass123!', '$6$bobsalt000000001$'), read: [ '*' ], write: [ '*' ] }
+		],
+		'easywrt-admins': [
+			{ '.name': 'bob_meta', '.type': 'account', username: 'bob', role: 'admin', disabled: '0' }
+		]
+	},
+	sessions: {
+		'sid_root': { timeout: 3600, expires: 3500, data: { username: 'root' } }
+	}
+});
+let both = admins.list({ ubus_rpc_session: 'sid_root' }, env2.deps);
+let both_flags = {};
+for (let a in both.accounts) both_flags[a.username] = a.last_admin;
+let removed = admins.remove_account({ ubus_rpc_session: 'sid_root', current_password: 'RootPass123!', username: 'bob' }, env2.deps);
+let after = admins.list({ ubus_rpc_session: 'sid_root' }, env2.deps);
+print(sprintf('%J', {
+	flags,
+	both_flags,
+	removed,
+	after: after.accounts[0].last_admin,
+	demote_denied: admins.update({ ubus_rpc_session: 'sid_root', current_password: 'RootPass123!', username: 'root', role: 'viewer' }, env2.deps)
+}));
+''')
+        self.assertEqual(out['flags'], {'root': False, 'bob': True, 'carol': False, 'narrow': False})
+        self.assertEqual(out['both_flags'], {'root': False, 'bob': False})
+        self.assertTrue(out['removed']['ok'])
+        self.assertTrue(out['after'])
+        self.assertEqual(out['demote_denied'], {'ok': False, 'error': 'root_immutable'})
+
     def test_reenable_and_duplicate_login_sections(self):
         out = self.run_ucode(r'''
 let env = make_env({
