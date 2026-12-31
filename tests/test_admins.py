@@ -1715,6 +1715,44 @@ print(sprintf('%J', { res, destroyed: env.destroyed, old_ok: admins.verify_passw
         self.assertEqual(out['destroyed'], [])
         self.assertTrue(out['old_ok'])
 
+    def test_non_root_system_account_updates_inline_section_on_change_and_reset(self):
+        out = self.run_ucode(r'''
+let env = make_env({
+	uci: {
+		rpcd: [
+			{ '.name': 'root_login', '.type': 'login', username: 'root', password: '$p$root', read: [ '*' ], write: [ '*' ] },
+			{ '.name': 'bob_system', '.type': 'login', username: 'bob', password: '$p$bob', read: [ 'easywrt-self' ], write: [] },
+			{ '.name': 'bob_inline', '.type': 'login', username: 'bob', password: fake_crypt('BobOldPass1!', '$6$bobinline0000001$'), read: [ 'easywrt-self' ], write: [] }
+		],
+		'easywrt-admins': [
+			{ '.name': 'bob_meta', '.type': 'account', username: 'bob', role: 'viewer', display_name: 'Bob', disabled: '0' }
+		]
+	},
+	shadow: {
+		root: { pwdp: fake_crypt('RootPass123!', '$6$rootsalt00000001$') },
+		bob: { pwdp: fake_crypt('BobOldPass1!', '$6$bobsalt00000001$') }
+	},
+	sessions: {
+		'sid_bob_1': { timeout: 3600, expires: 3100, data: { username: 'bob' } },
+		'sid_root_1': { timeout: 3600, expires: 3100, data: { username: 'root' } }
+	}
+});
+let change = admins.change_my_password({ ubus_rpc_session: 'sid_bob_1', current_password: 'BobOldPass1!', new_password: 'BobNewPass2!' }, env.deps);
+function find_login(name) { for (let s in env.store.data.rpcd) if (s['.name'] == name) return s; return null; }
+let inline_after_change = find_login('bob_inline');
+let change_ok = admins.verify_password('bob', 'BobNewPass2!', inline_after_change, {}, env.deps)
+	&& !admins.verify_password('bob', 'BobOldPass1!', inline_after_change, {}, env.deps);
+let reset = admins.reset_password({ ubus_rpc_session: 'sid_root_1', username: 'bob', current_password: 'RootPass123!', new_password: 'BobResetPass3!' }, env.deps);
+let inline_after_reset = find_login('bob_inline');
+let reset_ok = admins.verify_password('bob', 'BobResetPass3!', inline_after_reset, {}, env.deps)
+	&& !admins.verify_password('bob', 'BobNewPass2!', inline_after_reset, {}, env.deps);
+print(sprintf('%J', { change, change_ok, reset, reset_ok }));
+''')
+        self.assertTrue(out['change']['ok'])
+        self.assertTrue(out['change_ok'])
+        self.assertTrue(out['reset']['ok'], out['reset'])
+        self.assertTrue(out['reset_ok'])
+
     def test_root_password_stdin_pipe_never_leaks_argv(self):
         with tempfile.TemporaryDirectory() as tmp:
             tmp = Path(tmp)
