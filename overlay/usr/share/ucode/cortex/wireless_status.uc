@@ -10,6 +10,11 @@ const IFACE_IW = [ 'channel', 'frequency', 'txpower', 'hwmodes', 'hwmodes_text',
 function scalar(v) {
 	return type(v) == 'string' || type(v) == 'int' || type(v) == 'bool' || type(v) == 'double';
 }
+function scalars(v) {
+	if (type(v) != 'array') return false;
+	for (let x in v) if (!scalar(x)) return false;
+	return true;
+}
 function pick(src, keys) {
 	let out = {};
 	if (type(src) != 'object') return out;
@@ -17,7 +22,7 @@ function pick(src, keys) {
 		let k = keys[i];
 		let v = src[k];
 		if (scalar(v)) out[k] = v;
-		else if (type(v) == 'array' && length(filter(v, (x) => !scalar(x))) == 0) out[k] = v;
+		else if (type(v) == 'array' && scalars(v)) out[k] = v;
 	}
 	return out;
 }
