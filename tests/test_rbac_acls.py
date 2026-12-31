@@ -105,6 +105,12 @@ class RbacAclTest(unittest.TestCase):
         )
         self.assertEqual(set(ubus['easywrt.activity']), {'snapshot', 'uploaded'})
         self.assertEqual(set(ubus['easywrt.cloud']), {'usage'})
+        self.assertEqual(set(ubus['easywrt.logs']), {'events'})
+        self.assertEqual(set(ubus['network.wireless']), {'status'})
+        self.assertEqual(
+            set(ubus['luci-rpc']),
+            {'getNetworkDevices', 'getWirelessDevices', 'getHostHints', 'getDHCPLeases'},
+        )
 
         files = read['file']
         allowed_file_prefixes = (
@@ -112,7 +118,6 @@ class RbacAclTest(unittest.TestCase):
             '/sys/class/net/',
             '/sys/devices/virtual/net/',
             '/sys/devices/',
-            '/sbin/logread',
             '/sbin/ip -',
         )
         for path, perms in files.items():
@@ -123,7 +128,7 @@ class RbacAclTest(unittest.TestCase):
             self.assertNotIn('write', perms)
             self.assertFalse(path.startswith('/etc/'))
             self.assertNotIn('backup', path)
-        self.assertIn('/sbin/logread', files)
+        self.assertNotIn('/sbin/logread', files)
         self.assertIn('/sbin/ip -[46] route show table all', files)
 
     def test_network_acl_scoped_to_network_configs_and_rpcs(self):

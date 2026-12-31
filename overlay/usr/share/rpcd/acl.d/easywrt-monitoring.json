@@ -101,6 +101,9 @@
 				],
 				"easywrt.sqm": [
 					"status"
+				],
+				"easywrt.logs": [
+					"events"
 				]
 			},
 			"file": {
@@ -124,9 +127,6 @@
 				],
 				"/sys/devices/*/brport/port_no": [
 					"read"
-				],
-				"/sbin/logread": [
-					"exec"
 				],
 				"/sbin/ip -[46] route show table all": [
 					"exec"

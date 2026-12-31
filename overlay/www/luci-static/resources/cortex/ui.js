@@ -2,6 +2,7 @@
 'require baseclass';
 'require dom';
 'require fs';
+'require rpc';
 'require cortex.data as data';
 'require cortex.recognition as recognition';
 'require cortex.chart as cchart';
@@ -365,6 +366,16 @@ const Panel = baseclass.extend({
 const LOG_LINE = /^\w{3} (\w{3}) +(\d+) (\d\d):(\d\d):(\d\d) (\d{4}) (\w+)\.(\w+) ([^:]+?): ?(.*)$/;
 const MON = { Jan: 0, Feb: 1, Mar: 2, Apr: 3, May: 4, Jun: 5, Jul: 6, Aug: 7, Sep: 8, Oct: 9, Nov: 10, Dec: 11 };
 
+const callLogRead = rpc.declare({ object: 'easywrt.logs', method: 'read', expect: { '': {} } });
+const callLogEvents = rpc.declare({ object: 'easywrt.logs', method: 'events', expect: { '': {} } });
+/* Full log for administrators; redacted events when the raw read is denied. */
+function readLog() {
+	return L.resolveDefault(callLogRead(), null).then((r) => {
+		if (r?.ok) return r.text;
+		return L.resolveDefault(callLogEvents(), null).then((e) => e?.ok ? e.text : null);
+	});
+}
+
 function parseLog(l) {
 	const m = LOG_LINE.exec(String(l ?? ''));
 
@@ -404,7 +415,7 @@ const Timeline = baseclass.extend({
 
 		this.at = Date.now();
 
-		return L.resolveDefault(fs.exec_direct('/sbin/logread'), null).then((text) => {
+		return readLog().then((text) => {
 			const want = new Set(this.opts.devices());
 			const since = Date.now() - 86400000;
 			const out = [];
@@ -497,6 +508,7 @@ return baseclass.extend({
 	store: store,
 	svgEl: svgEl,
 	parseLog: parseLog,
+	logRead: readLog,
 	chip: (t, cls, attrs) => data.chip(t, cls, attrs),
 	/* data.js's, for modules that reach data.js through this one */
 	BAND: data.BAND,

@@ -114,7 +114,7 @@ return view.extend({
 	load() {
 		return Promise.all([
 			data.useStyles(),
-			L.resolveDefault(fs.exec_direct('/sbin/logread'), null)
+			cui.logRead()
 		]).then((r) => r[1]);
 	},
 
@@ -235,7 +235,7 @@ return view.extend({
 	refresh() {
 		if (this.reload.disabled) return Promise.resolve();
 		this.reload.disabled = true;
-		return L.resolveDefault(fs.exec_direct('/sbin/logread'), null).then(text => {
+		return cui.logRead().then(text => {
 			this.ok = text != null;
 			if (this.ok) this.rows = parse(text);
 			this.draw();
