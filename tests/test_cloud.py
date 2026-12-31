@@ -92,7 +92,7 @@ if [ "$1" = enabled ]; then [ "$ENABLED" = yes ]; else [ "$1" != "$FAIL" ]; fi
                     cwd=base, text=True, timeout=10)
                 self.assertEqual(json.loads(out), {
                     'configured': True, 'provider': 'easywrt', 'interval': 30,
-                    'active': True, 'lastUpload': True, 'lastError': False,
+                    'active': True, 'lastUpload': 1700000000, 'lastError': False,
                 })
                 for secret in ('PAIR-CODE', 'pair.example', 'secret.example'):
                     self.assertNotIn(secret, out)

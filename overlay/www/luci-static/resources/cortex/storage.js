@@ -239,7 +239,7 @@ function editor(state, modal = false, opts = {}) {
 						const every = [1, 5, 15, 30, 60].includes(Number(info.interval)) ? Number(info.interval) : 30;
 						lines.push(note(_('Upload every %s minutes.').format(every)));
 						if (info.lastError) lines.push(warn(_('The last upload failed. Check the cloud address and token.'), true));
-						lines.push(note(info.lastUpload ? _('Last upload: succeeded.') : _('Last upload: none yet.')));
+						lines.push(note(info.lastUpload ? _('Last upload: %s').format(time(info.lastUpload)) : _('No confirmed uploads yet.')));
 					}
 					panel.append(...lines);
 				});

@@ -31,14 +31,14 @@ function usage() {
 function summary() {
 	const info = storage('cloudStatus');
 	if (!info || info.error) return info && info.error ? { error: info.error } : {
-		configured: false, provider: 'cloudflare', interval: 30, active: false, lastUpload: false, lastError: false
+		configured: false, provider: 'cloudflare', interval: 30, active: false, lastUpload: null, lastError: false
 	};
 	return {
 		configured: !!info.configured,
 		provider: info.provider == 'turso' || info.provider == 'easywrt' ? info.provider : 'cloudflare',
 		interval: info.interval,
 		active: !!info.active,
-		lastUpload: !!info.lastUpload,
+		lastUpload: +info.lastUpload || null,
 		lastError: !!info.lastError
 	};
 }

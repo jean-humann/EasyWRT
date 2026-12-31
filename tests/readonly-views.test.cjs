@@ -920,7 +920,7 @@ test('storage.js and cortex/storage.js enforce read-only UI and block location/s
 				return { mode: 'cloud', active: 'cloud', configured: 'cloud', choices: { cloud: true }, retention_days: 30, drives: [], flash_free_kb: 8192 };
 			if (object === 'easywrt.cloud' && method === 'summary') {
 				cloudCalls.push(method);
-				return { configured: true, provider: 'cloudflare', interval: 15, active: true, lastUpload: true, lastError: true };
+				return { configured: true, provider: 'cloudflare', interval: 15, active: true, lastUpload: 1700000000, lastError: true };
 			}
 			hCloud.rpcMutations.push([object, method, args]);
 			return { ok: true };
@@ -939,7 +939,7 @@ test('storage.js and cortex/storage.js enforce read-only UI and block location/s
 				return { mode: 'cloud', active: 'cloud', configured: 'cloud', choices: { cloud: true }, retention_days: 30, drives: [], flash_free_kb: 8192 };
 			if (object === 'easywrt.cloud' && method === 'summary') {
 				cloudCalls.push(method);
-				return { configured: true, provider: 'cloudflare', interval: 15, active: true, lastUpload: true, lastError: true };
+				return { configured: true, provider: 'cloudflare', interval: 15, active: true, lastUpload: 1700000000, lastError: true };
 			}
 			hCloud2.rpcMutations.push([object, method, args]);
 			return { ok: true };
@@ -951,7 +951,7 @@ test('storage.js and cortex/storage.js enforce read-only UI and block location/s
 	assert.ok(cloudCalls.includes('summary'));
 	assert.equal(cloudCalls.includes('status'), false);
 	assert.match(cloudEditor.textContent, /Upload every 15 minutes/);
-	assert.match(cloudEditor.textContent, /Last upload:/);
+	assert.match(cloudEditor.textContent, /Last upload: .*2023/);
 	assert.match(cloudEditor.textContent, /last upload failed/i);
 	for (const ctrl of cloudEditor.querySelectorAll('input, select, button:not(.u-fold)'))
 		assert.equal(ctrl.disabled, true, `enabled control: ${ctrl.tagName} ${ctrl.name || ctrl.textContent}`);
