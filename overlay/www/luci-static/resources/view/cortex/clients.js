@@ -1040,7 +1040,7 @@ return view.extend({
 		const w = c.wireless;
 		const logs = E('div', {}, [ E('span', { 'class': 'u-muted' }, [ _('Loading…') ]) ]);
 
-		cui.logRead().then((text) => text ?? '').then((text) => {
+		(typeof cui.logRead == 'function' ? cui.logRead() : Promise.resolve(null)).then((text) => text ?? '').then((text) => {
 			const mac = c.mac.toLowerCase();
 			const lines = String(text || '').split('\n').filter((l) => l.toLowerCase().indexOf(mac) >= 0).slice(-20).reverse();
 
