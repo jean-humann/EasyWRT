@@ -88,7 +88,7 @@ function makeBaseclass() {
   };
 }
 
-function makeHarness({ uqr = true, pendingWireless = 0 } = {}) {
+function makeHarness({ uqr = true, pendingWireless = 0, changesFail = false } = {}) {
   const { window, document, E, dom } = makeDom();
   const baseclass = makeBaseclass();
   const uci = makeUci({
@@ -115,7 +115,7 @@ function makeHarness({ uqr = true, pendingWireless = 0 } = {}) {
   const rpc = {
     declare({ object, method }) {
       if (object === 'uci' && method === 'changes')
-        return async () => ({ wireless: Array.from({ length: pendingWireless }, (_, i) => ({ section: 'wif_home', option: `o${i}` })) });
+        return async () => { if (changesFail) throw new Error('no reply'); return { wireless: Array.from({ length: pendingWireless }, (_, i) => ({ section: 'wif_home', option: `o${i}` })) }; };
       if (object !== 'easywrt.wifi')
         return async () => [];
       return async () => ({ schedules: [], cron_ok: true });
@@ -327,4 +327,17 @@ test('pending wireless changes block the QR until applied', async () => {
   assert.deepEqual(h.calls.payloads, []);
   assert.equal(h.calls.modal.querySelector('svg'), null);
   assert.match(h.calls.modal.textContent, /Apply pending WiFi changes before showing the QR code\./);
+});
+
+test('a failed pending-changes check does not show a code', async () => {
+  const h = makeHarness({ changesFail: true });
+  await h.mount();
+  h.wifi.edit(h.wifi.groups().find((g) => g.ssid === 'Home'));
+  findButton(h.drawer.box, 'Show QR Code').click();
+  await tick();
+  await tick();
+
+  assert.deepEqual(h.calls.payloads, []);
+  assert.equal(h.calls.modal.querySelector('svg'), null);
+  assert.match(h.calls.modal.textContent, /Could not check for pending WiFi changes/);
 });

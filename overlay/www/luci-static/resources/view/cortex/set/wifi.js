@@ -955,13 +955,17 @@ return view.extend({
 			});
 		};
 
-		return set.pending([ 'wireless' ]).then((n) => {
-			if (!n) return open();
-			ui.showModal(_('WiFi QR Code'), [
-				E('p', {}, [ _('Apply pending WiFi changes before showing the QR code.') ]),
-				E('div', { 'class': 'right' }, [ E('button', { 'type': 'button', 'class': 'btn', 'click': ui.hideModal }, [ _('Close') ]) ])
-			]);
-		});
+		const refuse = (text) => ui.showModal(_('WiFi QR Code'), [
+			E('p', {}, [ text ]),
+			E('div', { 'class': 'right' }, [ E('button', { 'type': 'button', 'class': 'btn', 'click': ui.hideModal }, [ _('Close') ]) ])
+		]);
+
+		/* rejects, unlike set.pending(), so a failed check is not read as no changes */
+		const callChanges = rpc.declare({ object: 'uci', method: 'changes', expect: { 'changes': {} }, reject: true });
+
+		return callChanges().then((c) => c?.wireless?.length
+			? refuse(_('Apply pending WiFi changes before showing the QR code.')) : open(),
+		() => refuse(_('Could not check for pending WiFi changes. Close this and try again.')));
 	},
 
 	async saveSchedule(g, v) {
