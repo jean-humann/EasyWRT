@@ -96,16 +96,18 @@ async function setupView(opts = {}) {
 		changes: { async init() {} }
 	};
 
-	const dhcpHosts = opts.dhcpHosts || [];
+	const dhcpHosts = opts.dhcpHosts || [], uciCalls = [];
 	const uci = {
 		load: async () => {},
 		sections(cfg, type) {
 			if (cfg === 'firewall' && type === 'zone') return opts.zones || [];
+			if (cfg === 'network' && type === 'interface') return opts.netIfaces || [];
+			if (cfg === 'firewall' && type === 'rule') return opts.rules || [];
 			return cfg === 'dhcp' && type === 'host' ? dhcpHosts : [];
 		},
 		add() { return 's1'; },
-		set() {},
-		remove() {},
+		set(...a) { uciCalls.push([ 'set', ...a ]); },
+		remove(...a) { uciCalls.push([ 'remove', ...a ]); },
 		move() {},
 		save: async () => {}
 	};
@@ -175,6 +177,7 @@ async function setupView(opts = {}) {
 		poll() {},
 		icon() {},
 		inCidr: inCidr4,
+		IP4: /^\d+(\.\d+){3}$/, HOSTNAME: /^[a-zA-Z0-9-]+$/,
 		experience: () => 'Good',
 		fmtBytes: (n) => `${n} B`,
 		signalBars: () => null,
@@ -195,6 +198,7 @@ async function setupView(opts = {}) {
 	view.render(loaded);
 	return {
 		view,
+		uciCalls,
 		rpcCalls,
 		modals,
 		quickTiles,
@@ -592,4 +596,46 @@ test('Wake falls back to br-lan and surfaces backend or RPC errors inline', asyn
 		assert.equal(textOf(status), 'RPC timeout');
 		assert.equal(status.className, 'u-acts-msg u-bad');
 	} finally { ctxReject.cleanup(); }
+});
+
+test('a device used by a VPN client keeps its reserved address', async () => {
+	const mac = '02:AA:BB:CC:DD:EE';
+	const host = { '.name': 'h1', mac, ip: '192.168.1.50' };
+	const nodes = (root) => root == null || typeof root !== 'object' ? [] : [ root, ...[].concat(root.children || []).flat(Infinity).flatMap(nodes) ];
+	const run = async (netIfaces) => {
+		const ctx = await setupView({ dhcpHosts: [ host ], netIfaces });
+		ctx.view.panel = { draw() {} };
+		const all = [].concat(ctx.view.actions({ mac, display: 'Phone', ip: host.ip })).flat(Infinity).flatMap(nodes);
+		const input = all.find((n) => n.attrs?.['aria-label'] === 'Fixed IP Address');
+		input.value = '192.168.1.77';
+		all.find((n) => n.tag === 'button' && textOf(n) === 'Update').attrs.click();
+		const status = all.find((n) => n.attrs?.role === 'status');
+		const why = textOf(status);
+		const box = all.find((n) => n.attrs?.type === 'checkbox' && n.attrs.change && 'checked' in n.attrs && n.attrs.checked === '');
+		const target = { checked: false };
+		box.attrs.change({ target });
+		return { calls: ctx.uciCalls, why, target, cleanup: ctx.cleanup };
+	};
+	const vpn = await run([ { '.name': 'ewvpn_1', cortex_vpn: 'ewvpn_1', cortex_name: 'Provider', cortex_devices: [ mac ] } ]);
+	assert.deepEqual(vpn.calls, []);
+	assert.match(vpn.why, /uses the VPN client "Provider"/);
+	assert.equal(vpn.target.checked, true);
+	vpn.cleanup();
+	const plain = await run([]);
+	assert.ok(plain.calls.some((c) => c[0] === 'set' && c[3] === 'ip' && c[4] === '192.168.1.77'));
+	assert.ok(plain.calls.some((c) => c[0] === 'remove'));
+	plain.cleanup();
+});
+
+test('a VPN client rule is not offered as a block to remove', async () => {
+	const mac = '02:AA:BB:CC:DD:EE';
+	const rule = { '.name': 'r1', src_mac: mac, target: 'REJECT' };
+	const shows = async (r) => {
+		const ctx = await setupView({ rules: [ r ] });
+		const text = textOf({ children: [].concat(ctx.view.actions({ mac, display: 'Phone' })) });
+		ctx.cleanup();
+		return /Unblock/.test(text);
+	};
+	assert.equal(await shows(rule), true);
+	assert.equal(await shows({ ...rule, cortex_vpn: 'ewvpn_1' }), false);
 });

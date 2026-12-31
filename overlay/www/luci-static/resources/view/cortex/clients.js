@@ -1088,7 +1088,7 @@ return view.extend({
 		const box = E('div', {}, [ cui.section(null, [ E('span', { 'class': 'u-muted' }, [ _('Loading…') ]) ]) ]);
 		const loadCfg = (name) => Promise.resolve().then(() => uci.load(name)).then(() => name, () => null);
 
-		Promise.all([ loadCfg('dhcp'), loadCfg('firewall') ]).then((loaded) => {
+		Promise.all([ loadCfg('dhcp'), loadCfg('firewall'), loadCfg('network') ]).then((loaded) => {
 			if (!loaded.some(Boolean))
 				return dom.content(box, cui.section(null, [ E('p', { 'class': 'u-muted' }, [ _('Client network settings are not available for this session.') ]) ]));
 			return dom.content(box, this.actions(c));
@@ -1214,8 +1214,13 @@ return view.extend({
 		const hosts = safeSections('dhcp', 'host').filter((h) => hasMac(h, 'mac'));
 		const host = hosts[0];
 		const hostIps = hosts.map((h) => h.ip).filter(Boolean);
-		const rule = safeSections('firewall', 'rule').filter((r) => hasMac(r, 'src_mac') && /^(REJECT|DROP)$/.test(r.target) && r.enabled != '0')[0];
+		/* a VPN client's own rules are not a block: removing one would open its kill switch */
+		const rule = safeSections('firewall', 'rule').filter((r) => !r.cortex_vpn && hasMac(r, 'src_mac') && /^(REJECT|DROP)$/.test(r.target) && r.enabled != '0')[0];
 		const synthetic = c.mac == '00:00:00:00:00:00';
+		/* a VPN client's rules use this device's reserved address */
+		const vpnClient = uci.sections('network', 'interface').find((s) => s.cortex_vpn === s['.name'] &&
+			L.toArray(s.cortex_devices).some((m) => String(m).toUpperCase() == macUpper));
+		const vpnWhy = vpnClient ? _('This device uses the VPN client "%s". Remove it there first, under Settings › VPN.').format(vpnClient.cortex_name || vpnClient['.name']) : null;
 		const ipIn = E('input', { 'type': 'text', 'class': 'cbi-input-text', 'value': host?.ip || c.ip || '', 'placeholder': '192.168.1.100', 'aria-label': _('Fixed IP Address') });
 		const dnsIn = E('input', { 'type': 'text', 'class': 'cbi-input-text', 'value': host?.name || '', 'placeholder': String(c.hostname || c.name || '').replace(/[^A-Za-z0-9-]/g, '-'), 'aria-label': _('Local DNS Record') });
 		const msg = this.actMsg || [ '', '' ];
@@ -1247,6 +1252,9 @@ return view.extend({
 			if (taken)
 				return bad(_('%s is already reserved for another device.').format(ip));
 
+			if (host && host.ip != ip && vpnClient)
+				return bad(vpnWhy);
+
 			const sid = host ? host['.name'] : uci.add('dhcp', 'host');
 
 			if (!host)
@@ -1266,6 +1274,10 @@ return view.extend({
 				dnsIn.focus();
 		} });
 		const fixed = E('input', { 'type': 'checkbox', 'checked': host ? '' : null, 'disabled': protectedWhy ? '' : null, 'change': (ev) => {
+			if (!ev.target.checked && host && vpnClient) {
+				ev.target.checked = true;
+				return bad(vpnWhy);
+			}
 			editor.hidden = save.hidden = !ev.target.checked;
 			dnsOn.disabled = !ev.target.checked;
 			dnsIn.hidden = !(ev.target.checked && dnsOn.checked);
@@ -1303,6 +1315,8 @@ return view.extend({
 		const forget = () => {
 			const tasks = [];
 
+			if (host && vpnClient)
+				return bad(vpnWhy);
 			if (host) uci.remove('dhcp', host['.name']);
 			if (this.snap.identify && c.ident?.name_source == 'alias') tasks.push(data.setAlias(c.mac, '', null, ''));
 
