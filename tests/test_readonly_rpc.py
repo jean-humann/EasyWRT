@@ -78,6 +78,9 @@ class ReadonlyRpcTest(unittest.TestCase):
                     'Mon Jan 1 daemon.info app[20]: password="Bearer abc\\"PASSWORDHIDDEN"',
                     'Mon Jan 1 daemon.info app[21]: blob QUJDREVGR0hJSktMTU5PUFFSU1RVVldY/MTIzNDU2Nzg5MA==',
                     'Mon Jan 1 daemon.info app[22]: path /usr/share/ucode/cortex/easywrt_analytics_store.uc',
+                    'Mon Jan 1 daemon.info app[23]: blob /QUJDREVGR0hJSktMTU5PUFFSU1RVVldYMTIzNDU2Nzg5MA==',
+                    'Mon Jan 1 daemon.info app[24]: blob QUJDREVGR0hJSktMTU5PUFFSU1RVVldYMTIzNDU2Nzg5MA==/',
+                    'Mon Jan 1 daemon.info app[25]: blob QUJDREVGR0hJSktM//TU5PUFFSU1RVVldYMTIzNDU2Nzg5MA==',
                 ]
                 got = self.run_logs(binary, base, lines)
                 self.assertEqual((base / 'args').read_text().strip(), 'args:-l 5000')
@@ -90,7 +93,8 @@ class ReadonlyRpcTest(unittest.TestCase):
                                'ACCESSSECRET', 'CLIENTSECRET', 'WPASECRET', 'PASSPHRASE', 'HIDDEN',
                                'ESCAPED', 'TAIL', 'SHORTTAIL', 'dXNlcjpwYXNzL3dvcmQ=',
                                'eyJhbGciOiJIUzI1NiJ9', 'SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c',
-                               'QUOTEDBEARER', 'PASSWORDHIDDEN', 'QUJDREVGR0hJSktMTU5PUFFSU1RVVldY'):
+                               'QUOTEDBEARER', 'PASSWORDHIDDEN', 'QUJDREVGR0hJSktMTU5PUFFSU1RVVldY',
+                               'QUJDREVGR0hJSktMTU5PUFFSU1RVVldYMTIzNDU2Nzg5MA', 'QUJDREVGR0hJSktM//TU5'):
                     self.assertNotIn(secret, ev)
                 self.assertIn('aa:bb:cc:dd:ee:ff', ev)
                 self.assertIn('example.com', ev)
@@ -100,6 +104,7 @@ class ReadonlyRpcTest(unittest.TestCase):
                 self.assertIn('DHCPACK(eth0) 192.168.1.20 aa:bb:cc:dd:ee:ff host', ev)
                 self.assertIn('wlan0: STA aa:bb:cc:dd:ee:ff IEEE 802.11: associated', ev)
                 self.assertIn('/usr/share/ucode/cortex/easywrt_analytics_store.uc', ev)
+                self.assertIn('example.com/…', ev)
 
     def test_log_rpc_caps_output(self):
         for binary in BUILDS:

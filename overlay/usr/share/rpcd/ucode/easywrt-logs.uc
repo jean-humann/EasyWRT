@@ -58,8 +58,6 @@ function redact(line) {
 		s = replace(s, /[A-Za-z0-9+_\/-]{32,}={0,2}/g, function(tok) {
 			if (index(tok, '/') < 0)
 				return '[redacted]';
-			if (substr(tok, 0, 1) == '/' || substr(tok, length(tok) - 1, 1) == '/' || index(tok, '//') >= 0)
-				return tok;
 			/* relative paths are usually all-lowercase; mixed-case Base64 is a secret */
 			if (tok == lc(tok))
 				return tok;
