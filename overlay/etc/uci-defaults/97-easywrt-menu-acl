@@ -59,16 +59,13 @@ function matches(pattern, value) {
 	return match(value, glob_to_regex(pattern)) != null;
 }
 
+// rpcd ignores a plain option here, so only a list grants anything.
 function entries(value) {
-	if (type(value) == 'array')
-		return value;
-	if (type(value) == 'string' && length(value))
-		return [ value ];
-	return [];
+	return type(value) == 'array' ? value : [];
 }
 
 let c = cursor();
-let changed = false;
+let updates = [];
 
 c.foreach('rpcd', 'login', (sec) => {
 	let name = sec['.name'];
@@ -92,6 +89,7 @@ c.foreach('rpcd', 'login', (sec) => {
 		}
 		if (skip || !granted || denied)
 			continue;
+		let missing = [];
 		for (let group in GROUPS) {
 			let present = false;
 			for (let raw in vals) {
@@ -105,16 +103,19 @@ c.foreach('rpcd', 'login', (sec) => {
 					break;
 				}
 			}
-			if (present)
-				continue;
-			if (!c.add_list('rpcd', name, dir, group))
-				exit(1);
-			changed = true;
+			if (!present)
+				push(missing, group);
 		}
+		if (length(missing))
+			push(updates, [ name, dir, [ ...vals, ...missing ] ]);
 	}
 });
 
-if (changed || length(c.changes('rpcd') ?? {}))
+for (let u in updates)
+	if (!c.set('rpcd', ...u))
+		exit(1);
+
+if (length(updates) || length(c.changes('rpcd') ?? {}))
 	if (!c.commit('rpcd'))
 		exit(1);
 exit(0);

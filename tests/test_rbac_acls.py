@@ -372,6 +372,8 @@ class RbacAclTest(unittest.TestCase):
                                      'read': ['luci-app-cortex', '!easywrt-*'], 'write': []},
                     'glob_group': {'type': 'login', 'options': {'username': 'glob_group'},
                                    'read': ['luci-app-cortex', 'easywrt-*'], 'write': []},
+                    'plain_option': {'type': 'login', 'options': {'username': 'plain_option'},
+                                     'read': 'luci-app-cortex', 'write': []},
                     'negated_space': {'type': 'login', 'options': {'username': 'negated_space'},
                                       'read': ['luci-app-cortex', '! luci-app-cortex'], 'write': []},
                     'excluded_group_space': {'type': 'login', 'options': {'username': 'excluded_group_space'},
@@ -400,9 +402,8 @@ export function cursor() {
 				cb(obj);
 			}
 		},
-		add_list(cfg, sec, key, val) {
-			data.sections[sec][key] = data.sections[sec][key] ?? [];
-			push(data.sections[sec][key], val);
+		set(cfg, sec, key, val) {
+			data.sections[sec][key] = val;
 			local = true;
 			return true;
 		},
@@ -464,6 +465,7 @@ export function cursor() {
             self.assertEqual(glob['read'], ['luci-app-*', 'unknown'] + expected)
             self.assertEqual(glob['write'], ['luci-app-c*', 'easywrt-vpn'] + expected)
             self.assertEqual(sections['other'], state['sections']['other'])
+            self.assertEqual(sections['plain_option'], state['sections']['plain_option'])
             self.assertEqual(sections['negated_space'], state['sections']['negated_space'])
             self.assertEqual(sections['excluded_group_space']['read'],
                              ['luci-app-cortex', '! easywrt-system',
@@ -503,9 +505,8 @@ export function cursor() {
 				cb(obj);
 			}
 		},
-		add_list(cfg, sec, key, val) {
-			data.sections[sec][key] = data.sections[sec][key] ?? [];
-			push(data.sections[sec][key], val);
+		set(cfg, sec, key, val) {
+			data.sections[sec][key] = val;
 			local = true;
 			return true;
 		},
