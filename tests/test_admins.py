@@ -1633,6 +1633,140 @@ print(sprintf('%J', { pre, post, revoke, second_list }));
         self.assertEqual(out['second_list']['error'], 'session_list_failed')
         self.assertTrue(out['second_list'].get('saved') is True)
 
+    def test_revoke_audit_hook_defers_until_real_destroy_result(self):
+        out = self.run_ucode(r"""
+function setup() {
+	return make_env({
+		uci: {
+			rpcd: [
+				{ '.name': 'root_login', '.type': 'login', username: 'root', password: '$p$root', read: [ '*' ], write: [ '*' ] },
+				{ '.name': 'bob_login', '.type': 'login', username: 'bob', password: fake_crypt('BobOldPass1!', '$6$bobsalt00000001$'), read: [ 'easywrt-self' ], write: [ 'easywrt-self' ] }
+			],
+			'easywrt-admins': [
+				{ '.name': 'root_meta', '.type': 'account', username: 'root', role: 'admin', display_name: 'Root', disabled: '0' }
+			]
+		},
+		sessions: {
+			'sid_root_1': { timeout: 3600, expires: 3400, data: { username: 'root' } },
+			'sid_bob_1': { timeout: 3600, expires: 3100, data: { username: 'bob' } },
+			'sid_bob_2': { timeout: 3600, expires: 2500, data: { username: 'bob' } }
+		},
+		shadow: { root: { pwdp: fake_crypt('RootPass123!', '$6$rootsalt00000001$') } }
+	});
+}
+
+// Deferred hook receives the audit callback and nothing is logged before it runs.
+let envOne = setup();
+let hooksOne = [];
+envOne.deps.defer_audit = (fn) => push(hooksOne, fn);
+let one = admins.revoke_session({ ubus_rpc_session: 'sid_root_1', session_ref: admins.make_session_ref('sid_bob_1') }, envOne.deps);
+let one_before = slice(envOne.audits, 0);
+hooksOne[0](false, 0);
+let one_fail_audits = slice(envOne.audits, 0);
+hooksOne[0](true, 1);
+let one_ok_audits = slice(envOne.audits, 0);
+
+let envOther = setup();
+let hooksOther = [];
+envOther.deps.defer_audit = (fn) => push(hooksOther, fn);
+let other = admins.revoke_other_sessions({ ubus_rpc_session: 'sid_root_1' }, envOther.deps);
+let other_before = slice(envOther.audits, 0);
+hooksOther[0](false, 0);
+let other_fail_audits = slice(envOther.audits, 0);
+hooksOther[0](true, 2);
+let other_ok_audits = slice(envOther.audits, 0);
+
+// Direct library without the hook logs only real successes, never failed destroys.
+let envFail = setup();
+let orig = envFail.deps.ubus_call;
+envFail.deps.ubus_call = (obj, method, params) => (obj == 'session' && method == 'destroy') ? null : orig(obj, method, params);
+let fail_one = admins.revoke_session({ ubus_rpc_session: 'sid_root_1', session_ref: admins.make_session_ref('sid_bob_1') }, envFail.deps);
+let fail_other = admins.revoke_other_sessions({ ubus_rpc_session: 'sid_root_1' }, envFail.deps);
+let fail_audits = slice(envFail.audits, 0);
+
+print(sprintf('%J', {
+	one, one_before, one_fail_audits, one_ok_audits,
+	other, other_before, other_fail_audits, other_ok_audits,
+	fail_one, fail_other, fail_audits
+}));
+""")
+        self.assertEqual(out['one'], {'ok': True, 'revoked': 1})
+        self.assertEqual(out['one_before'], [])
+        self.assertEqual(out['one_fail_audits'], [])
+        self.assertEqual(out['one_ok_audits'], ['session_revoked actor=root target=bob'])
+        self.assertEqual(out['other'], {'ok': True, 'revoked': 2})
+        self.assertEqual(out['other_before'], [])
+        self.assertEqual(out['other_fail_audits'], [])
+        self.assertEqual(out['other_ok_audits'], ['other_sessions_revoked actor=root count=2'])
+        self.assertEqual(out['fail_one'], {'ok': False, 'error': 'session_destroy_failed', 'revoked': 0})
+        self.assertEqual(out['fail_other'], {'ok': False, 'error': 'session_destroy_failed', 'revoked': 0})
+        self.assertEqual(out['fail_audits'], [])
+
+    def test_rpcd_plugin_finishes_deferred_audit_with_real_destroy_counts(self):
+        fake_ubus = r'''
+'use strict';
+let sessions;
+let fail_destroy = null;
+function reset() {
+	sessions = {
+		'sid_root': { data: { username: 'root' } },
+		'sid_bob_1': { data: { username: 'bob' } },
+		'sid_bob_2': { data: { username: 'bob' } }
+	};
+	fail_destroy = null;
+}
+reset();
+function connect() {
+	return {
+		defer: (obj, method, params, cb, data_cb) => {
+			let sid = params?.ubus_rpc_session;
+			if (method == 'get') {
+				cb(0, { values: { username: 'root' } });
+			} else if (method == 'list') {
+				for (let id, s in sessions) data_cb({ ubus_rpc_session: id, ...s });
+				cb(0, null);
+			} else if (method == 'destroy') {
+				if (fail_destroy && sid == fail_destroy) { cb(5, null); return true; }
+				delete sessions[sid];
+				cb(0, null);
+			}
+			return true;
+		}
+	};
+}
+return { connect, reset, set_fail_destroy: (v) => { fail_destroy = v; } };
+'''
+        fake_admins = r'''
+export function revoke_other_sessions(args, d) {
+	let list = d.ubus_call('session', 'list', {});
+	let n = 0;
+	for (let sid, sess in list)
+		if (sess.data?.username == 'bob') {
+			d.ubus_call('session', 'destroy', { ubus_rpc_session: sid });
+			n++;
+		}
+	let result = { ok: true, revoked: n };
+	d.defer_audit((ok, count) => { result.audit = { ok: ok, count: count }; });
+	return result;
+};
+'''
+        out = self.run_ucode(
+            r'''
+let fake_ubus = require('ubus');
+let obj = loadfile(__plugin_path__)()['easywrt.admins'];
+let success = null;
+obj.revoke_other_sessions.call({ args: { ubus_rpc_session: 'sid_root' }, reply: (r) => { success = r; } });
+fake_ubus.reset();
+fake_ubus.set_fail_destroy('sid_bob_2');
+let failure = null;
+obj.revoke_other_sessions.call({ args: { ubus_rpc_session: 'sid_root' }, reply: (r) => { failure = r; } });
+print(sprintf('%J', { success, failure }));
+'''.replace('__plugin_path__', json.dumps(str(RPCD_PLUGIN))),
+            extra_modules={'ubus.uc': fake_ubus, 'cortex/admins.uc': fake_admins},
+        )
+        self.assertEqual(out['success'], {'ok': True, 'revoked': 2, 'audit': {'ok': True, 'count': 2}})
+        self.assertEqual(out['failure'], {'ok': False, 'error': 'session_destroy_failed', 'revoked': 1, 'audit': {'ok': False, 'count': 1}})
+
     def test_rpcd_plugin_collects_all_session_replies_and_reports_failures(self):
         fake_ubus = r'''
 'use strict';

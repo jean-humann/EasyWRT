@@ -374,6 +374,7 @@ function resolve_deps(overrides) {
 		},
 		// Names the user whose sessions the caller must list again after the write.
 		after_revoke: d.after_revoke ?? ((target) => null),
+		defer_audit: d.defer_audit ?? null,
 		step_up_path: d.step_up_path ?? STEP_UP_STATE_PATH,
 		now: d.now ?? (() => time())
 	};
@@ -1527,7 +1528,14 @@ export function revoke_session(args, overrides) {
 
 	let destroyed = d.ubus_call('session', 'destroy', { ubus_rpc_session: matched_sid });
 	let ok = type(destroyed) == 'object' && destroyed != null;
-	d.audit('session_revoked actor=' + auth.caller.username + ' target=' + matched_user);
+	let finish_audit = (success) => {
+		if (success)
+			d.audit('session_revoked actor=' + auth.caller.username + ' target=' + matched_user);
+	};
+	if (type(d.defer_audit) == 'function')
+		d.defer_audit(finish_audit);
+	else
+		finish_audit(ok);
 	if (!ok)
 		return { ok: false, error: 'session_destroy_failed', revoked: 0 };
 	return { ok: true, revoked: 1 };
@@ -1558,7 +1566,14 @@ export function revoke_other_sessions(args, overrides) {
 		else
 			failed++;
 	}
-	d.audit('other_sessions_revoked actor=' + auth.caller.username + ' count=' + revoked);
+	let finish_audit = (success, count) => {
+		if (success)
+			d.audit('other_sessions_revoked actor=' + auth.caller.username + ' count=' + count);
+	};
+	if (type(d.defer_audit) == 'function')
+		d.defer_audit(finish_audit);
+	else
+		finish_audit(!failed, revoked);
 	if (failed)
 		return { ok: false, error: 'session_destroy_failed', revoked: revoked };
 	return { ok: true, revoked: revoked };

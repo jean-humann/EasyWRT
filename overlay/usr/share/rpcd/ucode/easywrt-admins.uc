@@ -60,6 +60,7 @@ function dispatch(req, fn) {
 
 			let need_reload = false;
 			let relist = null;
+			let pending_audit = null;
 
 			let deps = {
 				ubus_call: (obj, method, params) => {
@@ -74,7 +75,8 @@ function dispatch(req, fn) {
 					return null;
 				},
 				reload_rpcd: () => { need_reload = true; },
-				after_revoke: (target) => { relist = target; }
+				after_revoke: (target) => { relist = target; },
+				defer_audit: (fn) => { pending_audit = fn; }
 			};
 
 			let result = fn(a, deps);
@@ -109,6 +111,8 @@ function dispatch(req, fn) {
 							result.revoked = (result.revoked ?? 0) + extra_ok;
 					}
 				}
+				if (type(pending_audit) == 'function')
+					pending_audit(!second_list_failed && !destroyed_failed, destroyed_ok);
 				req.reply(result);
 				if (need_reload)
 					system('(sleep 0; /etc/init.d/rpcd reload) >/dev/null 2>&1 </dev/null &');
