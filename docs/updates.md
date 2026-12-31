@@ -4,6 +4,8 @@
 
 **For r28**, use the [SSH installer](../README.md#install-or-upgrade). The signed feed remains on r26.
 
+**From r28 to a newer release:** use the [SSH installer](../README.md#install-or-upgrade) to receive modules introduced after r28, including Parental Controls and Admins. The signed feed omits new modules while a listed older set does not know them.
+
 **Modular r23 and r24:** select **Check now**, then **Update now** to install r26. Only installed modules are upgraded. Install Network Analytics separately in Add-ons if wanted.
 
 **Bundled r19:** use the [SSH installer](../README.md#install-or-upgrade). The old updater can display r26, but it cannot install multiple packages. The feed deliberately excludes bundled versions as rollback sources so that the old updater blocks the unsafe upgrade. Private r25 builds also need the installer.
