@@ -707,7 +707,8 @@ return view.extend({
 				const leavesEnabled = enableChanged ? nextEnable : loaded.enable;
 				const turnsPwOff = (pwChanged && !nextPw) || (rootPwChanged && !nextRootPw);
 				const turnsSshOn = enableChanged && nextEnable;
-				if (leavesEnabled && noKeys && (turnsPwOff || turnsSshOn)) {
+				const enableWithoutLogin = turnsSshOn && (!nextPw || !nextRootPw);
+				if (leavesEnabled && noKeys && (turnsPwOff || enableWithoutLogin)) {
 					msgEl.className = 'ew-adm-timeout-msg u-bad';
 					msgEl.textContent = ERRORS.ssh_lockout_no_keys;
 					return;

@@ -747,6 +747,79 @@ test('SSH Access tab does not send aggregate password or LAN values for mixed se
 	assert.doesNotMatch(form.querySelector('.ew-adm-timeout-msg').textContent, /Could not update/);
 });
 
+test('SSH Access tab allows enabling SSH without keys when password login stays on', async () => {
+	const h = await mountAdminsView({
+		url: 'https://router.test/cgi-bin/luci/admin/admins#ssh',
+		ssh: {
+			installed: true, available: true, keys: [],
+			settings: { enable: false, password_auth: true, root_password_auth: true, lan_only: false, interface: '', port: 22 }
+		}
+	});
+	const form = h.root.querySelector('form[data-form="ssh-settings"]');
+	form.querySelector('input[name="enable"]').checked = true;
+	form.querySelector('input[name="current_password"]').value = 'RootPass123!';
+	form.dispatchEvent(new h.window.Event('submit', { cancelable: true }));
+	await flush();
+	const call = h.rpcCalls.find((c) => c.method === 'ssh_settings_set');
+	assert.ok(call);
+	assert.deepEqual(call.args, [true, undefined, undefined, undefined, 'RootPass123!', undefined]);
+
+	const blocked = await mountAdminsView({
+		url: 'https://router.test/cgi-bin/luci/admin/admins#ssh',
+		ssh: {
+			installed: true, available: true, keys: [],
+			settings: { enable: false, password_auth: false, root_password_auth: true, lan_only: false, interface: '', port: 22 }
+		}
+	});
+	const blockedForm = blocked.root.querySelector('form[data-form="ssh-settings"]');
+	blockedForm.querySelector('input[name="enable"]').checked = true;
+	blockedForm.querySelector('input[name="current_password"]').value = 'RootPass123!';
+	blockedForm.dispatchEvent(new blocked.window.Event('submit', { cancelable: true }));
+	await flush();
+	assert.equal(blocked.rpcCalls.filter((c) => c.method === 'ssh_settings_set').length, 0);
+	assert.match(blockedForm.querySelector('.ew-adm-timeout-msg').textContent, /Add at least one SSH public key/);
+
+	for (const field of ['password_auth', 'root_password_auth']) {
+		const pwOff = await mountAdminsView({
+			url: 'https://router.test/cgi-bin/luci/admin/admins#ssh',
+			ssh: {
+				installed: true, available: true, keys: [],
+				settings: { enable: true, password_auth: true, root_password_auth: true, lan_only: false, interface: '', port: 22 }
+			}
+		});
+		const pwForm = pwOff.root.querySelector('form[data-form="ssh-settings"]');
+		pwForm.querySelector(`input[name="${field}"]`).checked = false;
+		pwForm.querySelector('input[name="current_password"]').value = 'RootPass123!';
+		pwForm.dispatchEvent(new pwOff.window.Event('submit', { cancelable: true }));
+		await flush();
+		assert.equal(pwOff.rpcCalls.filter((c) => c.method === 'ssh_settings_set').length, 0);
+		assert.match(pwForm.querySelector('.ew-adm-timeout-msg').textContent, /Add at least one SSH public key/);
+	}
+
+	const mixed = await mountAdminsView({
+		url: 'https://router.test/cgi-bin/luci/admin/admins#ssh',
+		ssh: {
+			installed: true, available: true, keys: [],
+			settings: {
+				enable: false, password_auth: true, root_password_auth: true,
+				lan_only: false, interface: '', port: 22,
+				sections: [
+					{ name: 'db0', enable: false, password_auth: true, root_password_auth: false, lan_only: false, interface: '', port: 22 },
+					{ name: 'db1', enable: false, password_auth: false, root_password_auth: true, lan_only: false, interface: '', port: 22 }
+				]
+			}
+		},
+		handlers: { ssh_settings_set: () => ({ ok: false, error: 'ssh_lockout_no_keys' }) }
+	});
+	const mixedForm = mixed.root.querySelector('form[data-form="ssh-settings"]');
+	mixedForm.querySelector('input[name="enable"]').checked = true;
+	mixedForm.querySelector('input[name="current_password"]').value = 'RootPass123!';
+	mixedForm.dispatchEvent(new mixed.window.Event('submit', { cancelable: true }));
+	await flush();
+	assert.ok(mixed.rpcCalls.find((c) => c.method === 'ssh_settings_set'));
+	assert.match(mixedForm.querySelector('.ew-adm-timeout-msg').textContent, /Add at least one SSH public key/);
+});
+
 test('SSH Access tab reports unsafe authorized keys and missing LAN interface errors honestly', async () => {
 	const unsafe = await mountAdminsView({
 		url: 'https://router.test/cgi-bin/luci/admin/admins#ssh',
