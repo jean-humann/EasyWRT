@@ -570,6 +570,18 @@ return view.extend({
 		const passwordLogin = sshPasswordLoginAvailable(s);
 		const lastKeyLocked = usableCount <= 1 && !!s.enable && !passwordLogin;
 		const sections = Array.isArray(s.sections) ? s.sections : [];
+		const loaded = {
+			enable: !!s.enable,
+			password_auth: !!s.password_auth,
+			root_password_auth: !!s.root_password_auth,
+			lan_only: !!s.lan_only
+		};
+		const sectionsDiffer = sections.length > 1 && sections.some((sec) =>
+			!!sec.enable !== !!sections[0].enable ||
+			!!sec.password_auth !== !!sections[0].password_auth ||
+			!!sec.root_password_auth !== !!sections[0].root_password_auth ||
+			!!sec.lan_only !== !!sections[0].lan_only ||
+			(sec.interface || '') !== (sections[0].interface || ''));
 
 		const cols = [
 			[ _('Key Type'), (k) => E('span', { 'class': 'ew-adm-static' }, [ k.type ]) ],
@@ -677,14 +689,25 @@ return view.extend({
 				const nextPw = !!pwCb.checked;
 				const nextRootPw = !!rootPwCb.checked;
 				const nextLanOnly = !!lanOnlyCb.checked;
-				const replaceInterface = customRestriction && nextLanOnly && !!replaceCb.checked;
-
-				if (customRestriction && nextLanOnly && !replaceInterface) {
+				const enableChanged = nextEnable !== loaded.enable;
+				const pwChanged = nextPw !== loaded.password_auth;
+				const rootPwChanged = nextRootPw !== loaded.root_password_auth;
+				const lanChanged = nextLanOnly !== loaded.lan_only;
+				if (!enableChanged && !pwChanged && !rootPwChanged && !lanChanged) {
+					msgEl.className = 'ew-adm-timeout-msg';
+					msgEl.textContent = _('Nothing to save.');
+					return;
+				}
+				const replaceInterface = customRestriction && lanChanged && nextLanOnly && !!replaceCb.checked;
+				if (customRestriction && lanChanged && nextLanOnly && !replaceInterface) {
 					msgEl.className = 'ew-adm-timeout-msg u-bad';
 					msgEl.textContent = ERRORS.custom_interface_conflict;
 					return;
 				}
-				if (nextEnable && noKeys && (!nextPw || !nextRootPw)) {
+				const leavesEnabled = enableChanged ? nextEnable : loaded.enable;
+				const turnsPwOff = (pwChanged && !nextPw) || (rootPwChanged && !nextRootPw);
+				const turnsSshOn = enableChanged && nextEnable;
+				if (leavesEnabled && noKeys && (turnsPwOff || turnsSshOn)) {
 					msgEl.className = 'ew-adm-timeout-msg u-bad';
 					msgEl.textContent = ERRORS.ssh_lockout_no_keys;
 					return;
@@ -699,7 +722,12 @@ return view.extend({
 				msgEl.className = 'ew-adm-timeout-msg';
 				msgEl.textContent = _('Saving…');
 				saveBtn.disabled = true;
-				Promise.resolve().then(() => callSshSettingsSet(nextEnable, nextPw, nextRootPw, nextLanOnly, currentPw, replaceInterface)).then((res) => {
+				const sendEnable = enableChanged ? nextEnable : undefined;
+				const sendPw = pwChanged ? nextPw : undefined;
+				const sendRootPw = rootPwChanged ? nextRootPw : undefined;
+				const sendLanOnly = lanChanged ? nextLanOnly : undefined;
+				const sendReplace = (lanChanged && nextLanOnly) ? replaceInterface : undefined;
+				Promise.resolve().then(() => callSshSettingsSet(sendEnable, sendPw, sendRootPw, sendLanOnly, currentPw, sendReplace)).then((res) => {
 					saveBtn.disabled = false;
 					if (res?.ok) {
 						curPwIn.value = '';
@@ -736,14 +764,19 @@ return view.extend({
 			]) : (s.lan_only && s.interface && s.interface != 'lan') ? E('p', { 'class': 'ew-adm-note' }, [
 				_('Restricted to LAN interface “%s”.').format(s.interface)
 			]) : '',
-			sections.length > 1 ? E('div', { 'class': 'ew-adm-note', 'data-ssh-sections': '1' }, sections.map((sec) => E('p', {}, [
-				_('Section %s: %s, %s, %s.').format(
-					sec.name || '?',
-					sec.enable ? _('enabled') : _('disabled'),
-					sec.interface ? _('interface %s').format(sec.interface) : _('all interfaces'),
-					(sec.password_auth && sec.root_password_auth) ? _('password login on') : _('password login off')
-				)
-			]))) : '',
+			sections.length > 1 ? E('div', { 'class': 'ew-adm-note', 'data-ssh-sections': '1' }, [
+				sectionsDiffer ? E('p', { 'data-ssh-sections-combined': '1' }, [
+					_('The switches show the combined state; each section has its own state below.')
+				]) : '',
+				...sections.map((sec) => E('p', {}, [
+					_('Section %s: %s, %s, %s.').format(
+						sec.name || '?',
+						sec.enable ? _('enabled') : _('disabled'),
+						sec.interface ? _('interface %s').format(sec.interface) : _('all interfaces'),
+						(sec.password_auth && sec.root_password_auth) ? _('password login on') : _('password login off')
+					)
+				]))
+			]) : '',
 			E('p', { 'class': 'ew-adm-note' }, [
 				_('Listening on port %d.').format(Number(s.port) || 22)
 			]),

@@ -579,13 +579,15 @@ test('SSH Access tab manages keys, enforces 0-key and last-key anti-lockout guar
 			},
 			ssh_settings_set: (args, state) => {
 				if (args[4] !== 'RootPass123!') return { ok: false, error: 'invalid_password' };
+				const cur = state.ssh.settings || {};
+				const lanOnly = args[3] !== undefined ? args[3] : cur.lan_only;
 				state.ssh.settings = {
-					enable: args[0],
-					password_auth: args[1],
-					root_password_auth: args[2],
-					lan_only: args[3],
-					interface: args[3] ? 'lan' : '',
-					port: 22
+					enable: args[0] !== undefined ? args[0] : cur.enable,
+					password_auth: args[1] !== undefined ? args[1] : cur.password_auth,
+					root_password_auth: args[2] !== undefined ? args[2] : cur.root_password_auth,
+					lan_only: lanOnly,
+					interface: lanOnly ? 'lan' : '',
+					port: cur.port || 22
 				};
 				return { ok: true, settings: state.ssh.settings };
 			}
@@ -641,7 +643,7 @@ test('SSH Access tab manages keys, enforces 0-key and last-key anti-lockout guar
 	submit(sshForm);
 	await flush();
 	const setCall = h.rpcCalls.find((c) => c.method === 'ssh_settings_set');
-	assert.deepEqual(setCall.args, [true, false, false, true, 'RootPass123!', false]);
+	assert.deepEqual(setCall.args, [undefined, false, false, true, 'RootPass123!', false]);
 
 	// Now with 1 key + password auth off: Remove button is disabled with anti-lockout note!
 	const delBtnLocked = h.root.querySelector(`[data-action="delete-ssh-key"][data-fp="${fp1}"]`);
@@ -670,6 +672,79 @@ test('SSH Access tab manages keys, enforces 0-key and last-key anti-lockout guar
 	assert.equal(h.getModal(), null);
 	assert.deepEqual(h.rpcCalls.find((c) => c.method === 'ssh_key_delete').args, [fp1, 'RootPass123!']);
 	assert.equal(h.root.textContent.includes(fp1), false);
+});
+
+test('SSH Access tab sends only changed settings and skips the backend when nothing changed', async () => {
+	const fp1 = 'SHA256:0123456789abcdefghijklmnopqrstuvwxyzABCDEFG';
+	const h = await mountAdminsView({
+		url: 'https://router.test/cgi-bin/luci/admin/admins#ssh',
+		handlers: {
+			ssh_get: () => ({
+				ok: true, installed: true, available: true,
+				keys: [ { type: 'ssh-ed25519', comment: 'work@laptop', fingerprint: fp1 } ],
+				settings: { enable: true, password_auth: true, root_password_auth: true, lan_only: false, interface: '', port: 22 }
+			}),
+			ssh_settings_set: (args, state) => {
+				const cur = state.ssh.settings || {};
+				state.ssh.settings = Object.assign({}, cur, {
+					enable: args[0] !== undefined ? args[0] : cur.enable
+				});
+				return { ok: true, settings: state.ssh.settings };
+			}
+		}
+	});
+	const form = h.root.querySelector('form[data-form="ssh-settings"]');
+	form.querySelector('input[name="current_password"]').value = 'RootPass123!';
+	form.dispatchEvent(new h.window.Event('submit', { cancelable: true }));
+	await flush();
+	assert.equal(h.rpcCalls.filter((c) => c.method === 'ssh_settings_set').length, 0);
+	assert.match(form.querySelector('.ew-adm-timeout-msg').textContent, /Nothing to save/);
+
+	form.querySelector('input[name="enable"]').checked = false;
+	form.dispatchEvent(new h.window.Event('submit', { cancelable: true }));
+	await flush();
+	const call = h.rpcCalls.find((c) => c.method === 'ssh_settings_set');
+	assert.deepEqual(call.args, [false, undefined, undefined, undefined, 'RootPass123!', undefined]);
+});
+
+test('SSH Access tab does not send aggregate password or LAN values for mixed sections', async () => {
+	const fp1 = 'SHA256:0123456789abcdefghijklmnopqrstuvwxyzABCDEFG';
+	const h = await mountAdminsView({
+		url: 'https://router.test/cgi-bin/luci/admin/admins#ssh',
+		handlers: {
+			ssh_get: () => ({
+				ok: true, installed: true, available: true,
+				keys: [ { type: 'ssh-ed25519', comment: 'work@laptop', fingerprint: fp1 } ],
+				settings: {
+					enable: true, password_auth: true, root_password_auth: true,
+					lan_only: true, interface: 'lan', port: 22,
+					sections: [
+						{ name: 'db0', enable: true, password_auth: false, root_password_auth: false, lan_only: true, interface: 'lan', port: 22 },
+						{ name: 'db1', enable: true, password_auth: true, root_password_auth: true, lan_only: false, interface: '', port: 22 }
+					]
+				}
+			}),
+			ssh_settings_set: (args) => {
+				if (args[1] === true) return { ok: false, error: 'password_auth_not_allowed' };
+				if (args[3] === true) return { ok: false, error: 'lan_interface_missing' };
+				return { ok: true };
+			}
+		}
+	});
+	const note = h.root.querySelector('[data-ssh-sections="1"]');
+	assert.ok(note.querySelector('[data-ssh-sections-combined="1"]'));
+	assert.match(note.textContent, /db0/);
+	assert.match(note.textContent, /db1/);
+	assert.match(note.textContent, /password login off/);
+	assert.match(note.textContent, /password login on/);
+	const form = h.root.querySelector('form[data-form="ssh-settings"]');
+	form.querySelector('input[name="enable"]').checked = false;
+	form.querySelector('input[name="current_password"]').value = 'RootPass123!';
+	form.dispatchEvent(new h.window.Event('submit', { cancelable: true }));
+	await flush();
+	const call = h.rpcCalls.find((c) => c.method === 'ssh_settings_set');
+	assert.deepEqual(call.args, [false, undefined, undefined, undefined, 'RootPass123!', undefined]);
+	assert.doesNotMatch(form.querySelector('.ew-adm-timeout-msg').textContent, /Could not update/);
 });
 
 test('SSH Access tab reports unsafe authorized keys and missing LAN interface errors honestly', async () => {
@@ -735,7 +810,7 @@ test('SSH Access tab shows custom restrictions, requires explicit replacement, a
 	form.dispatchEvent(new h.window.Event('submit', { cancelable: true }));
 	await flush();
 	const call = h.rpcCalls.find((c) => c.method === 'ssh_settings_set');
-	assert.deepEqual(call.args, [true, true, true, true, 'RootPass123!', true]);
+	assert.deepEqual(call.args, [undefined, undefined, undefined, true, 'RootPass123!', true]);
 	const msg = form.querySelector('.ew-adm-timeout-msg').textContent;
 	assert.match(msg, /restored on disk/);
 	assert.match(msg, /still did not reload/);
@@ -810,6 +885,9 @@ test('SSH Access tab shows every Dropbear section and does not lock deletion of 
 	assert.match(sectionsNote.textContent, /db1/);
 	assert.match(sectionsNote.textContent, /disabled/);
 	assert.match(sectionsNote.textContent, /wan/);
+	assert.ok(h.root.querySelector('[data-ssh-sections-combined="1"]'));
+	assert.match(sectionsNote.textContent, /password login off/);
+	assert.match(sectionsNote.textContent, /password login on/);
 	assert.ok(h.root.querySelector('[data-custom-restriction="1"]'));
 	assert.match(h.root.querySelector('[data-custom-restriction="1"]').textContent, /wan/);
 	assert.ok(h.root.querySelector('[data-lockout-note="no-keys"]'));
