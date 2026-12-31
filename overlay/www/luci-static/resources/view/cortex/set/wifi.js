@@ -310,10 +310,10 @@ return view.extend({
 				/* a station joins another network: the WiFi Internet connection */
 				[ _('Security'), (g) => g.mode == 'ap' ? (SEC_NAME[enc(g.ifaces[0])] || enc(g.ifaces[0])) :
 					g.mode == 'sta' ? (g.ifaces.some((x) => x['.name'] == repeater.find()?.sid) ? _('WiFi Repeater') : _('Internet connection')) : `${_('Mode')}: ${g.mode}`, 'u-wfc-s' ],
-				[ _('Schedule'), (g) => {
+				...(this.readOnly ? [ [ _('Schedule'), (g) => {
 					const s = g.mode == 'ap' ? this.scheduleOf(g.ssid) : null;
 					return s && s.enabled ? `${formatScheduleSummary(s)}${s.paused ? ' · ' + _('Paused') : ''}` : '-';
-				}, 'u-wfc-sched' ]
+				}, 'u-wfc-sched' ] ] : [])
 			], groups, this.readOnly ? (g) => g.mode == 'ap' ? this.view(g) : location.href = g.mode == 'sta' ? `${L.url('admin/settings/internet')}#wifi` : L.url('admin/network/wireless') : (g) => g.mode == 'ap' ? this.edit(g) : location.href = g.mode == 'sta' ? `${L.url('admin/settings/internet')}#wifi` : L.url('admin/network/wireless'),
 			devs.length ? _('No WiFi networks yet.') : _('This router has no WiFi radios.')), [ !this.readOnly && devs.length && [ _('Create New'), () => this.edit(null) ], !this.readOnly && devs.length && set.wanZone() && [ _('Create Guest Network'), () => this.edit(null, 'guest') ], !this.readOnly && devs.some((d) => d.band == '2g') && [ _('Create IoT Network'), () => this.edit(null, 'iot') ], [ _('Manage'), L.url('admin/network/wireless') ] ].filter(Boolean)),
 			devs.length ? this.plan(devs.filter((d) => d.type == 'mac80211' && [ '2g', '5g' ].includes(d.band))) : '',

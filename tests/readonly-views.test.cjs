@@ -1304,3 +1304,83 @@ test('clients.js offers no actions when any one of the configs fails to load', a
 		if (failed) assert.match(el.textContent, /not available/i);
 	}
 });
+
+test('read-only columns and route source stay hidden from writable sessions', async () => {
+	// WiFi Schedule column
+	{
+		const h = createHarness({
+			menuTree: makeMenuTree(['admin', 'settings', 'wifi'], { satisfied: true }),
+			uciSections: (cfg, type) => {
+				if (cfg === 'wireless' && type === 'wifi-device') return [ { '.name': 'radio0', band: '5g', channel: '36', htmode: 'HE80', country: 'US' } ];
+				if (cfg === 'wireless' && type === 'wifi-iface') return [ { '.name': 'w0', device: 'radio0', mode: 'ap', ssid: 'HomeWiFi', network: 'lan', encryption: 'psk2', key: 'secret123' } ];
+				return [];
+			},
+			rpcHandler: (object, method) => async () => (object === 'easywrt.wifi' && method === 'schedules'
+				? { ok: true, schedules: [ { ssid: 'HomeWiFi', enabled: true, paused: false, days: ['1', '2'], pause_start: '22:00', pause_end: '06:00' } ] } : {})
+		});
+		const radio = {
+			devices: () => [ { '.name': 'radio0', band: '5g', channel: '36', htmode: 'HE80', country: 'US' } ],
+			ifaces: () => [ { '.name': 'w0', device: 'radio0', mode: 'ap', ssid: 'HomeWiFi', network: 'lan', encryption: 'psk2', key: 'secret123' } ],
+			band: () => '5g', widthOf: (m) => m ? m.replace(/\D+/g, '') : '20', widths: () => ['20', '40', '80'],
+			meta: () => ({ band: '5 GHz', channels: [36, 40], widths: ['HE80'] }),
+			BAND: { '2g': '2.4 GHz', '5g': '5 GHz', '6g': '6 GHz' }, STATE: { stopped: 'Stopped', off: 'Off', watching: 'Monitoring', suggestion: 'Suggestion' },
+			bandLabel: () => '5 GHz', widthLabel: (w) => w || 'Auto', powerLabel: () => 'Auto'
+		};
+		const vlan = { model: () => ({ nets: [ { id: 'lan', name: 'Default' } ], profiles: [], ports: [], bridges: [], vidOfNet: () => null }) };
+		const view = h.load('view/cortex/set/wifi', { radio, vlan, vui: { io: h.env.uci, label: (n) => n }, wifiwan: { load: async () => null }, repeater: { load: async () => null } });
+		const root = view.render(await view.load());
+		assert.doesNotMatch(root.textContent, /22:00/);
+		assert.doesNotMatch(root.textContent, /Mon, Tue/);
+	}
+	// VPN Endpoint and DNS columns
+	{
+		const h = createHarness({ menuTree: makeMenuTree(['admin', 'settings', 'vpn'], { satisfied: true }) });
+		const wg = {
+			missing: async () => [], instances: async () => ({}),
+			servers: () => [ { '.name': 'wg0', listen_port: '51820', addresses: ['10.8.0.1/24'], cortex_endpoint: 'server.example.test', cortex_dns: ['10.99.0.1'], private_key: 'VPN-PRIVATE-KEY' } ],
+			peers: () => [], peersOf: () => [], handshake: () => null, clients: () => [], clientIfaces: () => [],
+			clientNetworks: () => [], clientStatus: () => 'Connected', clientEndpoint: () => '', clientHandshake: () => '-',
+			label: (s) => s['.name'], v4: () => '10.8.0.1/24', online: () => false, peerStats: () => null, net: () => '10.8.0.0/24', endpoint: () => ''
+		};
+		const view = h.load('view/cortex/set/vpn', { wg });
+		const root = view.render(await view.load());
+		assert.doesNotMatch(root.textContent, /server\.example\.test/);
+		assert.doesNotMatch(root.textContent, /10\.99\.0\.1/);
+	}
+	// Policy table Mark / Route details columns and route source
+	{
+		const h = createHarness({
+			menuTree: makeMenuTree(['admin', 'settings', 'policy', 'table'], { satisfied: true }),
+			uciSections: (cfg, type) => {
+				if (cfg === 'network' && type === 'rule')
+					return [ { '.name': 'r1', name: 'Mark rule', mark: '0x10', src: 'lan', dest: 'wan', lookup: '100', priority: '100' } ];
+				if (cfg === 'network' && type === 'route')
+					return [ { '.name': 'rt1', target: '10.10.0.0/24', gateway: '192.168.1.2', interface: 'lan', table: '100', metric: '50', source: '192.168.1.0/24' } ];
+				return [];
+			},
+			data: { isMainTable: (t) => !t || t === 'main' || t === '254' },
+			rpcHandler: (object, method) => async () => (object === 'luci.upnp' && method === 'get_status' ? { rules: [] } : {})
+		});
+		const fw = h.load('cortex/fw');
+		const pt = h.load('view/cortex/set/policytable', { fw });
+		const m = await fw.load();
+		const root = pt.render([ m, { rules: [] }, false, true ]);
+		assert.doesNotMatch(root.textContent, /0x10/);
+		assert.doesNotMatch(root.textContent, /Route details/);
+		assert.doesNotMatch(root.textContent, /metric 50/);
+		assert.doesNotMatch(root.textContent, /from 192\.168\.1\.0\/24/);
+	}
+	// Zones MSS Clamping column
+	{
+		const h = createHarness({
+			menuTree: makeMenuTree(['admin', 'settings', 'policy', 'zones'], { satisfied: true }),
+			uciSections: (cfg, type) => (cfg === 'firewall' && type === 'zone')
+				? [ { '.name': 'zlan', name: 'lan', mtu_fix: '1', network: ['lan'] }, { '.name': 'zwan', name: 'wan', network: ['wan'] } ] : []
+		});
+		const fw = h.load('cortex/fw');
+		const zones = h.load('view/cortex/set/zones', { fw });
+		const m = await fw.load();
+		const root = zones.render([ m, true ]);
+		assert.doesNotMatch(root.textContent, /MSS Clamping/);
+	}
+});

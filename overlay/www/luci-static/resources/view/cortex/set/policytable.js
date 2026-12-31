@@ -256,7 +256,7 @@ return view.extend({
 			const dst = s.target ? (s.netmask && s.target.indexOf('/') < 0 ? `${s.target}/${set.mask2bits(s.netmask)}` : s.target) : _('Any');
 
 			out.push({ type: 'route', sub: _('Static Route'), name: dst, enabled: s.disabled != '1', action: s.gateway ? _('Route via %s').format(s.gateway) : _('Route'),
-				proto: _('All'), srcZone: '', src: s.source ? [ s.source ] : [], dstZone: '', dst: [ dst ], dport: [],
+				proto: _('All'), srcZone: '', src: !this.writable && s.source ? [ s.source ] : [], dstZone: '', dst: [ dst ], dport: [],
 				via: s.gateway || '', table: data.isMainTable(s.table) ? _('Main') : String(s.table || ''),
 				metric: s.metric ?? '', source: s.source || '', iface: data.netLabel(s.interface || ''),
 				open: () => location.href = `${L.url('admin/settings/policy/routing')}#route=${encodeURIComponent(s['.name'])}` });
@@ -415,7 +415,7 @@ return view.extend({
 				[ _('Source'), r => many(r.src) ],
 				[ _('Destination'), r => many(r.dst) ],
 				[ _('Action'), r => r.action ],
-				[ _('Mark'), r => r.mark || '-' ],
+				...(!this.writable ? [ [ _('Mark'), r => r.mark || '-' ] ] : []),
 				[ _('Protocol'), r => r.proto ],
 				[ _('Destination port'), r => many(r.dport) ]
 			], shown, this.writable ? (r => r.open()) : null, typed.length ? _('No matching routing rules.') : _('No routing rules configured.')) ])
@@ -430,9 +430,11 @@ return view.extend({
 				[ _('Name'), (r) => E('span', { 'class': r.enabled ? '' : 'u-muted' }, [ r.name ]) ],
 				[ _('Policy Type'), (r) => r.sub ],
 				[ _('Action'), (r) => r.action ],
-				[ _('Mark'), (r) => r.mark || '-' ],
-				[ _('Route details'), (r) => r.type == 'route' ? [ r.via && _('via %s').format(r.via), r.table && _('table %s').format(r.table),
-					r.metric !== '' && r.metric != null && _('metric %s').format(r.metric), r.source && _('from %s').format(r.source) ].filter(Boolean).join(' · ') || '-' : '-' ],
+				...(!this.writable ? [
+					[ _('Mark'), (r) => r.mark || '-' ],
+					[ _('Route details'), (r) => r.type == 'route' ? [ r.via && _('via %s').format(r.via), r.table && _('table %s').format(r.table),
+						r.metric !== '' && r.metric != null && _('metric %s').format(r.metric), r.source && _('from %s').format(r.source) ].filter(Boolean).join(' · ') || '-' : '-' ]
+				] : []),
 				[ _('Protocol'), (r) => r.proto || '-' ],
 				[ _('Source Zone'), (r) => r.srcZone || '-' ],
 				[ _('Source'), (r) => r.type == 'dns' ? '-' : many(r.src) ],
