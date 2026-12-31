@@ -803,6 +803,26 @@ class SqmRpcTest(unittest.TestCase):
         self.assertEqual(self.fx.sqm_config.read_text(), before_cfg)
         self.assertEqual(self.fx.ownership(), before_own)
 
+    def test_stopped_autorate_does_not_lock_other_queues(self):
+        for wan, down, up in (('wan', '90', '18'), ('wan2', '50', '10')):
+            r = self.fx.run('review', 'enable', {'wan': wan, 'download': down, 'upload': up})
+            self.assertTrue(self.fx.run('apply', 'enable', {'wan': wan, 'download': down, 'upload': up, 'base': r['base'], 'confirm': True})['ok'])
+        self.fx.write_autorate_config('primary', 'dl_if=ifb4eth0\nul_if=eth0\n')
+
+        self.fx.write_autorate_init(running=True, enabled=True)
+        rv = self.fx.run('review', 'update', {'wan': 'wan2', 'download': '60', 'upload': '12'})
+        self.assertTrue(any('Stop cake-autorate first' in b for b in rv['blockers']), rv)
+
+        self.fx.write_autorate_init(running=False, enabled=True)
+        rv = self.fx.run('review', 'update', {'wan': 'wan2', 'download': '60', 'upload': '12'})
+        self.assertTrue(rv['can_apply'], rv)
+        ap = self.fx.run('apply', 'update', {'wan': 'wan2', 'download': '60', 'upload': '12', 'base': rv['base'], 'confirm': True})
+        self.assertTrue(ap['ok'], ap)
+        self.assertTrue(self.fx.run('status')['recoverable'])
+        rec = self.fx.run('recover', {'confirm': True})
+        self.assertTrue(rec['ok'], rec)
+        self.assertFalse(self.fx.run('review', 'update', {'wan': 'wan', 'download': '60', 'upload': '12'})['can_apply'])
+
     def test_autorate_matches_truncated_ifb_name(self):
         self.fx.network_config.write_text(
             "config interface 'wan'\n\toption proto 'dhcp'\n\toption device 'eth0'\n\n"

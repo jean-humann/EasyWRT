@@ -362,7 +362,8 @@ function autorate_restart_conflict(ar, queues, tc, by_id) {
 		if (!q.enabled) continue;
 		let obs_ifb = by_id?.[q.id]?.ifb ?? (tc ? ingress_ifb(q.interface, tc) : null);
 		let m = autorate_for_iface(ar, q.interface, obs_ifb);
-		if (m) return { queue: q, autorate: m };
+		/* a stopped instance has no live rates for a restart to reset */
+		if (m?.running) return { queue: q, autorate: m };
 	}
 	return null;
 }
@@ -644,7 +645,7 @@ export const review = function(action, options) {
 			if (ar_match)
 				add_blocker(blockers, 'The Smart Queue on ' + matchIface + ' is dynamically managed by cake-autorate (' + ar_match.instance + '). Manage rate bounds in cake-autorate instead of setting fixed rates here.');
 			else if (restart_conflict)
-				add_blocker(blockers, 'The Smart Queue on ' + restart_conflict.queue.interface + ' is dynamically managed by cake-autorate (' + restart_conflict.autorate.instance + '). Changing Smart Queues restarts SQM and would reset its dynamic rates. Manage it in cake-autorate or turn it off first.');
+				add_blocker(blockers, 'The Smart Queue on ' + restart_conflict.queue.interface + ' is dynamically managed by cake-autorate (' + restart_conflict.autorate.instance + '). Changing Smart Queues restarts SQM and would reset its dynamic rates. Stop cake-autorate first, then start it again afterwards.');
 		}
 	}
 	if (action == 'enable' || action == 'update') {
@@ -943,7 +944,7 @@ function recover_locked(options) {
 	let restart_conflict = autorate_restart_conflict(ar, queue_views(ownership_entry().queues), tc, null);
 	if (restart_conflict)
 		return fail_result('recover', options, [
-			'The Smart Queue on ' + restart_conflict.queue.interface + ' is dynamically managed by cake-autorate (' + restart_conflict.autorate.instance + '). Recovery restarts SQM and would reset its dynamic rates. Manage it in cake-autorate or turn it off first.'
+			'The Smart Queue on ' + restart_conflict.queue.interface + ' is dynamically managed by cake-autorate (' + restart_conflict.autorate.instance + '). Recovery restarts SQM and would reset its dynamic rates. Stop cake-autorate first, then start it again afterwards.'
 		], [], [], { error: 'autorate' });
 	let expected = file_state(SQM_CONFIG);
 	if (staged() || !recovery_matches(tx, expected))
