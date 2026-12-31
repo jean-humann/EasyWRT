@@ -511,3 +511,12 @@ test('a reservation without a name shows the known device name', async () => {
 	await w.click('Import VPN');
 	assert.match(w.document.querySelector('#drawer').textContent, /Living room TV — 192\.168\.7\.50/);
 });
+
+test('taking over a leftover reservation keeps the other devices it lists', () => {
+	const confs = base();
+	confs.dhcp = [ { '.name': 'old', '.type': 'host', mac: [ MAC, MAC2 ], ip: '192.168.7.60', cortex_vpn: 'ewvpn_1' } ];
+	const w = world(confs);
+	assert.equal(save(w, { devices: [ { mac: MAC } ] }), 'ewvpn_2');
+	assert.deepEqual(w.confs.dhcp.map((h) => [ h['.name'], h.mac, h.ip ]), [ [ 'old', [ MAC, MAC2 ], '192.168.7.60' ] ]);
+	assert.ok(w.confs.network.some((r) => r.cortex_vpn === 'ewvpn_2' && r.src === '192.168.7.60/32'));
+});

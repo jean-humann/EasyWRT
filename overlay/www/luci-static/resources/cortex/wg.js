@@ -454,7 +454,7 @@ function saveClient(o) {
 			if (!host.ip || !data.IP4.test(String(host.ip)))
 				fail(_('The DHCP reservation for %s has no IPv4 address. Give it one in DHCP first.').format(d.name || d.mac));
 			ip = String(host.ip);
-			createHost = host.cortex_vpn === id || (!!host.cortex_vpn && orphan(host));
+			createHost = host.cortex_vpn === id || (orphan(host) && list(host.mac).length == 1);
 		}
 		else {
 			ip = String(d.ip || '');
@@ -492,12 +492,13 @@ function saveClient(o) {
 	removeClient(id);
 
 	/* Leftover rules of a deleted client would run first and block what this client
-	 * selects, so it takes them over. The rest stay: they still protect their devices. */
+	 * selects, so it takes them over. The rest stay: they still protect their devices, and
+	 * a reservation that lists several devices is left as it is. */
 	const macs = devInfo.map((d) => d.mac), srcs = devInfo.map((d) => `${d.ip}/32`);
 	for (const c of [ 'network', 'firewall', 'dhcp' ])
 		for (const s of uci.sections(c).filter(orphan))
 			if (networks.indexOf(s['in']) >= 0 || srcs.indexOf(s.src) >= 0 || allSubnets.indexOf(s.src_ip) >= 0 ||
-			    list(s.src_mac).concat(c == 'dhcp' ? list(s.mac) : []).some((m) => macs.indexOf(normMac(m)) >= 0))
+			    list(s.src_mac).concat(c == 'dhcp' && list(s.mac).length == 1 ? list(s.mac) : []).some((m) => macs.indexOf(normMac(m)) >= 0))
 				uci.remove(c, s['.name']);
 
 	const put = (conf, sid, k, v) => set.put(conf, sid, k, v);
