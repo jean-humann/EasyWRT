@@ -577,6 +577,75 @@ test('internet.js and embedded speedtest/latency/multiwan settings enforce read-
 	assert.equal(h.rpcMutations.length, 0);
 });
 
+test('repeater box and WAN subnet clash box offer no write actions to read-only sessions', () => {
+	const h = createHarness({});
+	const repeater = {
+		want: () => null, available: () => true, hasAp: () => false, v6: () => true,
+		check: () => ({ why: null })
+	};
+	const rpui = h.load('cortex/repeaterui', { repeater, data: Object.assign({}, h.env.data, { bandOf: () => null }) });
+	const live = [ { interface: 'wwan', up: true, 'ipv4-address': [ { address: '192.168.1.10' } ] } ];
+	const r = { net: 'wwan', lan: 'lan', radio: 'radio0', s: { ssid: 'Main' }, ours: true };
+
+	const ro = h.env.E('div', {}, rpui.box(r, live, null));
+	assert.match(ro.textContent, /Read-only session/);
+	assert.equal(buttonTexts(ro).includes('Edit WiFi'), false);
+	assert.equal(buttonTexts(ro).includes('Stop Extending'), false);
+	assert.equal(buttonTexts(ro).includes('Remove'), false);
+	assert.equal(ro.querySelector('tr.u-click'), null);
+
+	const rw = h.env.E('div', {}, rpui.box(r, live, () => {}));
+	assert.equal(buttonTexts(rw).includes('Edit WiFi'), true);
+	assert.equal(buttonTexts(rw).includes('Stop Extending'), true);
+	assert.equal(buttonTexts(rw).includes('Remove'), true);
+
+	const wifiwan = {
+		clashes: () => [ { wan: 'wan', wanNet: '192.168.1.0/24', lan: 'lan', lanNet: '192.168.1.0/24' } ],
+		moveTarget: () => ({ cidr: '192.168.2.1/24', address: '192.168.2.1' })
+	};
+	const set = { wans: () => [ { '.name': 'wan' } ], cidr: () => '192.168.1.1/24', info: (x) => x, box: (t, i, b, l) => h.env.E('section', {}, [].concat(b || [], l || [])) };
+	const wwui = h.load('cortex/wifiwanui', { wifiwan, set });
+	const ifaces = [ { interface: 'wan', 'ipv4-address': [ { address: '192.168.1.2', mask: 24 } ] } ];
+
+	const roClash = h.env.E('div', {}, wwui.clashBoxes(ifaces, false));
+	assert.match(roClash.textContent, /Move one of the two networks/);
+	assert.equal(buttonTexts(roClash).length, 0);
+
+	const rwClash = h.env.E('div', {}, wwui.clashBoxes(ifaces, true));
+	assert.equal(buttonTexts(rwClash).some((t) => /Move/.test(t)), true);
+});
+
+test('internet.js does not offer repeater setup or subnet moves in read-only sessions', async () => {
+	const run = async (readonly) => {
+		const calls = { pending: 0, clashWritable: [] };
+		const modules = {
+			'cortex.wifiwan': { build: () => ({ form: h.env.E('div'), save() {} }), clashBoxes: () => [], noRadios: () => h.env.E('div'), uplink: () => ({ net: 'wwan', s: { ssid: 'Main' } }), save() {}, radios: () => [], isUplink: () => true, remove() {} },
+			'cortex.wifiwanui': { build: () => ({ form: h.env.E('div'), save() {} }), clashBoxes: (x, w) => { calls.clashWritable.push(w); return []; }, noRadios: () => h.env.E('div') },
+			'cortex.repeater': { find: () => null, want: () => null, available: () => true, hasAp: () => false, v6: () => true, check: () => ({ why: null }) },
+			'cortex.repeaterui': { box: () => h.env.E('div'), pending: () => { calls.pending++; return h.env.E('div'); }, extend() {} }
+		};
+		const tree = makeMenuTree(['admin', 'settings', 'internet'], { satisfied: true, readonly });
+		tree.children.admin.children.settings.children.wifi = { satisfied: true, readonly };
+		const h = createHarness({
+			url: 'https://router.test/admin/settings/internet',
+			menuTree: tree,
+			optionalModules: modules
+		});
+		const wan = { wans: () => [], meta: () => ({}), protoLabel: () => 'DHCP', downWhy: () => '', baseDev: (d) => d || 'wan', vid: () => null, ip: () => '' };
+		const internet = h.load('view/cortex/set/internet', { wan, wanform: { load: async () => ({}), portLabel: () => 'WAN' }, chart: { line: () => h.env.E('div') }, vui: {} });
+		const loaded = await internet.load();
+		internet.render(loaded);
+		return calls;
+	};
+
+	const ro = await run(true);
+	assert.equal(ro.pending, 0);
+	assert.deepEqual(ro.clashWritable, [ false ]);
+	const rw = await run(false);
+	assert.equal(rw.pending, 1);
+	assert.deepEqual(rw.clashWritable, [ true ]);
+});
+
 test('wifi.js enforces read-only UI, disables channel plan controls, and blocks mutations', async () => {
 	const h = createHarness({
 		url: 'https://router.test/admin/settings/wifi#new',

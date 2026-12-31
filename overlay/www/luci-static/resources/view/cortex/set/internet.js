@@ -381,8 +381,8 @@ return view.extend({
 		dom.content(this.root, [
 			this.writable ? '' : (typeof set.readOnlyNote == 'function' ? set.readOnlyNote() : ''),
 			/* the WiFi repeater: not a WAN, so above the WAN list */
-			rp ? wifi.rpui.box(rp, Object.values(this.live), this.writable ? () => this.editWifi(rp, true) : null) : wifi ? wifi.rpui.pending(wifi.wifiwan.uplink(), Object.values(this.live)) : '',
-			...(wifi ? wifi.wwui.clashBoxes(Object.values(this.live)) : []),
+			rp ? wifi.rpui.box(rp, Object.values(this.live), this.writable ? () => this.editWifi(rp, true) : null) : wifi && this.writable ? wifi.rpui.pending(wifi.wifiwan.uplink(), Object.values(this.live)) : '',
+			...(wifi ? wifi.wwui.clashBoxes(Object.values(this.live), this.writable) : []),
 			set.box(wans.length > 1 ? _('Multi-WAN') : _('Internet connections'), null, [
 				set.table(cols, wans, this.writable ? (s) => this.edit(s) : null),
 				wans.length > 1 ? set.info(_('Lower numbers take priority within the same routing table. Priority alone cannot detect an ISP outage.')) : ''
