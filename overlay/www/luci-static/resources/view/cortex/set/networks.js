@@ -345,13 +345,14 @@ return view.extend({
 				[ _('DHCP'), (s) => { const d = set.dhcpOf(s['.name']); return d && d.ignore != '1' ? _('Server') : _('None'); }, 'u-nwc-d' ],
 				[ _('IP Leases'), (s) => { const p = this.pool(s, set.dhcpOf(s['.name'])); return p ? `${p.used} / ${p.size}` : null; }, 'u-nwc-l' ],
 				[ _('Available'), (s) => { const p = this.pool(s, set.dhcpOf(s['.name'])); return p ? String(p.size - p.used) : null; }, 'u-nwc-a' ]
-		].filter(Boolean), this.nets(), this.writable !== false ? (s) => this.edit(s) : null, _('No local networks.'));
+		].filter(Boolean), this.nets(), (s) => this.edit(s), _('No local networks.'));
 
 		/* Rows open the network editor; make that action explicit to assistive tech. */
 		table.querySelectorAll('tbody tr.u-click').forEach((tr) => {
 			const name = tr.querySelector('td.u-nwc-n')?.textContent?.trim();
 			tr.setAttribute('role', 'button');
 			tr.setAttribute('aria-label', _('Edit %s').format(name || _('network')));
+			if (this.writable === false) tr.setAttribute('aria-label', _('View %s').format(name || _('network')));
 			tr.addEventListener('keydown', (ev) => {
 				if (ev.key == ' ' || ev.key == 'Spacebar') { ev.preventDefault(); tr.click(); }
 			});
@@ -604,8 +605,31 @@ return view.extend({
 	},
 
 	edit(s) {
-		if (!this.writable) return;
 		const n = s ? s['.name'] : null;
+		if (!this.writable) {
+			if (!n) return;
+			const d = set.dhcpOf(n);
+			const sb = this.sub(s);
+			const dns = optOf(d, 6, ' ');
+			const rdns = L.toArray(s.dns).join(' ');
+			const dhcp = d && d.ignore != '1';
+			const rows = [
+				[ _('Router'), uci.get('system', '@system[0]', 'hostname') || _('This router') ],
+				[ _('Gateway IP/Subnet'), sb ? `${sb.ip}/${sb.bits}` : '-' ],
+				[ _('DHCP Mode'), dhcp ? _('DHCP Server') : _('None') ],
+				[ _('DHCP DNS servers'), dhcp ? (dns || _('Automatic')) : '-' ],
+				[ _('Lease Time'), dhcp ? (d.leasetime || set.DHCP_DEFAULTS.leasetime) : '-' ],
+				[ _('DNS servers'), rdns || _('Automatic') ],
+				[ _('Router Advertisement'), !d || d.ra == 'server' ? _('On') : (d.ra == 'disabled' ? _('Off') : d.ra) ],
+				[ _('DHCPv6 Server'), d?.dhcpv6 == 'server' ? _('On') : _('Off') ]
+			];
+			const panel = cui.drawer(label(n), () => set.table([
+				[ _('Setting'), (r) => r[0] ],
+				[ _('Value'), (r) => r[1] ]
+			], rows));
+			this.setupDrawer(panel);
+			return;
+		}
 		const d = n ? set.dhcpOf(n) : null;
 		const sb = s ? this.sub(s) : null;
 		const f = new set.Form();

@@ -318,6 +318,8 @@ test('management.js hides Download backup, Restore from backup, restart, passwor
 	const labels = buttonTexts(root);
 	for (const forbidden of [ 'Download backup', 'Restore from backup', 'Restart', 'Check now', 'Install', 'Save snapshot' ])
 		assert.equal(labels.includes(forbidden), false, `unexpected button: ${forbidden}`);
+	assert.equal(root.querySelector('.u-mgmt-restart'), null);
+	assert.equal(root.querySelector('button.u-danger'), null);
 
 	const before = rpcCalls.length;
 	await mgmt.checkUpdates();
@@ -486,10 +488,29 @@ test('activity.js hides mutating DNS/count actions and blocks configure() in rea
 	assert.equal(activityCalls.length, 0);
 });
 
-test('networks.js enforces read-only UI and blocks edit/save/remove', async () => {
+test('networks.js enforces read-only UI, opens a read-only details drawer, and blocks edit/save/remove', async () => {
 	const h = createHarness({
 		url: 'https://router.test/admin/settings/networks#new',
-		menuTree: makeMenuTree(['admin', 'settings', 'networks'], { satisfied: true, readonly: true })
+		menuTree: makeMenuTree(['admin', 'settings', 'networks'], { satisfied: true, readonly: true }),
+		uciSections: (cfg, type) => {
+			if (cfg === 'network' && type === 'interface')
+				return [ { '.name': 'lan', proto: 'static', ipaddr: '192.168.1.1', netmask: '255.255.255.0', dns: [ '9.9.9.9' ] } ];
+			if (cfg === 'dhcp' && type === 'dhcp')
+				return [ { '.name': 'lan', interface: 'lan', leasetime: '12h', dhcp_option: [ '6,1.1.1.1 8.8.8.8' ], ra: 'disabled', dhcpv6: 'server' } ];
+			return [];
+		},
+		data: {
+			ip2n: (ip) => {
+				const p = String(ip).split('.').map(Number);
+				return p.length === 4 && p.every((x) => Number.isInteger(x) && x >= 0 && x <= 255)
+					? ((p[0] << 24) | (p[1] << 16) | (p[2] << 8) | p[3]) >>> 0 : null;
+			},
+			n2ip: (n) => [ n >>> 24, (n >>> 16) & 255, (n >>> 8) & 255, n & 255 ].join('.'),
+			netOf: (ip, bits) => {
+				const n = typeof ip === 'number' ? ip : ((p) => ((p[0] << 24) | (p[1] << 16) | (p[2] << 8) | p[3]) >>> 0)(String(ip).split('.').map(Number));
+				return (n & (bits > 0 ? (0xffffffff << (32 - bits)) >>> 0 : 0)) >>> 0;
+			}
+		}
 	});
 	const vlan = h.load('cortex/vlan');
 	const vui = {
@@ -504,11 +525,25 @@ test('networks.js enforces read-only UI and blocks edit/save/remove', async () =
 	const root = networks.render(loaded);
 	assert.ok(root.querySelector('[data-readonly-note="1"]'));
 	assert.equal(buttonTexts(root).includes('Create New'), false);
-	assert.equal(root.querySelector('tr.u-click'), null);
+	const row = root.querySelector('tr.u-click');
+	assert.ok(row);
+	assert.equal(row.getAttribute('aria-label'), 'View lan');
 	networks.edit(null);
+	assert.equal(h.drawerCalls.length, 0);
+	const lan = networks.nets()[0];
+	networks.edit(lan);
+	assert.equal(h.drawerCalls.length, 1);
+	const panel = h.drawerCalls[0].body();
+	assert.match(panel.textContent, /9\.9\.9\.9/);
+	assert.match(panel.textContent, /1\.1\.1\.1 8\.8\.8\.8/);
+	assert.match(panel.textContent, /12h/);
+	assert.match(panel.textContent, /Router Advertisement/);
+	assert.match(panel.textContent, /DHCPv6 Server/);
+	assert.match(panel.textContent, /Off/);
+	assert.match(panel.textContent, /On/);
+	assert.equal(panel.querySelector('input, select, textarea, button'), null);
 	await networks.save({}, 'lan');
 	await networks.remove('lan');
-	assert.equal(h.drawerCalls.length, 0);
 	assert.equal(h.uciMutations.length, 0);
 });
 
