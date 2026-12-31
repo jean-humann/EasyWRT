@@ -743,7 +743,7 @@ test('no other file refers to the Notifications add-on, apart from the add-on re
     'usr/share/rpcd/ucode/easywrt-notify.uc', 'usr/share/ucode/cortex/notify.uc',
     'www/luci-static/resources/view/cortex/set/notify.js'
   ]);
-  const registry = [ 'usr/share/rpcd/ucode/easywrt-addons.uc', 'usr/share/ucode/cortex/admins.uc', 'usr/share/ucode/cortex/update.uc' ];
+  const registry = [ 'etc/uci-defaults/97-easywrt-menu-acl', 'usr/share/rpcd/ucode/easywrt-addons.uc', 'usr/share/ucode/cortex/admins.uc', 'usr/share/ucode/cortex/update.uc' ];
   const found = [];
   for (const file of fs.readdirSync(overlay, { recursive: true }).map(f => f.replaceAll(path.sep, '/'))) {
     const full = path.join(overlay, file);

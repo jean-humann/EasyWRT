@@ -32,7 +32,7 @@ test('the route belongs to the add-on and needs its permission', () => {
 	assert.deepEqual(routes, [ owned[0] ]);
 	const route = JSON.parse(read(owned[0]))['admin/settings/vpn'];
 	assert.equal(route.action.path, 'cortex/set/vpn');
-	assert.deepEqual(route.depends.acl, [ 'luci-app-cortex', 'easywrt-vpn' ]);
+	assert.deepEqual(route.depends.acl, [ 'easywrt-vpn' ]);
 });
 
 test('without WireGuard packages the page names them and offers no way to create a server', async () => {

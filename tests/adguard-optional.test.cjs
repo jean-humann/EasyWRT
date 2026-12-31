@@ -70,7 +70,7 @@ test('AdGuard package files, owned menu route and ACL stay intact in the full ov
   assert.deepEqual(Object.keys(adguardMenu), ['admin/settings/protection']);
   assert.equal(adguardMenu['admin/settings/protection'].action.path, 'cortex/set/protection');
   assert.deepEqual(adguardMenu['admin/settings/protection'].depends.acl,
-    ['luci-app-cortex', 'easywrt-protection']);
+    ['easywrt-protection']);
 
   const acl = JSON.parse(read('usr/share/rpcd/acl.d/easywrt-protection.json'))['easywrt-protection'];
   assert.deepEqual(acl.read, { ubus: {

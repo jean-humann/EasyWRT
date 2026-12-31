@@ -356,9 +356,9 @@ return baseclass.extend({
 					return setErr(_('Enter your current password.'));
 				const nextBytes = new TextEncoder().encode(next).length;
 				if (nextBytes < 8)
-					return setErr(_('New password must be at least 8 bytes.'));
+					return setErr(_('New password must be at least 8 characters.'));
 				if (nextBytes > 128)
-					return setErr(_('New password must be 128 bytes or fewer.'));
+					return setErr(_('New password must be 128 characters or fewer.'));
 				if (next != cfm)
 					return setErr(_('New passwords do not match.'));
 
