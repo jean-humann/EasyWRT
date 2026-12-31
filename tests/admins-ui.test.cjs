@@ -14,6 +14,14 @@ const MENU_SRC = fs.readFileSync(path.join(OVERLAY, 'www/luci-static/resources/m
 const HEADER_SRC = fs.readFileSync(path.join(OVERLAY, 'usr/share/ucode/luci/template/themes/easywrt/header.ut'), 'utf8');
 
 const flush = async (n = 6) => { for (let i = 0; i < n; i++) await new Promise(setImmediate); };
+const confirmSshChange = async (h) => {
+	const modal = h.getModal();
+	assert.ok(modal, 'expected SSH confirmation modal');
+	const btn = [...modal.querySelectorAll('button')].find((b) => b.textContent === 'Continue');
+	assert.ok(btn, 'expected Continue button');
+	btn.click();
+	await flush();
+};
 
 function makeE(document, window) {
 	return function E(tag, attrs, children = []) {
@@ -668,7 +676,7 @@ test('SSH Access tab manages keys, enforces 0-key and last-key anti-lockout guar
 	submit(modal.querySelector('form'));
 	await flush();
 	assert.ok(h.getModal());
-	assert.equal(modal.querySelector('.u-pw-err').textContent, 'Current password is incorrect.');
+	assert.match(modal.querySelector('.u-pw-err').textContent, /Current password is incorrect/);
 
 	modal.querySelector('input[name="current_password"]').value = 'RootPass123!';
 	submit(modal.querySelector('form'));
@@ -688,7 +696,7 @@ test('SSH Access tab manages keys, enforces 0-key and last-key anti-lockout guar
 	sshForm.querySelector('input[name="lan_only"]').checked = true;
 	sshForm.querySelector('input[name="current_password"]').value = 'RootPass123!';
 	submit(sshForm);
-	await flush();
+	await confirmSshChange(h);
 	const setCall = h.rpcCalls.find((c) => c.method === 'ssh_settings_set');
 	assert.deepEqual(setCall.args, [undefined, false, false, true, 'RootPass123!', false]);
 
@@ -749,7 +757,7 @@ test('SSH Access tab sends only changed settings and skips the backend when noth
 
 	form.querySelector('input[name="enable"]').checked = false;
 	form.dispatchEvent(new h.window.Event('submit', { cancelable: true }));
-	await flush();
+	await confirmSshChange(h);
 	const call = h.rpcCalls.find((c) => c.method === 'ssh_settings_set');
 	assert.deepEqual(call.args, [false, undefined, undefined, undefined, 'RootPass123!', undefined]);
 });
@@ -788,7 +796,7 @@ test('SSH Access tab does not send aggregate password or LAN values for mixed se
 	form.querySelector('input[name="enable"]').checked = false;
 	form.querySelector('input[name="current_password"]').value = 'RootPass123!';
 	form.dispatchEvent(new h.window.Event('submit', { cancelable: true }));
-	await flush();
+	await confirmSshChange(h);
 	const call = h.rpcCalls.find((c) => c.method === 'ssh_settings_set');
 	assert.deepEqual(call.args, [false, undefined, undefined, undefined, 'RootPass123!', undefined]);
 	assert.doesNotMatch(form.querySelector('.ew-adm-timeout-msg').textContent, /Could not update/);
@@ -891,7 +899,7 @@ test('SSH Access tab reports unsafe authorized keys and missing LAN interface er
 	form.querySelector('input[name="lan_only"]').checked = true;
 	form.querySelector('input[name="current_password"]').value = 'RootPass123!';
 	form.dispatchEvent(new h.window.Event('submit', { cancelable: true }));
-	await flush();
+	await confirmSshChange(h);
 	assert.match(form.querySelector('.ew-adm-timeout-msg').textContent, /No LAN network interface was found/);
 });
 
@@ -928,7 +936,7 @@ test('SSH Access tab shows custom restrictions, requires explicit replacement, a
 	assert.match(form.querySelector('.ew-adm-timeout-msg').textContent, /custom interface/i);
 	replaceCb.checked = true;
 	form.dispatchEvent(new h.window.Event('submit', { cancelable: true }));
-	await flush();
+	await confirmSshChange(h);
 	const call = h.rpcCalls.find((c) => c.method === 'ssh_settings_set');
 	assert.deepEqual(call.args, [undefined, undefined, undefined, true, 'RootPass123!', true]);
 	const msg = form.querySelector('.ew-adm-timeout-msg').textContent;

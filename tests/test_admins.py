@@ -2673,6 +2673,7 @@ print(sprintf('%J', {{
                 'enable': True,
                 'password_auth': True,
                 'root_password_auth': True,
+                'root_login': True,
                 'lan_only': False,
                 'interface': '',
                 'port': 2222,
@@ -2681,6 +2682,7 @@ print(sprintf('%J', {{
                     'enable': True,
                     'password_auth': True,
                     'root_password_auth': True,
+                    'root_login': True,
                     'lan_only': False,
                     'interface': '',
                     'port': 2222,
@@ -2774,7 +2776,8 @@ let env = make_env({{
             {{ '.name': 'loopback', '.type': 'interface', device: 'lo', proto: 'static' }},
             {{ '.name': 'wan', '.type': 'interface', device: 'eth0', proto: 'dhcp' }},
             {{ '.name': 'home', '.type': 'interface', device: 'br-lan', proto: 'static' }}
-        ]
+        ],
+        firewall: [ {{ '.name': 'lan', '.type': 'zone', name: 'lan', network: 'home' }} ]
     }}
 }});
 let initial = admins.ssh_get({{ ubus_rpc_session: root_sid }}, env.deps);
@@ -2907,12 +2910,13 @@ let renamed_net = [ { '.name': 'home', '.type': 'interface', device: 'br-lan', p
 let env_lan = make_env({ uci: uci({ '.name': 'db0', '.type': 'dropbear', PasswordAuth: 'on', RootPasswordAuth: 'on', Interface: 'lan' }, lan_net) });
 let get_lan = admins.ssh_get({ ubus_rpc_session: sid }, env_lan.deps);
 
-let env_renamed = make_env({ uci: uci({ '.name': 'db0', '.type': 'dropbear', PasswordAuth: 'on', RootPasswordAuth: 'on', Interface: 'home' }, renamed_net) });
+let renamed_fw = [ { '.name': 'lan', '.type': 'zone', name: 'lan', network: 'home' } ];
+let env_renamed = make_env({ uci: uci({ '.name': 'db0', '.type': 'dropbear', PasswordAuth: 'on', RootPasswordAuth: 'on', Interface: 'home' }, renamed_net, renamed_fw) });
 let get_renamed = admins.ssh_get({ ubus_rpc_session: sid }, env_renamed.deps);
 
-let env_renamed_direct = make_env({ uci: uci({ '.name': 'db0', '.type': 'dropbear', PasswordAuth: 'on', RootPasswordAuth: 'on', DirectInterface: 'br-lan' }, renamed_net) });
+let env_renamed_direct = make_env({ uci: uci({ '.name': 'db0', '.type': 'dropbear', PasswordAuth: 'on', RootPasswordAuth: 'on', DirectInterface: 'br-lan' }, renamed_net, renamed_fw) });
 let get_renamed_direct = admins.ssh_get({ ubus_rpc_session: sid }, env_renamed_direct.deps);
-let env_renamed_direct_logical = make_env({ uci: uci({ '.name': 'db0', '.type': 'dropbear', PasswordAuth: 'on', RootPasswordAuth: 'on', DirectInterface: 'home' }, renamed_net) });
+let env_renamed_direct_logical = make_env({ uci: uci({ '.name': 'db0', '.type': 'dropbear', PasswordAuth: 'on', RootPasswordAuth: 'on', DirectInterface: 'home' }, renamed_net, renamed_fw) });
 let get_renamed_direct_logical = admins.ssh_get({ ubus_rpc_session: sid }, env_renamed_direct_logical.deps);
 
 let env_wan = make_env({ uci: uci({ '.name': 'db0', '.type': 'dropbear', PasswordAuth: 'on', RootPasswordAuth: 'on', Interface: 'wan' }, wan_net) });
@@ -3483,12 +3487,19 @@ let e_v4 = env(() => ({ up: true, 'ipv4-address': [ { address: '192.168.1.1', ma
 let v4 = call(e_v4);
 let a_v4 = snap(e_v4);
 
+let e_report = env(() => ({ up: true }));
+e_report.store.data.dropbear[0].Interface = 'lan';
+let reported_get = admins.ssh_get({ ubus_rpc_session: sid }, e_report.deps);
+let reported_set = admins.ssh_settings_set({
+    ubus_rpc_session: sid, current_password: 'RootPass123!', password_auth: true
+}, e_report.deps);
+
 print(sprintf('%J', {
     no_addr, b_no_addr, a_no_addr,
     down, b_down, a_down,
     unavailable, b_unavailable, a_unavailable,
     link_local, b_link_local, a_link_local,
-    v6, a_v6, v4, a_v4
+    v6, a_v6, v4, a_v4, reported_get, reported_set
 }));
 ''')
         for key in ('no_addr', 'down', 'unavailable', 'link_local'):
@@ -3500,6 +3511,11 @@ print(sprintf('%J', {
         self.assertTrue(out['v4']['ok'])
         self.assertTrue(out['v4']['settings']['lan_only'])
         self.assertEqual(out['v4']['settings']['interface'], 'lan')
+        self.assertFalse(out['reported_get']['settings']['lan_only'])
+        self.assertEqual(out['reported_get']['settings']['interface'], '')
+        self.assertTrue(out['reported_set']['ok'])
+        self.assertFalse(out['reported_set']['settings']['lan_only'])
+        self.assertEqual(out['reported_set']['settings']['interface'], '')
 
     def test_ssh_lan_detection_refuses_missing_and_preserves_restricted_listener(self):
         out = self.run_ucode(r"""
@@ -3643,6 +3659,352 @@ print(sprintf('%J', {{ commit_fail, after, good, writable, readable, owner_bad }
             self.assertEqual(out['writable'], {'ok': False, 'error': 'unsafe_authorized_keys'})
             self.assertTrue(out['readable']['ok'])
             self.assertEqual(out['owner_bad'], {'ok': False, 'error': 'unsafe_authorized_keys'})
+
+    def test_ssh_root_login_per_section_lockout_and_disable(self):
+        k = self._make_ssh_key('ssh-ed25519', seed=81, comment='root@host')
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            with_key = base / 'with_key'
+            with_key.write_text(k['line'] + '\n')
+            with_key.chmod(0o600)
+            empty = base / 'empty'
+            empty.write_text('')
+            empty.chmod(0o600)
+            payload = json.dumps({'with_key': str(with_key), 'empty': str(empty), 'fp': k['fp'], 'key': k['line']})
+            out = self.run_ucode(f"""
+let cfg = json({json.dumps(payload)});
+let sid = 'sid_root_main_000000000000000001';
+let root_login = {{ '.name': 'root_login', '.type': 'login', username: 'root', password: '$p$root', read: ['*'], write: ['*'] }};
+function env(sections, auth) {{
+    return make_env({{
+        authorized_keys_path: auth,
+        authorized_keys_uid: {os.getuid()},
+        uci: {{ rpcd: [ root_login ], 'easywrt-admins': [], dropbear: sections }}
+    }});
+}}
+// RootLogin off in the only password section; key login in db1 keeps root able to log in with a key.
+let a = env([
+    {{ '.name': 'db0', '.type': 'dropbear', enable: '1', PasswordAuth: 'on', RootPasswordAuth: 'on', RootLogin: 'off' }},
+    {{ '.name': 'db1', '.type': 'dropbear', enable: '1', PasswordAuth: 'off', RootPasswordAuth: 'off' }}
+], cfg.with_key);
+let get_a = admins.ssh_get({{ ubus_rpc_session: sid }}, a.deps);
+let del_a = admins.ssh_key_delete({{ ubus_rpc_session: sid, current_password: 'RootPass123!', fingerprint: cfg.fp }}, a.deps);
+
+// RootLogin off everywhere: no root key login, so deleting the last key is safe.
+let b = env([
+    {{ '.name': 'db0', '.type': 'dropbear', enable: '1', PasswordAuth: 'on', RootPasswordAuth: 'on', RootLogin: 'off' }}
+], cfg.with_key);
+let get_b = admins.ssh_get({{ ubus_rpc_session: sid }}, b.deps);
+let del_b = admins.ssh_key_delete({{ ubus_rpc_session: sid, current_password: 'RootPass123!', fingerprint: cfg.fp }}, b.deps);
+
+// Password auth split across sections is not same-section password login.
+let c = env([
+    {{ '.name': 'db0', '.type': 'dropbear', enable: '1', PasswordAuth: 'on', RootPasswordAuth: 'off', RootLogin: 'on' }},
+    {{ '.name': 'db1', '.type': 'dropbear', enable: '1', PasswordAuth: 'off', RootPasswordAuth: 'on', RootLogin: 'on' }}
+], cfg.empty);
+let off_c = admins.ssh_settings_set({{ ubus_rpc_session: sid, current_password: 'RootPass123!', password_auth: false }}, c.deps);
+let disable_c = admins.ssh_settings_set({{ ubus_rpc_session: sid, current_password: 'RootPass123!', enable: false }}, c.deps);
+let db_c = map(c.store.data.dropbear, (s) => s.enable);
+
+// RootLogin off in password section, key login on in another enabled section, no keys.
+let d = env([
+    {{ '.name': 'db0', '.type': 'dropbear', enable: '1', PasswordAuth: 'on', RootPasswordAuth: 'on', RootLogin: 'off' }},
+    {{ '.name': 'db1', '.type': 'dropbear', enable: '1', PasswordAuth: 'off', RootPasswordAuth: 'off', RootLogin: 'on' }}
+], cfg.empty);
+let off_d = admins.ssh_settings_set({{ ubus_rpc_session: sid, current_password: 'RootPass123!', password_auth: false }}, d.deps);
+let disable_d = admins.ssh_settings_set({{ ubus_rpc_session: sid, current_password: 'RootPass123!', enable: false }}, d.deps);
+let db_d = map(d.store.data.dropbear, (s) => s.enable);
+
+print(sprintf('%J', {{ get_a, del_a, get_b, del_b, off_c, disable_c, db_c, off_d, disable_d, db_d }}));
+""")
+            self.assertTrue(out['get_a']['settings']['password_auth'])
+            self.assertTrue(out['get_a']['settings']['root_login'])
+            self.assertEqual(out['del_a'], {'ok': False, 'error': 'ssh_lockout_last_key'})
+            self.assertFalse(out['get_b']['settings']['root_login'])
+            self.assertEqual(out['del_b'], {'ok': True, 'deleted': k['fp'], 'count': 0})
+            self.assertEqual(out['off_c'], {'ok': False, 'error': 'ssh_lockout_no_keys'})
+            self.assertTrue(out['disable_c']['ok'])
+            self.assertEqual(out['db_c'], ['0', '0'])
+            self.assertEqual(out['off_d'], {'ok': False, 'error': 'ssh_lockout_no_keys'})
+            self.assertTrue(out['disable_d']['ok'])
+            self.assertEqual(out['db_d'], ['0', '0'])
+
+    def test_ssh_busy_rejects_overlap_and_clears_on_failure_or_exception(self):
+        k = self._make_ssh_key('ssh-ed25519', seed=82, comment='busy@host')
+        with tempfile.TemporaryDirectory() as tmp:
+            auth = Path(tmp) / 'authorized_keys'
+            auth.write_text(k['line'] + '\n')
+            auth.chmod(0o600)
+            payload = json.dumps({'auth': str(auth), 'fp': k['fp'], 'key': k['line']})
+            out = self.run_ucode(f"""
+import * as fs from 'fs';
+let cfg = json({json.dumps(payload)});
+let sid = 'sid_root_main_000000000000000001';
+let pw = 'RootPass123!';
+let root_login = {{ '.name': 'root_login', '.type': 'login', username: 'root', password: '$p$root', read: ['*'], write: ['*'] }};
+function env() {{
+    return make_env({{
+        authorized_keys_path: cfg.auth,
+        authorized_keys_uid: {os.getuid()},
+        uci: {{
+            rpcd: [ root_login ], 'easywrt-admins': [],
+            dropbear: [ {{ '.name': 'db0', '.type': 'dropbear', enable: '1', PasswordAuth: 'on', RootPasswordAuth: 'on', Port: '2222' }} ]
+        }}
+    }});
+}}
+let e = env();
+let pending = null;
+let replies = [];
+e.deps.reload_dropbear_async = (cb) => {{ pending = cb; return true; }};
+let first = admins.ssh_settings_set({{ ubus_rpc_session: sid, current_password: pw, enable: false }}, e.deps, (r) => push(replies, r));
+let busy_set = admins.ssh_settings_set({{ ubus_rpc_session: sid, current_password: pw, password_auth: false }}, e.deps);
+let busy_add = admins.ssh_key_add({{ ubus_rpc_session: sid, current_password: pw, key: cfg.key, comment: 'dup' }}, e.deps);
+let busy_del = admins.ssh_key_delete({{ ubus_rpc_session: sid, current_password: pw, fingerprint: cfg.fp }}, e.deps);
+let first_cb = pending;
+pending = null;
+first_cb(false);
+let second_cb = pending;
+pending = null;
+second_cb(false);
+let after_reply = length(replies) ? replies[0] : null;
+
+// Exception from reload clears busy and reports reload_failed_not_running.
+let e2 = env();
+e2.deps.reload_dropbear_async = () => {{ throw 'boom'; }};
+let thrown = admins.ssh_settings_set({{ ubus_rpc_session: sid, current_password: pw, enable: false }}, e2.deps);
+let after_thrown = admins.ssh_settings_set({{ ubus_rpc_session: sid, current_password: pw, enable: false }}, e2.deps);
+
+// A normal sync reload works after busy is cleared.
+let e3 = env();
+let normal = admins.ssh_settings_set({{ ubus_rpc_session: sid, current_password: pw, enable: false }}, e3.deps);
+
+// A reload that never calls back times out and clears busy.
+let e4 = env();
+let timer_cb = null;
+e4.deps.ssh_reload_timeout = (ms, cb) => {{ timer_cb = cb; return {{ cancel: () => {{}} }}; }};
+e4.deps.reload_dropbear_async = () => true;
+let never_replies = [];
+let never = admins.ssh_settings_set({{ ubus_rpc_session: sid, current_password: pw, enable: false }}, e4.deps, (r) => push(never_replies, r));
+let had_timer = type(timer_cb) == 'function';
+if (had_timer)
+    timer_cb();
+if (type(timer_cb) == 'function')
+    timer_cb();
+let never_busy = admins.ssh_key_add({{ ubus_rpc_session: sid, current_password: pw, key: cfg.key, comment: 'dup' }}, e4.deps);
+
+// A successful reload cancels its timer.
+let e5 = env();
+let success_cb = null;
+let success_timer_cancelled = false;
+e5.deps.ssh_reload_timeout = (ms, cb) => ({{ cancel: () => {{ success_timer_cancelled = true; }} }});
+e5.deps.reload_dropbear_async = (cb) => {{ success_cb = cb; return true; }};
+let success_replies = [];
+let success = admins.ssh_settings_set({{ ubus_rpc_session: sid, current_password: pw, enable: false }}, e5.deps, (r) => push(success_replies, r));
+success_cb(true);
+
+// A null return from the async starter is treated as failure.
+let e6 = env();
+e6.deps.reload_dropbear_async = () => null;
+let null_ret = admins.ssh_settings_set({{ ubus_rpc_session: sid, current_password: pw, enable: false }}, e6.deps);
+
+print(sprintf('%J', {{ first, busy_set, busy_add, busy_del, replies, after_reply, thrown, after_thrown, normal,
+    never, had_timer, never_replies, never_busy, success, success_cancelled: success_timer_cancelled, success_replies, null_ret }}));
+""")
+            self.assertIsNone(out['first'])
+            self.assertEqual(out['busy_set'], {'ok': False, 'error': 'ssh_busy'})
+            self.assertEqual(out['busy_add'], {'ok': False, 'error': 'ssh_busy'})
+            self.assertEqual(out['busy_del'], {'ok': False, 'error': 'ssh_busy'})
+            self.assertEqual(out['replies'], [{'ok': False, 'error': 'reload_failed_not_running'}])
+            self.assertEqual(out['thrown'], {'ok': False, 'error': 'reload_failed_not_running'})
+            self.assertEqual(out['after_thrown'], {'ok': False, 'error': 'reload_failed_not_running'})
+            self.assertTrue(out['normal']['ok'])
+            self.assertFalse(out['normal']['settings']['enable'])
+            self.assertIsNone(out['never'])
+            self.assertTrue(out['had_timer'])
+            self.assertEqual(out['never_replies'], [{'ok': False, 'error': 'reload_failed_not_running'}])
+            self.assertNotEqual(out['never_busy'], {'ok': False, 'error': 'ssh_busy'})
+            self.assertIsNone(out['success'])
+            self.assertTrue(out['success_cancelled'])
+            self.assertEqual(out['success_replies'][0]['ok'], True)
+            self.assertEqual(out['null_ret'], {'ok': False, 'error': 'reload_failed_not_running'})
+
+    def test_ssh_disabled_refuses_password_and_lan_changes(self):
+        out = self.run_ucode(r"""
+let sid = 'sid_root_main_000000000000000001';
+let root_login = { '.name': 'root_login', '.type': 'login', username: 'root', password: '$p$root', read: ['*'], write: ['*'] };
+let e = make_env({
+    uci: {
+        rpcd: [ root_login ], 'easywrt-admins': [],
+        dropbear: [ { '.name': 'db0', '.type': 'dropbear', enable: '0', PasswordAuth: 'on', RootPasswordAuth: 'on', Port: '2222' } ],
+        network: [ { '.name': 'lan', '.type': 'interface', device: 'br-lan', proto: 'static' } ]
+    }
+});
+let calls = 0;
+e.deps.interface_status = () => { calls++; return { up: true, 'ipv4-address': [ { address: '192.168.1.1', mask: 24 } ] }; };
+let before = sprintf('%J', e.store.data.dropbear);
+let pw = admins.ssh_settings_set({ ubus_rpc_session: sid, current_password: 'RootPass123!', password_auth: false }, e.deps);
+let lan = admins.ssh_settings_set({ ubus_rpc_session: sid, current_password: 'RootPass123!', lan_only: true }, e.deps);
+let off = admins.ssh_settings_set({ ubus_rpc_session: sid, current_password: 'RootPass123!', enable: false }, e.deps);
+let after = sprintf('%J', e.store.data.dropbear);
+print(sprintf('%J', { pw, lan, off, calls, same: before == after }));
+""")
+        self.assertEqual(out['pw'], {'ok': False, 'error': 'ssh_disabled'})
+        self.assertEqual(out['lan'], {'ok': False, 'error': 'ssh_disabled'})
+        self.assertTrue(out['off']['ok'])
+        self.assertTrue(out['same'])
+
+    def test_plugin_lan_detection_uses_real_network_interface_dump(self):
+        fake_ubus = r"""
+'use strict';
+let sessions = {
+    'sid_root_a': { timeout: 3600, expires: 3500, data: { username: 'root' } }
+};
+let sync_calls = [];
+let deferred_calls = [];
+function connect() {
+    return {
+        call: (obj, method, params) => {
+            push(sync_calls, [ obj, method ]);
+            if (obj == 'network.interface' && method == 'dump')
+                return { interface: [ { interface: 'lan', up: true, 'ipv4-address': [ { address: '192.168.1.1', mask: 24 } ] } ] };
+            return null;
+        },
+        defer: (obj, method, params, cb) => {
+            push(deferred_calls, [ obj, method, params ]);
+            if (obj == 'session' && method == 'get') {
+                let s = sessions[params?.ubus_rpc_session];
+                cb(s ? 0 : 4, s ? { values: { username: s.data.username } } : null);
+                return true;
+            }
+            if (obj == 'session' && method == 'list') {
+                cb(0, { ...sessions });
+                return true;
+            }
+            if (obj == 'file' && method == 'exec') {
+                cb(0, { code: 0 });
+                return true;
+            }
+            cb(1, null);
+            return false;
+        },
+        disconnect: () => {}
+    };
+}
+return { connect, sync_calls, deferred_calls };
+"""
+        fake_uci = r"""
+'use strict';
+let db = {
+    rpcd: [ { '.name': 'root_login', '.type': 'login', username: 'root', password: '$p$root', read: ['*'], write: ['*'] } ],
+    dropbear: [ { '.name': 'db0', '.type': 'dropbear', enable: '1', PasswordAuth: 'on', RootPasswordAuth: 'on' } ],
+    network: [ { '.name': 'lan', '.type': 'interface', device: 'br-lan', proto: 'static' } ],
+    'easywrt-admins': []
+};
+function find_sec(cfg, name) {
+    for (let s in (db[cfg] ?? []))
+        if (s['.name'] == name) return s;
+    return null;
+}
+function cursor() {
+    return {
+        foreach: (cfg, stype, cb) => {
+            for (let s in (db[cfg] ?? []))
+                if (!stype || s['.type'] == stype)
+                    cb({ ...s });
+        },
+        get: (cfg, name, opt) => {
+            let s = find_sec(cfg, name);
+            if (!s) return null;
+            return opt != null ? s[opt] : s['.type'];
+        },
+        get_all: (cfg, name) => {
+            let s = find_sec(cfg, name);
+            return s ? { ...s } : null;
+        },
+        add: (cfg, stype) => {
+            let n = 'cfg' + ((db[cfg] ??= []).length + 100);
+            push(db[cfg], { '.name': n, '.type': stype });
+            return n;
+        },
+        set: (cfg, name, opt, val) => {
+            let s = find_sec(cfg, name);
+            if (!s) return false;
+            s[opt] = val;
+            return true;
+        },
+        delete: (cfg, name, opt) => {
+            let arr = db[cfg] ?? [];
+            for (let i = 0; i < length(arr); i++) {
+                if (arr[i]['.name'] != name) continue;
+                if (opt != null) delete arr[i][opt];
+                else splice(arr, i, 1);
+                return true;
+            }
+            return false;
+        },
+        commit: () => true
+    };
+}
+return { cursor, db };
+"""
+        fake_luci = r"""
+'use strict';
+return {
+    crypt: (pw, salt) => (pw == 'RootPass123!' && salt == 'stored') ? 'stored' : null,
+    getspnam: (u) => u == 'root' ? { pwdp: 'stored' } : null
+};
+"""
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            mod_dir = tmp / 'modules'
+            (mod_dir / 'cortex').mkdir(parents=True)
+            admins_src = CORTEX_DIR.joinpath('admins.uc').read_text().replace(
+                "return !!(fs.access('/etc/init.d/dropbear', 'x') || fs.access('/usr/sbin/dropbear', 'x'));",
+                "return true;"
+            )
+            (mod_dir / 'cortex/admins.uc').write_text(admins_src)
+            (mod_dir / 'ubus.uc').write_text(fake_ubus)
+            (mod_dir / 'uci.uc').write_text(fake_uci)
+            (mod_dir / 'luci').mkdir()
+            (mod_dir / 'luci/core.uc').write_text(fake_luci)
+            plugin_path = tmp / 'plugin.uc'
+            plugin_path.write_text(RPCD_PLUGIN.read_text())
+            script = tmp / 'run.uc'
+            script.write_text(r"""
+let ubus = require('ubus');
+let uci = require('uci');
+let plugin = loadfile(__plugin_path__)();
+let obj = plugin['easywrt.admins'];
+let reply = null;
+obj.ssh_settings_set.call({
+    args: {
+        ubus_rpc_session: 'sid_root_a',
+        current_password: 'RootPass123!',
+        lan_only: true
+    },
+    reply: (r) => { reply = r; }
+});
+let db = uci.cursor();
+print(sprintf('%J', {
+    reply,
+    iface: db.get('dropbear', 'db0', 'Interface'),
+    sync_calls: ubus.sync_calls,
+    deferred_methods: map(ubus.deferred_calls, (c) => c[0] + '.' + c[1])
+}));
+""".replace('__plugin_path__', json.dumps(str(plugin_path))))
+            exe = BUILDS[0]
+            cmd = [str(exe)]
+            if (exe.parent / 'fs.so').exists():
+                cmd += ['-L', str(exe.parent / '*.so')]
+            cmd += ['-L', str(mod_dir / '*.uc'), '--', str(script)]
+            res = subprocess.run(cmd, capture_output=True, text=True, timeout=10)
+            self.assertEqual(res.returncode, 0, f'{res.stdout}\n{res.stderr}')
+            out = json.loads(res.stdout)
+            self.assertTrue(out['reply']['ok'], out['reply'])
+            self.assertEqual(out['iface'], 'lan')
+            self.assertGreaterEqual(len(out['sync_calls']), 1)
+            self.assertTrue(all(c == ['network.interface', 'dump'] for c in out['sync_calls']))
+            self.assertIn('file.exec', out['deferred_methods'])
 
     def test_ucode_2410_and_2512_export_function_syntax(self):
         for rel in ('admins.uc', 'timeline.uc'):
