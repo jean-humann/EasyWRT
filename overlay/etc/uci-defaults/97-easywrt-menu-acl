@@ -112,7 +112,7 @@ c.foreach('rpcd', 'login', (sec) => {
 	}
 });
 
-if (changed)
+if (changed || length(c.changes('rpcd') ?? {}))
 	if (!c.commit('rpcd'))
 		exit(1);
 exit(0);
