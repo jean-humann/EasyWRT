@@ -122,8 +122,9 @@ function parseConfig(text) {
 	const iface = {}, peers = [];
 
 	for (let i = 0; i < lines.length; i++) {
-		const raw = lines[i].trim();
-		if (!raw || raw[0] == '#' || raw[0] == ';') continue;
+		/* no accepted value contains #, so the rest of the line is a comment */
+		const raw = lines[i].split('#')[0].trim();
+		if (!raw || raw[0] == ';') continue;
 		const h = /^\[([^\]]+)\]$/.exec(raw);
 		if (h) {
 			const name = h[1].toLowerCase();
@@ -412,7 +413,20 @@ function saveClient(o) {
 	const localSubnets = localIfaces.flatMap((s) => v4Subnets(s));
 	const allHosts = uci.sections('dhcp', 'host');
 
-	const devInfo = [];
+	/* a new tunnel must not share addresses with a local network or a VPN server */
+	if (!o.id) {
+		const servers = localIfaces.filter((s) => s.proto == PROTO && !s.cortex_vpn);
+		const used = localSubnets.concat(servers.flatMap((s) => list(s.addresses))).map(range).filter(Boolean);
+		const hit = parsed.v4.find((a) => used.some((u) => overlap(range(a), u)));
+		if (hit) fail(_('The tunnel address %s overlaps a network on this router. Change that network\'s address range first.').format(hit));
+	}
+	for (const mac of new Set([ ...otherMacs, ...otherHosts ])) {
+		const ip = String(hostFor(mac)?.ip || '');
+		if (data.IP4.test(ip) && isCovered(ip, allSubnets))
+			fail(_('Device %s in a selected network is already selected in another VPN client.').format(mac));
+	}
+
+	const devInfo = [], seenIp = new Set();
 	for (const d of devices) {
 		if (otherMacs.has(d.mac) || otherHosts.has(d.mac))
 			fail(_('Device %s is already selected in another VPN client.').format(d.mac));
@@ -437,6 +451,10 @@ function saveClient(o) {
 			createHost = true;
 		}
 		const net = localIfaces.find((s) => isCovered(ip, v4Subnets(s)));
+		if (net && otherNets.has(net['.name']))
+			fail(_('The network of %s is already selected in another VPN client.').format(d.name || d.mac));
+		if (seenIp.has(ip)) fail(_('Two selected devices have the same address %s. Reconnect them, then try again.').format(ip));
+		seenIp.add(ip);
 		const zone = net ? set.zoneOf(net['.name']) : null;
 		if (!zone) fail(_('The device %s is not in a firewall zone.').format(d.name || d.mac));
 		const covered = isCovered(ip, allSubnets);
@@ -451,6 +469,7 @@ function saveClient(o) {
 	const cur = o.id ? uci.get('network', o.id) : null;
 	const table = allocTable(id, cur?.cortex_table);
 	const prio = allocPrio(id, cur?.cortex_prio);
+	const oldZone = uci.sections('firewall', 'zone').find((z) => z.cortex_vpn === id)?.name;
 
 	removeClient(id);
 
@@ -526,11 +545,12 @@ function saveClient(o) {
 
 	/* Per-client firewall zone with NAT out of the tunnel. */
 	const suffix = id.replace(/^ewvpn_/, '').replace(/[^A-Za-z0-9_]/g, '').slice(0, 6) || '1';
-	let zoneName = `vpn_${suffix}`;
-	const zoneTaken = (z) => uci.sections('firewall', 'zone').some((x) => x.name === z && x.cortex_vpn !== id);
-	let zn = zoneName, k = 2;
-	while (zoneTaken(zn)) zn = `vpn_${suffix}_${k++}`;
-	zoneName = zn.slice(0, set.ZONE_NAME_MAX);
+	/* An edit keeps its zone name, so the user's own rules still match. A new client
+	 * never takes a name that leftover rules mention: they would open its tunnel. */
+	const zoneRefs = new Set(uci.sections('firewall').flatMap((s) => [ s.name, s.src, s.dest ]));
+	let zoneName = oldZone || `vpn_${suffix}`;
+	for (let k = 2; !oldZone && zoneRefs.has(zoneName); k++)
+		zoneName = `${`vpn_${suffix}`.slice(0, set.ZONE_NAME_MAX - 1 - String(k).length)}_${k}`;
 	uci.add('firewall', 'zone');
 	const fz = uci.sections('firewall', 'zone').slice(-1)[0]['.name'];
 	put('firewall', fz, 'name', zoneName);
@@ -581,7 +601,8 @@ function saveClient(o) {
 		const hs = uci.sections('dhcp', 'host').slice(-1)[0]['.name'];
 		put('dhcp', hs, 'mac', d.mac);
 		put('dhcp', hs, 'ip', d.ip);
-		if (d.name) put('dhcp', hs, 'name', d.name);
+		/* dnsmasq rejects a host name like "iPad Air" */
+		if (data.HOSTNAME.test(d.name)) put('dhcp', hs, 'name', d.name);
 		/* OpenWrt ignores a host's dhcp_option unless it has a networkid. With the
 		 * client and kill switch both off, the VPN's DNS server is out of reach. */
 		if (dns4.length && block6) {
@@ -634,7 +655,7 @@ return baseclass.extend({
 	needsRestart: () => set.quiet(callProtos(), {}).then((p) => Object.keys(p || {}).length > 0 && !p.wireguard),
 
 	/* WireGuard interfaces that listen on a port (tunnels only dial out) */
-	servers: () => uci.sections('network', 'interface').filter((s) => s.proto == PROTO && s.listen_port),
+	servers: () => uci.sections('network', 'interface').filter((s) => s.proto == PROTO && s.listen_port && !s.cortex_vpn),
 	peers: (iface) => uci.sections('network', peerType(iface)),
 	v4: (s) => L.toArray(s?.addresses).filter((a) => a.indexOf(':') < 0)[0] || '',
 

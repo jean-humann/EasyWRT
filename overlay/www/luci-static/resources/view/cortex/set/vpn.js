@@ -238,7 +238,10 @@ return view.extend({
 	clientEndpoint(s) {
 		const p = this.clientPeer(s);
 
-		return p ? `${p.endpoint_host}:${p.endpoint_port}` : '-';
+		if (!p) return '-';
+		const h = String(p.endpoint_host || '');
+
+		return `${h.indexOf(':') >= 0 ? `[${h}]` : h}:${p.endpoint_port}`;
 	},
 
 	clientUp(s) {
@@ -248,13 +251,19 @@ return view.extend({
 	clientStatus(s) {
 		if (s.disabled == '1') return set.status(false, _('Off'));
 		const up = this.clientUp(s);
+		const live = this.clientLive(s);
+		if (up && live && !+(live.latest_handshake || 0)) return set.status(false, _('No handshake yet'));
 		return set.status(up, up ? _('Up') : _('Down'));
 	},
 
-	clientHandshake(s) {
+	clientLive(s) {
 		const p = this.clientPeer(s);
-		const live = (this.live[s['.name']]?.peers || []).filter((x) => x.public_key == p?.public_key)[0];
-		return wg.handshake(live?.latest_handshake);
+
+		return (this.live[s['.name']]?.peers || []).filter((x) => x.public_key == p?.public_key)[0];
+	},
+
+	clientHandshake(s) {
+		return wg.handshake(this.clientLive(s)?.latest_handshake);
 	},
 
 	clientDevices() {

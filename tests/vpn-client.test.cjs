@@ -99,10 +99,11 @@ function world(confs, opts = {}) {
 	env.data.ifaces = async () => [ { interface: 'wan', up: true, 'ipv4-address': [ { address: '203.0.113.9', mask: 24 } ] } ];
 	if (opts.known) env.data.knownClients = async () => opts.known;
 	env.set = load('cortex/set.js');
+	env.wan = {};
 	const wg = env.wg = load('cortex/wg.js');
 	const view = load('view/cortex/set/vpn.js');
 
-	return { confs, wg, uci, document, window,
+	return { confs, wg, uci, document, window, load,
 		async open() { document.body.append(view.render(await view.load())); },
 		text: () => document.body.textContent,
 		button: (label, n = 0) => [ ...document.querySelectorAll('button') ].filter((b) => b.textContent === label)[n],
@@ -228,7 +229,10 @@ test('kill switch stays when the tunnel is disabled or its interface is missing'
 	const iface = w.sec('network', id);
 	const table = iface.cortex_table, prio = +iface.cortex_prio;
 	/* disabled */
-	iface.disabled = '1';
+	w.wg.saveClient({ id, name: 'Provider', networks: [ 'lan' ], enabled: false, killswitch: true });
+	assert.equal(w.sec('network', id).disabled, '1');
+	assert.ok(w.confs.network.some((r) => r['.type'] === 'rule6' && r.action === 'unreachable' && r.in === 'lan'));
+	assert.ok(w.confs.firewall.some((r) => r['.type'] === 'rule' && r.cortex_vpn === id && r.dest === 'wan' && r.family === 'ipv6'));
 	assert.ok(w.confs.network.some((r) => r['.type'] === 'rule' && r.action === 'unreachable' && r.in === 'lan'));
 	assert.ok(w.confs.firewall.some((r) => r['.type'] === 'rule' && r.cortex_vpn === id && r.dest === 'wan' && r.family === 'ipv4'));
 	/* interface and its route vanish, as when the tunnel fails to come up */
@@ -335,7 +339,7 @@ test('page lists clients, imports in a drawer, hides keys on edit and warns on r
 	await w.open();
 	assert.match(w.text(), /Provider/);
 	assert.match(w.text(), /vpn\.example\.com:51820/);
-	assert.match(w.text(), /Up/);
+	assert.match(w.text(), /No handshake yet/);
 	await w.click('Import VPN');
 	assert.ok(w.field('WireGuard configuration'), 'paste field exists');
 	assert.equal(w.checkbox('Kill switch').checked, true, 'kill switch is on by default');
@@ -367,4 +371,86 @@ test('editing a client keeps its owned reservation and replaces only its owned s
 	assert.ok(w.confs.network.some((r) => r['.type'] === 'rule' && r.in === 'lan' && r.cortex_vpn === id));
 	assert.ok(!w.confs.network.some((r) => r['.type'] === 'rule' && r.src === '192.168.7.60/32'));
 	assert.ok(w.sec('dhcp', hostSid) === undefined);
+});
+
+const save = (w, o) => w.wg.saveClient({ name: 'Provider', text: CONFIG, networks: [], devices: [], enabled: true, killswitch: true, ...o });
+const MAC2 = 'AA:BB:CC:DD:EE:02';
+
+test('parser drops comments after a value', () => {
+	const p = world(base()).wg.parseConfig(CONFIG.replace(`PublicKey = ${PUB}`, `PublicKey = ${PUB} # US server`));
+	assert.equal(p.peer.publicKey, PUB);
+});
+
+test('a tunnel address inside a local network or VPN server network is refused', () => {
+	const confs = base();
+	confs.network.push({ '.name': 'wg0', '.type': 'interface', proto: 'wireguard', listen_port: '51820', addresses: [ '192.168.9.1/24' ] });
+	for (const a of [ '192.168.7.5/24', '192.168.7.5/32', '192.168.9.5/32' ]) {
+		const w = world(confs);
+		assert.throws(() => save(w, { networks: [ 'lan' ], text: CONFIG.replace('10.7.0.2/32', a) }), /overlaps a network/);
+		assert.equal(w.owned('ewvpn_1').length, 0);
+	}
+	/* providers give every customer the same address, so two clients may share one */
+	const w = world(base());
+	w.confs.network.push({ '.name': 'iot', '.type': 'interface', proto: 'static', ipaddr: '192.168.8.1', netmask: '255.255.255.0' });
+	w.confs.firewall[0].network.push('iot');
+	save(w, { networks: [ 'lan' ] });
+	assert.equal(save(w, { networks: [ 'iot' ] }), 'ewvpn_2');
+});
+
+test('a device and its network cannot be in two VPN clients', () => {
+	const a = world(base());
+	save(a, { networks: [ 'lan' ] });
+	assert.throws(() => save(a, { devices: [ { mac: MAC } ] }), /network of .* already selected/);
+	const b = world(base());
+	save(b, { devices: [ { mac: MAC } ] });
+	assert.throws(() => save(b, { networks: [ 'lan' ] }), /already selected in another VPN client/);
+});
+
+test('two devices with one address are refused and nothing is staged', () => {
+	const w = world({ ...base(), dhcp: [] });
+	assert.throws(() => save(w, { devices: [ { mac: MAC, ip: '192.168.7.60' }, { mac: MAC2, ip: '192.168.7.60' } ] }), /same address/);
+	assert.equal(w.owned('ewvpn_1').length, 0);
+});
+
+test('a client with ListenPort is not listed as a VPN server', () => {
+	const w = world(base());
+	const id = save(w, { networks: [ 'lan' ], text: CONFIG.replace('MTU = 1420', 'ListenPort = 51821') });
+	assert.equal(w.sec('network', id).listen_port, '51821');
+	assert.deepEqual(w.wg.servers(), []);
+});
+
+test('only a valid host name goes into the reservation', () => {
+	const w = world({ ...base(), dhcp: [] });
+	save(w, { devices: [ { mac: MAC, ip: '192.168.7.60', name: 'iPad Air' }, { mac: MAC2, ip: '192.168.7.61', name: 'Phone' } ] });
+	assert.deepEqual(w.confs.dhcp.map((h) => [ h.ip, h.name ]), [ [ '192.168.7.60', undefined ], [ '192.168.7.61', 'Phone' ] ]);
+});
+
+test('a zone name that leftover rules mention is not reused, and an edit keeps its own', () => {
+	const w = world(base());
+	const id = save(w, { networks: [ 'lan' ] });
+	const zone = () => w.confs.firewall.find((x) => x['.type'] === 'zone' && x.cortex_vpn)?.name;
+	w.confs.firewall.push({ '.name': 'mine', '.type': 'forwarding', src: 'vpn_1', dest: 'lan' });
+	w.wg.saveClient({ id, name: 'Renamed', networks: [ 'lan' ], enabled: true, killswitch: true });
+	assert.equal(zone(), 'vpn_1');
+	w.wg.removeClient(id);
+	save(w, { networks: [ 'lan' ] });
+	assert.equal(zone(), 'vpn_1_2');
+});
+
+test('IPv6 endpoints are shown in brackets, and a handshake means Up', async () => {
+	const w = world(base(), { live: { ewvpn_1: { peers: [ { public_key: PUB, latest_handshake: 1700000000 } ] } } });
+	save(w, { networks: [ 'lan' ], text: CONFIG.replace('vpn.example.com:51820', '[2001:db8::1]:51820') });
+	await w.open();
+	assert.match(w.text(), /\[2001:db8::1\]:51820/);
+	assert.match(w.text(), /Up/);
+	assert.doesNotMatch(w.text(), /No handshake yet/);
+});
+
+test('moving the LAN moves the VPN rules with the reservations', () => {
+	const w = world({ ...base(), dhcp: [] });
+	const id = save(w, { devices: [ { mac: MAC, ip: '192.168.7.60', name: 'Phone' } ] });
+	w.load('cortex/wifiwan.js').stageMove('lan', { offset: 256, address: '192.168.8.1', cidr: '192.168.8.0/24', netmask: '255.255.255.0' });
+	assert.equal(w.confs.dhcp[0].ip, '192.168.8.60');
+	const src = w.confs.network.filter((r) => r['.type'] === 'rule' && r.cortex_vpn === id).map((r) => r.src);
+	assert.ok(src.length >= 3 && src.every((s) => s === '192.168.8.60/32'));
 });
