@@ -386,6 +386,9 @@ test('objects.js enforces read-only UI and blocks edit()', async () => {
 test('policytable.js enforces read-only UI, blocks edit/create, and keeps UPnP inspection readable', async () => {
 	const h = createHarness({
 		menuTree: makeMenuTree(['admin', 'settings', 'policy', 'table'], { satisfied: true, readonly: true }),
+		uciSections: (cfg, type) => (cfg === 'network' && type === 'rule')
+			? [ { '.name': 'r1', name: 'Port rule', sport: '443', uidrange: '1000-2000', dest: '10.0.0.0/24' } ]
+			: [],
 		rpcHandler: (object, method) => async () => {
 			if (object === 'luci.upnp' && method === 'get_status') return { rules: [] };
 			return {};
@@ -396,6 +399,8 @@ test('policytable.js enforces read-only UI, blocks edit/create, and keeps UPnP i
 	const m = await fw.load();
 	const root = pt.render([ m, { rules: [] }, false, false ]);
 	assert.ok(root.querySelector('[data-readonly-note="1"]'));
+	assert.match(root.textContent, /sport 443/);
+	assert.match(root.textContent, /uid 1000-2000/);
 	assert.equal(buttonTexts(root).some((t) => /Create|New/.test(t)), false);
 	pt.create();
 	pt.host(null);
@@ -814,7 +819,7 @@ test('vpn.js enforces read-only UI and blocks server/peer/client creation and ed
 		peersOf: () => [],
 		handshake: () => null,
 		clients: () => [ { '.name': 'wg1', name: 'Exit Node', endpoint_host: 'vpn.example', endpoint_port: '51820' } ],
-		clientIfaces: () => [ { '.name': 'wg2', cortex_name: 'Remote office', cortex_networks: [ 'lan' ], cortex_devices: [ 'AA:BB:CC:DD:EE:FF' ] } ],
+		clientIfaces: () => [ { '.name': 'wg2', cortex_name: 'Remote office', cortex_networks: [ 'lan' ], cortex_devices: [ 'AA:BB:CC:DD:EE:FF' ], cortex_killswitch: '0', private_key: 'VPN-CLIENT-KEY', preshared_key: 'VPN-CLIENT-PSK' } ],
 		clientNetworks: () => [],
 		clientStatus: () => 'Connected',
 		clientEndpoint: () => 'vpn.example:51820',
@@ -835,7 +840,13 @@ test('vpn.js enforces read-only UI and blocks server/peer/client creation and ed
 	assert.equal(buttonTexts(root).includes('Import VPN'), false);
 	assert.match(root.textContent, /vpn\.example\.com/);
 	assert.match(root.textContent, /10\.8\.0\.1/);
+	assert.match(root.textContent, /Remote office/);
+	assert.match(root.textContent, /AA:BB:CC:DD:EE:FF/);
+	assert.match(root.textContent, /Kill switch/);
+	assert.match(root.textContent, /FFOff/);
 	assert.doesNotMatch(root.textContent, /VPN-PRIVATE-KEY/);
+	assert.doesNotMatch(root.textContent, /VPN-CLIENT-KEY/);
+	assert.doesNotMatch(root.textContent, /VPN-CLIENT-PSK/);
 	vpn.editServer({ id: 'wg0' });
 	vpn.createPeer('wg0');
 	vpn.editPeer('wg0', { id: 'p1' });

@@ -245,7 +245,7 @@ return view.extend({
 					name: s.name || (s.priority != null ? _('Priority %s').format(s.priority) : _('Routing rule')),
 					priority: s.priority, label: s.name, version: family === 'rule6' ? 'IPv6' : 'IPv4', enabled: s.disabled != '1', action,
 					proto: s.ipproto || _('All'), srcZone: '', src: list(s.src), dstZone: '', dst: list(s.dest),
-					dport: list(s.dport || s.dest_port), mark: s.mark || '',
+					dport: list(s.dport || s.dest_port), sport: list(s.sport || s.source_port), uidrange: s.uidrange || '', mark: s.mark || '',
 					iface: [s.in && _('From %s').format(data.netLabel(s.in)),
 						s.out && _('To %s').format(data.netLabel(s.out))].filter(Boolean).join(' · '),
 					open: () => this.editPbr(s) });
@@ -417,7 +417,11 @@ return view.extend({
 				[ _('Action'), r => r.action ],
 				...(!this.writable ? [ [ _('Mark'), r => r.mark || '-' ] ] : []),
 				[ _('Protocol'), r => r.proto ],
-				[ _('Destination port'), r => many(r.dport) ]
+				[ _('Destination port'), r => many(r.dport) ],
+				...(!this.writable ? [
+					[ _('Source port'), r => many(r.sport) ],
+					[ _('UID range'), r => r.uidrange || '-' ]
+				] : [])
 			], shown, this.writable ? (r => r.open()) : null, typed.length ? _('No matching routing rules.') : _('No routing rules configured.')) ])
 			: upnpView ? E('div', { role: 'region', 'aria-label': _('UPnP leases') }, [ set.table([
 				[ _('Description'), (r) => E('span', {}, [ r.name ]) ],
@@ -433,7 +437,8 @@ return view.extend({
 				...(!this.writable ? [
 					[ _('Mark'), (r) => r.mark || '-' ],
 					[ _('Route details'), (r) => r.type == 'route' ? [ r.via && _('via %s').format(r.via), r.table && _('table %s').format(r.table),
-						r.metric !== '' && r.metric != null && _('metric %s').format(r.metric), r.source && _('from %s').format(r.source) ].filter(Boolean).join(' · ') || '-' : '-' ]
+						r.metric !== '' && r.metric != null && _('metric %s').format(r.metric), r.source && _('from %s').format(r.source) ].filter(Boolean).join(' · ') || '-' :
+						r.type == 'pbr' ? [ r.sport.length && _('sport %s').format(r.sport.join(', ')), r.uidrange && _('uid %s').format(r.uidrange) ].filter(Boolean).join(' · ') || '-' : '-' ]
 				] : []),
 				[ _('Protocol'), (r) => r.proto || '-' ],
 				[ _('Source Zone'), (r) => r.srcZone || '-' ],
