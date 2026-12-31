@@ -405,6 +405,8 @@ function saveClient(o) {
 	const otherMacs = new Set(others.flatMap((s) => list(s.cortex_devices)).map(normMac));
 	const otherHosts = new Set(others.flatMap((s) => uci.sections('dhcp', 'host').filter((h) => h.cortex_vpn === s['.name']).flatMap((h) => list(h.mac).map(normMac))));
 
+	const otherIps = new Set([ ...otherMacs, ...otherHosts ].map((m) => String(hostFor(m)?.ip || '')).filter(Boolean));
+
 	const netInfo = [], allSubnets = [], zoneNames = new Set();
 	for (const n of networks) {
 		if (otherNets.has(n)) fail(_('Network "%s" is already selected in another VPN client.').format(n));
@@ -437,6 +439,10 @@ function saveClient(o) {
 			fail(_('Device %s in a selected network is already selected in another VPN client.').format(mac));
 	}
 
+	/* sections of a VPN client whose interface was deleted outside EasyWRT */
+	const live = new Set(clientIfaces().map((s) => s['.name']));
+	const orphan = (s) => !!s.cortex_vpn && s.cortex_vpn !== id && !live.has(s.cortex_vpn);
+
 	const devInfo = [], seenIp = new Set();
 	for (const d of devices) {
 		if (otherMacs.has(d.mac) || otherHosts.has(d.mac))
@@ -448,7 +454,7 @@ function saveClient(o) {
 			if (!host.ip || !data.IP4.test(String(host.ip)))
 				fail(_('The DHCP reservation for %s has no IPv4 address. Give it one in DHCP first.').format(d.name || d.mac));
 			ip = String(host.ip);
-			createHost = host.cortex_vpn === id;
+			createHost = host.cortex_vpn === id || (orphan(host) && list(host.mac).length == 1);
 		}
 		else {
 			ip = String(d.ip || '');
@@ -464,12 +470,14 @@ function saveClient(o) {
 		const net = localIfaces.find((s) => isCovered(ip, v4Subnets(s)));
 		if (net && otherNets.has(net['.name']))
 			fail(_('The network of %s is already selected in another VPN client.').format(d.name || d.mac));
+		if (otherIps.has(ip)) fail(_('The address %s is already used by a device in another VPN client.').format(ip));
 		if (seenIp.has(ip)) fail(_('Two selected devices have the same address %s. Reconnect them, then try again.').format(ip));
 		seenIp.add(ip);
 		const zone = net ? set.zoneOf(net['.name']) : null;
 		if (!zone) fail(_('The device %s is not in a firewall zone.').format(d.name || d.mac));
 		const covered = isCovered(ip, allSubnets);
-		devInfo.push({ ...d, ip, host, createHost, zone, covered });
+		/* an existing reservation keeps its own name, or none; the picker label is not one */
+		devInfo.push({ ...d, hostName: host ? String(host.name || '') : d.name, ip, host, createHost, zone, covered });
 		zoneNames.add(zone.name);
 	}
 
@@ -483,6 +491,19 @@ function saveClient(o) {
 	const oldZone = uci.sections('firewall', 'zone').find((z) => z.cortex_vpn === id)?.name;
 
 	removeClient(id);
+
+	/* Leftover rules of a deleted client would run first and block what this client
+	 * selects, so it takes them over. The rest stay: they still protect their devices, and
+	 * a reservation that lists several devices is left as it is. */
+	const macs = devInfo.map((d) => d.mac), srcs = devInfo.map((d) => `${d.ip}/32`);
+	/* a network's IPv6 reject names its device, or only the zone when all of it is selected */
+	const net6 = (s) => s.family == 'ipv6' && !s.src_mac &&
+		netInfo.some((n) => s.src == n.zone.name && (s.device ? s.device == n.iface.device : n.wholeZone));
+	for (const c of [ 'network', 'firewall', 'dhcp' ])
+		for (const s of uci.sections(c).filter(orphan))
+			if ((c == 'firewall' && net6(s)) || networks.indexOf(s['in']) >= 0 || srcs.indexOf(s.src) >= 0 || allSubnets.indexOf(s.src_ip) >= 0 ||
+			    list(s.src_mac).concat(c == 'dhcp' && list(s.mac).length == 1 ? list(s.mac) : []).some((m) => macs.indexOf(normMac(m)) >= 0))
+				uci.remove(c, s['.name']);
 
 	const put = (conf, sid, k, v) => set.put(conf, sid, k, v);
 
@@ -597,7 +618,9 @@ function saveClient(o) {
 
 	for (const n of netInfo) {
 		if (killswitch) for (const cidr of n.subnets) reject('ipv4', n.zone.name, { src_ip: cidr });
+		/* in a shared zone, match the network's device: the other networks keep IPv6 */
 		if (block6 && n.wholeZone) reject('ipv6', n.zone.name, {});
+		else if (block6 && n.iface.device) reject('ipv6', n.zone.name, { device: n.iface.device, direction: 'in' });
 	}
 	for (const d of devInfo.filter((x) => !x.covered)) {
 		if (killswitch) reject('ipv4', d.zone.name, { src_mac: d.mac });
@@ -613,7 +636,7 @@ function saveClient(o) {
 		put('dhcp', hs, 'mac', d.mac);
 		put('dhcp', hs, 'ip', d.ip);
 		/* dnsmasq rejects a host name like "iPad Air" */
-		if (data.HOSTNAME.test(d.name)) put('dhcp', hs, 'name', d.name);
+		if (data.HOSTNAME.test(d.hostName)) put('dhcp', hs, 'name', d.hostName);
 		/* OpenWrt ignores a host's dhcp_option unless it has a networkid. With the
 		 * client and kill switch both off, the VPN's DNS server is out of reach. */
 		if (dns4.length && block6) {
