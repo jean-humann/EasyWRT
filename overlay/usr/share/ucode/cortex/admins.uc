@@ -1986,6 +1986,17 @@ export function ssh_key_delete(args, overrides) {
 	};
 };
 
+function lan_option_value_matches(opt, val, lan) {
+	if (!lan || type(val) != 'string')
+		return false;
+	let v = trim(val);
+	if (!length(v))
+		return false;
+	if (opt == 'Interface')
+		return v == lan.name;
+	return list_contains(lan.devices, v);
+}
+
 export function ssh_settings_set(args, overrides, done) {
 	let d = resolve_deps(overrides);
 	let c = d.cursor();
@@ -2010,67 +2021,203 @@ export function ssh_settings_set(args, overrides, done) {
 		return reply({ ok: false, error: step.error });
 
 	let cur = load_dropbear_settings(c);
-	let next_enable = args?.enable != null ? parse_uci_bool(args.enable, cur.enable) : cur.enable;
-	let next_pw = args?.password_auth != null ? parse_uci_bool(args.password_auth, cur.password_auth) : cur.password_auth;
-	let next_root_pw = args?.root_password_auth != null ? parse_uci_bool(args.root_password_auth, cur.root_password_auth) : cur.root_password_auth;
-	let next_lan_only = args?.lan_only != null ? parse_uci_bool(args.lan_only, cur.lan_only) : cur.lan_only;
+	let has_enable = args?.enable != null;
+	let want_enable = has_enable ? parse_uci_bool(args.enable, cur.enable) : false;
+	let has_pw = args?.password_auth != null;
+	let want_pw = has_pw ? parse_uci_bool(args.password_auth, cur.password_auth) : false;
+	let has_root = args?.root_password_auth != null;
+	let want_root = has_root ? parse_uci_bool(args.root_password_auth, cur.root_password_auth) : false;
+	let has_lan = args?.lan_only != null;
+	let want_lan = has_lan ? parse_uci_bool(args.lan_only, cur.lan_only) : false;
 	let replace_interface = is_bool_true(args?.replace_interface);
 
-	if (next_enable && (!next_pw || !next_root_pw)) {
-		let entries = read_authorized_keys(d.authorized_keys_path, d);
-		if (entries == null)
-			return reply({ ok: false, error: 'unsafe_authorized_keys' });
-		if (length(usable_authorized_keys(entries, d)) == 0)
-			return reply({ ok: false, error: 'ssh_lockout_no_keys' });
+	let plans = [];
+	function add_plan(name, old, s) {
+		let p = {
+			name: name,
+			old: old,
+			created: false,
+			writes: {},
+			enable: s.enable,
+			password_auth: s.password_auth,
+			root_password_auth: s.root_password_auth,
+			lan_only: s.lan_only,
+			interface: s.interface,
+			interface_option: s.interface_option
+		};
+		push(plans, p);
+		return p;
+	}
+	if (length(cur.sections)) {
+		for (let s in cur.sections)
+			add_plan(s.sec_name, c.get_all(DROPBEAR_CONF, s.sec_name), s);
+	} else {
+		add_plan(null, null, {
+			enable: true,
+			password_auth: true,
+			root_password_auth: true,
+			lan_only: false,
+			interface: '',
+			interface_option: 'Interface'
+		});
 	}
 
-	let next_iface = cur.interface;
-	let interface_change = false;
-	if (args?.lan_only != null) {
-		let differs = next_lan_only != cur.lan_only;
-		for (let s in (cur.sections ?? []))
-			if (s.lan_only != next_lan_only)
-				differs = true;
-		if (differs) {
-			if (next_lan_only) {
-				let custom = false;
-				for (let s in (cur.sections ?? []))
-					if (length(s.interface) && !s.lan_only)
-						custom = true;
-				if (custom && !replace_interface)
-					return reply({ ok: false, error: 'custom_interface_conflict' });
-				let lan = resolve_lan_network(c, null, d);
-				if (!lan)
-					return reply({ ok: false, error: 'lan_interface_missing' });
-				next_iface = lan.name;
-			} else {
-				next_iface = '';
+	function record(p, opt, val) {
+		let old_raw = p.old ? p.old[opt] : null;
+		if (old_raw == null)
+			old_raw = null;
+		if (!(opt in p.writes))
+			p.writes[opt] = { old: old_raw, val: val };
+		else
+			p.writes[opt].val = val;
+		if (p.writes[opt].val == null && p.writes[opt].old == null)
+			delete p.writes[opt];
+		else if (p.writes[opt].val != null && p.writes[opt].old != null && p.writes[opt].val == p.writes[opt].old)
+			delete p.writes[opt];
+	}
+
+	if (has_enable) {
+		if (!want_enable) {
+			for (let p in plans) {
+				if (p.enable) {
+					p.enable = false;
+					record(p, 'enable', '0');
+				}
 			}
-			interface_change = true;
+		} else {
+			let any_enabled = false;
+			for (let p in plans)
+				if (p.enable)
+					any_enabled = true;
+			if (!any_enabled) {
+				let p = plans[0];
+				p.enable = true;
+				record(p, 'enable', '1');
+			}
 		}
 	}
 
-	let targets = [];
-	for (let s in (cur.sections ?? []))
-		push(targets, { name: s.sec_name, old: c.get_all(DROPBEAR_CONF, s.sec_name) });
-	if (!length(targets)) {
-		let name = c.add(DROPBEAR_CONF, 'dropbear');
-		push(targets, { name: name, old: null });
+	let primary = null;
+	for (let p in plans)
+		if (p.enable) {
+			primary = p;
+			break;
+		}
+
+	function apply_password(opt, field, want) {
+		if (!want) {
+			for (let p in plans) {
+				if (p.enable && p[field]) {
+					p[field] = false;
+					record(p, opt, 'off');
+				}
+			}
+		} else if (primary && !primary[field]) {
+			primary[field] = true;
+			record(primary, opt, 'on');
+		}
 	}
-	for (let t in targets) {
-		c.set(DROPBEAR_CONF, t.name, 'enable', next_enable ? '1' : '0');
-		c.set(DROPBEAR_CONF, t.name, 'PasswordAuth', next_pw ? 'on' : 'off');
-		c.set(DROPBEAR_CONF, t.name, 'RootPasswordAuth', next_root_pw ? 'on' : 'off');
-		if (interface_change) {
-			if (length(next_iface)) {
-				c.delete(DROPBEAR_CONF, t.name, 'DirectInterface');
-				c.set(DROPBEAR_CONF, t.name, 'Interface', next_iface);
-			} else {
-				c.delete(DROPBEAR_CONF, t.name, 'Interface');
-				c.delete(DROPBEAR_CONF, t.name, 'DirectInterface');
+	if (has_pw)
+		apply_password('PasswordAuth', 'password_auth', want_pw);
+	if (has_root)
+		apply_password('RootPasswordAuth', 'root_password_auth', want_root);
+
+	if (has_lan) {
+		if (want_lan) {
+			let custom = false;
+			for (let p in plans)
+				if (p.enable && length(p.interface) && !p.lan_only)
+					custom = true;
+			if (custom && !replace_interface)
+				return reply({ ok: false, error: 'custom_interface_conflict' });
+			let lan = resolve_lan_network(c, null, d);
+			if (!lan)
+				return reply({ ok: false, error: 'lan_interface_missing' });
+			for (let p in plans) {
+				if (!p.enable || p.lan_only)
+					continue;
+				if (p.interface != lan.name) {
+					p.interface = lan.name;
+					record(p, 'Interface', lan.name);
+				}
+				if (p.old && p.old.DirectInterface != null)
+					record(p, 'DirectInterface', null);
+				p.interface_option = 'Interface';
+				p.lan_only = true;
+			}
+		} else {
+			let lan = resolve_lan_network(c);
+			if (lan) {
+				for (let p in plans) {
+					if (!p.enable || !p.lan_only)
+						continue;
+					let old_iface = p.old ? p.old.Interface : null;
+					let old_direct = p.old ? p.old.DirectInterface : null;
+					let removed = false;
+					let iface_is_lan = old_iface != null && lan_option_value_matches('Interface', old_iface, lan);
+					let direct_is_lan = old_direct != null && lan_option_value_matches('DirectInterface', old_direct, lan);
+					if (iface_is_lan) {
+						record(p, 'Interface', null);
+						removed = true;
+					}
+					if (direct_is_lan) {
+						record(p, 'DirectInterface', null);
+						removed = true;
+					}
+					if (removed) {
+						p.lan_only = false;
+						if (old_direct != null && !direct_is_lan) {
+							p.interface = trim('' + old_direct);
+							p.interface_option = 'DirectInterface';
+						} else if (old_iface != null && !iface_is_lan) {
+							p.interface = trim('' + old_iface);
+							p.interface_option = 'Interface';
+						} else {
+							p.interface = '';
+							p.interface_option = 'Interface';
+						}
+					}
+				}
 			}
 		}
 	}
+
+	let enabled_after = filter(plans, (p) => p.enable);
+	if (length(enabled_after)) {
+		let root_login = false;
+		for (let p in enabled_after)
+			if (p.password_auth && p.root_password_auth)
+				root_login = true;
+		if (!root_login) {
+			let entries = read_authorized_keys(d.authorized_keys_path, d);
+			if (entries == null)
+				return reply({ ok: false, error: 'unsafe_authorized_keys' });
+			if (length(usable_authorized_keys(entries, d)) == 0)
+				return reply({ ok: false, error: 'ssh_lockout_no_keys' });
+		}
+	}
+
+	let wrote_any = false;
+	for (let p in plans) {
+		let has_writes = false;
+		for (let opt, w in p.writes)
+			has_writes = true;
+		if (!has_writes)
+			continue;
+		if (p.name == null) {
+			p.name = c.add(DROPBEAR_CONF, 'dropbear');
+			p.created = true;
+		}
+		for (let opt, w in p.writes) {
+			if (w.val == null)
+				c.delete(DROPBEAR_CONF, p.name, opt);
+			else
+				c.set(DROPBEAR_CONF, p.name, opt, w.val);
+		}
+		wrote_any = true;
+	}
+	if (!wrote_any)
+		return reply({ ok: true, settings: public_ssh_settings(load_dropbear_settings(c)) });
 
 	if (!c.commit(DROPBEAR_CONF)) {
 		if (type(c.revert) == 'function')
@@ -2087,16 +2234,16 @@ export function ssh_settings_set(args, overrides, done) {
 	}
 
 	function restore_sections() {
-		for (let t in targets) {
-			if (!t.old) {
-				c.delete(DROPBEAR_CONF, t.name);
-			} else {
-				for (let opt in [ 'enable', 'PasswordAuth', 'RootPasswordAuth', 'Interface', 'DirectInterface' ]) {
-					if (t.old[opt] == null)
-						c.delete(DROPBEAR_CONF, t.name, opt);
-					else
-						c.set(DROPBEAR_CONF, t.name, opt, t.old[opt]);
-				}
+		for (let p in plans) {
+			if (p.created) {
+				c.delete(DROPBEAR_CONF, p.name);
+				continue;
+			}
+			for (let opt, w in p.writes) {
+				if (w.old == null)
+					c.delete(DROPBEAR_CONF, p.name, opt);
+				else
+					c.set(DROPBEAR_CONF, p.name, opt, w.old);
 			}
 		}
 	}

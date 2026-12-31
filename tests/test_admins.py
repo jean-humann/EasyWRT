@@ -1604,7 +1604,7 @@ print(sprintf('%J', {{
             self.assertEqual(out['add1_dup'], {'ok': False, 'error': 'duplicate_key'})
 
             self.assertTrue(out['harden_ok']['ok'])
-            self.assertEqual(out['uci_after_harden']['enable'], '1')
+            self.assertNotIn('enable', out['uci_after_harden'])
             self.assertEqual(out['uci_after_harden']['PasswordAuth'], 'off')
             self.assertEqual(out['uci_after_harden']['RootPasswordAuth'], 'off')
             self.assertEqual(out['uci_after_harden']['Interface'], 'mgmt')
@@ -2117,6 +2117,160 @@ print(sprintf('%J', {{
             self.assertTrue(out['unsupported_off']['ok'])
             self.assertEqual(out['after_off'], ['0', '0'])
             self.assertEqual(out['detect_fail_pw_off'], {'ok': False, 'error': 'ssh_lockout_no_keys'})
+
+    def test_ssh_settings_per_section_changes_and_exact_rollback(self):
+        k1 = self._make_ssh_key('ssh-ed25519', seed=51, comment='one@host')
+        with tempfile.TemporaryDirectory() as tmp:
+            auth_keys = Path(tmp) / 'authorized_keys'
+            auth_keys.write_text(k1['line'] + '\n')
+            auth_keys.chmod(0o600)
+            out = self.run_ucode(f'''
+let sid = 'sid_root_main_000000000000000001';
+let pw = 'RootPass123!';
+let root_login = {{ '.name': 'root_login', '.type': 'login', username: 'root', password: '$p$root', read: ['*'], write: ['*'] }};
+let nets = [
+    {{ '.name': 'lan', '.type': 'interface', device: 'br-lan', proto: 'static' }},
+    {{ '.name': 'wan', '.type': 'interface', device: 'eth0', proto: 'dhcp' }}
+];
+function env(db, opts) {{
+    let o = opts ?? {{}};
+    o.authorized_keys_path = {json.dumps(str(auth_keys))};
+    o.authorized_keys_uid = {os.getuid()};
+    o.uci = {{ rpcd: [ root_login ], 'easywrt-admins': [], dropbear: db, network: nets }};
+    return make_env(o);
+}}
+function snap(e) {{ return sprintf('%J', e.store.data.dropbear); }}
+function call(e, extra) {{
+    let a = {{ ubus_rpc_session: sid, current_password: pw }};
+    for (let k, v in extra) a[k] = v;
+    return admins.ssh_settings_set(a, e.deps);
+}}
+
+// Two sections: disabled second must never be touched by settings writes.
+let e1 = env([
+    {{ '.name': 'db0', '.type': 'dropbear', enable: '1', PasswordAuth: 'on', RootPasswordAuth: 'on', Port: '2222' }},
+    {{ '.name': 'db1', '.type': 'dropbear', enable: '0', PasswordAuth: 'on', RootPasswordAuth: 'on', Interface: 'wan', Port: '2223' }}
+]);
+let b1 = snap(e1);
+let noop1 = call(e1, {{ enable: true, password_auth: true, root_password_auth: true }});
+let a1_noop = snap(e1);
+let off_pw = call(e1, {{ password_auth: false }});
+let a1_pw = snap(e1);
+let off_root = call(e1, {{ root_password_auth: false }});
+let a1_root = snap(e1);
+let disable1 = call(e1, {{ enable: false }});
+let a1_disable = snap(e1);
+let db1_after_disable = {{ ...e1.store.data.dropbear[1] }};
+let e1_reloads = e1.get_dropbear_reloads();
+
+// Two enabled key-only sections: password_auth/root_password_auth true only touches primary.
+let e2 = env([
+    {{ '.name': 'db0', '.type': 'dropbear', enable: '1', PasswordAuth: 'off', RootPasswordAuth: 'off', Port: '2222' }},
+    {{ '.name': 'db2', '.type': 'dropbear', enable: '1', PasswordAuth: 'off', RootPasswordAuth: 'off', Interface: 'wan', Port: '2224' }}
+]);
+let b2 = snap(e2);
+let pw_on = call(e2, {{ password_auth: true }});
+let a2_pw = snap(e2);
+let root_on = call(e2, {{ root_password_auth: true }});
+let a2_root = snap(e2);
+
+// All disabled: enable=true enables only the first, leaves the rest disabled.
+let e3 = env([
+    {{ '.name': 'db0', '.type': 'dropbear', enable: '0', PasswordAuth: 'on', RootPasswordAuth: 'on', Port: '2222' }},
+    {{ '.name': 'db1', '.type': 'dropbear', enable: '0', PasswordAuth: 'on', RootPasswordAuth: 'on', Interface: 'wan', Port: '2223' }}
+]);
+let b3 = snap(e3);
+let enable_first = call(e3, {{ enable: true }});
+let a3 = snap(e3);
+
+// Three sections: custom disabled second, key-only custom second enabled section, LAN replacement.
+let e4 = env([
+    {{ '.name': 'db0', '.type': 'dropbear', enable: '1', PasswordAuth: 'on', RootPasswordAuth: 'on', Port: '2222' }},
+    {{ '.name': 'db1', '.type': 'dropbear', enable: '0', PasswordAuth: 'on', RootPasswordAuth: 'on', Interface: 'wan', Port: '2223' }},
+    {{ '.name': 'db2', '.type': 'dropbear', enable: '1', PasswordAuth: 'off', RootPasswordAuth: 'off', Interface: 'wan', Port: '2224' }}
+]);
+let b4 = snap(e4);
+let lan_conflict = call(e4, {{ lan_only: true }});
+let a4_conflict = snap(e4);
+let lan_replace = call(e4, {{ lan_only: true, replace_interface: true }});
+let a4_replace = snap(e4);
+
+// lan_only=false removes LAN restrictions only; custom and disabled sections stay untouched.
+let e5 = env([
+    {{ '.name': 'db0', '.type': 'dropbear', enable: '1', PasswordAuth: 'on', RootPasswordAuth: 'on', Interface: 'lan', Port: '2222' }},
+    {{ '.name': 'db1', '.type': 'dropbear', enable: '0', PasswordAuth: 'on', RootPasswordAuth: 'on', Interface: 'lan', Port: '2223' }},
+    {{ '.name': 'db2', '.type': 'dropbear', enable: '1', PasswordAuth: 'on', RootPasswordAuth: 'on', Interface: 'wan', Port: '2224' }}
+]);
+let b5 = snap(e5);
+let lan_off = call(e5, {{ lan_only: false }});
+let a5 = snap(e5);
+
+// Reload failure restores exactly the options written, leaving disabled sections untouched.
+let e6 = env([
+    {{ '.name': 'db0', '.type': 'dropbear', enable: '1', PasswordAuth: 'on', RootPasswordAuth: 'on', Port: '2222' }},
+    {{ '.name': 'db1', '.type': 'dropbear', enable: '1', PasswordAuth: 'off', RootPasswordAuth: 'off', Port: '2224' }},
+    {{ '.name': 'db2', '.type': 'dropbear', enable: '0', PasswordAuth: 'on', RootPasswordAuth: 'on', Interface: 'wan', Port: '2223' }}
+], {{ dropbear_reload_results: [ false, true ] }});
+let b6 = snap(e6);
+let rollback = call(e6, {{ password_auth: false, root_password_auth: false, lan_only: true, replace_interface: true }});
+let a6 = snap(e6);
+
+print(sprintf('%J', {{
+    b1, a1_noop, noop1, off_pw, a1_pw, off_root, a1_root, disable1, a1_disable, db1_after_disable, e1_reloads,
+    b2, pw_on, a2_pw, root_on, a2_root,
+    b3, enable_first, a3,
+    b4, lan_conflict, a4_conflict, lan_replace, a4_replace,
+    b5, lan_off, a5,
+    b6, rollback, a6
+}}));
+''')
+            self.assertTrue(out['noop1']['ok'])
+            self.assertEqual(out['b1'], out['a1_noop'])
+            self.assertEqual(out['e1_reloads'], 3)
+            self.assertTrue(out['off_pw']['ok'])
+            cfg1_pw = json.loads(out['a1_pw'])
+            self.assertEqual(cfg1_pw[0]['PasswordAuth'], 'off')
+            self.assertEqual(cfg1_pw[1], json.loads(out['b1'])[1])
+            self.assertTrue(out['off_root']['ok'])
+            cfg1_root = json.loads(out['a1_root'])
+            self.assertEqual(cfg1_root[0]['RootPasswordAuth'], 'off')
+            self.assertEqual(cfg1_root[1], json.loads(out['b1'])[1])
+            self.assertTrue(out['disable1']['ok'])
+            cfg1_dis = json.loads(out['a1_disable'])
+            self.assertEqual(cfg1_dis[0]['enable'], '0')
+            self.assertEqual(out['db1_after_disable'], json.loads(out['b1'])[1])
+
+            self.assertTrue(out['pw_on']['ok'])
+            cfg2_pw = json.loads(out['a2_pw'])
+            self.assertEqual(cfg2_pw[0]['PasswordAuth'], 'on')
+            self.assertEqual(cfg2_pw[1]['PasswordAuth'], 'off')
+            self.assertTrue(out['root_on']['ok'])
+            cfg2_root = json.loads(out['a2_root'])
+            self.assertEqual(cfg2_root[0]['RootPasswordAuth'], 'on')
+            self.assertEqual(cfg2_root[1]['RootPasswordAuth'], 'off')
+
+            self.assertTrue(out['enable_first']['ok'])
+            cfg3 = json.loads(out['a3'])
+            self.assertEqual(cfg3[0]['enable'], '1')
+            self.assertEqual(cfg3[1], json.loads(out['b3'])[1])
+
+            self.assertEqual(out['lan_conflict'], {'ok': False, 'error': 'custom_interface_conflict'})
+            self.assertEqual(out['b4'], out['a4_conflict'])
+            self.assertTrue(out['lan_replace']['ok'])
+            cfg4 = json.loads(out['a4_replace'])
+            self.assertEqual(cfg4[0]['Interface'], 'lan')
+            self.assertEqual(cfg4[1], json.loads(out['b4'])[1])
+            self.assertEqual(cfg4[2]['Interface'], 'lan')
+            self.assertEqual(cfg4[2]['Port'], '2224')
+
+            self.assertTrue(out['lan_off']['ok'])
+            cfg5 = json.loads(out['a5'])
+            self.assertNotIn('Interface', cfg5[0])
+            self.assertEqual(cfg5[1], json.loads(out['b5'])[1])
+            self.assertEqual(cfg5[2], json.loads(out['b5'])[2])
+
+            self.assertEqual(out['rollback'], {'ok': False, 'error': 'reload_failed_restored'})
+            self.assertEqual(out['b6'], out['a6'])
 
     def test_ssh_restricted_key_options_not_usable_for_lockout(self):
         k1 = self._make_ssh_key('ssh-ed25519', seed=61, comment='one@host')
