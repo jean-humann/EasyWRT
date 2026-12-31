@@ -397,6 +397,29 @@ test('Devices only loads and calls Channel AI when the wifi/chanai routes are pe
   assert.equal(present.chanaiCalls.length, 1);
 });
 
+test('Devices settings show unavailable when the network config fails to load', async () => {
+  const { window, ui, L, E } = await mount('admin/devices', true, menu(true));
+  const dom = { content: (node, children) => node.replaceChildren(...[children].flat()) };
+  const data = { icon: () => E('i'), deviceArt: () => E('i'), store() {}, useStyles: async () => {}, poll() {}, BAND: {}, loadOpt: async () => [],
+    load: async () => ({ board: { hostname: 'Gateway' }, clients: [], radios: [] }) };
+  const set = { useStyles: async () => null, radios: async () => ({}), canWrite: async () => true };
+  const uci = { load: async (config) => { if (config === 'network') throw new Error('denied'); return null; }, sections: () => [], get: () => null };
+  const extend = obj => obj.__init__ ? class { constructor(...args) { Object.assign(this, obj); this.__init__(...args); } } : obj;
+  const cui = window.Function('baseclass','dom','data','E','_', read('www/luci-static/resources/cortex/ui.js'))({extend},dom,data,E,s=>s);
+  const releases = { openwrt: async () => ({ updates: new Map() }) };
+  const view = window.Function('view','ui','L','dom','data','cui','E','_','accesspoints','releases','chanai','radio','set','uci',
+    read('www/luci-static/resources/view/cortex/devices.js'))(
+    { extend }, ui, L, dom, data, cui, E, s => s, undefined, releases, undefined, undefined, set, uci);
+  const root = view.render(await view.load());
+  window.document.body.append(root);
+  await new Promise(resolve => setImmediate(resolve));
+  view.settingsForm = () => { throw new Error('settings form must not render'); };
+  const box = view.settings();
+  for (let i = 0; i < 5; i++) await new Promise(resolve => setImmediate(resolve));
+  assert.match(box.textContent, /not available/i);
+  assert.doesNotMatch(box.textContent, /Static/);
+});
+
 test('guided setup gets the full-screen kind and no settings sidebar', () => {
   assert.match(header, /else if \(p1 == 'settings' && p2 == 'onboarding'\)\s*\n\s*kind = 'wiz';/);
   assert.match(header, /\{% if \(kind != 'wiz'\): %\}\s*\n\s*<nav id="u-rail"/);
