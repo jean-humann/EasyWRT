@@ -146,6 +146,7 @@ CLOUD = {
     'usr/share/rpcd/acl.d/easywrt-cloud.json',
 }
 STORAGE = {
+    'etc/hotplug.d/block/90-easywrt-storage',
     'usr/libexec/easywrt-storage.uc',
     'usr/libexec/easywrt-usb-prepare',
     'usr/share/rpcd/ucode/easywrt-storage.uc',
@@ -161,6 +162,17 @@ STORAGE = {
 SQM = {
     'www/luci-static/resources/cortex/sqm.js',
     'usr/share/rpcd/acl.d/easywrt-sqm.json',
+    'usr/share/rpcd/ucode/easywrt-sqm.uc',
+    'usr/share/ucode/cortex/sqm.uc',
+}
+PARENTAL = {
+    'etc/init.d/easywrt-parental',
+    'usr/libexec/easywrt-parental',
+    'usr/share/ucode/cortex/parental.uc',
+    'usr/share/rpcd/ucode/easywrt-parental.uc',
+    'usr/share/rpcd/acl.d/easywrt-parental.json',
+    'usr/share/luci/menu.d/easywrt-parental.json',
+    'www/luci-static/resources/view/cortex/set/parental.js',
 }
 VPN = {
     'usr/share/luci/menu.d/easywrt-vpn.json',
@@ -218,6 +230,7 @@ class PilotSplitTest(unittest.TestCase):
             cloud = self.read(out / 'easywrt-addon-cloud-files.tar.gz')
             storage = self.read(out / 'easywrt-addon-storage-files.tar.gz')
             sqm = self.read(out / 'easywrt-addon-sqm-files.tar.gz')
+            parental = self.read(out / 'easywrt-addon-parental-files.tar.gz')
             vpn = self.read(out / 'easywrt-addon-vpn-files.tar.gz')
             multiwan = self.read(out / 'easywrt-addon-multiwan-files.tar.gz')
             notify = self.read(out / 'easywrt-addon-notify-files.tar.gz')
@@ -243,11 +256,13 @@ class PilotSplitTest(unittest.TestCase):
             self.assertEqual(set(cloud), CLOUD)
             self.assertEqual(set(storage), STORAGE)
             self.assertEqual(set(sqm), SQM)
+            self.assertEqual(set(parental), PARENTAL)
             self.assertEqual(set(notify), NOTIFY)
             self.assertEqual(set(multiwan), MULTIWAN)
             self.assertEqual(set(vpn), VPN)
             all_modules = (addon, multiap, wifi, adguard, usteer, traffic, latency,
-                           clientid, chanai, dns_activity, history, analytics, cloud, storage, sqm, vpn, multiwan, notify)
+                           clientid, chanai, dns_activity, history, analytics, cloud, storage, sqm,
+                           parental, vpn, multiwan, notify)
             owned = set().union(*map(set, all_modules))
             self.assertEqual(set(core), expected - owned)
             groups = (core,) + all_modules
@@ -306,7 +321,9 @@ class PilotSplitTest(unittest.TestCase):
                 'easywrt-addon-dns-activity-files.tar.gz', 'easywrt-addon-history-files.tar.gz',
                 'easywrt-addon-analytics-files.tar.gz',
                 'easywrt-addon-cloud-files.tar.gz', 'easywrt-addon-storage-files.tar.gz',
-                'easywrt-addon-sqm-files.tar.gz', 'easywrt-addon-vpn-files.tar.gz', 'easywrt-addon-multiwan-files.tar.gz', 'easywrt-addon-notify-files.tar.gz')}
+                'easywrt-addon-sqm-files.tar.gz', 'easywrt-addon-parental-files.tar.gz',
+                'easywrt-addon-vpn-files.tar.gz', 'easywrt-addon-multiwan-files.tar.gz',
+                'easywrt-addon-notify-files.tar.gz')}
             self.build(out)
             for name, data in first.items():
                 self.assertEqual((out / name).read_bytes(), data, name)

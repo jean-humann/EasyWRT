@@ -57,7 +57,7 @@ const PREV_TTL = 120;
 const MAX_BYTES = 1000000000000000;
 
 let prev = {};
-let dirty = null;
+let dirty = null, dirtyStamp = null;
 let cached = null;
 
 function num(v) {
@@ -93,6 +93,8 @@ function geoCode(ip, cache) {
 }
 
 function loadState() {
+	// A restore or merge replaced the file, so the unsaved copy is stale.
+	if (dirty && store.stamp?.('regions') !== dirtyStamp) dirty = null;
 	if (dirty) return dirty;
 	try {
 		let d = store.read('regions');
@@ -109,6 +111,7 @@ function saveState(d) {
 		}
 	} catch (e) {}
 	dirty = d;
+	dirtyStamp = store.stamp?.('regions');
 	return false;
 }
 
@@ -775,6 +778,76 @@ function remember(state, now) {
 		state: state, dropped: false, at: now } : null;
 }
 
+function mergeBuckets(out, src) {
+	for (let name in [ 'hourly', 'daily' ]) {
+		let buckets = src[name];
+		if (type(buckets) != 'object' || !buckets) continue;
+		for (let k, b in buckets) {
+			if (type(b) != 'object' || !b) continue;
+			let ob = out[name][k];
+			if (!ob) { ob = {}; out[name][k] = ob; }
+			for (let code, r in b) {
+				if (type(r) != 'object' || !r) continue;
+				let o = ob[code];
+				if (!o) {
+					o = { direct: 0, vpn: 0, unknown: 0, connections: 0, devices: {} };
+					ob[code] = o;
+				}
+				o.direct = addNum(o.direct, r.direct);
+				o.vpn = addNum(o.vpn, r.vpn);
+				o.unknown = addNum(o.unknown, r.unknown);
+				o.connections = addNum(o.connections, r.connections);
+				for (let field in [ 'providers', 'apps' ]) {
+					if (type(r[field]) != 'object' || !r[field]) continue;
+					o[field] ??= {};
+					for (let label, val in r[field]) {
+						if (exists(o[field], label)) o[field][label] = addNum(o[field][label], val);
+						else if (length(keys(o[field])) < MAX_PROVIDERS) o[field][label] = num(val);
+						else out.trimmed = true;
+					}
+				}
+				let devs = r.devices;
+				if (type(devs) != 'object' || !devs) continue;
+				for (let ip, d in devs) {
+					if (type(d) != 'object' || !d) continue;
+					let od = o.devices[ip];
+					if (!od) {
+						if (length(keys(o.devices)) >= MAX_DEVICES) {
+							out.trimmed = true;
+							continue;
+						}
+						od = { direct: 0, vpn: 0, unknown: 0, connections: 0 };
+						o.devices[ip] = od;
+					}
+					od.direct = addNum(od.direct, d.direct);
+					od.vpn = addNum(od.vpn, d.vpn);
+					od.unknown = addNum(od.unknown, d.unknown);
+					od.connections = addNum(od.connections, d.connections);
+				}
+			}
+		}
+	}
+}
+
+// Merge saved history with disjoint live RAM samples for an approved drive
+// that returned after restore failed.
+export function merge(saved, live) {
+	if (type(saved) != 'object') return null;
+	if (dirty) live = loadState() ?? live;
+	let now = int(time());
+	let a = cleanState(saved, now).state;
+	let b = cleanState(live, now).state;
+	let out = { v: 1, since: 0, hourly: {}, daily: {}, trimmed: a.trimmed || b.trimmed };
+	let since = 0;
+	for (let s in [ a.since, b.since ]) {
+		if (type(s) == 'int' && s > 0 && (!since || s < since)) since = s;
+	}
+	out.since = since;
+	mergeBuckets(out, a);
+	mergeBuckets(out, b);
+	return cleanState(out, now).state;
+};
+
 let appBytes;
 
 function recentApps() {
@@ -1375,7 +1448,7 @@ export function flows(opts) {
 		rows: rows, total: total, matched: matched, capped: capped,
 		routeCounts: routeCounts, protocolsByRoute: protos
 	};
-}
+};
 
 function addAgg(map, code, r) {
 	let a = map[code];

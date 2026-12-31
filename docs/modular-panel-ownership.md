@@ -18,6 +18,7 @@ are unchanged. Every overlay file has one package owner.
 | `cloud` | `easywrt-addon-cloud` | core, `easywrt-addon-storage` | Optional Cloudflare history upload and credentials |
 | `storage` | `easywrt-addon-storage` | core | Log storage destination, USB preparation and mount guards |
 | `sqm` | `easywrt-addon-sqm` | core | Smart Queue settings and dashboard/Internet integration |
+| `parental` | `easywrt-addon-parental` | core | Timed network and device restrictions |
 | `vpn` | `easywrt-addon-vpn` | core | WireGuard servers, their clients and client configurations; needs `luci-proto-wireguard` at runtime |
 | `notify` | `easywrt-addon-notify` | core | Opt-in webhook notifications for router events |
 
@@ -103,6 +104,7 @@ independent; neither requires the other.
   `easywrt-storage.json`.
 
 ### storage
+- `etc/hotplug.d/block/90-easywrt-storage`
 - `usr/libexec/easywrt-storage.uc`
 - `usr/libexec/easywrt-usb-prepare`
 - `usr/share/rpcd/ucode/easywrt-storage.uc`
@@ -117,10 +119,8 @@ independent; neither requires the other.
   `easywrt.json`.
 
 ### sqm
-- `www/luci-static/resources/cortex/sqm.js` (extracted SQM read/apply and
-  dashboard widget helper)
-- new ACL `usr/share/rpcd/acl.d/easywrt-sqm.json`; `sqm` UCI grants leave the
-  core ACL and are granted through the module ACL.
+- `www/luci-static/resources/cortex/sqm.js` supplies WAN fields and the dashboard widget.
+- `usr/share/ucode/cortex/sqm.uc`, the `easywrt-sqm.uc` rpcd plugin and its ACL provide reviewed WAN changes and recovery. LAN and guest bandwidth limits use LuCI’s staged SQM UCI apply. OpenWrt’s sqm-scripts owns the queues and service.
 
 ### vpn
 - `usr/share/luci/menu.d/easywrt-vpn.json`
@@ -142,6 +142,10 @@ still works without them.
 - `usr/share/rpcd/ucode/easywrt-notify.uc`
 - `usr/share/ucode/cortex/notify.uc`
 - `www/luci-static/resources/view/cortex/set/notify.js`
+
+### parental
+- `usr/share/ucode/cortex/parental.uc`, the `easywrt-parental.uc` rpcd plugin and its ACL own profile changes. The menu and `view/cortex/set/parental.js` ship together.
+- `/etc/init.d/easywrt-parental` and `/usr/libexec/easywrt-parental` reconcile the tagged cron line and private `inet easywrt_parental` table. Removal stops enforcement but keeps `/etc/config/easywrt_parental` and its ownership record.
 
 ## Explicit deferrals
 

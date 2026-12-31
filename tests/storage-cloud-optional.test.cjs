@@ -51,6 +51,7 @@ function ui(cloudAvailable = true, responses = {}) {
 
 test('storage and cloud own separate files, RPCs and ACL grants', () => {
   for (const file of [
+    'etc/hotplug.d/block/90-easywrt-storage',
     'usr/libexec/easywrt-storage.uc',
     'usr/libexec/easywrt-usb-prepare',
     'usr/share/rpcd/ucode/easywrt-storage.uc',
@@ -79,12 +80,12 @@ test('storage and cloud own separate files, RPCs and ACL grants', () => {
   assert.deepEqual(storageAcl.write.file, { '/usr/libexec/easywrt-usb-prepare *': ['exec'] });
   const cloudAcl = JSON.parse(read('usr/share/rpcd/acl.d/easywrt-cloud.json'))['easywrt-cloud'];
   assert.deepEqual(cloudAcl.read, { ubus: { 'easywrt.cloud': ['status'] } });
-  assert.deepEqual(cloudAcl.write, { ubus: { 'easywrt.cloud': ['connect', 'disconnect', 'scope', 'interval', 'history', 'usage'] } });
+  assert.deepEqual(cloudAcl.write, { ubus: { 'easywrt.cloud': ['connect', 'disconnect', 'scope', 'interval', 'history', 'usage', 'pair_start', 'pair_poll', 'options', 'set_passphrase', 'backup_now', 'backups', 'restore'] } });
 
   const storageRpc = read('usr/share/rpcd/ucode/easywrt-storage.uc');
   assert.doesNotMatch(storageRpc, /easywrt\.cloud|cloudStatus|cloudScope|cloudDisconnect|\bconnect:/);
   const cloudRpc = read('usr/share/rpcd/ucode/easywrt-cloud.uc');
-  for (const method of ['status', 'connect', 'disconnect', 'scope', 'history', 'interval', 'usage'])
+  for (const method of ['status', 'connect', 'disconnect', 'scope', 'history', 'interval', 'usage', 'pair_start', 'pair_poll', 'options', 'set_passphrase', 'backup_now', 'backups', 'restore'])
     assert.match(cloudRpc, new RegExp(`\\b${method}:`), method);
   assert.match(cloudRpc, /'easywrt\.cloud'/);
 

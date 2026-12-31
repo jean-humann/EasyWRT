@@ -143,11 +143,16 @@ return view.extend({
 		return Promise.all([
 			fw.load(),
 			set.quiet(uci.load('dhcp'), null),
+			set.quiet(ui.menu?.load(), null),
 			callUpnpStatus ? L.resolveDefault(callUpnpStatus(), null) : Promise.resolve(null),
 			L.resolveDefault(uci.load('upnpd'), null),
 			routeAllowed([ 'admin', 'services', 'upnp' ]),
 			typeof set.canWrite == 'function' ? set.canWrite([ 'admin', 'settings', 'policy', 'table' ]) : true
-		]).then(([ m, , upnpStatus, , upnpRoute, writable ]) => [ m, upnpStatus, upnpRoute, writable ]);
+		]).then(([ m, , tree, upnpStatus, , upnpRoute, writable ]) => {
+			const route = tree?.children?.admin?.children?.settings?.children?.parental;
+			this.parental = !!route && route.satisfied !== false;
+			return [ m, upnpStatus, upnpRoute, writable ];
+		});
 	},
 
 	render(loaded) {
@@ -326,7 +331,7 @@ return view.extend({
 		const radio = ([ k, t ]) => E('label', { class: 'u-check' }, [
 			E('input', { type: 'radio', name: 'u-ptype', checked: this.type === k ? '' : null,
 				'change': () => { this.type = k; this.sel = {}; redraw(); } }),
-			E('span', {}, [ k == 'all' ? t : `${t} (${n(k)})` ]) ]);
+			E('span', {}, [ `${t} (${n(k)})` ]) ]);
 		/* one facet: its values with counts (over the rows the other filters leave) */
 		const facet = ([ k, title ]) => {
 			const cnt = new Map();
@@ -399,7 +404,7 @@ return view.extend({
 		dom.content(this.main, [
 			this.writable ? '' : (typeof set.readOnlyNote == 'function' ? set.readOnlyNote() : ''),
 			upnpNotice,
-			routing ? set.table([
+			routing ? E('div', { role: 'region', 'aria-label': _('Routing rules') }, [ set.table([
 				[ _('Priority'), r => r.priority ?? _('Auto') ],
 				[ _('Name'), r => [r.label, !r.enabled && _('Disabled')].filter(Boolean).join(' · ') || '-' ],
 				[ _('IP Version'), r => r.version ],
@@ -409,32 +414,33 @@ return view.extend({
 				[ _('Action'), r => r.action ],
 				[ _('Protocol'), r => r.proto ],
 				[ _('Destination port'), r => many(r.dport) ]
-			], shown, this.writable ? (r => r.open()) : null, n('pbr') ? _('No matching routing rules.') : _('No routing rules configured.'))
-			: upnpView ? set.table([
-				[ _('Description'), (r) => E('span', { 'class': 'u-sc-name' }, [ r.name ]) ],
+			], shown, this.writable ? (r => r.open()) : null, typed.length ? _('No matching routing rules.') : _('No routing rules configured.')) ])
+			: upnpView ? E('div', { role: 'region', 'aria-label': _('UPnP leases') }, [ set.table([
+				[ _('Description'), (r) => E('span', {}, [ r.name ]) ],
 				[ _('Protocol'), (r) => r.proto || '—' ],
 				[ _('External Port'), (r) => r.extport || '—' ],
 				[ _('Internal Target'), (r) => r.targetDisplay || '—' ],
 				[ _('Expires'), (r) => r.expiresText ]
-			], shown, (r) => r.open(), upnpEmpty)
-			: set.table([
-				[ _('Name'), (r) => E('span', { 'class': `u-sc-name${r.enabled ? '' : ' u-muted'}` }, [ r.name ]) ],
+			], shown, (r) => r.open(), upnpEmpty) ])
+			: E('div', { role: 'region', 'aria-label': _('Policies') }, [ set.table([
+				[ _('Name'), (r) => E('span', { 'class': r.enabled ? '' : 'u-muted' }, [ r.name ]) ],
 				[ _('Policy Type'), (r) => r.sub ],
 				[ _('Action'), (r) => r.action ],
 				[ _('Protocol'), (r) => r.proto || '-' ],
-				[ _('Src. Zone'), (r) => r.srcZone || '-' ],
+				[ _('Source Zone'), (r) => r.srcZone || '-' ],
 				[ _('Source'), (r) => r.type == 'dns' ? '-' : many(r.src) ],
-				[ _('Dst. Zone'), (r) => r.dstZone || '-' ],
+				[ _('Destination Zone'), (r) => r.dstZone || '-' ],
 				[ _('Destination'), (r) => r.type == 'upnp' ? (r.dstDisplay || '-') : many(r.dst) ],
-				[ _('Dst. Port'), (r) => r.type == 'dns' ? '-' : many(r.dport) ],
+				[ _('Destination Port'), (r) => r.type == 'dns' ? '-' : many(r.dport) ],
 				[ _('Interface'), (r) => r.iface || '-' ],
 				[ fw.hitsHead(), (r) => fw.hitsCell(this.m, r, counts), 'u-fw-hits-col' ]
-			], shown, this.writable ? (r) => r.open() : (shown.some((r) => r.type == 'upnp') ? (r) => r.type == 'upnp' && r.open() : null), _('No matching policies.')),
+			], shown, this.writable ? (r) => r.open() : (shown.some((r) => r.type == 'upnp') ? (r) => r.type == 'upnp' && r.open() : null), typed.length ? _('No matching policies.') : _('No policies configured.')) ]),
 			foot,
 			scopeNote,
 			routing ? set.links([ [ _('Routing table'), L.url('admin/settings/policy/routing') ], [ _('Internet connections'), L.url('admin/settings/internet') ], [ _('Routing rules in LuCI'), L.url('admin/network/routes') ] ])
 			: upnpView ? set.links([ this.upnpRoute ? [ _('Manage UPnP in LuCI'), L.url('admin/services/upnp') ] : null, [ _('Internet connections'), L.url('admin/settings/internet') ], [ _('Port forwards in LuCI'), L.url('admin/network/firewall/forwards') ] ])
-			: set.links([ [ _('Zones'), L.url('admin/settings/policy/zones') ], [ _('Firewall rules in LuCI'), L.url('admin/network/firewall/rules') ], upnpAvailable && this.upnpRoute ? [ _('UPnP in LuCI'), L.url('admin/services/upnp') ] : null ])
+			: set.links([ [ _('Zones'), L.url('admin/settings/policy/zones') ], [ _('Firewall rules in LuCI'), L.url('admin/network/firewall/rules') ], upnpAvailable && this.upnpRoute ? [ _('UPnP in LuCI'), L.url('admin/services/upnp') ] : null,
+				...(this.parental ? [ [ _('Parental controls'), L.url('admin/settings/parental') ] ] : []) ])
 		]);
 	},
 

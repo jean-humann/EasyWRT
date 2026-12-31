@@ -268,6 +268,11 @@ return view.extend({
 		const phonebar = cui.side([
 			cui.cap([ { id: 'topology', label: _('Topology'), icon: 'waypoints' }, { id: 'infra', label: _('Infrastructure'), icon: 'server-cog' } ],
 				this.mode, (v) => { this.mode = v; cui.store('cortex.topo.view', v); this.drawSide(); this.draw(); this.fit(); }),
+			E('div', {}, [
+				E('h2', {}, [ _('Network topology') ]),
+				E('p', {}, [ _('Click a device to open it. Click a blue dot to fold or expand a branch. Drag to pan; use the buttons to zoom.') ]),
+				E('p', { 'class': 'u-muted' }, [ _('Blue dot: fold or expand branch. Dashed line: logical link. Badge: unavailable. Reset view fits the whole tree on screen without changing any data.') ])
+			]),
 			this.sideBox,
 			apModule ? E('a', { 'class': 'u-link', 'href': L.url('admin/settings/accesspoints') }, [ _('Access Points') ]) : ''
 		]);
@@ -280,10 +285,10 @@ return view.extend({
 			this.svg,
 			E('div', { 'class': 'u-zoom' }, [
 				/* TO04: the four 10.6 controls; Reset view fits the whole tree */
-				E('button', { 'type': 'button', 'aria-label': _('Reset view'), 'data-tip': _('Reset view'), 'click': () => this.fit() }, [ cui.icon('rotate-ccw') ]),
-				E('button', { 'type': 'button', 'aria-label': _('Recenter'), 'data-tip': _('Recenter'), 'click': () => this.center(this.view.k) }, [ cui.icon('locate-fixed') ]),
-				E('button', { 'type': 'button', 'aria-label': _('Zoom in'), 'data-tip': _('Zoom in'), 'click': () => this.zoom(1.25) }, [ cui.icon('plus') ]),
-				E('button', { 'type': 'button', 'aria-label': _('Zoom out'), 'data-tip': _('Zoom out'), 'click': () => this.zoom(0.8) }, [ minus ])
+				E('button', { 'type': 'button', 'aria-label': _('Reset view: fit the whole tree'), 'title': _('Reset view: fit the whole tree'), 'data-tip': _('Reset view'), 'style': 'width:44px;height:44px;min-width:44px;min-height:44px', 'click': () => this.fit() }, [ cui.icon('rotate-ccw') ]),
+				E('button', { 'type': 'button', 'aria-label': _('Recenter'), 'title': _('Recenter'), 'data-tip': _('Recenter'), 'style': 'width:44px;height:44px;min-width:44px;min-height:44px', 'click': () => this.center(this.view.k) }, [ cui.icon('locate-fixed') ]),
+				E('button', { 'type': 'button', 'aria-label': _('Zoom in'), 'title': _('Zoom in'), 'data-tip': _('Zoom in'), 'style': 'width:44px;height:44px;min-width:44px;min-height:44px', 'click': () => this.zoom(1.25) }, [ cui.icon('plus') ]),
+				E('button', { 'type': 'button', 'aria-label': _('Zoom out'), 'title': _('Zoom out'), 'data-tip': _('Zoom out'), 'style': 'width:44px;height:44px;min-width:44px;min-height:44px', 'click': () => this.zoom(0.8) }, [ minus ])
 			])
 		]);
 
@@ -295,7 +300,7 @@ return view.extend({
 			'change': (ev) => this.setTime(+ev.target.value) });
 		this.timeTicks = E('div', { 'class': 'u-topo-ticks', 'aria-hidden': 'true' });
 		this.timeText = E('span', { 'class': 'u-topo-time-t', 'aria-live': 'polite' });
-		this.timeNow = E('button', { 'type': 'button', 'class': 'u-topo-now', 'click': () => this.setTime(null) }, [ _('Now') ]);
+		this.timeNow = E('button', { 'type': 'button', 'class': 'u-topo-now', 'style': 'min-height:44px', 'click': () => this.setTime(null) }, [ _('Now') ]);
 		this.timeBox = E('div', { 'class': 'u-topo-time' }, [
 			E('div', { 'class': 'u-topo-track' }, [ this.timeRange, this.timeTicks ]), this.timeText, this.timeNow ]);
 		this.canvas.appendChild(this.timeBox);
@@ -418,11 +423,11 @@ return view.extend({
 		const nav = E('div', { 'class': 'u-navmode', 'role': 'group', 'aria-label': _('Navigation Mode') }, [
 			[ 'pointer', 'mouse-pointer-2', _('Select') ], [ 'hand', 'hand', _('Pan') ]
 		].map(([ id, icon, label ]) => E('button', { 'type': 'button', 'class': o.mode == id ? 'active' : '', 'aria-pressed': String(o.mode == id),
-			'aria-label': label, 'data-tip': label, 'click': () => { this.setOpt('mode', id); this.drawSide(); } }, [ data.icon(icon) ])));
+			'aria-label': label, 'title': label, 'data-tip': label, 'style': 'width:44px;height:44px;min-width:44px;min-height:44px',
+			'click': () => { this.setOpt('mode', id); this.drawSide(); } }, [ data.icon(icon) ])));
 		const navRow = E('div', { 'class': 'u-tgl-row u-navrow' }, [ E('span', {}, [ _('Navigation Mode') ]), nav ]);
 
 		this.canvas.classList.toggle('u-pointer', o.mode == 'pointer');
-		document.body.classList.toggle('u-topo-infra', this.mode == 'infra');
 
 		if (this.mode == 'infra') {
 			dom.content(this.sideBox, [
@@ -772,6 +777,7 @@ return view.extend({
 				'aria-expanded': String(!folded), 'aria-label': (folded ? _('Expand %s') : _('Collapse %s')).format(n.label) });
 			const txt = el('text', { 'x': n.x, 'y': jy + 4 });
 
+			j.appendChild(el('circle', { 'cx': n.x, 'cy': jy, 'r': 22, 'fill': 'transparent', 'stroke': 'none' }));
 			j.appendChild(el('circle', { 'cx': n.x, 'cy': jy, 'r': 10 }));
 			txt.textContent = folded ? `+${all.length}` : '−';
 			j.appendChild(txt);

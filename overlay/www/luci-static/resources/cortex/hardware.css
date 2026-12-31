@@ -132,6 +132,7 @@
 .u-hw-usb .u-hw-note + .u-hw-note { margin-top: 4px; }
 
 /* Service usage */
+.u-hw-sv-wrap { width: 100%; overflow-x: auto; -webkit-overflow-scrolling: touch; }
 .u-hw-services { width: 100%; border-collapse: collapse; margin-top: 8px; font-variant-numeric: tabular-nums; }
 .u-hw-services th, .u-hw-services td { padding: 8px 0; text-align: right; white-space: nowrap; font-size: 14px; }
 .u-hw-services th { color: var(--u-t2); font-size: 13px; font-weight: 400; }
@@ -185,9 +186,11 @@
 	.u-hw-usage > span:last-child { min-width: 0; }
 	.u-hw-services .u-hw-bar { display: none; }
 	.u-hw-services :is(th, td) + :is(th, td) { padding-left: 8px; }
-	.u-hw-sock { padding: 8px 2px; }
+	.u-hw-sock { min-height: 44px; padding: 10px 2px; }
 	.u-hw-sock-label { font-size: 12px; }
 	.u-hw-sock-rate { font-size: 11px; }
+	.u-hw-services button { min-height: 44px; padding: 4px 0; }
+	.u-hw-services th, .u-hw-services td { padding: 10px 0; }
 	.u-hw-rtable thead { display: none; }
 	.u-hw-rtable tr { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px 12px; padding: 12px 0; border-top: 1px solid var(--u-div); }
 	.u-hw-rtable tbody tr:first-child { border-top: 0; padding-top: 2px; }
@@ -197,5 +200,5 @@
 	.u-hw-bar { width: 100%; max-width: 72px; }
 	.u-hw-busy { gap: 4px; }
 	.u-hw-connrow { min-height: 44px; }
-	.u-hw-link { min-height: 32px; display: inline-flex; align-items: center; }
+	.u-hw-link { min-height: 44px; display: inline-flex; align-items: center; }
 }

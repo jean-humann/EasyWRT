@@ -5,7 +5,10 @@ import { preparation } from 'cortex.prepare';
 const service = '/etc/init.d/easywrt-cloud';
 function select(action, args) {
 	let result = storage(action, args);
-	if (result.ok && result.stopped && access(service, 'x')) system([service, 'stop']);
+	if (result.ok && result.stopped && access(service, 'x')) {
+		let stopped = system([service, 'stop']) == 0;
+		if (system([service, 'disable']) != 0 || !stopped) return { error: 'service_stop' };
+	}
 	return result;
 }
 return { 'easywrt.storage': {

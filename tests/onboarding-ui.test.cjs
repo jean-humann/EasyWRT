@@ -1492,3 +1492,45 @@ test('retry after a timeout refreshes inventory and treats a mode no_change as f
 	assert.match(h.document.body.textContent, /Installation finished/);
 	assert.equal(h.view.applyResult.ok, true);
 });
+
+test('Guided setup menu route is hidden and welcome heading matches', async () => {
+	const menu = JSON.parse(fs.readFileSync(require.resolve('../overlay/usr/share/luci/menu.d/easywrt-manage.json'), 'utf8'));
+	assert.equal('title' in menu['admin/settings/onboarding'], false);
+	const h = makeHarness();
+	await h.run();
+	assert.match(h.document.body.textContent, /Welcome to Guided setup/);
+	assert.equal(h.byText('.u-wiz-head h2', 'Welcome to Guided setup').length, 1);
+});
+
+test('narrow-screen step list and skip control stay visible', () => {
+	assert.match(onboardingSource, /\.u-wiz-side\{display:block/);
+	assert.match(onboardingSource, /\.u-wiz-prog button\.u-wiz-skip-sm\{min-height:40px/);
+	const h = makeHarness();
+	assert.ok(h);
+});
+
+test('Multi AP selected shows Single AP as hardware default, not recommended', async () => {
+	const inv = installedInventory([ 'wifi', 'multiap' ], 'multiap');
+	const h = makeHarness({ onboarding: { state: 'none', step: null, mode: null, addons: [] }, inventory: inv });
+	await h.run();
+	await h.click('Get started');
+	const checked = h.nodes().find((n) => n.matches('input[type=radio]:checked'));
+	assert.equal(checked.value, 'multiap');
+	const single = h.nodes().find((n) => n.matches('input[type=radio][value=single]'));
+	const label = single.closest('label').textContent;
+	assert.match(label, /Hardware default/);
+	assert.doesNotMatch(label, /Recommended for this router/);
+});
+
+test('Add-ons summary distinguishes required items and hides package names', async () => {
+	const h = makeHarness({
+		onboarding: { state: 'in_progress', step: 4, mode: 'single', addons: [] },
+		reviewFn: () => ({ ok: true, ids: [], items: [], blockers: [ 'Install easywrt-wifi first.' ], warnings: [], can_apply: false, reason: null })
+	});
+	await h.run();
+	const text = h.document.body.textContent;
+	assert.match(text, /No optional add-ons selected\./);
+	assert.match(text, /Required for Single AP: Wi-Fi controls\./);
+	assert.doesNotMatch(text, /No add-ons selected/);
+	assert.doesNotMatch(text, /easywrt-/);
+});

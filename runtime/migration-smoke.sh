@@ -252,6 +252,7 @@ for item in \
     "cloud:easywrt-addon-cloud" \
     "storage:easywrt-addon-storage" \
     "sqm:easywrt-addon-sqm" \
+    "parental:easywrt-addon-parental" \
     "vpn:easywrt-addon-vpn" \
     "multiwan:easywrt-addon-multiwan" \
     "notify:easywrt-addon-notify" \

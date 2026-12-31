@@ -661,7 +661,8 @@ test('Main router shows live processor and memory charts and what uses them, eve
     const perf = root.querySelector('.u-hw-perf');
     assert.ok(perf);
     assert.match(perf.textContent, /Measuring processor use…/);
-    assert.match(perf.querySelector('tbody tr').textContent, /Ad blockingAdGuardHome-60\.0 MB/);
+    assert.match(perf.querySelector('tbody tr').textContent, /Ad blocking-60\.0 MB/);
+    assert.doesNotMatch(perf.textContent, /AdGuardHome/, 'internal process name is not shown');
     assert.ok(perf.querySelector('.u-hw-service svg[data-icon="shield"]'));
 
     clock.advance(5000);
@@ -684,7 +685,7 @@ test('Main router shows live processor and memory charts and what uses them, eve
     assert.match(firstRow(), /^p70\.0%/);
     await ctx.poll();
     assert.match(firstRow(), /^p70\.0%/, 'memory order survives refresh');
-    assert.equal(root.querySelectorAll('.u-hw-services tbody tr').length, 8);
+    assert.equal(root.querySelectorAll('.u-hw-services tbody tr').length, 6, 'row count stays at six after CPU samples arrive');
 
     const lastReading = new Date(Date.now()).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit', second: '2-digit' });
     clock.advance(20000);
@@ -701,6 +702,19 @@ test('Main router shows live processor and memory charts and what uses them, eve
   } finally {
     clock.restore();
   }
+});
+
+	test('Top services uses plain names and renders for a remote scope when processes are provided', async () => {
+  const dom = makeDom();
+	const { window, document, E, svgEl } = dom;
+  const hw = loadHardwareModule({ window, document, E, svgEl, _: (s) => s, data: dataMock(svgEl) },
+    async () => null, async () => null);
+  const node = hw.render({ remote: true, snap: {}, hardware: { cpu: 10 },
+    processes: { memoryTotal: 100e6, cpu: 5, processes: [ { name: 'easywrt-nlbwmon', memory: 20e6, cpu: 2 } ] } });
+  const perf = node.querySelector('.u-hw-perf');
+  assert.ok(perf, 'remote scope renders the service list when data is provided');
+  assert.match(perf.textContent, /Traffic analytics/);
+  assert.doesNotMatch(perf.textContent, /easywrt-nlbwmon|nlbwmon/);
 });
 
 test('Paired AP scope and a denied processes call keep the plain rows', async () => {

@@ -140,10 +140,14 @@ function editor(state, modal = false, opts = {}) {
 		} else if (rescan && result?.error === 'changed') failure = _('The drive changed during setup. Check its name, format and size before applying.');
 		if (result?.error === 'credentials') failure = _('The location changed, but the cloud token could not be removed. Check cloud settings.');
 		if (result?.error === 'service') failure = _('Uploads could not start. The previous saved copy may have been removed. Check the current location.');
-		const cleanup = result?.orphan ? warn(_('Your new location is saved. Delete the old copy from the previous drive before reusing it.')) : null;
+		const adguard = Array.isArray(result?.resume_failures) && result.resume_failures.length
+			? warn(_('Couldn\'t turn AdGuard protection back on. Turn it on in Protection.')) : null;
+		const cleanup = result?.orphan ? warn(_('Your new location is saved. Delete the old copy from the previous drive before reusing it.'))
+			: result?.ok ? adguard : null;
 		const previous = state.mode;
-		await refresh(result?.ok ? cleanup : warn(failure, true), !result?.ok && rescan);
-		if (result?.ok && modal && !result.orphan && state?.mode && !state.first && !state.error) return closePrompt();
+		const message = result?.ok ? cleanup : adguard ? el('div', 'ew-stack', [warn(failure, true), adguard]) : warn(failure, true);
+		await refresh(message, !result?.ok && rescan);
+		if (result?.ok && modal && !result.orphan && !adguard && state?.mode && !state.first && !state.error) return closePrompt();
 		if (preview && !result?.ok && state?.mode === previous && !state.error) {
 			options.querySelector(`[value="${preview}"]`).checked = true;
 			select(preview);
@@ -234,7 +238,7 @@ function editor(state, modal = false, opts = {}) {
 					panel.replaceChildren(warn(_('Could not check cloud settings.'), true), button(_('Try again'), () => select(mode)));
 					return;
 				}
-				panel.replaceChildren(cloudModule.render(state, info, commit, () => select(mode), {
+				panel.replaceChildren(cloudModule.render(state, info, commit, info.curl ? refresh : () => select(mode), {
 					E, el, button, note, warn, choice, approve, time, ranking, primary, consequence, data
 				}));
 			});

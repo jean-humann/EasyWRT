@@ -223,7 +223,27 @@ test('analytics RPC accepts only a helper-managed USB mount from storage', (t) =
     assert.equal(ok.events, true);
     assert.equal(ok.usb, true);
     assert.equal(ok.usbReady, true);
-    assert.equal(fx.call('status').usbReady, true);
+    let st = fx.call('status');
+    assert.equal(st.usbReady, true);
+    assert.equal(st.pending, false);
+    assert.equal('saved' in st, false);
+    const saved = 1700003600;
+    for (const name of [ 'events.json', 'regions.json' ]) {
+      const p = path.join(fx.point, name);
+      fs.writeFileSync(p, name === 'events.json' ? '[]' : '{}', { mode: 0o600 });
+      fs.utimesSync(p, saved, saved);
+    }
+    fs.writeFileSync(path.join(fx.ram, 'pending.json'), '{"events":""}', { mode: 0o600 });
+    st = fx.call('status');
+    assert.equal(st.pending, true);
+    assert.equal(st.saved, saved);
+    const mountsText = fs.readFileSync(fx.mounts, 'utf8');
+    fs.writeFileSync(fx.mounts, '');
+    st = fx.call('status');
+    assert.equal(st.usbReady, false);
+    assert.equal(st.pending, true);
+    assert.equal('saved' in st, false);
+    fs.writeFileSync(fx.mounts, mountsText);
     assert.deepEqual(fx.actions(), [ 'enable start', 'enable end', 'restart start', 'restart end' ]);
     const off = fx.call('configure', { usb: false });
     assert.equal(off.usb, false);

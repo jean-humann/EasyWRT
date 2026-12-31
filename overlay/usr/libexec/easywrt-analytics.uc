@@ -12,6 +12,8 @@ import * as devicestate from 'cortex.devicestate';
 const EVENTS = '/etc/easywrt-analytics/events.enabled';
 const REGIONS = '/etc/easywrt-analytics/regions.enabled';
 const USB = '/etc/easywrt-analytics/usb.enabled';
+const STORAGE = '/usr/libexec/easywrt-storage.uc';
+const APPROVAL = '/etc/easywrt-activity/reattach.json';
 const INTERVAL = 30;
 const LOCK = '/etc/easywrt-analytics/.sampler.lock';
 
@@ -23,7 +25,11 @@ signal('INT', () => { stopping = true; });
 function attempt(name, fn) {
 	let ok = false;
 	try { ok = fn() !== false; } catch (e) { ok = false; }
-	if (ok) { failed[name] = false; return true; }
+	if (ok) {
+		if (failed[name]) warn('easywrt-analytics: ' + name + ' recovered');
+		failed[name] = false;
+		return true;
+	}
 	if (failed[name]) return false;
 	failed[name] = true;
 	warn('easywrt-analytics: ' + name + ' failed');
@@ -37,6 +43,10 @@ function events_on() { return on(EVENTS); }
 function regions_on() { return on(REGIONS); }
 function enabled() { return events_on() || regions_on(); }
 function mode() { return on(USB) ? 'usb' : 'flash'; }
+// Backstop for a missed hotplug event.
+function reattach() {
+	if (mode() == 'usb' && on(APPROVAL) && fs.access(STORAGE, 'x')) system([STORAGE, 'reattach']);
+}
 
 if (!enabled()) exit(0);
 // Hold through the final checkpoint; the settings RPC waits for process exit.
@@ -47,33 +57,54 @@ if (!samplerLock || !samplerLock.lock('xn')) exit(1);
 // marker before an asynchronous stop completes, never checkpoint to the new one.
 let storageMode = type(store.pin) == 'function' ? store.pin() : mode();
 
-// The approved USB volume may mount after this service starts. Never
-// replace its history with an empty boot sample while waiting for it.
+// Read back history a reboot interrupted, once the clock is set. Retry a failed
+// memory write: going on would let the next save remove a copy not read yet.
+let loaded = null;
 while (!stopping && enabled()) {
-	if (attempt('restore', () => {
-		let r = store.restore();
-		return type(r) == 'object' && r && r.ok === true;
-	})) break;
-	for (let n = 0; n < INTERVAL && !stopping && enabled(); n++)
-		sleep(1000);
+	attempt('load', () => {
+		loaded = store.loadUnsaved?.();
+		return !loaded?.error || loaded.error == 'clock';
+	});
+	if (index([ 'clock', 'pending', 'write' ], loaded?.error) < 0) break;
+	sleep(1000);
 }
-if (stopping || !enabled()) exit(0);
+
+// The approved USB volume may mount after this service starts. Capture to
+// RAM even while it is missing, and merge once the drive returns.
+const mergers = {
+	events: history.merge,
+	regions: regional.merge,
+	states: devicestate.merge
+};
+let ready = false;
 
 while (!stopping && enabled()) {
+	if (!ready) {
+		reattach();
+		ready = attempt('restore', () => store.restore(mergers)?.ok === true);
+		if (!ready && !attempt('pending', () => store.markPending())) {
+			for (let n = 0; n < INTERVAL && !stopping && enabled(); n++)
+				sleep(1000);
+			continue;
+		}
+	}
 	if (regions_on()) attempt('regions', () => regional.sample());
 	if (events_on()) {
 		attempt('events', () => history.capture());
 		attempt('states', () => devicestate.capture());
 	}
-	attempt('checkpoint', () => {
+	let saved = ready && attempt('checkpoint', () => {
 		let r = store.checkpoint();
+		if (r?.error == 'usb') reattach();
 		return !(type(r) == 'object' && r && r.error);
 	});
+	if (!saved) attempt('copy', () => store.keepUnsaved?.());
 
 	for (let n = 0; n < INTERVAL && !stopping && enabled(); n++)
 		sleep(1000);
 }
 
 try {
-	if (mode() == storageMode) store.checkpoint(true);
+	let r = ready && mode() == storageMode ? store.checkpoint(true) : null;
+	if (!ready || r?.error) store.keepUnsaved?.(true);
 } catch (e) {}

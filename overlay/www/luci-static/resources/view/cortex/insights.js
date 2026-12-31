@@ -83,18 +83,15 @@ function missingActivity(deps) {
 	return deps.missing.activity.filter((p) => p === 'nlbwmon' || p === 'luci-app-nlbwmon');
 }
 
-function reviewPackages(review, fallback) {
-	const out = [];
-
-	[ review?.packages, review?.missing ].forEach((list) => {
-		if (!Array.isArray(list)) return;
-		list.forEach((p) => {
-			const name = typeof p === 'string' ? p : (p?.name || p?.id || '');
-			if (name && out.indexOf(name) < 0) out.push(name);
-		});
+/* Bound read-only RPC waits so the Connections view can show a retryable
+   state instead of loading forever. No write RPC is retried here. */
+function withTimeout(promise, ms) {
+	return new Promise((resolve) => {
+		let done = false;
+		const finish = (v) => { if (!done) { done = true; clearTimeout(t); resolve(v); } };
+		const t = setTimeout(() => finish(null), ms);
+		Promise.resolve(promise).then(finish, () => finish(null));
 	});
-
-	return out.length ? out : fallback;
 }
 
 return view.extend({
@@ -230,7 +227,10 @@ return view.extend({
 			data.poll(() => listSeen() ? this.fetchRankings() : Promise.resolve(), 30);
 		}
 
-		dom.content(page, [ phonebar, this.headBox, this.regionBox || '', lists, combined ? '' : this.body, this.flows ]);
+		const countryNote = this.regionModule ? E('p', { 'class': 'u-note' }, [
+			_('Country data is downloaded to this router from DB-IP when you request it in Collection settings; lookups are matched locally.')
+		]) : '';
+		dom.content(page, [ phonebar, this.headBox, this.regionBox || '', lists, combined ? '' : this.body, this.flows, countryNote ]);
 		return page;
 	},
 
@@ -389,7 +389,8 @@ return view.extend({
 				const meta = reply.capped
 					? { capped: true, total: reply.total, matched: reply.matched, routeCounts: reply.routeCounts, protocolsByRoute: reply.protocolsByRoute }
 					: null;
-				this.flowTable.update(this.live, undefined, meta);
+				/* Plain country text only: drop the flag code from the rendered rows. */
+				this.flowTable.update(this.live && this.live.map(({ countryCode, ...row }) => row), undefined, meta);
 				return;
 			}
 		}
@@ -435,7 +436,8 @@ return view.extend({
 				bytes: c.bytes ?? null, packets: c.packets ?? null
 			};
 		});
-		this.flowTable.update(this.live);
+		/* Plain country text only: drop the flag code from the rendered rows. */
+		this.flowTable.update(this.live && this.live.map(({ countryCode, ...row }) => row));
 	},
 
 	fetchActivity() {
@@ -484,7 +486,7 @@ return view.extend({
 	},
 
 	activityEmpty(state) {
-		const mgmt = () => E('a', { 'class': 'u-link', 'href': L.url('admin/settings/management') }, [ _('Settings > Management feature dependencies') ]);
+		const mgmt = () => E('a', { 'class': 'u-link', 'href': L.url('admin/settings/addons') }, [ _('Open Add-ons') ]);
 		const wrap = (icon, title, text, extra = []) => E('div', { 'class': 'u-ins-state' }, [
 			E('p', {}, [ E('strong', {}, [ title ]), text ? ' ' + text : '' ]), ...extra
 		]);
@@ -494,7 +496,6 @@ return view.extend({
 			return wrap('refresh-cw', _('Loading traffic data…'), '');
 
 		if (state === 'missing') {
-			const packages = this.nlbwMissing.join(', ');
 			const extra = [];
 			const blockers = Array.isArray(inst?.blockers) ? inst.blockers.filter(Boolean) : [];
 
@@ -512,7 +513,7 @@ return view.extend({
 			if (!inst?.busy && !inst?.blocked) {
 				if (this.featureWritable)
 					extra.push(E('div', { 'class': 'u-mgmt-actions' }, [
-						E('button', { 'type': 'button', 'class': 'btn cbi-button-positive', 'click': () => this.reviewInstall() }, [ _('Install required packages') ])
+						E('button', { 'type': 'button', 'class': 'btn cbi-button-positive', 'click': () => this.reviewInstall() }, [ _('Install bandwidth monitor') ])
 					]));
 				else
 					extra.push(E('p', { 'class': 'u-muted' }, [ _('Installing packages requires administrator write access.') ]));
@@ -520,13 +521,13 @@ return view.extend({
 
 			if (!this.featureWritable || inst?.blocked || inst?.reason)
 				extra.push(E('p', { 'class': 'u-muted' }, [
-					_('Install %s with the package manager, or open Settings > Management > Feature dependencies.').format(packages)
+					_('Install the bandwidth monitor from Add-ons, or open Settings > Management > Feature dependencies.')
 				]));
 
 			extra.push(E('div', { 'class': 'u-mgmt-actions' }, [ mgmt() ]));
 
-			return wrap('triangle-alert', _('Bandwidth monitor packages are not installed'),
-				_('Traffic activity needs %s. These packages are not installed.').format(packages), extra);
+			return wrap('triangle-alert', _('Traffic usage reporting is not installed'),
+				_('Traffic activity needs the bandwidth monitor, which is not installed.'), extra);
 		}
 
 		if (state === 'denied') {
@@ -540,7 +541,7 @@ return view.extend({
 
 		if (state === 'unknown') {
 			return wrap('triangle-alert', _('Traffic activity unavailable'),
-				_('Could not check whether the bandwidth monitor packages are installed or read its data. Check the router connection and try again.'),
+				_('Could not check whether the bandwidth monitor is installed or read its data. Check the router connection and try again.'),
 				[ E('div', { 'class': 'u-mgmt-actions' }, [
 					E('button', { 'type': 'button', 'class': 'btn', 'click': () => this.refreshActivity() }, [ _('Refresh') ]),
 					mgmt()
@@ -549,7 +550,7 @@ return view.extend({
 
 		if (state === 'absent') {
 			return wrap('triangle-alert', _('Traffic accounting is not installed'),
-				_('The bandwidth monitor helper is missing from this router. Reinstall nlbwmon and luci-app-nlbwmon, or open Settings > Management > Feature dependencies.'),
+				_('The bandwidth monitor service is not installed on this router. Open Add-ons to install it.'),
 				[ E('div', { 'class': 'u-mgmt-actions' }, [
 					E('button', { 'type': 'button', 'class': 'btn', 'click': () => this.refreshActivity() }, [ _('Refresh') ]),
 					mgmt()
@@ -566,7 +567,7 @@ return view.extend({
 		}
 
 		return wrap('chart-no-axes-column', _('No traffic accounting data yet'),
-			_('nlbwmon is installed but is not collecting data or has not recorded any traffic yet. Check that the service is running under System > Startup, then refresh.'),
+			_('The bandwidth monitor is installed but is not collecting data or has not recorded any traffic yet. Check that the service is running under System > Startup, then refresh.'),
 			[ E('div', { 'class': 'u-mgmt-actions' }, [
 				E('button', { 'type': 'button', 'class': 'btn', 'click': () => this.refreshActivity() }, [ _('Refresh') ]),
 				mgmt()
@@ -619,11 +620,10 @@ return view.extend({
 	},
 
 	confirmInstall(review) {
-		const packages = reviewPackages(review, this.nlbwMissing);
 		const warnings = Array.isArray(review.warnings) ? review.warnings.filter(Boolean) : [];
 		const status = E('p', { 'class': 'u-muted', 'role': 'status' }, [ _('Ready to install.') ]);
 		const note = E('p', { 'class': 'u-muted' }, [
-			E('a', { 'class': 'u-link', 'href': L.url('admin/settings/management') }, [ _('Settings > Management feature dependencies') ])
+			E('a', { 'class': 'u-link', 'href': L.url('admin/settings/addons') }, [ _('Open Add-ons') ])
 		]);
 		const cancel = E('button', { 'type': 'button', 'class': 'btn', 'click': () => {
 			ui.hideModal();
@@ -671,8 +671,8 @@ return view.extend({
 			this.draw();
 		} }, [ _('Install') ]);
 
-		ui.showModal(_('Install bandwidth monitor packages?'), [
-			E('p', {}, [ _('Install %s to collect traffic activity?').format(packages.join(', ')) ]),
+		ui.showModal(_('Install bandwidth monitor?'), [
+			E('p', {}, [ _('Install the bandwidth monitor to collect traffic activity?') ]),
 			...warnings.map((w) => E('p', { 'class': 'u-warn' }, [ w ])),
 			status, note,
 			E('div', { 'class': 'button-row' }, [ cancel, confirm ])
@@ -688,7 +688,7 @@ return view.extend({
 	download() {
 		const period = this.period || _('Current period');
 		const subject = this.mode == 'clients' ? _('Client') : _('Application');
-		const columns = [ subject, _('Period'), _('Download bytes'), _('Upload bytes'), _('Connections') ];
+		const columns = [ subject, _('Period'), _('Download bytes'), _('Upload bytes'), _('Tracked connection entries') ];
 		const rows = (this.table.rows || []).map((row) => [ row.name, period, row.rx, row.tx, row.conns ]);
 		cui.downloadCSV('cortex-activity.csv', [ columns, ...rows ]);
 	},
@@ -746,7 +746,7 @@ return view.extend({
 			{ key: 'share', title: _('Share'), hidden: true, value: (r) => r.total, render: (r) => share(r.total, total) },
 			apps ? { key: 'proto', title: _('Protocol'), hidden: true } : { key: 'ip', title: _('IP Address'), hidden: true },
 			apps ? { key: 'port', title: _('Port'), hidden: true, render: (r) => r.port ? String(r.port) : '-' } : { key: 'vendor', title: _('Vendor'), hidden: true },
-			{ key: 'conns', title: _('Connections'), hidden: true }
+			{ key: 'conns', title: _('Tracked connection entries'), hidden: true }
 		];
 	},
 
