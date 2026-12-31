@@ -250,7 +250,9 @@ check_pkg_files() {
     [ -s /tmp/pilot-pkg-files ] || { echo "package has no files: $pkg"; exit 1; }
     while IFS= read -r path; do
         [ -n "$path" ] || continue
-        [ "$path" = /etc/uci-defaults/99-easywrt ] && continue
+        case "$path" in
+            /etc/uci-defaults/97-easywrt-menu-acl|/etc/uci-defaults/99-easywrt) continue ;;
+        esac
         [ -e "$path" ] || [ -L "$path" ] || { echo "missing $path from $pkg"; exit 1; }
     done < /tmp/pilot-pkg-files
 }

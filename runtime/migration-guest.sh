@@ -285,8 +285,10 @@ verify_ownership() {
         awk -F '\t' -v p="$pkg" '$2 == p { print $1 }' /tmp/owner-all.tsv > /tmp/pkg-files.txt
         [ -s /tmp/pkg-files.txt ] || fail "$pkg owns no files"
         while IFS= read -r rel; do
-            # Activation removes the one-shot uci-defaults script after running it.
-            [ "$rel" = etc/uci-defaults/99-easywrt ] && continue
+            # Activation removes the one-shot uci-defaults scripts after running them.
+            case "$rel" in
+                etc/uci-defaults/97-easywrt-menu-acl|etc/uci-defaults/99-easywrt) continue ;;
+            esac
             [ -e "/$rel" ] || [ -L "/$rel" ] || fail "missing owned file /$rel from $pkg"
         done < /tmp/pkg-files.txt
     done
