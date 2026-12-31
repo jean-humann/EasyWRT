@@ -167,7 +167,7 @@ const ADMIN_KEYS = {
 	actor: true, target: true, user: true, role: true, disabled: true,
 	changed: true, mode: true, revoked: true, count: true, timeout: true,
 	type: true, fp: true, enable: true, password_auth: true,
-	root_password_auth: true, lan_only: true
+	root_password_auth: true, lan_only: true, scope: true
 };
 const SSH_KEY_TYPES = {
 	'ssh-ed25519': true,
@@ -280,18 +280,20 @@ function parse_admins(t, msg) {
 		return ev(t, 'system', 'admins', action, `${kv.type} (${fp}) by ${actor}`, null, 'easywrt-admins');
 	}
 	if (kind == 'ssh_settings_updated') {
-		if (!only_keys(kv, { actor: true, enable: true, password_auth: true, root_password_auth: true, lan_only: true }))
+		if (!only_keys(kv, { actor: true, enable: true, password_auth: true, root_password_auth: true, lan_only: true, scope: true }))
 			return null;
 		if (!actor) return null;
 		for (let f in [ 'enable', 'password_auth', 'root_password_auth', 'lan_only' ])
 			if (kv[f] != '0' && kv[f] != '1') return null;
+		if (kv.scope != null && kv.scope != 'lan' && kv.scope != 'custom' && kv.scope != 'all')
+			return null;
 		const summary = kv.enable == '0'
 			? 'SSH disabled'
 			: join(', ', [
 				'SSH enabled',
 				kv.password_auth == '1' ? 'password auth on' : 'password auth off',
 				kv.root_password_auth == '1' ? 'root password on' : 'root password off',
-				kv.lan_only == '1' ? 'LAN only' : 'all interfaces'
+				kv.lan_only == '1' ? 'LAN only' : (kv.scope == 'custom' ? 'custom interface' : 'all interfaces')
 			]);
 		return ev(t, 'system', 'admins', 'SSH settings updated', `${summary} by ${actor}`, null, 'easywrt-admins');
 	}

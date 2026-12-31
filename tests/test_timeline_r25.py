@@ -428,8 +428,10 @@ class TimelineTest(unittest.TestCase):
                     f'Mon Jan  1 10:10:00 2026 auth.notice easywrt-admins: ssh_key_added actor=root type=ssh-ed25519 fp={fp1}',
                     f'Mon Jan  1 10:10:01 2026 auth.notice easywrt-admins: ssh_key_added actor=admin2 type=sk-ssh-ed25519@openssh.com fp={fp2}',
                     f'Mon Jan  1 10:10:02 2026 auth.notice easywrt-admins: ssh_key_deleted actor=root type=ssh-ed25519 fp={fp1}',
-                    'Mon Jan  1 10:10:03 2026 auth.notice easywrt-admins: ssh_settings_updated actor=root enable=1 password_auth=0 root_password_auth=0 lan_only=1',
-                    'Mon Jan  1 10:10:04 2026 auth.notice easywrt-admins: ssh_settings_updated actor=admin2 enable=0 password_auth=1 root_password_auth=1 lan_only=0',
+                    'Mon Jan  1 10:10:03 2026 auth.notice easywrt-admins: ssh_settings_updated actor=root enable=1 password_auth=0 root_password_auth=0 lan_only=1 scope=lan',
+                    'Mon Jan  1 10:10:04 2026 auth.notice easywrt-admins: ssh_settings_updated actor=admin2 enable=0 password_auth=1 root_password_auth=1 lan_only=0 scope=all',
+                    'Mon Jan  1 10:10:10 2026 auth.notice easywrt-admins: ssh_settings_updated actor=root enable=1 password_auth=1 root_password_auth=1 lan_only=0 scope=custom',
+                    'Mon Jan  1 10:10:11 2026 auth.notice easywrt-admins: ssh_settings_updated actor=root enable=1 password_auth=1 root_password_auth=1 lan_only=0 scope=bogus',
                     # Malformed / unexpected / secret-bearing lines must be rejected.
                     f'Mon Jan  1 10:10:05 2026 auth.notice easywrt-admins: ssh_key_added actor=root type=ssh-dss fp={fp1}',
                     'Mon Jan  1 10:10:06 2026 auth.notice easywrt-admins: ssh_key_added actor=root type=ssh-ed25519 fp=SHA256:short',
@@ -439,7 +441,7 @@ class TimelineTest(unittest.TestCase):
                 ]
                 doc, _ = self.run_case(binary, lines)
                 events = [e for e in doc['events'] if e['source'] == 'easywrt-admins']
-                self.assertEqual(len(events), 5)
+                self.assertEqual(len(events), 6)
                 for e in events:
                     self.assertEqual(e['category'], 'system')
                     self.assertEqual(e['device'], 'admins')
@@ -459,6 +461,9 @@ class TimelineTest(unittest.TestCase):
                                  ('SSH settings updated', 'SSH enabled, password auth off, root password off, LAN only by root'))
                 self.assertEqual(by_time[ts(2026, 1, 1, 10, 10, 4)],
                                  ('SSH settings updated', 'SSH disabled by admin2'))
+                self.assertEqual(by_time[ts(2026, 1, 1, 10, 10, 10)],
+                                 ('SSH settings updated', 'SSH enabled, password auth on, root password on, custom interface by root'))
+                self.assertNotIn(ts(2026, 1, 1, 10, 10, 11), by_time)
 
     def test_acl_only_reads_events(self):
         acl = json.loads((USR / 'share/rpcd/acl.d/easywrt-timeline.json').read_text())['easywrt-timeline']
