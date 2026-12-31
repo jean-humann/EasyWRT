@@ -235,6 +235,24 @@ function make_env(opts) {
 			}
 			return opts.dropbear_reload_ok !== false;
 		},
+		interface_status: opts.interface_status ?? ((name) => {
+			let sec = null;
+			for (let s in (store.data.network ?? []))
+				if (s['.name'] == name)
+					sec = s;
+			if (!sec)
+				return null;
+			let devs = [];
+			if (type(sec.device) == 'string' && length(sec.device))
+				push(devs, sec.device);
+			if (type(sec.ifname) == 'string' && length(sec.ifname))
+				push(devs, sec.ifname);
+			if (type(sec.type) == 'string' && sec.type == 'bridge')
+				push(devs, 'br-' + name);
+			if (!length(devs))
+				return null;
+			return { up: true, 'ipv4-address': [ { address: '192.168.1.1', mask: 24 } ] };
+		}),
 		dropbear_installed: opts.dropbear_installed ?? true,
 		authorized_keys_path: opts.authorized_keys_path ?? '/nonexistent/authorized_keys',
 		authorized_keys_uid: opts.authorized_keys_uid ?? 0,
@@ -2099,6 +2117,73 @@ print(sprintf('%J', {{
             self.assertTrue(out['unsupported_off']['ok'])
             self.assertEqual(out['after_off'], ['0', '0'])
             self.assertEqual(out['detect_fail_pw_off'], {'ok': False, 'error': 'ssh_lockout_no_keys'})
+
+    def test_ssh_lan_requires_live_interface_address(self):
+        out = self.run_ucode(r'''
+let sid = 'sid_root_main_000000000000000001';
+let root_login = { '.name': 'root_login', '.type': 'login', username: 'root', password: '$p$root', read: ['*'], write: ['*'] };
+let nets = [ { '.name': 'lan', '.type': 'interface', device: 'br-lan', proto: 'static' } ];
+function env(status) {
+    return make_env({
+        interface_status: status,
+        uci: {
+            rpcd: [ root_login ], 'easywrt-admins': [],
+            dropbear: [ { '.name': 'db0', '.type': 'dropbear', enable: '1', PasswordAuth: 'on', RootPasswordAuth: 'on', Port: '2222' } ],
+            network: nets
+        }
+    });
+}
+function call(e) {
+    return admins.ssh_settings_set({
+        ubus_rpc_session: sid, current_password: 'RootPass123!', lan_only: true
+    }, e.deps);
+}
+function snap(e) { return sprintf('%J', e.store.data.dropbear); }
+let e_no_addr = env(() => ({ up: true }));
+let b_no_addr = snap(e_no_addr);
+let no_addr = call(e_no_addr);
+let a_no_addr = snap(e_no_addr);
+
+let e_down = env(() => ({ up: false, 'ipv4-address': [ { address: '192.168.1.1', mask: 24 } ] }));
+let b_down = snap(e_down);
+let down = call(e_down);
+let a_down = snap(e_down);
+
+let e_unavailable = env(() => null);
+let b_unavailable = snap(e_unavailable);
+let unavailable = call(e_unavailable);
+let a_unavailable = snap(e_unavailable);
+
+let e_link_local = env(() => ({ up: true, 'ipv6-address': [ { address: 'fe80::1', prefix: 64 } ] }));
+let b_link_local = snap(e_link_local);
+let link_local = call(e_link_local);
+let a_link_local = snap(e_link_local);
+
+let e_v6 = env(() => ({ up: true, 'ipv6-address': [ { address: 'fd00::1', prefix: 64 } ] }));
+let v6 = call(e_v6);
+let a_v6 = snap(e_v6);
+
+let e_v4 = env(() => ({ up: true, 'ipv4-address': [ { address: '192.168.1.1', mask: 24 } ] }));
+let v4 = call(e_v4);
+let a_v4 = snap(e_v4);
+
+print(sprintf('%J', {
+    no_addr, b_no_addr, a_no_addr,
+    down, b_down, a_down,
+    unavailable, b_unavailable, a_unavailable,
+    link_local, b_link_local, a_link_local,
+    v6, a_v6, v4, a_v4
+}));
+''')
+        for key in ('no_addr', 'down', 'unavailable', 'link_local'):
+            self.assertEqual(out[key], {'ok': False, 'error': 'lan_interface_missing'}, key)
+            self.assertEqual(out['b_' + key], out['a_' + key], key)
+        self.assertTrue(out['v6']['ok'])
+        self.assertTrue(out['v6']['settings']['lan_only'])
+        self.assertEqual(out['v6']['settings']['interface'], 'lan')
+        self.assertTrue(out['v4']['ok'])
+        self.assertTrue(out['v4']['settings']['lan_only'])
+        self.assertEqual(out['v4']['settings']['interface'], 'lan')
 
     def test_ssh_lan_detection_refuses_missing_and_preserves_restricted_listener(self):
         out = self.run_ucode(r"""

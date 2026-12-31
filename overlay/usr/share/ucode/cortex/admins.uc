@@ -569,6 +569,22 @@ function resolve_deps(overrides) {
 	let lc = null;
 	let d = overrides ?? {};
 	let audit_fn = d.audit_log ?? d.audit ?? default_audit;
+	let ubus_call = d.ubus_call ?? ((obj, method, params) => {
+		let u = require('ubus').connect();
+		if (!u) return null;
+		let res = u.call(obj, method, params ?? {});
+		u.disconnect();
+		return res;
+	});
+	let interface_status = d.interface_status ?? ((name) => {
+		let res = ubus_call('network.interface', 'status', {});
+		if (type(res) != 'object' || res == null)
+			return null;
+		let st = res[name];
+		if (type(st) != 'object' || st == null)
+			return null;
+		return st;
+	});
 	return {
 		cursor: d.cursor ?? (() => {
 			let uci = require('uci');
@@ -583,13 +599,8 @@ function resolve_deps(overrides) {
 			return lc?.getspnam ? lc.getspnam(user) : null;
 		}),
 		urandom: d.urandom ?? default_urandom,
-		ubus_call: d.ubus_call ?? ((obj, method, params) => {
-			let u = require('ubus').connect();
-			if (!u) return null;
-			let res = u.call(obj, method, params ?? {});
-			u.disconnect();
-			return res;
-		}),
+		ubus_call: ubus_call,
+		interface_status: interface_status,
 		set_system_password: d.set_system_password ?? default_set_system_password,
 		reload_rpcd: d.reload_rpcd ?? default_reload_rpcd,
 		reload_dropbear: d.reload_dropbear ?? default_reload_dropbear,
@@ -1460,7 +1471,41 @@ function network_interface_devices(name, s) {
 	return devices;
 }
 
-function resolve_lan_network(c, nets) {
+function lan_has_current_address(lan, d) {
+	let st = null;
+	try {
+		st = d.interface_status(lan.name);
+	} catch (e) {
+		return false;
+	}
+	if (type(st) != 'object' || st == null)
+		return false;
+	if (st.up !== true && st.up !== 1)
+		return false;
+	let v4 = st['ipv4-address'];
+	if (type(v4) == 'array') {
+		for (let a in v4) {
+			if (type(a) == 'object' && type(a.address) == 'string' && length(trim(a.address)) && trim(a.address) != '0.0.0.0')
+				return true;
+		}
+	}
+	let v6 = st['ipv6-address'];
+	if (type(v6) == 'array') {
+		for (let a in v6) {
+			if (type(a) != 'object' || type(a.address) != 'string')
+				continue;
+			let addr = lc(trim(a.address));
+			if (!length(addr) || addr == '::')
+				continue;
+			if (match(addr, /^fe[89ab][0-9a-f]:/))
+				continue;
+			return true;
+		}
+	}
+	return false;
+}
+
+function resolve_lan_network(c, nets, d) {
 	nets ??= collect_networks(c);
 	let name = null;
 	if (nets['lan']) {
@@ -1494,7 +1539,10 @@ function resolve_lan_network(c, nets) {
 	let devices = network_interface_devices(name, nets[name]);
 	if (!length(devices))
 		return null;
-	return { name: name, devices: devices };
+	let lan = { name: name, devices: devices };
+	if (d && !lan_has_current_address(lan, d))
+		return null;
+	return lan;
 }
 
 function is_lan_restriction(iface, option, lan) {
@@ -1980,7 +2028,7 @@ export function ssh_settings_set(args, overrides, done) {
 						custom = true;
 				if (custom && !replace_interface)
 					return reply({ ok: false, error: 'custom_interface_conflict' });
-				let lan = resolve_lan_network(c);
+				let lan = resolve_lan_network(c, null, d);
 				if (!lan)
 					return reply({ ok: false, error: 'lan_interface_missing' });
 				next_iface = lan.name;
