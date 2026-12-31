@@ -525,6 +525,7 @@ test('internet.js and embedded speedtest/latency/multiwan settings enforce read-
 		{ enabled: true, interval: 'daily', time: '03:00' },
 		[],
 		() => { h.rpcMutations.push(['speedtest.configure']); },
+		null,
 		{ readonly: true }
 	));
 	assert.equal(buttonTexts(stEl).includes('Save'), false);
@@ -624,7 +625,7 @@ test('wifi.js enforces read-only UI, disables channel plan controls, and blocks 
 	assert.equal(h.uciMutations.length, 0);
 });
 
-test('vpn.js enforces read-only UI and blocks server/peer creation and editing', async () => {
+test('vpn.js enforces read-only UI and blocks server/peer/client creation and editing', async () => {
 	const h = createHarness({
 		menuTree: makeMenuTree(['admin', 'settings', 'vpn'], { satisfied: true, readonly: true })
 	});
@@ -633,7 +634,14 @@ test('vpn.js enforces read-only UI and blocks server/peer creation and editing',
 		instances: async () => ({}),
 		servers: () => [ { '.name': 'wg0', listen_port: '51820', addresses: ['10.8.0.1/24'] } ],
 		peers: () => [],
+		peersOf: () => [],
+		handshake: () => null,
 		clients: () => [ { '.name': 'wg1', name: 'Exit Node', endpoint_host: 'vpn.example', endpoint_port: '51820' } ],
+		clientIfaces: () => [ { '.name': 'wg2', cortex_name: 'Remote office', cortex_networks: [ 'lan' ], cortex_devices: [ 'AA:BB:CC:DD:EE:FF' ] } ],
+		clientNetworks: () => [],
+		clientStatus: () => 'Connected',
+		clientEndpoint: () => 'vpn.example:51820',
+		clientHandshake: () => '-',
 		label: (s) => s['.name'],
 		v4: () => '10.8.0.1/24',
 		online: () => false,
@@ -647,9 +655,12 @@ test('vpn.js enforces read-only UI and blocks server/peer creation and editing',
 	assert.ok(root.querySelector('[data-readonly-note="1"]'));
 	assert.equal(buttonTexts(root).includes('Create New'), false);
 	assert.equal(root.querySelector('tr.u-click'), null);
+	assert.equal(buttonTexts(root).includes('Import VPN'), false);
 	vpn.editServer({ id: 'wg0' });
 	vpn.createPeer('wg0');
 	vpn.editPeer('wg0', { id: 'p1' });
+	vpn.editClient({ '.name': 'wg2' });
+	vpn.editClient(null);
 	assert.equal(h.drawerCalls.length, 0);
 	assert.equal(h.uciMutations.length, 0);
 });

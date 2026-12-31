@@ -754,7 +754,7 @@ return baseclass.extend({
 		dom.content(wrap, [
 			set.info(_('The dashboard shows the latency from this router to these hosts, below the throughput chart. Hosts that do not answer ping (ICMP) are measured by the time a TCP connection to port %d takes. The router fetches a site icon only when you request it. Saving applies these settings immediately.').format((learn(st), known.tcp_port))),
 			ed.node,
-			readonly ? '' : E('div', { 'class': 'u-sacts u-lat-sacts' }, [ save ])
+			readonly ? '' : E('div', { 'class': 'u-sacts' }, [ save ])
 		]);
 
 		return wrap;

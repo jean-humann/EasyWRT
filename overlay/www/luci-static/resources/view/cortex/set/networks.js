@@ -345,7 +345,7 @@ return view.extend({
 				[ _('DHCP'), (s) => { const d = set.dhcpOf(s['.name']); return d && d.ignore != '1' ? _('Server') : _('None'); }, 'u-nwc-d' ],
 				[ _('IP Leases'), (s) => { const p = this.pool(s, set.dhcpOf(s['.name'])); return p ? `${p.used} / ${p.size}` : null; }, 'u-nwc-l' ],
 				[ _('Available'), (s) => { const p = this.pool(s, set.dhcpOf(s['.name'])); return p ? String(p.size - p.used) : null; }, 'u-nwc-a' ]
-		].filter(Boolean), this.nets(), this.writable ? (s) => this.edit(s) : null, _('No local networks.'));
+		].filter(Boolean), this.nets(), this.writable !== false ? (s) => this.edit(s) : null, _('No local networks.'));
 
 		/* Rows open the network editor; make that action explicit to assistive tech. */
 		table.querySelectorAll('tbody tr.u-click').forEach((tr) => {
@@ -359,7 +359,7 @@ return view.extend({
 
 		dom.content(this.root, [
 			this.writable ? '' : (typeof set.readOnlyNote == 'function' ? set.readOnlyNote() : ''),
-			set.box(null, null, table, [ this.writable ? [ _('Create New'), () => this.edit(null) ] : null, [ _('Manage'), L.url('admin/network/network') ] ].filter(Boolean)),
+			set.box(null, null, table, [ this.writable !== false ? [ _('Create New'), () => this.edit(null) ] : null, [ _('Manage'), L.url('admin/network/network') ] ].filter(Boolean)),
 			vm && !vm.filtering && vids ? set.info(_('VLAN filtering is off on the LAN bridge, so every port carries every VLAN. The first change in a port profile turns it on.')) : '',
 			this.bridgeSaving ? this.root.querySelector('.u-nw-glob') : this.globals(),
 			set.links([
