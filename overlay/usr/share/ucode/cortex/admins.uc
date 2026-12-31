@@ -325,6 +325,8 @@ function clean_audit_message(val) {
 		if (c < 0x20 || c === 0x7f)
 			continue;
 		out += substr(val, i, 1);
+		if (length(out) >= 256)
+			break;
 	}
 	return trim(out);
 };
@@ -341,6 +343,7 @@ function default_audit(msg) {
 function resolve_deps(overrides) {
 	let lc = null;
 	let d = overrides ?? {};
+	let audit_fn = d.audit_log ?? d.audit ?? default_audit;
 	return {
 		cursor: d.cursor ?? (() => {
 			let uci = require('uci');
@@ -365,9 +368,13 @@ function resolve_deps(overrides) {
 		set_system_password: d.set_system_password ?? default_set_system_password,
 		reload_rpcd: d.reload_rpcd ?? default_reload_rpcd,
 		chmod_config: d.chmod_config ?? default_chmod_config,
-		audit: d.audit ?? default_audit,
+		audit: (msg) => {
+			let clean = clean_audit_message(msg);
+			if (length(clean)) audit_fn(clean);
+		},
 		// Names the user whose sessions the caller must list again after the write.
 		after_revoke: d.after_revoke ?? ((target) => null),
+		defer_audit: d.defer_audit ?? null,
 		step_up_path: d.step_up_path ?? STEP_UP_STATE_PATH,
 		now: d.now ?? (() => time())
 	};
@@ -1036,14 +1043,14 @@ export function change_my_password(args, overrides) {
 	d.after_revoke({ username: caller.username, keep_sid: caller.sid });
 	let pre_revoke = revoke_user_sessions(caller.username, caller.sid, d, pre);
 	if (!pre_revoke.ok)
-		return { ok: false, error: pre_revoke.error, revoked_sessions: pre_revoke.revoked };
+		return { ok: false, error: pre_revoke.error, revoked_sessions: pre_revoke.revoked, saved: true };
 	let post = list_all_sessions(d);
 	let post_revoke = post ? revoke_user_sessions(caller.username, caller.sid, d, post)
 		: { ok: false, error: 'session_list_failed', revoked: 0 };
 	let revoked = pre_revoke.revoked + post_revoke.revoked;
-	d.audit('password_changed user=' + caller.username + ' revoked=' + revoked);
+	d.audit('password_changed actor=' + caller.username + ' target=' + caller.username + ' mode=self revoked=' + revoked);
 	if (!post_revoke.ok)
-		return { ok: false, error: post_revoke.error, revoked_sessions: revoked };
+		return { ok: false, error: post_revoke.error, revoked_sessions: revoked, saved: true };
 	return { ok: true, revoked_sessions: revoked };
 };
 
@@ -1247,10 +1254,15 @@ export function update(args, overrides) {
 		: { ok: true, revoked: 0 };
 	let revoked = revoke_result.revoked;
 
+	let changed = [];
+	if (next_role != cur.role) push(changed, 'role');
+	if (next_disabled != cur.disabled) push(changed, 'disabled');
+	if (next_display != cur.display_name) push(changed, 'display_name');
 	d.audit('account_updated actor=' + auth.caller.username + ' target=' + username +
-		' role=' + next_role + ' disabled=' + (next_disabled ? '1' : '0') + ' revoked=' + revoked);
+		' role=' + next_role + ' disabled=' + (next_disabled ? '1' : '0') +
+		' changed=' + (length(changed) ? join(',', changed) : 'none') + ' revoked=' + revoked);
 	if (!revoke_result.ok)
-		return { ok: false, error: revoke_result.error, revoked_sessions: revoked };
+		return { ok: false, error: revoke_result.error, revoked_sessions: revoked, saved: true };
 	return {
 		ok: true,
 		revoked_sessions: revoked,
@@ -1369,9 +1381,9 @@ export function reset_password(args, overrides) {
 	d.after_revoke({ username: username, keep_sid: keep_sid });
 	let revoke_result = revoke_user_sessions(username, keep_sid, d, pre_sessions);
 	let revoked = revoke_result.revoked;
-	d.audit('password_reset actor=' + auth.caller.username + ' target=' + username + ' revoked=' + revoked);
+	d.audit('password_changed actor=' + auth.caller.username + ' target=' + username + ' mode=reset revoked=' + revoked);
 	if (!revoke_result.ok)
-		return { ok: false, error: revoke_result.error, revoked_sessions: revoked };
+		return { ok: false, error: revoke_result.error, revoked_sessions: revoked, saved: true };
 	return { ok: true, revoked_sessions: revoked };
 };
 
@@ -1441,7 +1453,7 @@ export function remove_account(args, overrides) {
 	let revoked = revoke_result.revoked;
 	d.audit('account_deleted actor=' + auth.caller.username + ' target=' + username + ' revoked=' + revoked);
 	if (!revoke_result.ok)
-		return { ok: false, error: revoke_result.error, revoked_sessions: revoked };
+		return { ok: false, error: revoke_result.error, revoked_sessions: revoked, saved: true };
 	return { ok: true, revoked_sessions: revoked };
 };
 
@@ -1516,7 +1528,14 @@ export function revoke_session(args, overrides) {
 
 	let destroyed = d.ubus_call('session', 'destroy', { ubus_rpc_session: matched_sid });
 	let ok = type(destroyed) == 'object' && destroyed != null;
-	d.audit('session_revoked actor=' + auth.caller.username + ' target=' + matched_user + ' ref=' + ref);
+	let finish_audit = (success) => {
+		if (success)
+			d.audit('session_revoked actor=' + auth.caller.username + ' target=' + matched_user);
+	};
+	if (type(d.defer_audit) == 'function')
+		d.defer_audit(finish_audit);
+	else
+		finish_audit(ok);
 	if (!ok)
 		return { ok: false, error: 'session_destroy_failed', revoked: 0 };
 	return { ok: true, revoked: 1 };
@@ -1547,7 +1566,14 @@ export function revoke_other_sessions(args, overrides) {
 		else
 			failed++;
 	}
-	d.audit('other_sessions_revoked actor=' + auth.caller.username + ' count=' + revoked);
+	let finish_audit = (success, count) => {
+		if (success)
+			d.audit('other_sessions_revoked actor=' + auth.caller.username + ' count=' + count);
+	};
+	if (type(d.defer_audit) == 'function')
+		d.defer_audit(finish_audit);
+	else
+		finish_audit(!failed, revoked);
 	if (failed)
 		return { ok: false, error: 'session_destroy_failed', revoked: revoked };
 	return { ok: true, revoked: revoked };
@@ -1581,6 +1607,6 @@ export function set_timeout(args, overrides) {
 		return { ok: false, error: 'commit_failed' };
 	d.chmod_config(ADMINS_PATH);
 
-	d.audit('session_timeout_updated actor=' + auth.caller.username + ' timeout=' + tv.value);
+	d.audit('session_timeout_changed actor=' + auth.caller.username + ' timeout=' + tv.value);
 	return { ok: true, timeout: tv.value };
 };

@@ -10,7 +10,27 @@ from zoneinfo import ZoneInfo
 
 ROOT = Path(__file__).resolve().parents[1]
 USR = ROOT / 'overlay/usr'
-BINS = sorted(ROOT.glob('.work/ctest*/ucode'))
+def _discover_bins():
+    found = []
+    seen = set()
+    env_bin = os.environ.get('UCODE_BIN')
+    if env_bin:
+        p = Path(env_bin)
+        if p.is_file() and (p.parent / 'fs.so').exists():
+            rp = p.resolve()
+            seen.add(rp)
+            found.append(rp)
+    for pattern in ('.work/ctest*/ucode', '.work/ucode-src/build/ucode'):
+        for p in sorted(ROOT.glob(pattern)):
+            if p.is_file() and (p.parent / 'fs.so').exists():
+                rp = p.resolve()
+                if rp not in seen:
+                    seen.add(rp)
+                    found.append(p)
+    return found
+
+
+BINS = _discover_bins()
 PWN = os.path.join(tempfile.gettempdir(), 'easywrt-timeline-pwn')
 
 
@@ -20,7 +40,7 @@ def ts(y, mo, d, h=0, mi=0, s=0):
 
 @unittest.skipUnless(BINS, 'requires local ucode with fs.so')
 class TimelineTest(unittest.TestCase):
-    def run_case(self, binary, lines, history=None, marker=False, extra=None, tz='UTC'):
+    def run_case(self, binary, lines, history=None, marker=False, extra=None, tz='UTC', files=None):
         with tempfile.TemporaryDirectory() as tmp:
             base = Path(tmp)
             mod_dir = base / 'cortex'
@@ -40,11 +60,30 @@ class TimelineTest(unittest.TestCase):
                       .replace("const MARKER = '/etc/easywrt-analytics/events.enabled';", f"const MARKER = '{marker_path}';"))
             (mod_dir / 'timeline.uc').write_text(src)
             (base / 'fixture').write_text('\n'.join(lines) + ('\n' if lines else ''))
-            expr = extra or 'import { snapshot } from "cortex.timeline"; print(snapshot());'
+            for rel, content in (files or {}).items():
+                target = base / rel
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_text(content)
+            expr = (extra or 'import { snapshot } from "cortex.timeline"; print(snapshot());').replace('__BASE__', str(base))
             res = subprocess.check_output(
                 [str(binary), '-L', str(binary.parent / '*.so'), '-L', str(base / '*.uc'), '-e', expr],
                 env=dict(os.environ, TZ=tz), timeout=5)
             return json.loads(res), base
+
+    def test_ucode_bin_discovery_keeps_absolute_path(self):
+        old = os.environ.get('UCODE_BIN')
+        try:
+            rel = os.path.relpath(str(BINS[0]), str(ROOT))
+            os.environ['UCODE_BIN'] = rel
+            found = _discover_bins()
+            self.assertTrue(found)
+            self.assertTrue(Path(str(found[0])).is_absolute(), str(found[0]))
+            self.assertEqual(Path(str(found[0])).resolve(), Path(str(BINS[0])).resolve())
+        finally:
+            if old is None:
+                os.environ.pop('UCODE_BIN', None)
+            else:
+                os.environ['UCODE_BIN'] = old
 
     def test_categories_sanitized_and_bounded(self):
         for binary in BINS:
@@ -436,6 +475,188 @@ class TimelineTest(unittest.TestCase):
                         got_i = dict(got[i])
                         got_i.pop('time', None)
                         self.assertEqual(got_i, want, f'incremental mismatch at case {i + 1}')
+
+    def test_easywrt_admins_audit_events_parsed_and_sanitized(self):
+        for binary in BINS:
+            with self.subTest(binary=binary):
+                lines = [
+                    'Mon Jan  1 10:00:00 2026 auth.notice easywrt-admins: account_created actor=root target=alice role=network_admin',
+                    'Mon Jan  1 10:00:01 2026 auth.notice easywrt-admins: account_updated actor=root target=alice role=viewer disabled=0 changed=role,display_name revoked=1',
+                    'Mon Jan  1 10:00:02 2026 auth.notice easywrt-admins: account_updated actor=root target=alice role=viewer disabled=1 changed=disabled revoked=1',
+                    'Mon Jan  1 10:00:03 2026 auth.notice easywrt-admins: account_updated actor=root target=alice role=viewer disabled=0 changed=disabled revoked=0',
+                    'Mon Jan  1 10:00:04 2026 auth.notice easywrt-admins: password_changed actor=alice target=alice mode=self revoked=1',
+                    'Mon Jan  1 10:00:05 2026 auth.notice easywrt-admins: password_changed actor=root target=alice mode=reset revoked=2',
+                    'Mon Jan  1 10:00:06 2026 auth.notice easywrt-admins: session_revoked actor=root target=alice',
+                    'Mon Jan  1 10:00:07 2026 auth.notice easywrt-admins: other_sessions_revoked actor=root count=3',
+                    'Mon Jan  1 10:00:08 2026 auth.notice easywrt-admins: session_timeout_changed actor=root timeout=1800',
+                    'Mon Jan  1 10:00:09 2026 auth.notice easywrt-admins: account_deleted actor=root target=alice revoked=1',
+                    # Rejected / malformed / secret-bearing lines must be dropped completely.
+                    'Mon Jan  1 10:00:10 2026 auth.notice easywrt-admins: account_created actor=root target=bob role=admin password=TopSecret123!',
+                    'Mon Jan  1 10:00:11 2026 auth.notice easywrt-admins: account_created actor=root target=bob;id role=admin',
+                    'Mon Jan  1 10:00:12 2026 auth.notice easywrt-admins: session_timeout_changed actor=root timeout=60',
+                    'Mon Jan  1 10:00:13 2026 auth.notice easywrt-admins: session_timeout_changed actor=root timeout=999999',
+                    'Mon Jan  1 10:00:14 2026 auth.notice easywrt-admins: unknown_event actor=root target=alice',
+                    'Mon Jan  1 10:00:15 2026 auth.notice easywrt-admins: session_revoked actor=root target=alice ref=s_deadbeef01234567',
+                    'Mon Jan  1 10:00:16 2026 auth.notice easywrt-admins: account_created actor=root actor=admin target=bob role=admin',
+                    'Mon Jan  1 10:00:17 2026 auth.notice easywrt-admins: account_updated actor=root target=alice role=viewer changed=disabled revoked=1',
+                    'Mon Jan  1 10:00:18 2026 auth.notice easywrt-admins: account_updated actor=root target=alice role=viewer changed=disabled disabled=2 revoked=1',
+                    'Mon Jan  1 10:00:19 2026 auth.notice easywrt-admins: account_updated actor=root target=alice role=viewer changed=disabled,display_name disabled=1 revoked=1',
+                ]
+                doc, _ = self.run_case(binary, lines,
+                    extra='import { snapshot } from "cortex.timeline"; print(snapshot({ include_admins: true }));')
+                hidden, _ = self.run_case(binary, lines)
+                self.assertEqual([e for e in hidden['events'] if e['source'] == 'easywrt-admins'], [])
+                events = [e for e in doc['events'] if e['source'] == 'easywrt-admins']
+                self.assertEqual(len(events), 11)
+                for e in events:
+                    self.assertEqual(e['category'], 'system')
+                    self.assertEqual(e['device'], 'admins')
+                    self.assertIsNone(e['signal'])
+                blob = json.dumps(doc)
+                self.assertNotIn('TopSecret123!', blob)
+                self.assertNotIn('bob;id', blob)
+                self.assertNotIn('unknown_event', blob)
+                self.assertNotIn('deadbeef', blob)
+                by_time = {e['time']: (e['action'], e['detail']) for e in events}
+                self.assertEqual(by_time[ts(2026, 1, 1, 10, 0, 0)],
+                                 ('Admin account created', 'alice (Network Admin) by root'))
+                self.assertEqual(by_time[ts(2026, 1, 1, 10, 0, 1)],
+                                 ('Admin account updated', 'alice (role, display name) by root'))
+                self.assertEqual(by_time[ts(2026, 1, 1, 10, 0, 2)],
+                                 ('Admin account disabled', 'alice by root'))
+                self.assertEqual(by_time[ts(2026, 1, 1, 10, 0, 3)],
+                                 ('Admin account enabled', 'alice by root'))
+                self.assertEqual(by_time[ts(2026, 1, 1, 10, 0, 4)],
+                                 ('Admin password changed', 'alice'))
+                self.assertEqual(by_time[ts(2026, 1, 1, 10, 0, 5)],
+                                 ('Admin password reset', 'alice by root'))
+                self.assertEqual(by_time[ts(2026, 1, 1, 10, 0, 6)],
+                                 ('Admin session signed out', 'alice by root'))
+                self.assertEqual(by_time[ts(2026, 1, 1, 10, 0, 7)],
+                                 ('Other admin sessions signed out', '3 sessions by root'))
+                self.assertEqual(by_time[ts(2026, 1, 1, 10, 0, 8)],
+                                 ('Session timeout updated', '30 min by root'))
+                self.assertEqual(by_time[ts(2026, 1, 1, 10, 0, 9)],
+                                 ('Admin account deleted', 'alice by root'))
+                self.assertEqual(by_time[ts(2026, 1, 1, 10, 0, 19)],
+                                 ('Admin account updated', 'alice (disabled, display name) by root'))
+                blob = json.dumps(doc)
+                self.assertNotIn('actor=admin', blob)
+                self.assertNotIn('disabled=2', blob)
+
+    def test_admin_events_filtered_before_snapshot_and_range_limits(self):
+        from datetime import timedelta
+        def stamp(dt):
+            return dt.strftime('%a %b %e %H:%M:%S %Y')
+        base_admin = datetime(2026, 1, 1, 10, 0, 0)
+        base_normal = datetime(2026, 1, 1, 9, 0, 0)
+        admin_lines = [
+            f'{stamp(base_admin + timedelta(seconds=i))} auth.notice easywrt-admins: account_created actor=root target=u{i} role=viewer'
+            for i in range(1005)
+        ]
+        normal_lines = [
+            f'{stamp(base_normal + timedelta(seconds=i))} daemon.notice netifd: Interface \'wan{i}\' is up'
+            for i in range(5)
+        ]
+        lines = admin_lines + normal_lines
+        from_ts, to_ts = ts(2026, 1, 1, 8, 0, 0), ts(2026, 1, 1, 11, 0, 0)
+        expr = (
+            'import { snapshot, range, recent } from "cortex.timeline"; '
+            'print({ viewer: snapshot(), admin: snapshot({ include_admins: true }), '
+            f'viewer_range: range({from_ts}, {to_ts}), '
+            f'admin_range: range({from_ts}, {to_ts}, {{ include_admins: true }}), '
+            'recent_admin: length(filter(recent(), (e) => e.source == "easywrt-admins")), '
+            'recent_all: length(recent()) });'
+        )
+        for binary in BINS:
+            with self.subTest(binary=binary):
+                doc, _ = self.run_case(binary, lines, extra=expr)
+                viewer = doc['viewer']
+                self.assertEqual(len(viewer['events']), 5)
+                self.assertFalse(viewer['truncated'])
+                self.assertTrue(all(e['source'] != 'easywrt-admins' for e in viewer['events']))
+                admin = doc['admin']
+                self.assertEqual(len(admin['events']), 400)
+                self.assertTrue(admin['truncated'])
+                self.assertTrue(any(e['source'] == 'easywrt-admins' for e in admin['events']))
+
+                vr = doc['viewer_range']
+                self.assertEqual(len(vr['events']), 5)
+                self.assertFalse(vr['truncated'])
+                self.assertEqual(vr['oldest'], ts(2026, 1, 1, 9, 0, 0))
+                self.assertTrue(all(e['source'] != 'easywrt-admins' for e in vr['events']))
+                ar = doc['admin_range']
+                self.assertEqual(len(ar['events']), 1000)
+                self.assertTrue(ar['truncated'])
+                self.assertTrue(any(e['source'] == 'easywrt-admins' for e in ar['events']))
+                self.assertEqual(doc['recent_admin'], 1005)
+
+    def test_admin_audit_events_require_easywrt_admins_permission(self):
+        for binary in BINS:
+            with self.subTest(binary=binary):
+                lines = [
+                    'Mon Jan  1 10:00:00 2026 auth.notice easywrt-admins: account_created actor=root target=alice role=network_admin',
+                    "Mon Jan  1 10:00:01 2026 daemon.notice netifd: Interface 'wan' is up",
+                ]
+                fake_ubus = r"""
+'use strict';
+let allow = { sid_admin: true, sid_network_admin: false, sid_viewer: false, sid_error: false };
+function connect() {
+    return {
+        defer: (obj, method, params, cb) => {
+            if (obj == 'session' && method == 'access') {
+                if (params?.ubus_rpc_session == 'sid_error') {
+                    cb(4, null);
+                    return true;
+                }
+                let ok = params?.scope == 'ubus' && params?.object == 'easywrt.admins' &&
+                    params?.function == 'list' && allow[params?.ubus_rpc_session] === true;
+                cb(0, { access: ok });
+                return true;
+            }
+            cb(1, null);
+            return false;
+        },
+        disconnect: () => {}
+    };
+}
+return { connect };
+"""
+                plugin_src = (USR / 'share/rpcd/ucode/easywrt-timeline.uc').read_text()
+                expr = r"""
+let plugin = loadfile('__BASE__/easywrt-timeline.uc')();
+let obj = plugin['easywrt.timeline'];
+let out = {};
+for (let role in [ 'admin', 'network_admin', 'viewer', 'error', 'none' ]) {
+    let sid = role == 'none' ? '' : 'sid_' + role;
+    for (let rangeMode in [ false, true ]) {
+        let reply = null;
+        let args = { ubus_rpc_session: sid };
+        if (rangeMode) {
+            args.from = __FROM__;
+            args.to = __TO__;
+        }
+        let req = { args: args, reply: (r) => { reply = r; } };
+        let direct = obj.events.call(req);
+        if (reply == null && direct != null) reply = direct;
+        out[role + (rangeMode ? '_range' : '')] = reply;
+    }
+}
+print(out);
+"""
+                expr = expr.replace('__FROM__', str(ts(2026, 1, 1, 9, 0, 0))).replace('__TO__', str(ts(2026, 1, 1, 11, 0, 0)))
+                doc, _ = self.run_case(binary, lines, files={
+                    'ubus.uc': fake_ubus,
+                    'easywrt-timeline.uc': plugin_src,
+                }, extra=expr)
+                for role in ('admin', 'admin_range'):
+                    admin_events = [e for e in doc[role]['events'] if e['source'] == 'easywrt-admins']
+                    self.assertEqual(len(admin_events), 1, role)
+                    self.assertTrue(any(e['action'] == 'WAN up' for e in doc[role]['events']), role)
+                for role in ('network_admin', 'viewer', 'error', 'none'):
+                    for key in (role, role + '_range'):
+                        self.assertEqual([e for e in doc[key]['events'] if e['source'] == 'easywrt-admins'], [], key)
+                        self.assertTrue(any(e['action'] == 'WAN up' for e in doc[key]['events']), key)
 
     def test_acl_only_reads_events(self):
         acl = json.loads((USR / 'share/rpcd/acl.d/easywrt-timeline.json').read_text())['easywrt-timeline']

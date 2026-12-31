@@ -20,6 +20,12 @@ const callWhoami = rpc.declare({ object: 'easywrt.admins', method: 'whoami' });
 function encodeURIComponentBytes(s) {
 	return encodeURIComponent(s).replace(/%[0-9A-F]{2}|./g, 'x').length;
 }
+function clearPasswordFields(scope, currentOnly) {
+	if (!scope || typeof scope.querySelectorAll != 'function')
+		return;
+	const selector = currentOnly ? 'input[name="current_password"]' : 'input[type="password"]';
+	scope.querySelectorAll(selector).forEach((el) => { el.value = ''; });
+}
 
 const callChangeMyPassword = rpc.declare({ object: 'easywrt.admins', method: 'change_my_password', params: [ 'current_password', 'new_password' ] });
 
@@ -46,7 +52,7 @@ const RAIL_ALIAS = {
 };
 
 /* Nodes that are not settings pages. */
-const NOT_SETTINGS = { dashboard: 1, topology: 1, devices: 1, clients: 1, timeline: 1, insights: 1, logout: 1 };
+const NOT_SETTINGS = { dashboard: 1, topology: 1, devices: 1, clients: 1, timeline: 1, insights: 1, admins: 1, logout: 1 };
 
 /*
  * Settings groups. A page goes to the first group listing its exact path
@@ -339,7 +345,7 @@ return baseclass.extend({
 
 		let active = true;
 		const saveBtn = E('button', { 'type': 'submit', 'class': 'btn cbi-button-action' }, [ _('Save') ]);
-		const cancelBtn = E('button', { 'type': 'button', 'class': 'btn', 'click': () => { active = false; ui.hideModal?.(); } }, [ _('Cancel') ]);
+		const cancelBtn = E('button', { 'type': 'button', 'class': 'btn', 'click': () => { active = false; clearPasswordFields(form); ui.hideModal?.(); } }, [ _('Cancel') ]);
 
 		const errMessages = {
 			invalid_password: _('Current password is incorrect.'),
@@ -353,6 +359,7 @@ return baseclass.extend({
 			'class': 'u-pw-form',
 			'submit': (ev) => {
 				ev.preventDefault();
+				if (saveBtn.disabled) return;
 				const cur = curInput.value;
 				const next = newInput.value;
 				const cfm = cfmInput.value;
@@ -372,6 +379,7 @@ return baseclass.extend({
 				saveBtn.disabled = true;
 				Promise.resolve().then(() => callChangeMyPassword(cur, next)).then((res) => {
 					if (res?.ok) {
+						clearPasswordFields(form);
 						if (active) {
 							active = false;
 							if (form.isConnected)
@@ -381,9 +389,22 @@ return baseclass.extend({
 						}
 						return;
 					}
+					if (res?.saved === true && (res.error === 'session_list_failed' || res.error === 'session_destroy_failed')) {
+						clearPasswordFields(form);
+						if (active) {
+							active = false;
+							if (form.isConnected)
+								ui.hideModal?.();
+							if (typeof ui.addNotification == 'function')
+								ui.addNotification(null, E('p', {}, [ _('Password changed, but some sessions may still be signed in.') ]), 'warning');
+						}
+						return;
+					}
 					if (!active)
 						return;
 					saveBtn.disabled = false;
+					if (res?.error === 'invalid_password')
+						clearPasswordFields(form, true);
 					setErr(errMessages[res?.error] || _('Could not update password.'));
 				}).catch(() => {
 					if (!active)
@@ -546,7 +567,13 @@ return baseclass.extend({
 		RAIL.forEach(([ name, ic, label, group ]) => {
 			let href, active;
 
-			if (RAIL_ALIAS[name]) {
+			if (has[name] && name != 'settings') {
+				const parts = name.split('/');
+
+				href = L.url.apply(L, [ 'admin' ].concat(typeof has[name] == 'string' ? has[name].split('/') : parts));
+				active = parts.every((p, i) => path[i + 1] == p);
+			}
+			else if (RAIL_ALIAS[name]) {
 				const to = RAIL_ALIAS[name].find((k) => node(k.split('#')[0]));
 
 				if (!to)
@@ -563,16 +590,10 @@ return baseclass.extend({
 
 				href = firstSettings.url;
 				active = document.body.classList.contains('u-k-set') &&
-					!(path[1] == 'status' && path[2] == 'channel_analysis') && !(path[1] == 'system' && path[2] == 'admin');
-			}
-			else if (!has[name]) {
-				return;
+					!(path[1] == 'status' && path[2] == 'channel_analysis') && !(path[1] == 'system' && path[2] == 'admin') && path[1] != 'admins';
 			}
 			else {
-				const parts = name.split('/');
-
-				href = L.url.apply(L, [ 'admin' ].concat(typeof has[name] == 'string' ? has[name].split('/') : parts));
-				active = parts.every((p, i) => path[i + 1] == p);
+				return;
 			}
 
 			(group ? bot : top).appendChild(E('li', {}, E('a', {

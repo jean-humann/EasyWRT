@@ -1049,6 +1049,113 @@ print(sprintf('%J', {
         self.assertEqual(out['session_timeout'], 1800)
         self.assertEqual(out['root_timeout'], 1800)
 
+    def test_audit_log_emits_sanitized_events_without_secrets(self):
+        out = self.run_ucode(r'''
+let secret_sid_root = 'a1b2c3d4e5f60718293a4b5c6d7e8f90';
+let secret_sid_alice_1 = '11223344556677889900aabbccddeeff';
+let secret_sid_alice_2 = 'ffeeddccbbaa00998877665544332211';
+let secret_sid_bob = '0f1e2d3c4b5a69788796a5b4c3d2e1f0';
+let env = make_env({
+	sessions: {
+		[secret_sid_root]: { timeout: 3600, expires: 3500, data: { username: 'root' } },
+		[secret_sid_alice_1]: { timeout: 3600, expires: 3000, data: { username: 'alice' } },
+		[secret_sid_alice_2]: { timeout: 3600, expires: 2500, data: { username: 'alice' } },
+		[secret_sid_bob]: { timeout: 3600, expires: 2000, data: { username: 'bob' } }
+	}
+});
+let logged = [];
+let deps = { ...env.deps, audit_log: (msg) => { push(logged, msg); } };
+delete deps.audit;
+
+admins.create({
+	ubus_rpc_session: secret_sid_root,
+	current_password: 'RootPass123!',
+	username: 'alice',
+	password: 'AliceSecretPassword99!',
+	role: 'network_admin',
+	display_name: "Alice\nOps\r\x1b[31m"
+}, deps);
+
+admins.update({
+	ubus_rpc_session: secret_sid_root,
+	current_password: 'RootPass123!',
+	username: 'alice',
+	role: 'viewer',
+	display_name: 'Alice Viewer'
+}, deps);
+
+env.sessions[secret_sid_alice_1] = { timeout: 3600, expires: 3000, data: { username: 'alice' } };
+env.sessions[secret_sid_alice_2] = { timeout: 3600, expires: 2500, data: { username: 'alice' } };
+
+admins.change_my_password({
+	ubus_rpc_session: secret_sid_alice_1,
+	current_password: 'AliceSecretPassword99!',
+	new_password: 'AliceNextPassword88!'
+}, deps);
+
+admins.reset_password({
+	ubus_rpc_session: secret_sid_root,
+	current_password: 'RootPass123!',
+	username: 'alice',
+	new_password: 'AliceResetPassword77!'
+}, deps);
+
+env.sessions[secret_sid_alice_1] = { timeout: 3600, expires: 3000, data: { username: 'alice' } };
+let sres = admins.sessions({ ubus_rpc_session: secret_sid_root }, deps);
+let alice_ref = null;
+for (let row in sres.sessions)
+	if (row.username == 'alice') alice_ref = row.session_ref;
+
+admins.revoke_session({
+	ubus_rpc_session: secret_sid_root,
+	session_ref: alice_ref
+}, deps);
+
+admins.revoke_other_sessions({
+	ubus_rpc_session: secret_sid_root
+}, deps);
+
+admins.set_timeout({
+	ubus_rpc_session: secret_sid_root,
+	timeout: 1800
+}, deps);
+
+admins.remove_account({
+	ubus_rpc_session: secret_sid_root,
+	current_password: 'RootPass123!',
+	username: 'alice'
+}, deps);
+
+print(sprintf('%J', { logged, alice_ref }));
+''')
+        logged = out['logged']
+        self.assertEqual(logged, [
+            'account_created actor=root target=alice role=network_admin',
+            'account_updated actor=root target=alice role=viewer disabled=0 changed=role,display_name revoked=2',
+            'password_changed actor=alice target=alice mode=self revoked=1',
+            'password_changed actor=root target=alice mode=reset revoked=1',
+            'session_revoked actor=root target=alice',
+            'other_sessions_revoked actor=root count=1',
+            'session_timeout_changed actor=root timeout=1800',
+            'account_deleted actor=root target=alice revoked=0',
+        ])
+        blob = '\n'.join(logged)
+        for secret in (
+            'RootPass123!',
+            'AliceSecretPassword99!',
+            'AliceNextPassword88!',
+            'AliceResetPassword77!',
+            '$6$',
+            'a1b2c3d4e5f6',
+            '112233445566',
+            'ffeeddccbbaa',
+            '0f1e2d3c4b5a',
+            out['alice_ref'],
+            'ref=',
+            '\r',
+            '\x1b',
+        ):
+            self.assertNotIn(secret, blob)
     def test_step_up_password_attempts_are_rate_limited_per_account(self):
         out = self.run_ucode(r'''
 let env = make_env();
@@ -1440,7 +1547,225 @@ print(sprintf('%J', {
         self.assertEqual(out['sys_pw'], [])
         self.assertEqual(out['destroyed'], [])
         self.assertEqual(out['revoke_destroy_fail'], {'ok': False, 'error': 'session_destroy_failed', 'revoked': 0})
-        self.assertEqual(out['reset_destroy_fail'], {'ok': False, 'error': 'session_destroy_failed', 'revoked_sessions': 0})
+        self.assertEqual(out['reset_destroy_fail'], {'ok': False, 'error': 'session_destroy_failed', 'revoked_sessions': 0, 'saved': True})
+
+    def test_session_failure_saved_flag_only_after_writes(self):
+        out = self.run_ucode(r"""
+function setup() {
+	return make_env({
+		uci: {
+			rpcd: [
+				{ '.name': 'root_login', '.type': 'login', username: 'root', password: '$p$root', read: [ '*' ], write: [ '*' ] },
+				{ '.name': 'bob_login', '.type': 'login', username: 'bob', password: fake_crypt('BobOldPass1!', '$6$bobsalt00000001$'), read: [ 'easywrt-self' ], write: [ 'easywrt-self' ] }
+			],
+			'easywrt-admins': [
+				{ '.name': 'root_meta', '.type': 'account', username: 'root', role: 'admin', display_name: 'Root', disabled: '0' },
+				{ '.name': 'bob_meta', '.type': 'account', username: 'bob', role: 'viewer', display_name: 'Bob', disabled: '0' }
+			]
+		},
+		sessions: {
+			'sid_root_1': { timeout: 3600, expires: 3400, data: { username: 'root' } },
+			'sid_bob_1': { timeout: 3600, expires: 3100, data: { username: 'bob' } },
+			'sid_bob_2': { timeout: 3600, expires: 2500, data: { username: 'bob' } }
+		},
+		shadow: { root: { pwdp: fake_crypt('RootPass123!', '$6$rootsalt00000001$') } }
+	});
+}
+function has_saved(r) { return type(r) == 'object' && r != null && r.saved === true; }
+
+// First session list fails: nothing was written, so no saved flag.
+let envA = setup();
+let origA = envA.deps.ubus_call;
+envA.deps.ubus_call = (obj, method, params) => (obj == 'session' && method == 'list') ? null : origA(obj, method, params);
+let pre = {
+	update: admins.update({ ubus_rpc_session: 'sid_root_1', current_password: 'RootPass123!', username: 'bob', role: 'admin', disabled: true }, envA.deps),
+	reset: admins.reset_password({ ubus_rpc_session: 'sid_root_1', current_password: 'RootPass123!', username: 'bob', new_password: 'BobNewPass2!' }, envA.deps),
+	del: admins.remove_account({ ubus_rpc_session: 'sid_root_1', current_password: 'RootPass123!', username: 'bob' }, envA.deps),
+	change: admins.change_my_password({ ubus_rpc_session: 'sid_bob_1', current_password: 'BobOldPass1!', new_password: 'BobNewPass2!' }, envA.deps),
+	revoke_other: admins.revoke_other_sessions({ ubus_rpc_session: 'sid_root_1' }, envA.deps),
+	revoke_one: admins.revoke_session({ ubus_rpc_session: 'sid_root_1', session_ref: admins.make_session_ref('sid_bob_1') }, envA.deps)
+};
+
+// Destroy fails after config/password write: saved is true for account/password changes.
+let envB = setup();
+let origB = envB.deps.ubus_call;
+envB.deps.ubus_call = (obj, method, params) => (obj == 'session' && method == 'destroy') ? null : origB(obj, method, params);
+let post = {
+	change: admins.change_my_password({ ubus_rpc_session: 'sid_bob_1', current_password: 'BobOldPass1!', new_password: 'BobNewPass2!' }, envB.deps),
+	reset: admins.reset_password({ ubus_rpc_session: 'sid_root_1', current_password: 'RootPass123!', username: 'bob', new_password: 'BobNewPass3!' }, envB.deps),
+	update: admins.update({ ubus_rpc_session: 'sid_root_1', current_password: 'RootPass123!', username: 'bob', disabled: true }, envB.deps),
+	del: admins.remove_account({ ubus_rpc_session: 'sid_root_1', current_password: 'RootPass123!', username: 'bob' }, envB.deps)
+};
+
+// Revoke endpoints have no account change, so destroy failure has no saved flag.
+let envC = setup();
+let origC = envC.deps.ubus_call;
+envC.deps.ubus_call = (obj, method, params) => (obj == 'session' && method == 'destroy') ? null : origC(obj, method, params);
+let revoke = {
+	other: admins.revoke_other_sessions({ ubus_rpc_session: 'sid_root_1' }, envC.deps),
+	one: admins.revoke_session({ ubus_rpc_session: 'sid_root_1', session_ref: admins.make_session_ref('sid_bob_1') }, envC.deps)
+};
+
+// Second list after password change fails after the write: saved is true.
+let envD = setup();
+let origD = envD.deps.ubus_call;
+let lists = 0;
+envD.deps.ubus_call = (obj, method, params) => {
+	if (obj == 'session' && method == 'list') {
+		lists++;
+		if (lists > 1) return null;
+	}
+	return origD(obj, method, params);
+};
+let second_list = admins.change_my_password({ ubus_rpc_session: 'sid_root_1', current_password: 'RootPass123!', new_password: 'RootNewPass2!' }, envD.deps);
+
+print(sprintf('%J', { pre, post, revoke, second_list }));
+""")
+        for key, res in out['pre'].items():
+            self.assertEqual(res['error'], 'session_list_failed', key)
+            self.assertFalse(res.get('saved') is True, key)
+        for key, res in out['post'].items():
+            self.assertEqual(res['error'], 'session_destroy_failed', key)
+            self.assertTrue(res.get('saved') is True, key)
+        for key, res in out['revoke'].items():
+            self.assertEqual(res['error'], 'session_destroy_failed', key)
+            self.assertFalse(res.get('saved') is True, key)
+        self.assertEqual(out['second_list']['error'], 'session_list_failed')
+        self.assertTrue(out['second_list'].get('saved') is True)
+
+    def test_revoke_audit_hook_defers_until_real_destroy_result(self):
+        out = self.run_ucode(r"""
+function setup() {
+	return make_env({
+		uci: {
+			rpcd: [
+				{ '.name': 'root_login', '.type': 'login', username: 'root', password: '$p$root', read: [ '*' ], write: [ '*' ] },
+				{ '.name': 'bob_login', '.type': 'login', username: 'bob', password: fake_crypt('BobOldPass1!', '$6$bobsalt00000001$'), read: [ 'easywrt-self' ], write: [ 'easywrt-self' ] }
+			],
+			'easywrt-admins': [
+				{ '.name': 'root_meta', '.type': 'account', username: 'root', role: 'admin', display_name: 'Root', disabled: '0' }
+			]
+		},
+		sessions: {
+			'sid_root_1': { timeout: 3600, expires: 3400, data: { username: 'root' } },
+			'sid_bob_1': { timeout: 3600, expires: 3100, data: { username: 'bob' } },
+			'sid_bob_2': { timeout: 3600, expires: 2500, data: { username: 'bob' } }
+		},
+		shadow: { root: { pwdp: fake_crypt('RootPass123!', '$6$rootsalt00000001$') } }
+	});
+}
+
+// Deferred hook receives the audit callback and nothing is logged before it runs.
+let envOne = setup();
+let hooksOne = [];
+envOne.deps.defer_audit = (fn) => push(hooksOne, fn);
+let one = admins.revoke_session({ ubus_rpc_session: 'sid_root_1', session_ref: admins.make_session_ref('sid_bob_1') }, envOne.deps);
+let one_before = slice(envOne.audits, 0);
+hooksOne[0](false, 0);
+let one_fail_audits = slice(envOne.audits, 0);
+hooksOne[0](true, 1);
+let one_ok_audits = slice(envOne.audits, 0);
+
+let envOther = setup();
+let hooksOther = [];
+envOther.deps.defer_audit = (fn) => push(hooksOther, fn);
+let other = admins.revoke_other_sessions({ ubus_rpc_session: 'sid_root_1' }, envOther.deps);
+let other_before = slice(envOther.audits, 0);
+hooksOther[0](false, 0);
+let other_fail_audits = slice(envOther.audits, 0);
+hooksOther[0](true, 2);
+let other_ok_audits = slice(envOther.audits, 0);
+
+// Direct library without the hook logs only real successes, never failed destroys.
+let envFail = setup();
+let orig = envFail.deps.ubus_call;
+envFail.deps.ubus_call = (obj, method, params) => (obj == 'session' && method == 'destroy') ? null : orig(obj, method, params);
+let fail_one = admins.revoke_session({ ubus_rpc_session: 'sid_root_1', session_ref: admins.make_session_ref('sid_bob_1') }, envFail.deps);
+let fail_other = admins.revoke_other_sessions({ ubus_rpc_session: 'sid_root_1' }, envFail.deps);
+let fail_audits = slice(envFail.audits, 0);
+
+print(sprintf('%J', {
+	one, one_before, one_fail_audits, one_ok_audits,
+	other, other_before, other_fail_audits, other_ok_audits,
+	fail_one, fail_other, fail_audits
+}));
+""")
+        self.assertEqual(out['one'], {'ok': True, 'revoked': 1})
+        self.assertEqual(out['one_before'], [])
+        self.assertEqual(out['one_fail_audits'], [])
+        self.assertEqual(out['one_ok_audits'], ['session_revoked actor=root target=bob'])
+        self.assertEqual(out['other'], {'ok': True, 'revoked': 2})
+        self.assertEqual(out['other_before'], [])
+        self.assertEqual(out['other_fail_audits'], [])
+        self.assertEqual(out['other_ok_audits'], ['other_sessions_revoked actor=root count=2'])
+        self.assertEqual(out['fail_one'], {'ok': False, 'error': 'session_destroy_failed', 'revoked': 0})
+        self.assertEqual(out['fail_other'], {'ok': False, 'error': 'session_destroy_failed', 'revoked': 0})
+        self.assertEqual(out['fail_audits'], [])
+
+    def test_rpcd_plugin_finishes_deferred_audit_with_real_destroy_counts(self):
+        fake_ubus = r'''
+'use strict';
+let sessions;
+let fail_destroy = null;
+function reset() {
+	sessions = {
+		'sid_root': { data: { username: 'root' } },
+		'sid_bob_1': { data: { username: 'bob' } },
+		'sid_bob_2': { data: { username: 'bob' } }
+	};
+	fail_destroy = null;
+}
+reset();
+function connect() {
+	return {
+		defer: (obj, method, params, cb, data_cb) => {
+			let sid = params?.ubus_rpc_session;
+			if (method == 'get') {
+				cb(0, { values: { username: 'root' } });
+			} else if (method == 'list') {
+				for (let id, s in sessions) data_cb({ ubus_rpc_session: id, ...s });
+				cb(0, null);
+			} else if (method == 'destroy') {
+				if (fail_destroy && sid == fail_destroy) { cb(5, null); return true; }
+				delete sessions[sid];
+				cb(0, null);
+			}
+			return true;
+		}
+	};
+}
+return { connect, reset, set_fail_destroy: (v) => { fail_destroy = v; } };
+'''
+        fake_admins = r'''
+export function revoke_other_sessions(args, d) {
+	let list = d.ubus_call('session', 'list', {});
+	let n = 0;
+	for (let sid, sess in list)
+		if (sess.data?.username == 'bob') {
+			d.ubus_call('session', 'destroy', { ubus_rpc_session: sid });
+			n++;
+		}
+	let result = { ok: true, revoked: n };
+	d.defer_audit((ok, count) => { result.audit = { ok: ok, count: count }; });
+	return result;
+};
+'''
+        out = self.run_ucode(
+            r'''
+let fake_ubus = require('ubus');
+let obj = loadfile(__plugin_path__)()['easywrt.admins'];
+let success = null;
+obj.revoke_other_sessions.call({ args: { ubus_rpc_session: 'sid_root' }, reply: (r) => { success = r; } });
+fake_ubus.reset();
+fake_ubus.set_fail_destroy('sid_bob_2');
+let failure = null;
+obj.revoke_other_sessions.call({ args: { ubus_rpc_session: 'sid_root' }, reply: (r) => { failure = r; } });
+print(sprintf('%J', { success, failure }));
+'''.replace('__plugin_path__', json.dumps(str(RPCD_PLUGIN))),
+            extra_modules={'ubus.uc': fake_ubus, 'cortex/admins.uc': fake_admins},
+        )
+        self.assertEqual(out['success'], {'ok': True, 'revoked': 2, 'audit': {'ok': True, 'count': 2}})
+        self.assertEqual(out['failure'], {'ok': False, 'error': 'session_destroy_failed', 'revoked': 1, 'audit': {'ok': False, 'count': 1}})
 
     def test_rpcd_plugin_collects_all_session_replies_and_reports_failures(self):
         fake_ubus = r'''
@@ -1602,6 +1927,7 @@ let destroy_calls = [];
 let list_calls = 0;
 let fail_second_list = false;
 let add_race_on_destroy = false;
+let fail_destroy = false;
 function reset() {
 	sessions = {
 		'sid_root': { data: { username: 'root' } },
@@ -1625,6 +1951,7 @@ function connect() {
 				cb(0, null);
 			} else if (method == 'destroy') {
 				push(destroy_calls, sid);
+				if (fail_destroy) { cb(5, null); return true; }
 				delete sessions[sid];
 				if (add_race_on_destroy && sid == 'sid_old')
 					sessions.sid_race = { data: { username: 'bob' } };
@@ -1634,7 +1961,7 @@ function connect() {
 		}
 	};
 }
-return { connect, reset, destroy_calls: () => destroy_calls, set_fail: (v) => { fail_second_list = v; }, set_race: (v) => { add_race_on_destroy = v; } };
+return { connect, reset, destroy_calls: () => destroy_calls, set_fail: (v) => { fail_second_list = v; }, set_race: (v) => { add_race_on_destroy = v; }, set_fail_destroy: (v) => { fail_destroy = v; } };
 '''
         fake_admins = r'''
 export function reset_password(args, d) {
@@ -1679,7 +2006,12 @@ fake_ubus.reset();
 fake_ubus.set_fail(true);
 let fail_reply = null;
 obj.reset_password.call({ args: { ubus_rpc_session: 'sid_root' }, reply: (r) => { fail_reply = r; } });
-print(sprintf('%J', { race_reply, race_destroyed, change_reply, change_destroyed, fail_reply }));
+
+fake_ubus.reset();
+fake_ubus.set_fail_destroy(true);
+let destroy_fail_reply = null;
+obj.reset_password.call({ args: { ubus_rpc_session: 'sid_root' }, reply: (r) => { destroy_fail_reply = r; } });
+print(sprintf('%J', { race_reply, race_destroyed, change_reply, change_destroyed, fail_reply, destroy_fail_reply }));
 '''.replace('__plugin_path__', json.dumps(str(RPCD_PLUGIN))),
             extra_modules={'ubus.uc': fake_ubus, 'cortex/admins.uc': fake_admins},
         )
@@ -1687,7 +2019,8 @@ print(sprintf('%J', { race_reply, race_destroyed, change_reply, change_destroyed
         self.assertEqual(out['race_destroyed'], ['sid_me', 'sid_old', 'sid_race'])
         self.assertEqual(out['change_reply'], {'ok': True, 'revoked_sessions': 2})
         self.assertEqual(out['change_destroyed'], ['sid_old', 'sid_race'])
-        self.assertEqual(out['fail_reply'], {'ok': False, 'error': 'session_list_failed', 'revoked_sessions': 2})
+        self.assertEqual(out['fail_reply'], {'ok': False, 'error': 'session_list_failed', 'revoked_sessions': 2, 'saved': True})
+        self.assertEqual(out['destroy_fail_reply'], {'ok': False, 'error': 'session_destroy_failed', 'revoked_sessions': 0, 'saved': True})
 
     def test_account_changes_request_a_second_session_list(self):
         out = self.run_ucode(r'''

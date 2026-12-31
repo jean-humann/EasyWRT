@@ -205,9 +205,11 @@ NOTIFY = {
 }
 ADMINS = {
     'etc/config/easywrt-admins',
+    'usr/share/luci/menu.d/easywrt-admins.json',
     'usr/share/rpcd/acl.d/easywrt-admins.json',
     'usr/share/rpcd/ucode/easywrt-admins.uc',
     'usr/share/ucode/cortex/admins.uc',
+    'www/luci-static/resources/view/cortex/admins.js',
 }
 NEW_PACKAGES = {
     'traffic': ('easywrt-addon-traffic', ['luci-theme-easywrt'], [], TRAFFIC),

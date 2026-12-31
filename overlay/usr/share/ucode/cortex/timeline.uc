@@ -163,6 +163,97 @@ function wan_lease_iface(iface) {
 	return match(lc(iface), /^(wan|wwan|pppoe-wan)[0-9_]*$/) != null;
 };
 
+const ADMIN_ROLES = { admin: 'Administrator', network_admin: 'Network Admin', viewer: 'Viewer' };
+const ADMIN_FIELDS = { role: true, disabled: true, display_name: true };
+const ADMIN_KEYS = { actor: true, target: true, user: true, role: true, disabled: true, changed: true, mode: true, revoked: true, count: true, timeout: true };
+
+function admin_user(s) {
+	return type(s) == 'string' && length(s) >= 2 && length(s) <= 32 &&
+		match(s, /^[a-z][a-z0-9_-]+$/) ? s : null;
+};
+
+function parse_admins(t, msg) {
+	const parts = split(trim(msg), /[ \t]+/);
+	if (length(parts) < 2) return null;
+	const kind = parts[0];
+	const kv = {};
+	for (let i = 1; i < length(parts); i++) {
+		const m = match(parts[i], /^([a-z_]+)=([A-Za-z0-9_,.-]+)$/);
+		if (!m || !ADMIN_KEYS[m[1]] || kv[m[1]] != null) return null;
+		kv[m[1]] = m[2];
+	}
+	const actor = admin_user(kv.actor);
+	if (kind == 'account_created') {
+		const target = admin_user(kv.target);
+		const role = ADMIN_ROLES[kv.role];
+		if (!actor || !target || !role) return null;
+		return ev(t, 'system', 'admins', 'Admin account created', `${target} (${role}) by ${actor}`, null, 'easywrt-admins');
+	}
+	if (kind == 'account_updated') {
+		const target = admin_user(kv.target);
+		if (!actor || !target) return null;
+		if (kv.changed == 'disabled' && (kv.disabled == '0' || kv.disabled == '1'))
+			return ev(t, 'system', 'admins',
+				kv.disabled == '1' ? 'Admin account disabled' : 'Admin account enabled',
+				`${target} by ${actor}`, null, 'easywrt-admins');
+		const bits = [];
+		if (kv.changed && kv.changed != 'none') {
+			let saw_disabled = false;
+			for (let f in split(kv.changed, ',')) {
+				if (!ADMIN_FIELDS[f]) return null;
+				if (f == 'disabled') saw_disabled = true;
+				push(bits, f == 'display_name' ? 'display name' : f == 'disabled' ? (kv.disabled == '1' ? 'disabled' : 'enabled') : f);
+			}
+			if (saw_disabled && kv.disabled != '0' && kv.disabled != '1') return null;
+		}
+		if (!length(bits)) {
+			if (kv.role) {
+				const role = ADMIN_ROLES[kv.role];
+				if (!role) return null;
+				push(bits, role);
+			}
+			if (kv.disabled == '1') push(bits, 'disabled');
+		}
+		const detail = length(bits) ? `${target} (${join(', ', bits)}) by ${actor}` : `${target} by ${actor}`;
+		return ev(t, 'system', 'admins', 'Admin account updated', detail, null, 'easywrt-admins');
+	}
+	if (kind == 'account_deleted') {
+		const target = admin_user(kv.target);
+		if (!actor || !target) return null;
+		return ev(t, 'system', 'admins', 'Admin account deleted', `${target} by ${actor}`, null, 'easywrt-admins');
+	}
+	if (kind == 'password_changed' || kind == 'password_reset') {
+		const target = admin_user(kv.target ?? kv.user);
+		if (!target) return null;
+		const is_reset = kind == 'password_reset' || kv.mode == 'reset';
+		if (is_reset) {
+			if (!actor) return null;
+			return ev(t, 'system', 'admins', 'Admin password reset', `${target} by ${actor}`, null, 'easywrt-admins');
+		}
+		if (kv.mode != null && kv.mode != 'self') return null;
+		return ev(t, 'system', 'admins', 'Admin password changed', target, null, 'easywrt-admins');
+	}
+	if (kind == 'session_revoked') {
+		const target = admin_user(kv.target);
+		if (!actor || !target) return null;
+		return ev(t, 'system', 'admins', 'Admin session signed out', `${target} by ${actor}`, null, 'easywrt-admins');
+	}
+	if (kind == 'other_sessions_revoked') {
+		if (!actor || !kv.count || !match(kv.count, /^[0-9]{1,4}$/)) return null;
+		const n = +kv.count;
+		return ev(t, 'system', 'admins', 'Other admin sessions signed out',
+			`${n} ${n == 1 ? 'session' : 'sessions'} by ${actor}`, null, 'easywrt-admins');
+	}
+	if (kind == 'session_timeout_changed' || kind == 'session_timeout_updated') {
+		if (!actor || !kv.timeout || !match(kv.timeout, /^[0-9]{1,6}$/)) return null;
+		const sec = +kv.timeout;
+		if (sec < 300 || sec > 86400) return null;
+		const dur = (sec % 60) == 0 ? `${sec / 60} min` : `${sec}s`;
+		return ev(t, 'system', 'admins', 'Session timeout updated', `${dur} by ${actor}`, null, 'easywrt-admins');
+	}
+	return null;
+};
+
 function parse(line) {
 	const h = header(line);
 	if (!h) return null;
@@ -277,6 +368,10 @@ function parse(line) {
 		if (match(msg, /Restarting|reconnecting/i))
 			return ev(t, 'vpn', 'openvpn', 'VPN restarted', '', null, 'openvpn');
 	}
+
+	// EasyWRT administrator account and session audit notices.
+	if (tag == 'easywrt-admins')
+		return parse_admins(t, msg);
 
 	// EasyWRT mesh recovery.
 	if (tag == 'easywrt-mesh-recover') {
@@ -502,7 +597,7 @@ function history_stamp() {
 	return null;
 };
 
-function read_history(from, to) {
+function read_history(from, to, include_admins) {
 	let out = [];
 	let truncated = false;
 	try {
@@ -524,6 +619,7 @@ function read_history(from, to) {
 		}
 		for (let item in all) {
 			if (from != null && (item.time < from || item.time > to)) continue;
+			if (!include_admins && item.source == 'easywrt-admins') continue;
 			push(out, item);
 		}
 		if (length(out) > MAX_EVENTS) {
@@ -545,7 +641,7 @@ function enrich_events(events) {
 	return events;
 };
 
-function collect(from, to) {
+function collect(from, to, include_admins) {
 	const log = read_log();
 	const module = installed();
 	const persistent = module && marker();
@@ -553,6 +649,7 @@ function collect(from, to) {
 	const seen = {};
 	const add = (e) => {
 		if (from != null && (e.time < from || e.time > to)) return;
+		if (!include_admins && e.source == 'easywrt-admins') return;
 		const k = key(e);
 		if (seen[k]) return;
 		seen[k] = true;
@@ -561,7 +658,7 @@ function collect(from, to) {
 	for (let e in log.events) add(e);
 	let history_truncated = false;
 	if (module) {
-		const history = read_history(from, to);
+		const history = read_history(from, to, include_admins);
 		history_truncated = history.truncated;
 		for (let e in history.events) add(e);
 	}
@@ -572,9 +669,9 @@ function collect(from, to) {
 	return { all, persistent, truncated: log.truncated || history_truncated };
 };
 
-function gather() {
+function gather(include_admins) {
 	const now = time();
-	const g = collect(null, null);
+	const g = collect(null, null, include_admins);
 	let all = g.all;
 	let truncated = g.truncated;
 	if (length(all) > SNAPSHOT_MAX) {
@@ -585,11 +682,12 @@ function gather() {
 	return { events: all, persistent: g.persistent, truncated, time: now };
 };
 
-export function range(from, to) {
+export function range(from, to, opts) {
 	from = int(from) || 0;
 	const now = time();
 	to = int(to) || now;
-	const g = collect(from, to);
+	const include_admins = opts === true || (type(opts) == 'object' && opts != null && opts.include_admins === true);
+	const g = collect(from, to, include_admins);
 	let all = g.all;
 	let truncated = false;
 	if (length(all) > RANGE_MAX) {
@@ -608,6 +706,6 @@ export function recent() {
 	return read_log().events;
 };
 
-export function snapshot() {
-	return gather();
+export function snapshot(opts) {
+	return gather(opts?.include_admins === true);
 };
