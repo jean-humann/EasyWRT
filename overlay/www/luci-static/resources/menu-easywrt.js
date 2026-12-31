@@ -17,6 +17,10 @@
 const callUpdateStatus = rpc.declare({ object: 'easywrt.update', method: 'status', params: [ 'badge' ] });
 const callOnboarding = rpc.declare({ object: 'easywrt.addons', method: 'onboarding' });
 const callWhoami = rpc.declare({ object: 'easywrt.admins', method: 'whoami' });
+function encodeURIComponentBytes(s) {
+	return encodeURIComponent(s).replace(/%[0-9A-F]{2}|./g, 'x').length;
+}
+
 const callChangeMyPassword = rpc.declare({ object: 'easywrt.admins', method: 'change_my_password', params: [ 'current_password', 'new_password' ] });
 
 const RAIL = [
@@ -354,7 +358,9 @@ return baseclass.extend({
 				const cfm = cfmInput.value;
 				if (!cur)
 					return setErr(_('Enter your current password.'));
-				const nextBytes = new TextEncoder().encode(next).length;
+				const nextBytes = typeof TextEncoder == 'function'
+					? new TextEncoder().encode(next).length
+					: encodeURIComponentBytes(next);
 				if (nextBytes < 8)
 					return setErr(_('New password must be at least 8 characters.'));
 				if (nextBytes > 128)
