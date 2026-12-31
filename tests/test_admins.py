@@ -3143,6 +3143,24 @@ print(sprintf('%J', {{ good, bad, limit, got, add_long }}));
             self.assertEqual(out['got']['keys'][0]['fingerprint'], ed['fp'])
             self.assertEqual(out['add_long'], {'ok': False, 'error': 'invalid_ssh_key'})
 
+    def test_ssh_key_types_are_read_from_the_installed_dropbear(self):
+        ed = self._make_ssh_key('ssh-ed25519', seed=91, comment='ed@host')
+        ec = self._make_ssh_key('ecdsa-sha2-nistp256', seed=92, comment='ec@host')
+        with tempfile.TemporaryDirectory() as tmp:
+            auth = Path(tmp) / 'authorized_keys'
+            auth.write_text(ed['line'] + '\n' + ec['line'] + '\n')
+            auth.chmod(0o600)
+            binary = Path(tmp) / 'dropbear'
+            binary.write_bytes(b'\x7fELF\x00\x01\x00ssh-ed25519\x00ssh-rsa\x00\xff')
+            out = self.run_ucode(f"""
+let e = make_env({{ authorized_keys_path: {json.dumps(str(auth))}, authorized_keys_uid: {os.getuid()} }});
+delete e.deps.dropbear_key_types;
+e.deps.dropbear_path = {json.dumps(str(binary))};
+print(sprintf('%J', admins.ssh_get({{ ubus_rpc_session: 'sid_root_main_000000000000000001' }}, e.deps)));
+""")
+            self.assertTrue(out['ok'], out)
+            self.assertEqual([k['usable'] for k in out['keys']], [True, False])
+
     def test_ssh_key_type_detection_multi_section_lockout_and_disable(self):
         ed = self._make_ssh_key('ssh-ed25519', seed=51, comment='ed@host')
         ec = self._make_ssh_key('ecdsa-sha2-nistp256', seed=52, comment='ec@host')

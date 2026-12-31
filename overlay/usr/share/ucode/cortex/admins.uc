@@ -571,6 +571,22 @@ function default_audit(msg) {
 		system([ bin, '-t', 'easywrt-admins', clean ]);
 }
 
+function detect_dropbear_key_types(path) {
+	let raw = null;
+	try {
+		raw = fs.readfile(path);
+	} catch (e) {
+		return {};
+	}
+	if (type(raw) != 'string' || !length(raw))
+		return {};
+	let out = {};
+	for (let t in SSH_KEY_TYPES)
+		if (index(raw, t) >= 0)
+			out[t] = true;
+	return out;
+}
+
 function resolve_deps(overrides) {
 	let lc = null;
 	let d = overrides ?? {};
@@ -2083,22 +2099,6 @@ function unique_authorized_keys(entries) {
 				out[idx] = e.key;
 		}
 	}
-	return out;
-}
-
-function detect_dropbear_key_types(path) {
-	let raw = null;
-	try {
-		raw = fs.readfile(path);
-	} catch (e) {
-		return {};
-	}
-	if (type(raw) != 'string' || !length(raw))
-		return {};
-	let out = {};
-	for (let t in SSH_KEY_TYPES)
-		if (index(raw, t) >= 0)
-			out[t] = true;
 	return out;
 }
 
