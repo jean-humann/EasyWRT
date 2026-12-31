@@ -58,6 +58,8 @@ const ROLES = [
 	}
 ];
 
+const ROLE_RANK = { viewer: 1, network_admin: 2, admin: 3 };
+
 const ERRORS = {
 	invalid_password: _('Current password is incorrect.'),
 	rate_limited: _('Too many wrong password attempts. Wait 30 seconds and try again.'),
@@ -753,6 +755,19 @@ return view.extend({
 			'disabled': enabledDisabled ? '' : null
 		});
 		const curIn = E('input', { 'id': ids.current, 'type': 'password', 'name': 'current_password', 'autocomplete': 'current-password', 'required': '' });
+		const sessionNote = E('p', { 'class': 'ew-adm-note', 'data-session-warning': '1', 'hidden': '' }, [
+			_('Active sessions for this account will be signed out.')
+		]);
+		const updateSessionNote = () => {
+			const nextRole = g.roleLock ? acc.role : roleSel.value;
+			const nextDisabled = enabledDisabled ? acc.disabled : !enabledCb.checked;
+			const lowers = (ROLE_RANK[nextRole] || 0) < (ROLE_RANK[acc.role] || 0);
+			const disables = !acc.disabled && nextDisabled;
+			sessionNote.hidden = !(lowers || disables);
+		};
+		roleSel.addEventListener('change', updateSessionNote);
+		enabledCb.addEventListener('change', updateSessionNote);
+		updateSessionNote();
 		const errEl = E('p', { 'class': 'u-pw-err', 'role': 'alert', 'hidden': '' });
 		const saveBtn = E('button', { 'type': 'submit', 'class': 'btn cbi-button-positive important' }, [ _('Save changes') ]);
 		let dlg = null;
@@ -817,6 +832,7 @@ return view.extend({
 				E('label', { 'for': ids.enabled, 'class': `ew-adm-check${enabledDisabled ? ' dis' : ''}` }, [ enabledCb, E('span', {}, [ _('Account enabled') ]) ]),
 				enabledDisabled ? E('p', { 'class': 'ew-adm-note' }, [ g.disableLock ]) : ''
 			]),
+			sessionNote,
 			E('div', { 'class': 'u-pw-field' }, [ E('label', { 'for': ids.current }, [ _('Your current password') ]), curIn ]),
 			errEl,
 			E('div', { 'class': 'right' }, [ cancelBtn, ' ', saveBtn ])
@@ -912,6 +928,11 @@ return view.extend({
 		const newIn = E('input', { 'id': ids.newPassword, 'type': 'password', 'name': 'new_password', 'autocomplete': 'new-password', 'maxlength': String(MAX_PASSWORD_LEN), 'required': '' });
 		const cfmIn = E('input', { 'id': ids.confirm, 'type': 'password', 'name': 'confirm_password', 'autocomplete': 'new-password', 'maxlength': String(MAX_PASSWORD_LEN), 'required': '' });
 		const curIn = E('input', { 'id': ids.current, 'type': 'password', 'name': 'current_password', 'autocomplete': 'current-password', 'required': '' });
+		const sessionNote = E('p', { 'class': 'ew-adm-note', 'data-session-warning': '1' }, [
+			acc.is_current
+				? _('Active sessions for this account will be signed out, except your current session.')
+				: _('Active sessions for this account will be signed out.')
+		]);
 		const errEl = E('p', { 'class': 'u-pw-err', 'role': 'alert', 'hidden': '' });
 		const saveBtn = E('button', { 'type': 'submit', 'class': 'btn cbi-button-positive important' }, [ _('Reset password') ]);
 		let dlg = null;
@@ -969,6 +990,7 @@ return view.extend({
 			E('div', { 'class': 'u-pw-field' }, [ E('label', { 'for': ids.newPassword }, [ _('New password') ]), newIn ]),
 			E('div', { 'class': 'u-pw-field' }, [ E('label', { 'for': ids.confirm }, [ _('Confirm new password') ]), cfmIn ]),
 			E('div', { 'class': 'u-pw-field' }, [ E('label', { 'for': ids.current }, [ _('Your current password') ]), curIn ]),
+			sessionNote,
 			errEl,
 			E('div', { 'class': 'right' }, [ cancelBtn, ' ', saveBtn ])
 		]);

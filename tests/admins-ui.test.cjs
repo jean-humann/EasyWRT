@@ -783,6 +783,47 @@ test('Edit sends only changed fields, keeps locked or stale fields untouched, an
 	assert.deepEqual(rootEdit.sent, { username: 'root', display_name: 'Renamed Root', current_password: 'RootPass123!' });
 });
 
+test('Edit and Reset password dialogs warn before signing out active sessions', async () => {
+	const h = await mountAdminsView();
+	h.root.querySelector('[data-action="edit"][data-user="alice"]').click();
+	let modal = h.getModal();
+	let warn = modal.querySelector('[data-session-warning]');
+	assert.ok(warn);
+	assert.equal(warn.hidden, true);
+	const roleSel = modal.querySelector('select[name="role"]');
+	roleSel.value = 'viewer';
+	roleSel.dispatchEvent(new h.window.Event('change'));
+	assert.equal(warn.hidden, false);
+	assert.match(warn.textContent, /active sessions for this account will be signed out/i);
+	roleSel.value = 'network_admin';
+	roleSel.dispatchEvent(new h.window.Event('change'));
+	assert.equal(warn.hidden, true);
+	const enabled = modal.querySelector('input[name="enabled"]');
+	enabled.checked = false;
+	enabled.dispatchEvent(new h.window.Event('change'));
+	assert.equal(warn.hidden, false);
+	enabled.checked = true;
+	enabled.dispatchEvent(new h.window.Event('change'));
+	assert.equal(warn.hidden, true);
+	modal.querySelector('button[type="button"]').click();
+
+	h.root.querySelector('[data-action="reset-password"][data-user="alice"]').click();
+	modal = h.getModal();
+	warn = modal.querySelector('[data-session-warning]');
+	assert.ok(warn);
+	assert.equal(warn.hidden, false);
+	assert.equal(warn.textContent, 'Active sessions for this account will be signed out.');
+	modal.querySelector('button[type="button"]').click();
+
+	h.root.querySelector('[data-action="reset-password"][data-user="root"]').click();
+	modal = h.getModal();
+	warn = modal.querySelector('[data-session-warning]');
+	assert.ok(warn);
+	assert.equal(warn.hidden, false);
+	assert.equal(warn.textContent, 'Active sessions for this account will be signed out, except your current session.');
+	modal.querySelector('button[type="button"]').click();
+});
+
 test('Account dialogs label their controls, tab focus survives, and stale success does not close a newer dialog', async () => {
 	const h = await mountAdminsView();
 	// Every control in all five dialogs has a programmatic label.
