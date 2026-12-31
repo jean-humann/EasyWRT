@@ -89,7 +89,7 @@ function dispatch(req, fn) {
 					};
 					let started = u.defer('file', 'exec', {
 						command: '/bin/sh',
-						params: [ '-c', 'exec timeout 15 /etc/init.d/dropbear reload >/dev/null 2>&1 </dev/null' ]
+						params: [ '-c', 'exec >/dev/null 2>&1 </dev/null; command -v timeout && exec timeout 15 /etc/init.d/dropbear reload; exec /etc/init.d/dropbear reload' ]
 					}, (rc, res) => {
 						done(rc == 0 && res?.code === 0);
 					});
