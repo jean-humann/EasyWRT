@@ -73,12 +73,13 @@ class RbacAclTest(unittest.TestCase):
         self.assertEqual(set(ubus['system']), {'board', 'info'})
         self.assertEqual(set(ubus['network.interface']), {'dump'})
         self.assertEqual(set(ubus['network.device']), {'status'})
-        self.assertEqual(set(ubus['network.wireless']), {'status'})
+        self.assertNotIn('network.wireless', ubus)
         self.assertEqual(set(ubus['cortex.live']), {':subscribe', 'sample', 'history'})
         self.assertEqual(set(ubus['cortex.isp']), {'status', 'wans'})
+        self.assertEqual(set(ubus['easywrt.sqm']), {'status'})
         self.assertEqual(
             set(ubus['luci-rpc']),
-            {'getNetworkDevices', 'getWirelessDevices', 'getHostHints', 'getDHCPLeases'},
+            {'getNetworkDevices', 'getHostHints', 'getDHCPLeases'},
         )
         self.assertEqual(
             set(ubus['luci']),
@@ -94,6 +95,24 @@ class RbacAclTest(unittest.TestCase):
         self.assertNotIn('wake', ubus['easywrt'])
         self.assertEqual(set(ubus['cortex.fw']), {'counters'})
         self.assertEqual(set(ubus['file']), {'read', 'list', 'exec'})
+        self.assertEqual(set(ubus['cortex.clientid']), {'list', 'history'})
+        self.assertEqual(set(ubus['cortex.latency']), {'status', 'history'})
+        self.assertEqual(set(ubus['cortex.speedtest']), {'status', 'history', 'get_schedule'})
+        self.assertEqual(set(ubus['easywrt.timeline']), {'events', 'state', 'changes'})
+        self.assertEqual(
+            set(ubus['easywrt.analytics']),
+            {'status', 'routes', 'lookup', 'flows', 'summary', 'geoip_status'},
+        )
+        self.assertEqual(set(ubus['easywrt.activity']), {'snapshot', 'uploaded'})
+        self.assertEqual(set(ubus['easywrt.cloud']), {'usage', 'summary'})
+        self.assertNotIn('status', ubus['easywrt.cloud'])
+        self.assertEqual(set(ubus['easywrt.logs']), {'events'})
+        self.assertEqual(set(ubus['easywrt.wireless']), {'status'})
+        self.assertNotIn('network.wireless', ubus)
+        self.assertEqual(
+            set(ubus['luci-rpc']),
+            {'getNetworkDevices', 'getHostHints', 'getDHCPLeases'},
+        )
 
         files = read['file']
         allowed_file_prefixes = (
@@ -101,7 +120,6 @@ class RbacAclTest(unittest.TestCase):
             '/sys/class/net/',
             '/sys/devices/virtual/net/',
             '/sys/devices/',
-            '/sbin/logread',
             '/sbin/ip -',
         )
         for path, perms in files.items():
@@ -112,7 +130,7 @@ class RbacAclTest(unittest.TestCase):
             self.assertNotIn('write', perms)
             self.assertFalse(path.startswith('/etc/'))
             self.assertNotIn('backup', path)
-        self.assertIn('/sbin/logread', files)
+        self.assertNotIn('/sbin/logread', files)
         self.assertIn('/sbin/ip -[46] route show table all', files)
 
     def test_network_acl_scoped_to_network_configs_and_rpcs(self):
@@ -132,7 +150,7 @@ class RbacAclTest(unittest.TestCase):
         self.assertEqual(set(acl['read']['ubus']['uci']), {'get', 'changes'})
         self.assertEqual(
             set(acl['write']['ubus']['uci']),
-            {'add', 'set', 'delete', 'order', 'rename', 'revert'},
+            {'add', 'set', 'delete', 'order', 'rename', 'revert', 'apply', 'confirm'},
         )
         self.assertEqual(set(acl['read']['ubus']['cortex.wan']), {'certs'})
         self.assertEqual(set(acl['write']['ubus']['cortex.wan']), {'mtu_probe'})
@@ -156,8 +174,8 @@ class RbacAclTest(unittest.TestCase):
             for forbidden in SECRET_UCI_CONFIGS | {'dhcp', 'firewall'}:
                 self.assertNotIn(forbidden, acl[section]['uci'])
 
-        self.assertEqual(acl['read']['cgi-io'], ['exec'])
-        self.assertNotIn('cgi-io', acl['write'])
+        self.assertNotIn('cgi-io', acl['read'])
+        self.assertEqual(acl['write']['cgi-io'], {'exec': ['read']})
         self.assertEqual(acl['write']['file'], {'/usr/libexec/easywrt-backup': ['exec']})
         self.assertEqual(set(acl['read']['ubus']['easywrt.update']), {'status'})
         self.assertEqual(set(acl['write']['ubus']['easywrt.update']), {'check', 'install', 'set_auto'})
@@ -172,6 +190,23 @@ class RbacAclTest(unittest.TestCase):
         self.assertEqual(set(acl['write']['ubus']['cortex.isp']), {'set_settings'})
         self.assertEqual(set(acl['read']['ubus']['easywrt.backup']), {'list'})
         self.assertEqual(set(acl['write']['ubus']['easywrt.backup']), {'create', 'download', 'delete'})
+        self.assertEqual(
+            set(acl['write']['ubus']['uci']),
+            {'add', 'set', 'delete', 'order', 'rename', 'revert', 'apply', 'confirm'},
+        )
+
+    def test_scoped_writers_can_apply_and_confirm_uci_changes(self):
+        writers = {'easywrt-network', 'easywrt-system', 'easywrt-wifi', 'easywrt-vpn', 'luci-app-cortex'}
+        for name in writers:
+            acl = load_acl(name + '.json')
+            with self.subTest(name=name):
+                write_uci = acl['write']['ubus']['uci']
+                self.assertTrue({'apply', 'confirm'}.issubset(write_uci))
+                self.assertTrue({'apply', 'confirm'}.isdisjoint(acl['read']['ubus'].get('uci', [])))
+        vpn = load_acl('easywrt-vpn.json')
+        self.assertEqual(set(vpn['read']['ubus']['uci']), {'get', 'changes'})
+        self.assertEqual(set(vpn['write']['ubus']['uci']),
+                         {'add', 'set', 'delete', 'order', 'rename', 'revert', 'apply', 'confirm'})
 
     def test_self_acl_is_minimal_self_service_only(self):
         acl = load_acl('easywrt-self.json')
@@ -181,6 +216,25 @@ class RbacAclTest(unittest.TestCase):
         for forbidden in ('uci', 'cgi-io', 'file'):
             self.assertNotIn(f'"{forbidden}"', serialized)
 
+    def test_activity_and_parental_reads_cover_read_only_pages(self):
+        activity = load_acl('easywrt-activity.json')
+        self.assertEqual(set(activity['read']['ubus']['easywrt.activity']), {'snapshot', 'uploaded'})
+        self.assertEqual(set(activity['write']['ubus']['easywrt.activity']), {'configure'})
+        parental = load_acl('easywrt-parental.json')
+        self.assertEqual(
+            set(parental['read']['ubus']['easywrt.parental']), {'status', 'review'},
+        )
+        self.assertEqual(set(parental['read']['ubus']['luci-rpc']), {'getDHCPLeases'})
+        self.assertEqual(
+            set(parental['write']['ubus']['easywrt.parental']),
+            {'apply', 'pause', 'resume', 'disable', 'recover'},
+        )
+
+    def test_wifi_acl_grants_safe_wireless_status_for_data_helper(self):
+        acl = load_acl('easywrt-wifi.json')
+        self.assertEqual(set(acl['read']['ubus']['easywrt.wireless']), {'status'})
+        self.assertNotIn('write', acl['read'])
+
     def test_legacy_luci_app_cortex_acl_preserved(self):
         acl = load_acl('luci-app-cortex.json')
         self.assertIn('read', acl)
@@ -189,7 +243,9 @@ class RbacAclTest(unittest.TestCase):
         self.assertIn('network', acl['read']['uci'])
         self.assertIn('system', acl['write']['uci'])
         self.assertIn('cortex.live', acl['read']['ubus'])
-        self.assertIn('/usr/libexec/easywrt-backup', acl['write']['file'])
+        self.assertEqual(acl['write']['file'], {'/usr/libexec/easywrt-backup': ['exec']})
+        self.assertEqual(set(acl['read']['ubus']['easywrt.wireless']), {'status'})
+        self.assertEqual(set(acl['read']['ubus']['easywrt.logs']), {'read', 'events'})
 
     def test_new_acls_are_owned_by_core_package(self):
         with tempfile.TemporaryDirectory() as tmp:

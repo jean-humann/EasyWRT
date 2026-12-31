@@ -273,6 +273,32 @@ test('only private IPv4 HTTP hosts can enter tokens, not public or lookalike hos
   }
 });
 
+test('Check again retries curl without leaving Cloud setup', async () => {
+  for (const mode of ['ram', 'flash']) {
+    const cloudStatus = {curl:false};
+    const c = await setupCloud({cloudStatus}, undefined, {mode});
+    cloudStatus.curl = true;
+    c.click('Check again'); await tick();
+    assert.deepEqual(c.calls, [['cloudStatus'], ['cloudStatus']]);
+    assert.ok(c.find('[value=cloud]').checked);
+    assert.ok(c.find('[value=easywrt]'));
+  }
+});
+
+test('pairing refreshes storage and shows connected controls even without a notice', async () => {
+  for (const pair_poll of [{ok:true,status:'ok'}, {error:'already_configured'}]) {
+    const cloudStatus = {curl:true, provider:'easywrt', pairing:{code:'ABCD-EFGH', expires:Date.now()/1000 + 600}};
+    const c = setup({cloudStatus, pair_poll, status:{mode:'cloud'}});
+    let poll;
+    c.window.setTimeout = fn => { poll = fn; };
+    c.show(memory); await tick(); await c.select('cloud');
+    cloudStatus.configured = true;
+    await poll(); await tick();
+    assert.deepEqual(c.calls.slice(0,4), [['cloudStatus'], ['pair_poll'], ['status'], ['cloudStatus']]);
+    assert.match(c.text(), /Disconnect EasyWRT Cloud/);
+  }
+});
+
 test('connect validates the Worker and token, confirms disclosure and clears secrets on cancel and submit', async () => {
   const c = await setupCloud({connect:{error:'auth'}}, undefined, {mode:'flash',saved:1});
   assert.ok(c.find('[value=totals]').checked);

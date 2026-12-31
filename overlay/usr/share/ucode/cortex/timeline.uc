@@ -8,7 +8,9 @@ import * as fs from 'fs';
 const LOGREAD = '/sbin/logread';
 const HISTORY = '/usr/share/ucode/cortex/eventhistory.uc';
 const MARKER = '/etc/easywrt-analytics/events.enabled';
-const MAX_EVENTS = 400;
+const MAX_EVENTS = 3000;
+const SNAPSHOT_MAX = 400;
+const RANGE_MAX = 1000;
 const MAX_LINE = 4096;
 const MAX_TEXT = 160;
 
@@ -490,23 +492,44 @@ function history_event(item) {
 	};
 };
 
-function read_history() {
-	const out = [];
+let historyCache = null;
+
+function history_stamp() {
+	try {
+		const mod = loadstring("import * as mod from 'cortex.analyticsstore'; return mod;")();
+		if (mod && type(mod.stamp) == 'function') return mod.stamp('events');
+	} catch (e) {}
+	return null;
+};
+
+function read_history(from, to) {
+	let out = [];
 	let truncated = false;
 	try {
-		const mod = loadstring("import * as mod from 'cortex.eventhistory'; return mod;")();
-		if (!mod || type(mod.history) != 'function') return { events: out, truncated };
-		const list = mod.history();
-		if (type(list) != 'array') return { events: out, truncated };
-		for (let item in list) {
-			const e = history_event(item);
-			if (!e) continue;
-			if (length(out) < MAX_EVENTS) { push(out, e); continue; }
+		const stamp = history_stamp();
+		let all = null;
+		if (historyCache && stamp != null && historyCache.stamp == stamp)
+			all = historyCache.events;
+		else {
+			const mod = loadstring("import * as mod from 'cortex.eventhistory'; return mod;")();
+			if (!mod || type(mod.history) != 'function') return { events: out, truncated };
+			const list = mod.history();
+			if (type(list) != 'array') return { events: out, truncated };
+			all = [];
+			for (let item in list) {
+				const e = history_event(item);
+				if (e) push(all, e);
+			}
+			historyCache = stamp != null ? { stamp, events: all } : null;
+		}
+		for (let item in all) {
+			if (from != null && (item.time < from || item.time > to)) continue;
+			push(out, item);
+		}
+		if (length(out) > MAX_EVENTS) {
+			sort(out, (a, b) => a.time - b.time);
+			out = slice(out, -MAX_EVENTS);
 			truncated = true;
-			let oldest = 0;
-			for (let i = 1; i < length(out); i++)
-				if (out[i].time < out[oldest].time) oldest = i;
-			if (e.time >= out[oldest].time) out[oldest] = e;
 		}
 	} catch (e) {}
 	return { events: out, truncated };
@@ -522,40 +545,63 @@ function enrich_events(events) {
 	return events;
 };
 
-function gather() {
+function collect(from, to) {
 	const log = read_log();
 	const module = installed();
 	const persistent = module && marker();
 	let all = [];
 	const seen = {};
-	for (let e in log.events) {
+	const add = (e) => {
+		if (from != null && (e.time < from || e.time > to)) return;
 		const k = key(e);
-		if (seen[k]) continue;
+		if (seen[k]) return;
 		seen[k] = true;
 		push(all, e);
-	}
+	};
+	for (let e in log.events) add(e);
 	let history_truncated = false;
 	if (module) {
-		const history = read_history();
+		const history = read_history(from, to);
 		history_truncated = history.truncated;
-		for (let e in history.events) {
-			const k = key(e);
-			if (seen[k]) continue;
-			seen[k] = true;
-			push(all, e);
-		}
+		for (let e in history.events) add(e);
 	}
 	sort(all, (a, b) => b.time - a.time ||
 		(a.category < b.category ? -1 : a.category > b.category ? 1 : 0) ||
 		(a.device < b.device ? -1 : a.device > b.device ? 1 : 0) ||
 		(a.action < b.action ? -1 : a.action > b.action ? 1 : 0));
-	let truncated = log.truncated || history_truncated;
-	if (length(all) > MAX_EVENTS) {
-		all = slice(all, 0, MAX_EVENTS);
+	return { all, persistent, truncated: log.truncated || history_truncated };
+};
+
+function gather() {
+	const now = time();
+	const g = collect(null, null);
+	let all = g.all;
+	let truncated = g.truncated;
+	if (length(all) > SNAPSHOT_MAX) {
+		all = slice(all, 0, SNAPSHOT_MAX);
 		truncated = true;
 	}
 	all = enrich_events(all);
-	return { events: all, persistent, truncated };
+	return { events: all, persistent: g.persistent, truncated, time: now };
+};
+
+export function range(from, to) {
+	from = int(from) || 0;
+	const now = time();
+	to = int(to) || now;
+	const g = collect(from, to);
+	let all = g.all;
+	let truncated = false;
+	if (length(all) > RANGE_MAX) {
+		const boundary = all[RANGE_MAX - 1].time;
+		let end = RANGE_MAX;
+		while (end < length(all) && all[end].time == boundary) end++;
+		truncated = end < length(all);
+		all = slice(all, 0, end);
+	}
+	all = enrich_events(all);
+	const oldest = length(all) ? all[length(all) - 1].time : null;
+	return { events: all, persistent: g.persistent, truncated, oldest, time: now };
 };
 
 export function recent() {

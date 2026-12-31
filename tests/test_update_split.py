@@ -35,6 +35,7 @@ NEW_MODULES = {
     'cloud': ('easywrt-addon-cloud', [CORE, 'easywrt-addon-storage']),
     'storage': ('easywrt-addon-storage', [CORE]),
     'sqm': ('easywrt-addon-sqm', [CORE]),
+    'parental': ('easywrt-addon-parental', [CORE]),
     'vpn': ('easywrt-addon-vpn', [CORE]),
     'multiwan': ('easywrt-addon-multiwan', [CORE]),
     'notify': ('easywrt-addon-notify', [CORE]),
@@ -1334,6 +1335,20 @@ class SplitUpdateTest(unittest.TestCase):
         out = self.fx.run('validate', stdin=json.dumps(old))
         self.assertEqual(set(out['sets'][V20]), set(MODULES))
 
+    def test_missing_parental_set_blocks_before_install(self):
+        installed = {CORE: V19, 'easywrt-wifi': V19, 'easywrt-addon-parental': V19}
+        self.fx.state.write_text(json.dumps(installed))
+        doc = self.fx.metadata(modules=ALL_MODULES)
+        doc['sets'][V20].pop('parental')
+        self.fx.publish(doc)
+        checked = self.fx.run('check')
+        self.assertFalse(checked['can_install'], checked)
+        self.assertEqual(checked['why'], 'split_preflight')
+        started = self.fx.run('start')
+        self.assertFalse(started['ok'])
+        self.assertEqual(started['error'], 'split_preflight')
+        self.assertEqual(self.fx.mutations(), [])
+
     def test_older_installed_set_updates_when_target_adds_new_modules(self):
         doc = self.fx.metadata(modules=ALL_MODULES)
         for key in NEW_MODULES:
@@ -1428,7 +1443,7 @@ fi
             changelog.write_text(f'## {new}\n')
             for version in (old, new):
                 for pkg in [CORE, *(pkg for pkg, _ in ALL_MODULES.values())]:
-                    if version == old and pkg in ('easywrt-addon-analytics', 'easywrt-addon-vpn', 'easywrt-addon-multiwan', 'easywrt-addon-notify', 'easywrt-addon-admins'):
+                    if version == old and pkg in ('easywrt-addon-analytics', 'easywrt-addon-vpn', 'easywrt-addon-multiwan', 'easywrt-addon-notify', 'easywrt-addon-parental', 'easywrt-addon-admins'):
                         continue
                     for kind in ('apk', 'ipk'):
                         write_pkg(base / pkg_name(pkg, version, kind), pkg, version)
@@ -1439,7 +1454,7 @@ fi
                                              sets=[(old, base), (new, base)])
             self.assertEqual(set(feed['releases']), {old, new})
             for version in (old, new):
-                self.assertEqual(set(feed['sets'][version]), set(ALL_MODULES) - {'analytics', 'vpn', 'multiwan', 'notify', 'admins'})
+                self.assertEqual(set(feed['sets'][version]), set(ALL_MODULES) - {'analytics', 'vpn', 'multiwan', 'notify', 'parental', 'admins'})
             full = release['build_metadata'](*args, sets=[(new, base)])
             self.assertIn('analytics', full['sets'][new])
             for key in release['R28_MODULES']:
@@ -1489,6 +1504,28 @@ fi
                 for key in release['R28_MODULES']:
                     self.assertEqual(entry[key]['version'], v)
 
+    def test_r27_transition_offers_parental_only_through_new_catalog(self):
+        import runpy
+        release = runpy.run_path(str(ROOT / 'packaging/release-update.py'))
+        old, new = '1.1.0-r27', '1.1.0-r28'
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            changelog = base / 'CHANGELOG.md'
+            changelog.write_text(f'## {new}\n')
+            for version in (old, new):
+                for pkg in [CORE, *(pkg for pkg, _ in ALL_MODULES.values())]:
+                    if version == old and pkg == 'easywrt-addon-parental':
+                        continue
+                    for kind in ('apk', 'ipk'):
+                        write_pkg(base / pkg_name(pkg, version, kind), pkg, version)
+            args = (new, base / pkg_name(CORE, new, 'apk'), base / pkg_name(CORE, new, 'ipk'), changelog)
+            feed = release['build_metadata'](*args, rollbacks=[old], packages_dir=base,
+                                             sets=[(old, base), (new, base)])
+            for version in (old, new):
+                self.assertEqual(set(feed['sets'][version]), set(ALL_MODULES) - {'parental', 'vpn', 'multiwan', 'notify'})
+            full = release['build_metadata'](*args, sets=[(new, base)])
+            self.assertEqual(set(full['sets'][new]), set(ALL_MODULES))
+
     def test_release_tool_adds_and_preserves_split_sets(self):
         with tempfile.TemporaryDirectory() as tmp:
             base = Path(tmp)
@@ -1533,7 +1570,7 @@ fi
             self.assertEqual(wifi['ipk']['sha256'],
                              hashlib.sha256((base / f'split-{V20}' /
                                              pkg_name('easywrt-wifi', V20, 'ipk')).read_bytes()).hexdigest())
-            self.assertEqual(set(doc['sets'][V20]), set(ALL_MODULES) - {'vpn', 'multiwan', 'notify', 'admins'})
+            self.assertEqual(set(doc['sets'][V20]), set(ALL_MODULES) - {'vpn', 'multiwan', 'notify', 'parental', 'admins'})
             self.assertEqual(doc['sets'][V20]['chanai']['depends'], [CORE, 'easywrt-wifi'])
             self.assertEqual(doc['sets'][V20]['cloud']['depends'], [CORE, 'easywrt-addon-storage'])
             # A later release without new split artifacts preserves prior sets.

@@ -95,7 +95,8 @@ return view.extend({
 				set.table([
 					[ _('Zone Name'), (z) => E('strong', {}, [ m.label(z.name), z.gw || m.builtin(z.name) ?
 						E('span', { 'class': 'u-lock', 'data-tip': z.gw ? _('The router itself; set by the global defaults') : _('Built-in zone') }, [ data.icon('lock') ]) : '' ]) ],
-					[ _('Networks / Interfaces'), (z) => z.gw ? '-' : (m.nets(z).length ? E('span', { 'class': 'u-chips-ro' }, m.nets(z).map((n) => set.chip(data.netLabel(n), 'off'))) : '-') ]
+					[ _('Networks / Interfaces'), (z) => z.gw ? '-' : (m.nets(z).length ? E('span', { 'class': 'u-chips-ro' }, m.nets(z).map((n) => set.chip(data.netLabel(n), 'off'))) : '-') ],
+					...(!this.writable ? [ [ _('MSS Clamping'), (z) => z.gw ? '-' : (z.mtu_fix == '1' ? _('On') : _('Off')) ] ] : [])
 				], rows, this.writable ? ((z) => z.gw ? null : fw.editZone(this.root, m, z, () => this.list())) : null),
 				this.writable ? set.links([ [ _('Create Zone'), () => fw.editZone(this.root, m, null, () => this.list()) ] ]) : '',
 				E('div', { 'class': 'u-zm-title' }, [ data.icon('grid-2x2'), E('span', {}, [ E('strong', {}, [ _('Zone Matrix') ]), ' ', E('span', { 'class': 'u-muted' }, [ _('(Click on any zone pair to filter the firewall policies below)') ]) ]) ]),

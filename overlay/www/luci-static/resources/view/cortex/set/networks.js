@@ -335,10 +335,7 @@ return view.extend({
 		const host = uci.get('system', '@system[0]', 'hostname') || _('This router');
 		const vm = this.vm = vlan.model(vui.io);
 		const vids = vm ? vm.nets.filter((n) => !n.def).length : 0;
-
-		dom.content(this.root, [
-			this.writable ? '' : (typeof set.readOnlyNote == 'function' ? set.readOnlyNote() : ''),
-			set.box(null, null, set.table([
+		const table = set.table([
 				[ _('Name'), (s) => E('span', {}, [ set.status(this.live[s['.name']]?.up, label(s['.name'])) ]), 'u-nwc-n' ],
 				/* UniFi shows the VLAN ID column once a second VLAN exists */
 				vids ? [ _('VLAN ID'), (s) => { const v = vm.vidOfNet(s['.name']); return v != null ? E('span', { 'class': 'u-vid' }, [ String(v) ]) : null; }, 'u-nwc-v' ] : null,
@@ -348,7 +345,22 @@ return view.extend({
 				[ _('DHCP'), (s) => { const d = set.dhcpOf(s['.name']); return d && d.ignore != '1' ? _('Server') : _('None'); }, 'u-nwc-d' ],
 				[ _('IP Leases'), (s) => { const p = this.pool(s, set.dhcpOf(s['.name'])); return p ? `${p.used} / ${p.size}` : null; }, 'u-nwc-l' ],
 				[ _('Available'), (s) => { const p = this.pool(s, set.dhcpOf(s['.name'])); return p ? String(p.size - p.used) : null; }, 'u-nwc-a' ]
-			].filter(Boolean), this.nets(), this.writable ? (s) => this.edit(s) : null, _('No local networks.')), [ this.writable ? [ _('Create New'), () => this.edit(null) ] : null, [ _('Manage'), L.url('admin/network/network') ] ].filter(Boolean)),
+		].filter(Boolean), this.nets(), (s) => this.edit(s), _('No local networks.'));
+
+		/* Rows open the network editor; make that action explicit to assistive tech. */
+		table.querySelectorAll('tbody tr.u-click').forEach((tr) => {
+			const name = tr.querySelector('td.u-nwc-n')?.textContent?.trim();
+			tr.setAttribute('role', 'button');
+			tr.setAttribute('aria-label', _('Edit %s').format(name || _('network')));
+			if (this.writable === false) tr.setAttribute('aria-label', _('View %s').format(name || _('network')));
+			tr.addEventListener('keydown', (ev) => {
+				if (ev.key == ' ' || ev.key == 'Spacebar') { ev.preventDefault(); tr.click(); }
+			});
+		});
+
+		dom.content(this.root, [
+			this.writable ? '' : (typeof set.readOnlyNote == 'function' ? set.readOnlyNote() : ''),
+			set.box(null, null, table, [ this.writable !== false ? [ _('Create New'), () => this.edit(null) ] : null, [ _('Manage'), L.url('admin/network/network') ] ].filter(Boolean)),
 			vm && !vm.filtering && vids ? set.info(_('VLAN filtering is off on the LAN bridge, so every port carries every VLAN. The first change in a port profile turns it on.')) : '',
 			this.bridgeSaving ? this.root.querySelector('.u-nw-glob') : this.globals(),
 			set.links([
@@ -384,12 +396,12 @@ return view.extend({
 		};
 		let initStp = br?.stp == '1' ? 'stp' : 'off';
 		let initMtu = parseMtu(br?.mtu);
-		const dis = (t) => ({ 'disabled': '', 'data-tip': t });
+		const dis = (t) => ({ 'disabled': '', 'data-tip': t, 'aria-describedby': 'u-nw-glob-note' });
 		const radio = (name, items, cur, tip) => E('div', { 'class': 'u-fradios' }, items.map(([ v, t ]) =>
 			E('label', Object.assign({ 'class': 'u-fcheck u-fdis' }, tip ? { 'data-tip': tip } : {}), [
-				E('input', { 'type': 'radio', 'name': name, 'disabled': '', 'checked': v == cur ? '' : null }), E('span', {}, [ t ]) ])));
+				E('input', { 'type': 'radio', 'name': name, 'disabled': '', 'checked': v == cur ? '' : null, 'aria-describedby': 'u-nw-glob-note' }), E('span', {}, [ t ]) ])));
 		const check = (on, tip, text) => E('label', { 'class': 'u-fcheck u-fdis', 'data-tip': tip }, [
-			E('input', { 'type': 'checkbox', 'disabled': '', 'checked': on ? '' : null }), text ? E('span', { 'class': 'u-muted' }, [ text ]) : '' ]);
+			E('input', { 'type': 'checkbox', 'disabled': '', 'checked': on ? '' : null, 'aria-describedby': 'u-nw-glob-note' }), text ? E('span', { 'class': 'u-muted' }, [ text ]) : '' ]);
 		const row = (label, ctl) => E('div', { 'class': 'u-frow' }, [ E('div', { 'class': 'u-flabel' }, [ label ]), E('div', { 'class': 'u-fctl' }, [ ctl ]) ]);
 		const link = (t, href, tip) => href ? E('a', { 'href': href }, [ t ]) : E('button', Object.assign({ 'type': 'button', 'class': 'u-link' }, dis(tip)), [ t ]);
 
@@ -399,7 +411,7 @@ return view.extend({
 			stpCtl = E('div', { 'class': 'u-fradios', 'role': 'radiogroup', 'aria-label': _('Spanning Tree Protocol') },
 				[ [ 'stp', _('STP'), lockedTip ], [ 'rstp', _('RSTP'), rstpTip ], [ 'off', _('Disabled'), lockedTip ] ].map(([ v, t, tip ]) =>
 					E('label', { 'class': 'u-fcheck u-fdis', 'data-tip': tip }, [
-						E('input', { 'type': 'radio', 'name': 'nw-stp', 'value': v, 'disabled': '', 'checked': v == initStp ? '' : null }), E('span', {}, [ t ]) ])));
+						E('input', { 'type': 'radio', 'name': 'nw-stp', 'value': v, 'disabled': '', 'aria-describedby': 'u-nw-glob-note', 'checked': v == initStp ? '' : null }), E('span', {}, [ t ]) ])));
 			jumboRow = row(_('Jumbo Frames'), check(initMtu.jumbo, lockedTip, initMtu.raw ? `MTU ${initMtu.raw}` : 'MTU 1500'));
 		}
 		else {
@@ -577,6 +589,9 @@ return view.extend({
 		}
 
 		return E('div', { 'class': 'u-form u-nw-glob' }, [
+			E('p', { 'class': 'u-muted', 'id': 'u-nw-glob-note' }, [
+				_('These settings are read-only here because they belong to the LAN zone or bridge. Use the link on a row to change them, or create a port profile below.')
+			]),
 			row(_('Default Security Posture'), E('div', {}, [ radio('nw-posture', [ [ 'allow', _('Allow All') ], [ 'block', _('Block All') ] ], posture,
 				_('Set by the LAN zone policies; change it in Zones.')), E('a', { 'class': 'u-nw-sub', 'href': L.url('admin/settings/policy/zones') }, [ _('Zones') ]) ])),
 			row(_('IGMP Snooping'), check(br?.igmp_snooping == '1', _('Change it in the LAN network editor, under Advanced.'),
@@ -585,13 +600,39 @@ return view.extend({
 			row(_('Spanning Tree Protocol'), stpCtl),
 			jumboRow,
 			actionRow,
-			canWrite ? row(_('Port Profiles'), link(_('Create New'), L.url('admin/ports') + '#tab=settings')) : null
+			canWrite ? row(_('Port Profiles'), E('a', { 'href': L.url('admin/ports') + '#tab=settings', 'aria-label': _('Create New port profile') }, [ _('Create New') ])) : null
 		].filter(Boolean));
 	},
 
 	edit(s) {
-		if (!this.writable) return;
 		const n = s ? s['.name'] : null;
+		if (!this.writable) {
+			if (!n) return;
+			const d = set.dhcpOf(n);
+			const sb = this.sub(s);
+			const dns = optOf(d, 6, ' ');
+			const rdns = L.toArray(s.dns).join(' ');
+			const dhcp = d && d.ignore != '1';
+			const pool = sb && d ? set.dhcpPool(sb.net, d) : null;
+			const rows = [
+				[ _('Router'), uci.get('system', '@system[0]', 'hostname') || _('This router') ],
+				[ _('Gateway IP/Subnet'), sb ? `${sb.ip}/${sb.bits}` : '-' ],
+				[ _('DHCP Mode'), dhcp ? _('DHCP Server') : _('None') ],
+				[ _('DHCP Range Start'), dhcp && pool ? set.n2ip(pool.first) : '-' ],
+				[ _('DHCP Range End'), dhcp && pool ? set.n2ip(pool.last) : '-' ],
+				[ _('DHCP DNS servers'), dhcp ? (dns || _('Automatic')) : '-' ],
+				[ _('Lease Time'), dhcp ? (d.leasetime || set.DHCP_DEFAULTS.leasetime) : '-' ],
+				[ _('DNS servers'), rdns || _('Automatic') ],
+				[ _('Router Advertisement'), !d || d.ra == 'server' ? _('On') : (d.ra == 'disabled' ? _('Off') : d.ra) ],
+				[ _('DHCPv6 Server'), d?.dhcpv6 == 'server' ? _('On') : _('Off') ]
+			];
+			const panel = cui.drawer(label(n), () => set.table([
+				[ _('Setting'), (r) => r[0] ],
+				[ _('Value'), (r) => r[1] ]
+			], rows));
+			this.setupDrawer(panel);
+			return;
+		}
 		const d = n ? set.dhcpOf(n) : null;
 		const sb = s ? this.sub(s) : null;
 		const f = new set.Form();
@@ -782,7 +823,7 @@ return view.extend({
 		/* 10.6: the editor is the right-hand drawer over the list; only a removal changes the list */
 		let gone = false;
 
-		cui.drawer(n ? label(n) : _('Create New Network'), (close) => {
+		const panel = cui.drawer(n ? label(n) : _('Create New Network'), (close) => {
 			const ed = set.editor({
 				creating: !n,
 				form: f,
@@ -800,6 +841,57 @@ return view.extend({
 
 			return ed;
 		});
+		this.setupDrawer(panel);
+	},
+
+	/* The shared panel is visual only; give the editor dialog semantics and keep keyboard focus inside it. */
+	setupDrawer(panel) {
+		if (!panel || !panel.node) return;
+		const node = panel.node;
+		const opener = document.activeElement;
+		if (panel.title) {
+			if (!panel.title.id) panel.title.id = 'u-nw-drawer-title';
+			node.setAttribute('aria-labelledby', panel.title.id);
+		}
+		node.setAttribute('role', 'dialog');
+		node.setAttribute('aria-modal', 'true');
+
+		const visible = (el) => {
+			for (let p = el; p && p != node.parentElement; p = p.parentElement) {
+				if (p.hidden || p.getAttribute?.('aria-hidden') == 'true' || p.style?.display == 'none') return false;
+			}
+			return true;
+		};
+		const focusables = () => Array.from(node.querySelectorAll('a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'))
+			.filter(visible);
+
+		const baseClose = panel.close.bind(panel);
+		let restored = false;
+		panel.close = () => {
+			const wasOpen = panel.isOpen;
+			baseClose();
+			if (wasOpen && !restored) {
+				restored = true;
+				node.removeEventListener('keydown', onKey);
+				if (opener && opener.isConnected && typeof opener.focus == 'function') opener.focus();
+			}
+		};
+		const onKey = (ev) => {
+			if (ev.key == 'Escape') { ev.preventDefault(); ev.stopPropagation(); panel.close(); return; }
+			if (ev.key != 'Tab') return;
+			const items = focusables();
+			if (!items.length) return;
+			const first = items[0], last = items[items.length - 1];
+			if (ev.shiftKey && (document.activeElement == first || !node.contains(document.activeElement))) {
+				ev.preventDefault(); last.focus();
+			}
+			else if (!ev.shiftKey && (document.activeElement == last || !node.contains(document.activeElement))) {
+				ev.preventDefault(); first.focus();
+			}
+		};
+		node.addEventListener('keydown', onKey);
+		const first = focusables().filter((el) => !el.closest('.u-pnl-head'))[0] || focusables()[0];
+		if (first && typeof first.focus == 'function') first.focus();
 	},
 
 	save(n, v, bwBefore) {

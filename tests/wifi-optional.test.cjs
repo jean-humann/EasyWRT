@@ -426,7 +426,7 @@ function profilesEnv({ wifiRoute = false } = {}) {
     bandLabel: b => b || '', icon: () => E('span'), signalLevel: () => ({ tone: 'ok', word: 'Good' }),
   };
   const set = {
-    useStyles: async () => {}, loadOpt: async () => [],
+    useStyles: async () => {}, canWrite: async () => true, loadOpt: async () => [],
     status: (live, text) => E('span', {}, [text]),
     box: (title, icon, body) => E('section', { 'class': 'u-sbox' }, [E('div', { 'class': 'u-sbox-h' }, [E('span', {}, [title])]), ...body]),
     table: (cols, rows, foot, empty) => E('div', { 'class': 'u-table' }, rows.length ? rows.map(r => E('div', {}, cols.map(([, fn]) => fn(r)))) : [E('div', {}, [empty || ''])]),
@@ -494,7 +494,7 @@ function devicesEnv({ wifiRoute = false } = {}) {
   Form.prototype.select = function () {};
   Form.prototype.values = () => ({});
   const set = {
-    useStyles: async () => {}, MTU_MIN: 576, MTU_MAX: 9000, Form,
+    useStyles: async () => {}, canWrite: async () => true, MTU_MIN: 576, MTU_MAX: 9000, Form,
     radios: async () => { calls.setRadios++; return {}; },
     editor: () => E('div'), put() {}, delete() {}, has() {}, add() {}, cidr: () => '',
   };
@@ -532,7 +532,7 @@ function chanaiEnv({ wifiRoute = false } = {}) {
     caps: () => null, radio: () => null,
   };
   const set = {
-    useStyles: async () => {}, radios: async () => [],
+    useStyles: async () => {}, canWrite: async () => true, radios: async () => [],
     box: (title, icon, body) => E('section', {}, [E('div', { class: 'u-sbox-h' }, [E('span', {}, [title])]), ...body]),
     table: () => E('div'), info: text => E('p', {}, [text]),
     chip: (text, cls, attrs) => E('span', attrs || {}, [text]),

@@ -111,7 +111,7 @@ Understanding the root cause helps you diagnose and prevent it:
 
 ## 4. The Filmmaker's Rulebook: Quick Checklist
 
-Before shipping any UI screen or component, run it through this audit:
+Before shipping any UI screen or component, run it through this audit. For layout, forms and page structure, use [ui-patterns.md](ui-patterns.md) too.
 
 | Check | Pass Condition | Red Flag |
 | :--- | :--- | :--- |
@@ -122,6 +122,7 @@ Before shipping any UI screen or component, run it through this audit:
 | **Copy Voice** | Direct, plain-spoken, functional nouns and verbs. | *Elevate, Unleash, Supercharge, Seamless, Intuitive, Empower*. |
 | **Containers** | Whitespace and type contrast structure the layout. | 12 identical rounded bordered cards on a rigid grid. |
 | **Iconography** | Clean, monochrome or single-palette icons with dedicated functional meaning. | Emojis (`✨`, `🚀`, `🔥`) decorating headers and buttons. |
+| **Structure** | Saved items are listed first and edited one at a time with `set.box`, `set.table`, `set.Form` and `set.editor`; new `u-*`/`ew-*` classes have CSS rules. | Every item permanently open as a form, hand-built label+input rows, unstyled classes. |
 
 ---
 

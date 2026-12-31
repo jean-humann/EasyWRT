@@ -1185,3 +1185,55 @@ button.u-link.u-wrestore[disabled] { color: var(--u-t4); }
 .u-ap-name { font-size: 18px; font-weight: 600; }
 .u-ap-meta { color: var(--u-t2); font-size: 12px; }
 .u-ap-conflicts { margin: 0 0 8px; padding-left: 18px; color: var(--u-orange); font-size: 13px; }
+
+/* Shell accessibility: skip link, stalled-view recovery, focus and touch. */
+.u-skip {
+	position: fixed; top: -64px; left: 8px; z-index: 700;
+	display: inline-flex; align-items: center; min-height: 44px; padding: 0 16px;
+	border-radius: 4px; background: var(--u-card); color: var(--u-t1);
+	box-shadow: var(--u-sh-high); font-weight: 600; text-decoration: none;
+}
+.u-skip:focus { top: 8px; }
+
+.u-stall {
+	display: flex; flex-direction: column; gap: 8px; max-width: 520px; margin: 24px auto; padding: 16px;
+	border: 1px solid var(--u-div); border-radius: 8px; background: var(--u-card); color: var(--u-t2);
+}
+.u-stall strong { color: var(--u-t1); font-size: 15px; }
+.u-stall p { margin: 0; }
+.u-stall-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 4px; }
+.u-stall-btn { display: inline-flex; align-items: center; justify-content: center; min-height: 44px; padding: 0 16px; text-decoration: none; }
+
+#u-usermenu .u-cap > [aria-pressed="true"] { background: var(--u-cap-on); color: var(--u-blue); font-weight: 600; }
+
+.u-skip:focus-visible,
+#u-header a:focus-visible, #u-header button:focus-visible,
+#u-usermenu a:focus-visible, #u-usermenu button:focus-visible,
+#u-rail a:focus-visible,
+#u-side a:focus-visible, #u-side button:focus-visible, #u-side input:focus-visible,
+#tabmenu a:focus-visible,
+.u-tbl-viewport :is(a, button):focus-visible,
+.u-stbl-wrap :is(a, button):focus-visible,
+.u-cp :is(a, button):focus-visible,
+.u-stall :is(a, button):focus-visible {
+	outline: 2px solid var(--u-blue); outline-offset: 2px;
+}
+
+/* Wide tables scroll inside their box with a visible scrollbar, never the page. */
+.u-tbl-viewport, .u-stbl-wrap, .u-cp {
+	max-width: 100%; overflow-x: auto; overscroll-behavior-x: contain;
+	-webkit-overflow-scrolling: touch; scrollbar-width: thin; scrollbar-color: var(--u-n05) transparent;
+}
+.u-tbl-viewport::-webkit-scrollbar, .u-stbl-wrap::-webkit-scrollbar, .u-cp::-webkit-scrollbar { height: 8px; }
+.u-tbl-viewport::-webkit-scrollbar-thumb, .u-stbl-wrap::-webkit-scrollbar-thumb, .u-cp::-webkit-scrollbar-thumb { background: var(--u-n05); border-radius: 4px; }
+
+@media (max-width: 768px) {
+	.u-iconbtn, .u-um-item, .u-snav-i, .u-snav-sub a, .u-rail-i,
+	.u-cap > *, .cbi-tabmenu > li > a, #tabmenu > .tabs > li > a,
+	.u-tbl .u-tbl-sort, .u-tbl .u-tbl-action, .u-pw-reveal,
+	.u-fgrp-head, .u-check, .u-tgl-row, .u-stall-btn, .u-skip,
+	button.btn, .btn, button.cbi-button, input[type="button"], input[type="submit"], input[type="reset"] {
+		min-height: 44px;
+	}
+	.u-tbl-viewport > .u-tbl { width: max-content; min-width: 100%; }
+}

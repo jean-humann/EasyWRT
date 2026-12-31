@@ -37,9 +37,17 @@ PATHS = [
     '/usr/share/rpcd/ucode/easywrt-cloud.uc',
     '/usr/share/rpcd/ucode/easywrt-storage.uc',
     '/www/luci-static/resources/cortex/sqm.js',
+    '/usr/share/rpcd/ucode/easywrt-parental.uc',
+    '/etc/init.d/sqm',
+    '/usr/lib/sqm/piece_of_cake.qos',
+    '/sbin/fw4',
+    '/usr/sbin/nft',
+    '/sbin/nft',
     '/www/luci-static/resources/cortex/wg.js',
     '/www/luci-static/resources/protocol/wireguard.js',
     '/usr/bin/wg',
+    '/www/luci-static/resources/view/cortex/set/wifi.js',
+    '/www/luci-static/resources/uqr.js',
 ]
 KEYS = {'live', 'clients', 'activity', 'history', 'measurements', 'channels', 'protection', 'protection_pairing', 'vpn'}
 PAIRING = {'python3-light', 'python3-bcrypt', 'coreutils-stat', 'curl'}
@@ -85,6 +93,11 @@ class DependenciesTest(unittest.TestCase):
             target.unlink()
 
     def full_runtime(self, protection=False, adguard=False):
+        self.add('/etc/init.d/sqm', True)
+        self.add('/usr/lib/sqm/piece_of_cake.qos')
+        self.add('/sbin/fw4', True)
+        self.add('/usr/sbin/nft', True)
+        self.add('/usr/share/rpcd/ucode/easywrt-parental.uc')
         self.add('/usr/bin/curl', True)
         self.add('/usr/sbin/nlbwmon', True)
         self.add('/usr/libexec/nlbwmon-action', True)
@@ -338,6 +351,18 @@ class DependenciesTest(unittest.TestCase):
                 self.assertEqual(result['modules']['vpn'],
                                  {'installed': False, 'healthy': False, 'missing': []})
 
+    def test_wifi_qr_library_is_reported_only_with_the_wifi_add_on(self):
+        for exe in BINS:
+            with self.subTest(exe=exe):
+                self.reset_root()
+                self.full_runtime()
+                lib = self.make_lib(exe)
+                self.assertNotIn('wifi_qr', self.run_deps(exe, lib)['missing'])
+                self.add('/www/luci-static/resources/view/cortex/set/wifi.js')
+                self.assertEqual(self.run_deps(exe, lib)['missing']['wifi_qr'], ['luci-lib-uqr'])
+                self.add('/www/luci-static/resources/uqr.js')
+                self.assertEqual(self.run_deps(exe, lib)['missing']['wifi_qr'], [])
+
     def test_optional_modules_report_presence_and_no_phantom_missing(self):
         for exe in BINS:
             with self.subTest(exe=exe):
@@ -349,7 +374,7 @@ class DependenciesTest(unittest.TestCase):
                 modules = result['modules']
                 self.assertEqual(set(modules), {
                     'traffic', 'latency', 'clientid', 'chanai', 'dns-activity',
-                    'history', 'cloud', 'storage', 'sqm', 'vpn'})
+                    'history', 'cloud', 'storage', 'sqm', 'parental', 'vpn'})
                 for name, status in modules.items():
                     self.assertTrue(status['installed'], name)
                     self.assertTrue(status['healthy'], name)
@@ -361,6 +386,11 @@ class DependenciesTest(unittest.TestCase):
                 self.assertEqual(modules['cloud']['missing'], ['curl'])
                 self.assertFalse(modules['latency']['healthy'])
                 self.assertEqual(modules['traffic']['missing'], [])
+                self.remove('/usr/lib/sqm/piece_of_cake.qos')
+                self.remove('/usr/sbin/nft')
+                modules = self.run_deps(exe, lib)['modules']
+                self.assertEqual(modules['sqm']['missing'], ['sqm-scripts'])
+                self.assertEqual(modules['parental']['missing'], ['nftables'])
 
                 self.remove('/www/luci-static/resources/cortex/nlbw.js')
                 self.remove('/usr/sbin/nlbwmon')

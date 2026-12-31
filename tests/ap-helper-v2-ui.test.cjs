@@ -68,7 +68,7 @@ async function loadDevices({ withAp = true, writable = true, ap = null, deployAp
   const source = fs.readFileSync(path.join(resources, 'view/cortex/devices.js'), 'utf8');
   const view = Function('view', 'ui', 'releases', 'dom', 'data', 'cui', 'chart', 'uci', 'set', 'vui', '_', 'L', 'E', 'window', 'document', source)(
     { extend: x => x }, ui, {}, { content: (el, c) => el.replaceChildren(...[c].flat(Infinity).filter(Boolean)) },
-    data, cui, {}, {}, {}, {}, s => s, L, E, window, document);
+    data, cui, {}, {}, { canWrite: async () => true }, {}, s => s, L, E, window, document);
   const snap = await view.load();
   view.snap = snap;
   return { view, snap, kicked, getSnapshots: () => snapshots, getModal: () => modal };

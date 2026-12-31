@@ -56,7 +56,9 @@
 					"delete",
 					"order",
 					"rename",
-					"revert"
+					"revert",
+					"apply",
+					"confirm"
 				],
 				"cortex.wan": [
 					"mtu_probe"

@@ -101,7 +101,7 @@ function devicesEnv({ modules = {}, wifiRoute = false, apModule } = {}) {
   Form.prototype.text = function () {};
   Form.prototype.head = function () {};
   const set = {
-    useStyles: async () => {}, radios: async () => { calls.setRadios++; return {}; },
+    useStyles: async () => {}, canWrite: async () => true, radios: async () => { calls.setRadios++; return {}; },
     MTU_MIN: 576, MTU_MAX: 9000, Form, editor: () => E('div'), put() {}, delete() {}, has() {}, add() {}, cidr: () => ''
   };
   const radio = { devices: () => [], load: async () => ({}), rows: () => {} };
@@ -234,7 +234,7 @@ function internetEnv({ modules = {}, wifiRoute = false, wans = [] } = {}) {
   };
   const set = {
     PROTO_LABEL: { dhcp: 'DHCP' }, EDITABLE_PROTO: ['dhcp', 'static', 'pppoe'],
-    useStyles: async () => {},
+    useStyles: async () => {}, canWrite: async () => true,
     quiet: (p, fallback) => Promise.resolve(p).catch(() => fallback),
     ifaces: async () => [{ interface: 'wan', up: true, device: 'eth0', l3_device: 'eth0', 'ipv4-address': [] }],
     ports: async () => [],

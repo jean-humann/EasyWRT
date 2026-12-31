@@ -146,6 +146,20 @@ function locked(action, mode) {
 	// Older paired routers explicitly opted into domain uploads. A legacy
 	// signed-link preference, by contrast, is not cloud consent.
 	let scope = remote && (cfg.scope == 'domains' || !exists(cfg, 'scope')) ? 'domains' : 'totals';
+	if (action == 'cloudPaired') {
+		if (!cloud) return { error: 'unavailable' };
+		if (!cloud('status').configured) return { error: 'not_configured' };
+		if (remote) return { ok: true };
+		let key = trim(fs.readfile('/proc/sys/kernel/random/uuid') || '');
+		if (!match(key, /^[a-f0-9-]{36}$/) || !atomic(pref, { mode: 'cloud', key, scope: 'totals' }))
+			return { error: 'save' };
+		let wasMedia = cfg.mode != 'ram' && cfg.mode != 'online' && cfg.mode != 'flash';
+		let old = target(cfg, wasMedia ? (scan().media || {}) : {});
+		if (cfg.mode != 'cloud') fs.unlink(approval);
+		if (sync) sync('forget');
+		let removed = cfg.mode == 'ram' || cfg.mode == 'online' || (old && (!fs.lstat(old.path) || fs.unlink(old.path)));
+		return { ok: true, orphan: !removed };
+	}
 	if (action == 'cloudScope') {
 		if (!cloud) return { error: 'unavailable' };
 		if (!remote || (mode !== 'domains' && mode !== 'totals')) return { error: 'invalid_scope' };
@@ -161,10 +175,13 @@ function locked(action, mode) {
 		if (!cloud) return { configured: false, provider: 'cloudflare', interval: 30, origin: '', url: '', curl: false, scope, collecting, active: false, lastUpload: null, lastError: null, available: false };
 		let info = cloud('status');
 		let synced = sync ? sync('status', null, cfg.key) : { lastUpload: null, lastError: null };
-		return { ...info, scope, collecting, active: remote && info.configured && info.curl && collecting, ...synced };
+		let dnsOff = info.provider == 'easywrt' && info.options && info.options.dns === false;
+		return { ...info, scope, collecting, active: remote && info.configured && info.curl && collecting && !dnsOff, ...synced };
 	}
 	if (action == 'sync' || action == 'seal') {
 		if (!remote || !collecting || !cloud || !sync) return { idle: true };
+		let info = cloud('status');
+		if (info.provider == 'easywrt' && info.options && info.options.dns === false) return { idle: true };
 		return sync(action, aggregate(ram, action == 'seal'), cfg.key, scope);
 	}
 	if (action == 'history') return remote && cloud ? cloud('history', mode) : { error: cloud ? 'not_configured' : 'unavailable' };
@@ -178,7 +195,7 @@ function locked(action, mode) {
 	if (connect && !cloud) return { error: 'unavailable' };
 	if (connect && (remote || cloud('status').configured)) return { error: 'already_connected' };
 	if (remote && action == 'clear') return { ok: true };
-	if (remote && (action == 'checkpoint' || action == 'restore')) return {};
+	if (remote && (action == 'checkpoint' || action == 'restore' || action == 'reattach')) return {};
 	if (action == 'usbApply') {
 		let id = mode?.id, token = mode?.token;
 		if (type(id) != 'string' || !match(id, /^[a-fA-F0-9-]{36}$/) || type(token) != 'string') return { error: 'disk' };
@@ -194,9 +211,11 @@ function locked(action, mode) {
 		return result;
 	}
 	let inventory = action == 'status' || action == 'save' || (cfg.mode != 'ram' && cfg.mode != 'online' && cfg.mode != 'flash') ? scan() : {};
+	let remount = action == 'reattach' || (action == 'restore' && collecting);
+	if (remount && inventory.managed && change('release', inventory.managed).ok) inventory = scan();
 	let media = inventory.media || {};
 	let old = target(cfg, media);
-	if (action == 'restore' && collecting && !old && match(cfg.mode || '', /^[a-fA-F0-9-]{36}$/)) {
+	if (remount && !old && match(cfg.mode || '', /^[a-fA-F0-9-]{36}$/)) {
 		let identity = approved(cfg.mode);
 		if (identity) {
 			let token = reattachToken(inventory, cfg.mode, identity);
@@ -206,6 +225,7 @@ function locked(action, mode) {
 			old = target(cfg, scan().media);
 		}
 	}
+	if (action == 'reattach') return old && cfg.mode != 'flash' ? { ok: true } : {};
 	if (action == 'status') {
 		return { mode: cfg.mode, collecting, choices: choices(media), ...detectUSB(), volumes: inventory.volumes, managed: inventory.managed, blockMissing: !fs.access('/sbin/block', 'x'), first, saved: old ? fs.lstat(old.path)?.mtime : null };
 	}
@@ -230,9 +250,16 @@ function locked(action, mode) {
 		}
 		if (mode != cfg.mode) fs.unlink(approval);
 		if ((remote || connect) && sync) sync('forget');
-		if (remote && cloud && !cloud('disconnect').ok) return { error: 'credentials' };
+		let dc = remote && cloud ? cloud('disconnect') : null;
+		if (dc && !dc.ok) {
+			let out = { error: 'credentials' };
+			if (length(dc.resume_failures)) out.resume_failures = dc.resume_failures;
+			return out;
+		}
 		let removed = remote || cfg.mode == 'ram' || cfg.mode == 'online' || (old && (!fs.lstat(old.path) || fs.unlink(old.path)));
-		return { ok: true, orphan: !removed, stopped: remote && !!cloud };
+		let out = { ok: true, orphan: !removed, stopped: remote && !!cloud };
+		if (dc && length(dc.resume_failures)) out.resume_failures = dc.resume_failures;
+		return out;
 	}
 	let source = enabled;
 	if (!old || !collecting) return {};
@@ -254,7 +281,7 @@ function locked(action, mode) {
 
 function once(action, mode) {
 	if (action == 'export') return { counts: aggregate(ram) };
-	if (action == 'usbApply' || action == 'connect' || action == 'save' || action == 'attach' || action == 'disconnect') fs.mkdir(dir, 0o700);
+	if (action == 'usbApply' || action == 'connect' || action == 'save' || action == 'attach' || action == 'disconnect' || action == 'cloudPaired') fs.mkdir(dir, 0o700);
 	let st = fs.lstat(dir);
 	if (!st && (action == 'status' || action == 'cloudStatus' || action == 'cloudDisconnect')) return locked(action);
 	if (st?.type != 'directory' || st.uid != fs.stat('/etc').uid || st.perm.group_write || st.perm.other_write) return { error: 'directory' };
@@ -270,7 +297,8 @@ function once(action, mode) {
 export function storage(action, mode) {
 	let result = once(action, mode);
 	// A late USB drive must not block disconnects or settings changes.
-	for (let i = 0; action == 'restore' && result.retry && i < 5; i++) {
+	// A hotplug event comes once, so do not drop it because the lock is busy.
+	for (let i = 0; i < 5 && ((action == 'restore' && result.retry) || (action == 'reattach' && result.error == 'lock')); i++) {
 		sleep(1000);
 		result = once(action, mode);
 	}

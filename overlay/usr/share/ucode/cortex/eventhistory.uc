@@ -6,7 +6,9 @@
 import * as store from 'cortex.analyticsstore';
 import * as timeline from 'cortex.timeline';
 
-export const MAX_EVENTS = 500;
+export const MAX_EVENTS = 3000;
+const MAX_BYTES = 524288;
+const OLD_DETAIL = ['Authenticated', 'Associated', 'Address requested', 'Address offered'];
 
 const LIMITS = {
 	category: 32,
@@ -75,7 +77,23 @@ export function history() {
 	return out;
 };
 
-export function capture() {
+let marked = false;
+
+function trimBytes(list, max) {
+	let out = list;
+	while (length(out) && length(sprintf('%J', out)) > max) {
+		let lo = 1, hi = length(out);
+		while (lo < hi) {
+			const mid = int((lo + hi) / 2);
+			if (length(sprintf('%J', slice(out, mid))) > max) lo = mid + 1;
+			else hi = mid;
+		}
+		out = slice(out, lo);
+	}
+	return out;
+}
+
+function combine(saved, live) {
 	const out = [];
 	const seen = {};
 
@@ -88,17 +106,34 @@ export function capture() {
 		push(out, ev);
 	}
 
-	for (let ev in history()) add(ev);
-
-	let recent = [];
-	try { recent = timeline.recent(); } catch (e) { recent = []; }
-	if (type(recent) == 'array')
-		for (let ev in recent) add(ev);
+	if (type(saved) == 'array')
+		for (let ev in saved) add(ev);
+	if (type(live) == 'array')
+		for (let ev in live) add(ev);
 
 	sort(out, (a, b) => a.time - b.time);
-	const keep = length(out) > MAX_EVENTS ? slice(out, -MAX_EVENTS) : out;
+	const cutoff = time() - 86400;
+	const kept = [];
+	for (let ev in out)
+		if (ev.time >= cutoff || index(OLD_DETAIL, ev.action) < 0) push(kept, ev);
+	const keep = length(kept) > MAX_EVENTS ? slice(kept, -MAX_EVENTS) : kept;
+	return trimBytes(keep, type(store.limit) == 'function' ? store.limit('events') : MAX_BYTES);
+}
 
-	if (!store.write('events', keep)) die('event history write failed');
+export function merge(saved, live) {
+	return type(saved) == 'array' ? combine(saved, live) : null;
+};
+
+export function capture() {
+	const loaded = history();
+	let recent = [];
+	try { recent = timeline.recent(); } catch (e) { recent = []; }
+	const keep = combine(loaded, recent);
+
+	if (!marked || sprintf('%J', loaded) != sprintf('%J', keep)) {
+		if (!store.write('events', keep)) die('event history write failed');
+		marked = true;
+	}
 
 	return keep;
 };

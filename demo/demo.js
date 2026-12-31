@@ -2,7 +2,7 @@
 
 const _ = text => text === 'ISP Speed Test' ? 'Simulate Speed Test' : text;
 String.prototype.format = function (...args) {
-  return this.replace(/%[sd]/g, () => args.shift());
+  return this.replace(/%([sdt])/g, (_m, type) => type === 't' ? `${Math.round(args.shift())}s` : args.shift());
 };
 const L = {
   env: { resource: './resources', resource_version: 'demo' },
@@ -12,9 +12,18 @@ const L = {
   toArray: value => Array.isArray(value) ? value : value == null ? [] : [value],
   hasSystemFeature: name => name === 'hostapd',
   url(...parts) {
-    const path = parts.join('/').replace(/^admin\//, '');
-    if (path === 'settings') return '?settings/overview';
-    return Object.hasOwn(pages, path) ? '?' + path : '#unavailable';
+    const raw = parts.join('/').replace(/^admin\//, '');
+    const [rawPath, ...rest] = raw.split('#');
+    const path = rawPath.replace(/\/+$/, '');
+    const hash = rest.length ? '#' + rest.join('#') : '';
+    const alias = { 'network/network': 'settings/networks', 'network/dhcp': 'settings/networks',
+      'network/routes': 'settings/networks', 'network/wireless': 'settings/wifi',
+      'network/diagnostics': 'settings/internet', 'system/flash': 'settings/management',
+      'status/channel_analysis': 'settings/wifi/chanai' };
+    if (path === 'settings') return '?settings/overview' + hash;
+    if (Object.hasOwn(pages, path)) return '?' + path + hash;
+    if (alias[path]) return '?' + alias[path] + (hash || (path === 'network/diagnostics' ? '#latency' : ''));
+    return '?' + ((typeof location !== 'undefined' && location.search.slice(1).split('#')[0]) || 'dashboard') + '#unavailable';
   }
 };
 
@@ -60,7 +69,7 @@ function unavailable() {
 }
 
 // Only the LuCI helpers used by these views. No router transport or credentials.
-let ticks = 0, idle = 0, cancelled = false;
+let ticks = 0, idle = 0, cancelled = false, parentalErrorShown = false;
 function health() {
   const time = Date.now(), step = Math.floor(time / 3000);
   const [down, up] = interfaceRates('wan', time / 1000);
@@ -82,11 +91,13 @@ const modules = {
   } },
   dom: { content },
   poll: { add: (fn, seconds) => setInterval(fn, seconds * 1000) },
-  fs: { read: async () => '', exec_direct: async file => file === '/sbin/logread' ? events : '',
+  fs: { read: async () => '', exec_direct: async file => file === '/sbin/logread' ? events + '\n' + extraEvents : '',
     exec: async (file, args) => file === '/sbin/ip' && args[0] === '-4' ?
       { code: 0, stdout: 'default via 203.0.113.1 dev wan metric 10\n192.168.1.0/24 dev br-lan proto kernel scope link src 192.168.1.1' } : { code: 1 } },
   uci: {
     load: async () => [],
+    loadPackage: async () => {},
+    unload: () => {},
     sections: (name, type) => (config[name] || []).filter(s => !type || s['.type'] === type),
     get(name, id, key) {
       const index = /^@(.+)\[(\d+)\]$/.exec(id);
@@ -96,10 +107,18 @@ const modules = {
     get_first(name, type, key) { return this.get(name, `@${type}[0]`, key); }
   },
   ui: { addNotification: unavailable, menu: { load: async () => menu, getChildren: node => Object.values(node.children) },
-    showModal(title, body) {
-      const dialog = E('dialog', {}, [E('h3', {}, title), body]);
+    showModal(title, body, ...classes) {
+      const opener = document.activeElement;
+      const dialog = E('dialog', { class: ['modal', ...classes].filter(Boolean).join(' ') }, [E('h4', {}, title), body]);
+      const onKey = ev => { if (ev.key === 'Escape') { ev.preventDefault(); dialog.close(); } };
+      document.addEventListener('keydown', onKey, true);
+      dialog.addEventListener('close', () => {
+        document.removeEventListener('keydown', onKey, true);
+        dialog.remove();
+        if (opener?.isConnected) opener.focus();
+      });
+      dialog.addEventListener('cancel', ev => { ev.preventDefault(); dialog.close(); });
       document.body.append(dialog);
-      dialog.onclose = () => dialog.remove();
       dialog.showModal();
     },
     hideModal: () => document.querySelector('dialog')?.close()
@@ -115,18 +134,63 @@ const modules = {
       return { t, rows };
     }
     if (method === 'dependencies') return { live: [], clients: [], activity: [], history: [], measurements: [], channels: [] };
+    if (method === 'getWgInstances') return { ewvpn_1: { peers: [ { public_key: 'A'.repeat(43) + '=', latest_handshake: Math.floor(Date.now() / 1000) - 40 } ] } };
     if (method === 'countrylist') return [{ iso3166: 'US', country: 'United States' }];
     if (method === 'freqlist') return mac === 'radio0'
       ? [36, 40, 44, 48, 52, 56, 60, 64, 149, 153, 157, 161].map(channel => ({ channel, mhz: 5000 + channel * 5 }))
       : Array.from({ length: 11 }, (_, i) => ({ channel: i + 1, mhz: 2412 + i * 5 }));
+    if (object === 'easywrt.update') {
+      if (method === 'status') return { schema: 1, status: 'ok', current: '25.12.6-r29', latest: '25.12.6-r26',
+        newer: false, checked: Math.floor(Date.now() / 1000) - 1800, auto: true, can_install: false,
+        why: 'no_update', notes: [] };
+      return { ok: false, error: 'Read-only demo' };
+    }
+    if (object === 'easywrt.addons') {
+      if (method === 'inventory') return inventory;
+      if (method === 'onboarding') return mac ? { ok: false, error: 'Read-only demo' } : { state: 'none', step: null, mode: null, addons: [] };
+      if (method === 'adguard_service_state') return { ok: true, ownership: { mode: 'managed', origin: 'demo' }, installed: true, ready: true, setup: true };
+      if (method === 'job_status') return { done: true, ok: false, error: 'unavailable' };
+      return { ok: false, error: 'Read-only demo' };
+    }
+    if (object === 'easywrt.parental') {
+      if (method === 'status') {
+        if (location.hash === '#error' && !parentalErrorShown) {
+          parentalErrorShown = true;
+          throw new Error('Parental controls are unavailable');
+        }
+        if (location.hash === '#empty') return { ...parental, present: false, enabled: false,
+          config: { profiles: [], windows: [] }, active: [], paused: [], pauses: {}, allows: {}, active_networks: [],
+          runtime: { ...parental.runtime, active: [], last_error: null }, table: { exists: false, owned: false, error: null },
+          cron: { present: false }, checked: false };
+        return parental;
+      }
+      if (method === 'review') {
+        const config = mac || { profiles: [], windows: [] };
+        const enabled = range === true || range === 1 || range === '1';
+        return { ok: true, blockers: [], fingerprint: 'demo'.repeat(16), generation: 'demo',
+          draft: { enabled, profiles: config.profiles || [], windows: config.windows || [] },
+          changes: { was_present: true, was_enabled: parental.enabled, will_enabled: enabled,
+            profiles: (config.profiles || []).length, windows: (config.windows || []).length } };
+      }
+      return { ok: false, error: 'Read-only demo' };
+    }
     if (object === 'easywrt.protection' && method === 'engine')
       return { profile: 'adguardhome', running: true, enabled: true, available: true, managed: true, saved: true, stats: protection.stats };
     if (object === 'easywrt.protection' && method === 'snapshot') return protection;
     if (object === 'easywrt.storage' && method === 'status') return { mode: 'ram', collecting: true, volumes: [] };
     if (object === 'easywrt.activity' && method === 'snapshot') return activity;
     if (object === 'easywrt.timeline' && method === 'events') return { events: timelineEvents, persistent: false, truncated: false };
+    if (object === 'easywrt.logs') return { ok: true, text: events + '\n' + extraEvents };
     if (object === 'cortex.hw' && method === 'hardware') return hardware;
     if (object === 'cortex.hw' && method === 'offload') return { software: true, hardware: false, hardware_driver: false, flows: { total: 412, software: 118, hardware: 0 } };
+    if (object === 'cortex.hw' && method === 'processes') return {
+      cpu: 19, memoryUsed: 392000000, memoryTotal: 1073741824, cores: 4, load: [0.42, 0.31, 0.27],
+      processes: [
+        { name: 'hostapd', cpu: 4.2, memory: 18000000 }, { name: 'dnsmasq', cpu: 2.6, memory: 12000000 },
+        { name: 'nlbwmon', cpu: 1.8, memory: 8400000 }, { name: 'adguardhome', cpu: 1.1, memory: 42000000 },
+        { name: 'netifd', cpu: 0.7, memory: 5200000 }, { name: 'uhttpd', cpu: 0.4, memory: 6800000 }
+      ]
+    };
     if (object === 'easywrt.analytics') {
       if (method === 'status') return analytics.status;
       if (method === 'summary') return { ...analytics.summary, days: Number(mac) || analytics.summary.days };
@@ -181,12 +245,37 @@ const modules = {
   } }
 };
 
+modules['demo.logs'] = {
+  async load() { return { kernel: location.search.includes('dmesg') }; },
+  render({ kernel }) {
+    const lines = kernel ? [
+      '[    0.000000] Linux version 6.12.122 (openwrt@build) #1 SMP PREEMPT_DYNAMIC',
+      '[    0.412301] mt7981 pinctrl: registered',
+      '[    1.104552] mtk-wifi 18000000.wifi: firmware ready',
+      '[   12.882041] br-lan: port 1(lan1) entered forwarding state'
+    ] : [
+      'Sun Dec 29 09:42:11 2026 daemon.info dnsmasq[812]: started, version 2.90',
+      'Sun Dec 29 09:42:12 2026 daemon.notice netifd: Interface wan is now up',
+      'Sun Dec 29 09:42:15 2026 daemon.notice hostapd: phy0-ap0: AP-STA-CONNECTED 02:00:00:00:00:02',
+      'Sun Dec 29 09:42:20 2026 daemon.info dnsmasq-dhcp[812]: DHCPACK(br-lan) 192.168.1.20 02:00:00:00:00:00 Studio Mac'
+    ];
+    return E('div', { class: 'u-list u-logs' }, [
+      E('div', { class: 'u-log-actions' }, [
+        E('a', { class: 'u-link', href: '?status/logs/events' }, 'Events'),
+        E('a', { class: 'u-link', href: '?' + (kernel ? 'status/logs/syslog' : 'status/logs/dmesg') }, kernel ? 'System Log' : 'Kernel Log')
+      ]),
+      E('p', { class: 'u-muted' }, 'Read-only demo. These log lines come from the sample router.'),
+      E('pre', { style: 'white-space:pre-wrap;overflow:auto' }, lines.join('\n'))
+    ]);
+  }
+};
+
 function network() {
   const wan = { interface: 'wan', device: 'wan', up: true, proto: 'dhcp', uptime: 321400,
     'ipv4-address': [{ address: '203.0.113.42', mask: 24 }] };
   const lan = { interface: 'lan', device: 'br-lan', up: true, 'ipv4-address': [{ address: '192.168.1.1', mask: 24 }] };
   const radios = ['5 GHz', '2.4 GHz'].map((band, i) => {
-    const radio = { name: 'radio' + i, band, channel: i ? 6 : 36, htmode: i ? 'HE20' : 'HE80' };
+    const radio = { name: 'radio' + i, band, bandId: i ? '2g' : '5g', channel: i ? 6 : 36, htmode: i ? 'HE20' : 'HE80' };
     radio.ifaces = [{ radio, section: 'home' + i, up: true, ssid: 'Home', ifname: `phy${i}-ap0`, mode: 'ap', clients: [] }];
     return radio;
   });
@@ -262,43 +351,133 @@ function interfaceRates(name, t) {
 const menu = { children: {} };
 function navigation(page) {
   const ui = modules['cortex.ui'];
-  const theme = E('button', { type: 'button', class: 'u-iconbtn', 'aria-label': 'Dark mode' });
+  const root = document.documentElement;
+  const theme = E('button', { type: 'button', class: 'u-iconbtn', 'aria-pressed': 'false' });
   function darkMode(on) {
-    document.documentElement.dataset.darkmode = String(on);
+    root.dataset.darkmode = String(on);
     theme.setAttribute('aria-pressed', String(on));
+    const label = on ? 'Switch to light mode' : 'Switch to dark mode';
+    theme.setAttribute('aria-label', label);
+    theme.title = label;
     theme.replaceChildren(ui.icon(on ? 'sun' : 'moon'));
   }
-  darkMode(document.documentElement.dataset.darkmode === 'true');
+  darkMode(root.dataset.darkmode === 'true');
   theme.onclick = () => {
     const on = theme.getAttribute('aria-pressed') !== 'true';
     ui.store('demo.dark', on);
+    root.dataset.cxMode = on ? 'dark' : 'light';
     darkMode(on);
+    syncMode();
   };
   document.querySelector('#indicators').append(theme);
+  const userBtn = document.querySelector('#u-user'), userMenu = document.querySelector('#u-usermenu');
+  function syncMode() {
+    const mode = root.dataset.cxMode || 'auto';
+    userMenu?.querySelectorAll('[data-mode]').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.mode === mode)));
+  }
+  if (userBtn && userMenu) {
+    const closeMenu = restore => {
+      if (userMenu.hidden) return;
+      userMenu.hidden = true;
+      userBtn.setAttribute('aria-expanded', 'false');
+      if (restore) userBtn.focus();
+    };
+    userBtn.onclick = ev => {
+      ev.stopPropagation();
+      userMenu.hidden = !userMenu.hidden;
+      userBtn.setAttribute('aria-expanded', String(!userMenu.hidden));
+      syncMode();
+    };
+    userMenu.onclick = ev => {
+      const btn = ev.target.closest('[data-mode]');
+      if (!btn) return;
+      ev.stopPropagation();
+      const mode = btn.dataset.mode;
+      root.dataset.cxMode = mode;
+      const on = mode === 'dark' || (mode === 'auto' && !!(window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches));
+      if (mode === 'auto') { try { localStorage.removeItem('demo.dark'); } catch {} }
+      else ui.store('demo.dark', on);
+      darkMode(on);
+      syncMode();
+      closeMenu(true);
+    };
+    document.addEventListener('click', () => closeMenu(false));
+    document.addEventListener('keydown', ev => { if (ev.key === 'Escape') closeMenu(true); });
+    syncMode();
+  }
   const icons = { dashboard: 'gauge', topology: 'waypoints', devices: 'router', clients: 'monitor', timeline: 'history',
     insights: 'chart-column', 'status/logs/events': 'scroll-text', 'settings/overview': 'settings' };
   const settings = page.startsWith('settings/') || page === 'ports';
+  document.body.classList.remove('u-fold', 'u-side-open');
   document.body.classList.add(settings ? 'u-k-set' : page === 'dashboard' ? 'u-k-app' : 'u-k-side');
   const side = document.querySelector('#u-side'), select = document.querySelector('#demo-settings');
   const list = E('ul', { class: 'u-snav-list' });
+  const setbar = document.querySelector('.u-setbar'), scrim = document.querySelector('#u-scrim');
+  const setSideOpen = (open, restore = true) => {
+    const was = document.body.classList.contains('u-side-open');
+    document.body.classList.toggle('u-side-open', open);
+    setbar?.setAttribute('aria-expanded', String(open));
+    if (open) {
+      const target = side.querySelector('a[href], button:not([disabled]), input:not([disabled])');
+      target?.focus();
+    } else if (was && restore && setbar) setbar.focus();
+  };
+  if (setbar) setbar.onclick = () => setSideOpen(!document.body.classList.contains('u-side-open'));
+  if (scrim) scrim.onclick = () => setSideOpen(false);
+  document.addEventListener('keydown', ev => {
+    if (ev.key === 'Escape' && document.body.classList.contains('u-side-open')) { setSideOpen(false); return; }
+    if (ev.key !== 'Tab' || !document.body.classList.contains('u-side-open')) return;
+    const items = Array.from(side.querySelectorAll('a[href], button:not([disabled]), input:not([disabled]), select:not([disabled])'))
+      .filter(el => !el.closest('[hidden], [aria-hidden="true"]'));
+    if (!items.length) return;
+    const first = items[0], last = items[items.length - 1];
+    if (ev.shiftKey && (document.activeElement === first || !side.contains(document.activeElement))) { ev.preventDefault(); last.focus(); }
+    else if (!ev.shiftKey && (document.activeElement === last || !side.contains(document.activeElement))) { ev.preventDefault(); first.focus(); }
+  });
   if (settings) {
     side.className = 'u-snav';
     side.setAttribute('aria-label', 'Settings');
-    side.append(list);
+    side.replaceChildren(list);
     select.onchange = () => { location.href = '?' + select.value; };
+    const groups = [
+      ['Overview', id => id === 'settings/overview'],
+      ['WiFi', id => id.startsWith('settings/wifi') || id === 'settings/profiles' || id === 'settings/accesspoints'],
+      ['Networks', id => id === 'settings/networks'],
+      ['Internet', id => id === 'settings/internet'],
+      ['Security', id => id === 'settings/protection' || id === 'settings/parental'],
+      ['Traffic', id => id === 'settings/activity' || id === 'settings/storage'],
+      ['Services', id => id === 'settings/addons'],
+      ['System', id => id === 'settings/management' || id === 'settings/onboarding'],
+      ['Other', id => id.startsWith('status/') || id.startsWith('settings/policy')]
+    ];
+    const placed = new Set();
+    for (const [label, match] of groups) {
+      const rows = Object.keys(pages).filter(id => (id === 'ports' || id.startsWith('settings/') || id.startsWith('status/')) && !placed.has(id) && match(id));
+      if (!rows.length) continue;
+      rows.forEach(id => placed.add(id));
+      list.append(E('li', { class: 'u-snav-cap' }, label));
+      for (const id of rows) {
+        list.append(E('li', {}, E('a', { class: 'u-snav-i' + (id === page ? ' active' : ''), href: '?' + id,
+          'aria-current': id === page ? 'page' : null }, pages[id][0])));
+      }
+    }
+    const optgroups = {};
+    for (const [label] of groups) optgroups[label] = E('optgroup', { label });
+    for (const id of placed) {
+      const label = groups.find(([, match]) => match(id))?.[0] || 'Other';
+      optgroups[label].append(E('option', { value: id, selected: id === page }, pages[id][0]));
+    }
+    select.replaceChildren(...Object.values(optgroups).filter(g => g.children.length));
   }
   for (const [id, [title]] of Object.entries(pages)) {
     let node = menu;
     for (const name of ['admin', ...id.split('/')]) node = node.children[name] ??= { name, children: {} };
     node.title = title;
-    if (!settings || !(id === 'ports' || id.startsWith('settings/'))) continue;
-    list.append(E('li', {}, E('a', { class: 'u-snav-i' + (id === page ? ' active' : ''), href: '?' + id,
-      'aria-current': id === page ? 'page' : null }, title)));
-    select.append(E('option', { value: id, selected: id === page }, title));
+    node.readonly = true;
   }
   const admin = menu.children.admin;
   admin.children.settings ??= { name: 'settings', children: {} };
-  admin.children.settings.children.accesspoints ??= { name: 'accesspoints', title: 'Access Points' };
+  admin.children.settings.children.accesspoints ??= { name: 'accesspoints', title: 'Access Points', readonly: true };
   for (const [id, icon] of Object.entries(icons)) {
     const label = icon === 'settings' ? 'Settings' : pages[id][0];
     const active = id === page || (settings && icon === 'settings');
@@ -306,6 +485,29 @@ function navigation(page) {
       'aria-current': active ? 'page' : null, 'aria-label': label, 'data-label': label }, ui.icon(icon));
     document.querySelector('#u-railtop').append(E('li', {}, link));
   }
+}
+
+function enhance(root = document) {
+  root.querySelectorAll('select:not([aria-label]):not([aria-labelledby])').forEach(sel => {
+    const label = sel.closest('label')?.textContent?.trim();
+    const options = Array.from(sel.options, o => o.value);
+    const name = label || (options.includes('25') && options.includes('50') ? 'Rows per page' : 'Filter');
+    sel.setAttribute('aria-label', name);
+  });
+  const seen = {};
+  root.querySelectorAll('a[data-focus-id^="event:"]').forEach(link => {
+    const name = link.textContent.trim();
+    if (!name) return;
+    const parts = link.dataset.focusId.split('|');
+    const action = parts[3] || '', where = parts[4] || '';
+    const label = [ name, action, where ].filter(Boolean).join(' · ');
+    link.setAttribute('aria-label', label);
+  });
+  root.querySelectorAll('.ew-tl-device').forEach(btn => {
+    const name = btn.textContent.trim();
+    if (!name) return;
+    btn.setAttribute('aria-label', name);
+  });
 }
 
 async function start() {
@@ -320,19 +522,28 @@ async function start() {
     for (const change of records) {
       if (change.type === 'attributes' && !change.target.disabled) lockFields(change.target);
       for (const node of change.addedNodes) {
-        if (node.nodeType === 1 && node.isConnected) lockFields(node);
+        if (node.nodeType === 1 && node.isConnected) { lockFields(node); enhance(node); }
       }
     }
   }).observe(document.body, { subtree: true, childList: true, attributeFilter: ['disabled'] });
   const data = modules['cortex.data'];
   window.addEventListener('hashchange', () => {
-    if (!location.hash.startsWith('#unavailable')) return;
-    history.replaceState(null, '', location.pathname + location.search);
-    unavailable();
+    if (location.hash === '#unavailable') unavailable();
   });
   const counters = {};
+  let lastLoad = Date.now() - 1000;
   Object.assign(data, {
-    load: async () => snap, loadOpt: async names => names.filter(name => config[name]), info: async () => snap.info,
+    load: async () => {
+      const t = Date.now(), dt = Math.max(0, t - lastLoad) / 1000;
+      lastLoad = t;
+      for (const p of snap.ports) {
+        if (!p.up || !p.stats) continue;
+        const [down, up] = interfaceRates(p.device, t / 1000);
+        p.stats.tx_bytes += Math.round(down * dt / 8);
+        p.stats.rx_bytes += Math.round(up * dt / 8);
+      }
+      return snap;
+    }, loadOpt: async names => names.filter(name => config[name]), info: async () => snap.info,
     board: async () => snap.board, ifaces: async () => snap.ifaces, ports: async () => snap.ports,
     radios: async () => wifi, wireless: async () => snap, netDevices: async () => snap.devices,
     leases: async () => ({ dhcp_leases: snap.clients.map(c => ({ hostname: c.name, ipaddr: c.ip, macaddr: c.mac, expires: 3600 })) }),
@@ -364,8 +575,38 @@ async function start() {
     }));
     return { times, cols };
   };
+  let panelReturn = null;
+  const syncPanel = () => {
+    if (typeof document === 'undefined' || !document.body) return;
+    const panel = document.querySelector('.u-pnl');
+    if (!panel) return;
+    const open = document.body.classList.contains('u-pnl-open');
+    panel.inert = !open;
+    panel.setAttribute('role', 'dialog');
+    if (open && !panelReturn) {
+      panelReturn = document.activeElement;
+      panel.querySelector('.u-pnl-x')?.focus();
+    } else if (!open && panelReturn) {
+      const back = panelReturn; panelReturn = null;
+      if (back && back.isConnected && typeof back.focus === 'function') back.focus();
+    }
+  };
+  new MutationObserver(syncPanel).observe(document.body, { attributes: true, attributeFilter: ['class'] });
   const view = modules[pages[page][1]];
   if (page === 'dashboard') view.cpuTicks = { total: 0, idle: 0 };
   content(document.querySelector('#view'), await view.render(await view.load()));
+  enhance();
+  syncPanel();
+  if (page === 'ports' && typeof view.take === 'function' && view.snap) {
+    await new Promise(resolve => setTimeout(resolve, 80));
+    await data.load(true, { bandwidth: false });
+    view.take(view.snap);
+    view.draw();
+    enhance();
+  }
   if (page === 'dashboard') modules.poll.add(() => view.latency.refresh(), 3);
+  if (page === 'insights' && typeof view.fetchFlows === 'function') {
+    view.fetchFlows().catch(() => {});
+    modules.poll.add(() => view.fetchFlows().catch(() => {}), 10);
+  }
 }

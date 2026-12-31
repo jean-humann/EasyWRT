@@ -312,7 +312,7 @@ return view.extend({
 			this.sidePorts
 		]);
 
-		this.hwBox = E('div', { 'class': 'u-hw-cards-host' });
+		this.hwBox = E('div');
 		this.allPortsHead = E('div', { 'class': 'u-hw-all-h' });
 		this.allPortsBox = E('div', { 'class': 'u-list u-hw-all' }, [
 			this.allPortsHead, phonebar, this.table.node,
@@ -841,7 +841,7 @@ return view.extend({
 					[ _('Upload'), r && p.up ? E('span', { 'class': 'u-up' }, [ '↑ ', data.fmtRate(r[1]) ]) : '-' ]
 				])
 			]),
-			hist ? cui.section(null, [ hist ], { cls: 'u-psec-chart' }) : '',
+			hist ? cui.section(null, [ hist ]) : '',
 			cui.section(_('Connection'), p.clients.length ? p.clients.map((c) =>
 				E('a', { 'class': 'u-kv u-row-link', 'href': L.url('admin/clients') + `#client=${c.mac}` }, [
 					E('span', { 'class': 'u-name' }, [ cui.client(c, 16), c.display ]), E('span', {}, [ c.ip || c.mac ])

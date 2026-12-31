@@ -89,14 +89,16 @@ class OverlayTest(unittest.TestCase):
         self.assertEqual(len(history['read']['file']), 8)
         self.assertTrue(all('rrdtool fetch' in p for p in history['read']['file']))
         sqm = json.loads((acl_dir / 'easywrt-sqm.json').read_text())['easywrt-sqm']
-        self.assertEqual(sqm['read'], {'uci': ['sqm']})
-        self.assertEqual(sqm['write'], {'uci': ['sqm']})
+        self.assertEqual(sqm['read'], {'ubus': {'easywrt.sqm': ['status']}, 'uci': ['sqm']})
+        self.assertEqual(sqm['write'], {'ubus': {'easywrt.sqm': ['review', 'apply', 'disable', 'recover']},
+                                        'uci': ['sqm']})
         vpn_menu = json.loads((menu_dir / 'easywrt-vpn.json').read_text())
         self.assertNotIn('admin/settings/vpn', core)
         self.assertEqual(vpn_menu['admin/settings/vpn']['depends']['acl'],
                          ['luci-app-cortex', 'easywrt-vpn'])
         vpn = json.loads((acl_dir / 'easywrt-vpn.json').read_text())['easywrt-vpn']
-        self.assertEqual(vpn['read']['ubus'], {'luci.wireguard': ['getWgInstances']})
+        self.assertEqual(vpn['read']['ubus'], {'luci.wireguard': ['getWgInstances'], 'network': ['get_proto_handlers'], 'uci': ['get', 'changes']})
+        self.assertEqual(vpn['read']['file'], {'/etc/iproute2/rt_tables': ['read']})
         self.assertEqual(set(vpn['write']['ubus']['luci.wireguard']),
                          {'generateKeyPair', 'generatePsk', 'getPublicAndPrivateKeyFromPrivate'})
         self.assertNotIn('luci.wireguard', json.dumps(core_acl))
@@ -106,9 +108,10 @@ class OverlayTest(unittest.TestCase):
         for method in ('cloudStatus', 'cloudScope', 'connect', 'cloudDisconnect', 'history'):
             self.assertNotIn(method, storage_methods)
         self.assertIn('status', storage_acl['read']['ubus']['easywrt.storage'])
-        self.assertEqual(cloud['read']['ubus']['easywrt.cloud'], ['status'])
+        self.assertEqual(cloud['read']['ubus']['easywrt.cloud'], ['status', 'summary'])
         self.assertEqual(cloud['write']['ubus']['easywrt.cloud'],
-                         ['connect', 'disconnect', 'scope', 'interval', 'history', 'usage'])
+                         ['connect', 'disconnect', 'scope', 'interval', 'history', 'usage', 'pair_start',
+                          'pair_poll', 'options', 'set_passphrase', 'backup_now', 'backups', 'restore'])
 
         notify_acl = json.loads((acl_dir / 'easywrt-notify.json').read_text())['easywrt-notify']
         self.assertEqual(notify_acl['read'], {'ubus': {'easywrt.notify': ['status']}})

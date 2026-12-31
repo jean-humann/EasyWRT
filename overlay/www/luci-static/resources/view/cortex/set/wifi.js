@@ -137,7 +137,37 @@ const basicPlan = {
 	default2g: () => [ 1, 6, 11 ]
 };
 
+/* Wi-Fi QR payload (WIFI: scheme). WEP, WPA1 and enterprise have no
+ * portable QR form here, so they get no code. A 64-hex WPA2 key is a
+ * raw PSK and stays unquoted, as scanners expect. */
+function qrPayload(sec) {
+	const mode = enc(sec);
+	const ssid = sec?.ssid || '';
+
+	if (!ssid) return null;
+
+	let type, key = null;
+	if (set.isOpen(mode)) {
+		type = 'nopass';
+	}
+	else if (set.personal(mode) && typeof sec.key == 'string' && sec.key) {
+		type = 'WPA';
+		key = sec.key;
+	}
+	else {
+		return null;
+	}
+
+	const esc = (v) => String(v).replace(/[\\;,:\"]/g, '\\$&');
+	let out = `WIFI:T:${type};S:${esc(ssid)};`;
+	if (key != null) out += `P:${esc(key)};`;
+	if (on(sec.hidden)) out += 'H:true;';
+	return out + ';';
+}
+
 return view.extend({
+	qrPayload,
+
 	async load() {
 		chanai = await L.require('cortex.chanai').catch(() => null) || basicPlan;
 		const [ sched, writable ] = await Promise.all([
@@ -279,8 +309,12 @@ return view.extend({
 				[ _('Clients'), (g) => String(this.clients(g)), 'u-wfc-c' ],
 				/* a station joins another network: the WiFi Internet connection */
 				[ _('Security'), (g) => g.mode == 'ap' ? (SEC_NAME[enc(g.ifaces[0])] || enc(g.ifaces[0])) :
-					g.mode == 'sta' ? (g.ifaces.some((x) => x['.name'] == repeater.find()?.sid) ? _('WiFi Repeater') : _('Internet connection')) : `${_('Mode')}: ${g.mode}`, 'u-wfc-s' ]
-			], groups, this.readOnly ? null : (g) => g.mode == 'ap' ? this.edit(g) : location.href = g.mode == 'sta' ? `${L.url('admin/settings/internet')}#wifi` : L.url('admin/network/wireless'),
+					g.mode == 'sta' ? (g.ifaces.some((x) => x['.name'] == repeater.find()?.sid) ? _('WiFi Repeater') : _('Internet connection')) : `${_('Mode')}: ${g.mode}`, 'u-wfc-s' ],
+				...(this.readOnly ? [ [ _('Schedule'), (g) => {
+					const s = g.mode == 'ap' ? this.scheduleOf(g.ssid) : null;
+					return s && s.enabled ? `${formatScheduleSummary(s)}${s.paused ? ' · ' + _('Paused') : ''}` : '-';
+				}, 'u-wfc-sched' ] ] : [])
+			], groups, this.readOnly ? (g) => g.mode == 'ap' ? this.view(g) : location.href = g.mode == 'sta' ? `${L.url('admin/settings/internet')}#wifi` : L.url('admin/network/wireless') : (g) => g.mode == 'ap' ? this.edit(g) : location.href = g.mode == 'sta' ? `${L.url('admin/settings/internet')}#wifi` : L.url('admin/network/wireless'),
 			devs.length ? _('No WiFi networks yet.') : _('This router has no WiFi radios.')), [ !this.readOnly && devs.length && [ _('Create New'), () => this.edit(null) ], !this.readOnly && devs.length && set.wanZone() && [ _('Create Guest Network'), () => this.edit(null, 'guest') ], !this.readOnly && devs.some((d) => d.band == '2g') && [ _('Create IoT Network'), () => this.edit(null, 'iot') ], [ _('Manage'), L.url('admin/network/wireless') ] ].filter(Boolean)),
 			devs.length ? this.plan(devs.filter((d) => d.type == 'mac80211' && [ '2g', '5g' ].includes(d.band))) : '',
 			devs.length ? this.globals(devs) : '',
@@ -314,7 +348,7 @@ return view.extend({
 				...extra ]);
 
 			if (!fl.length)
-				return E('div', { 'class': 'u-cp-band' }, [ head([]), E('div', { 'class': 'u-muted' }, [ _('The driver did not report a channel list.') ]) ]);
+				return E('div', {}, [ head([]), E('div', { 'class': 'u-muted' }, [ _('The driver did not report a channel list.') ]) ]);
 
 			const ai = this.aiRadio(name);
 			const caps = this.caps(d);
@@ -348,8 +382,9 @@ return view.extend({
 				/* usable blocks that touch a DFS channel get their own state */
 				const st = used ? 'use' : bad ? 'na' : out ? 'off' : cs.some(dfs) ? 'dfs' : 'on';
 				const label = cs.length > 1 ? `${cs[0].channel}-${cs[cs.length - 1].channel}` : String(cs[0].channel);
+				const text = `${label} · ${w} MHz · ${used ? _('In Use') : bad ? `${_('Not available')}: ${bad}` : out ? _('Left out') : st == 'dfs' ? `${_('Enabled')} · ${_('DFS')}` : _('Enabled')}`;
 				return E('span', { 'class': `u-cp-c u-cp-${st}`, 'style': `grid-column:${col(cs[0].channel) + 2} / span ${cs.length}`,
-					'title': `${label} · ${w} MHz · ${used ? _('In Use') : bad ? `${_('Not available')}: ${bad}` : out ? _('Left out') : st == 'dfs' ? `${_('Enabled')} · ${_('DFS')}` : _('Enabled')}` });
+					'role': 'img', 'aria-label': text, 'data-state': st, 'title': text });
 			};
 			const blocks = chanai.blocks(this.ai);
 			const rows = widths.map((w) => [ E('span', { 'class': 'u-cp-w' }, [ `${w} MHz` ]), ...blocksOf(fl, d.band, w, blocks).map((b) => cell(b, w)) ]);
@@ -380,14 +415,14 @@ return view.extend({
 
 			notes.forEach((t) => allNotes.push(`${BAND[d.band] || d.band}: ${t}`));
 
-			return E('div', { 'class': 'u-cp-band' }, [
+			return E('div', {}, [
 				head([ E('span', { 'class': 'u-muted' }, [ `${lo}-${hi} MHz` ]), live ? '' : set.chip(_('Radio Off'), 'off'),
 					this.cpEdit[name] ? set.chip(_('Not saved')) : '' ]),
 				E('div', { 'class': 'u-cp-grid', 'style': `grid-template-columns:56px repeat(${fl.length}, minmax(14px, 1fr))` }, [
 					E('span', { 'class': 'u-cp-w' }, [ _('Channels') ]),
 					...fl.map((c) => E('button', { 'type': 'button', 'class': `u-cp-n u-cp-tog${off.has(c.channel) ? ' off' : ''}`,
 						'disabled': this.readOnly ? '' : null,
-						'aria-pressed': String(!off.has(c.channel)),
+						'aria-pressed': String(!off.has(c.channel)), 'data-state': off.has(c.channel) ? 'off' : 'on',
 						'aria-label': off.has(c.channel) ? _('Channel %d, left out. Turn on').format(c.channel) : _('Channel %d, on. Leave out').format(c.channel),
 						'title': `${c.channel} (${c.mhz} MHz)${dfs(c) ? ` · ${_('DFS')}` : ''}`, 'click': () => toggle(c) }, [ String(c.channel) ])),
 					...[].concat(...rows)
@@ -396,18 +431,26 @@ return view.extend({
 		});
 		const anyOff = devs.some((d) => this.excluded(d, (this.freq[d['.name']] || []).filter((c) => c.channel)).size > 0);
 		const msg = this.cpMsg ? E('span', { 'class': `u-cp-msg ${this.cpMsg[1]}`, 'role': 'status' }, [ this.cpMsg[0] ]) : '';
+		const restore = () => {
+			const affected = devs.filter((d) => this.excluded(d, (this.freq[d['.name']] || []).filter((c) => c.channel)).size);
+			ui.showModal(_('Restore all channels?'), [
+				E('p', {}, [_('This clears every channel left out of the Channel Plan on all radios, so Auto channel and Channel AI can use every allowed channel again. Review the changes before saving; WiFi restarts only after Save & Apply.')]),
+				E('div', { class: 'button-row' }, [
+					E('button', { 'type': 'button', 'class': 'btn', 'click': ui.hideModal }, [ _('Cancel') ]),
+					E('button', { 'type': 'button', 'class': 'btn cbi-button-negative important', 'click': () => {
+						ui.hideModal();
+						affected.forEach((d) => { this.cpEdit[d['.name']] = new Set(); });
+						this.cpMsg = null;
+						this.list();
+					} }, [ _('Restore all channels') ])
+				])
+			]);
+		};
 
 		const planLinks = [
 			!this.readOnly && pending ? E('button', { 'type': 'button', 'class': 'u-link', 'click': () => this.savePlan() }, [ _('Save Channel Plan') ]) : '',
 			!this.readOnly && pending ? E('button', { 'type': 'button', 'class': 'u-link', 'click': () => { this.cpEdit = {}; this.cpMsg = null; this.list(); } }, [ _('Discard') ]) : '',
-			!this.readOnly ? E('button', { 'type': 'button', 'class': 'u-link', 'disabled': anyOff ? null : '', 'data-tip': anyOff ? null : _('Nothing is left out.'),
-				'click': () => {
-					devs.filter((d) => this.excluded(d, (this.freq[d['.name']] || []).filter((c) => c.channel)).size)
-						.forEach((d) => { this.cpEdit[d['.name']] = new Set(); });
-					this.cpMsg = null;
-					this.list();
-				} }, [ _('Restore to Defaults') ]) : '',
-			this.aiPage ? E('a', { 'href': L.url('admin/settings/wifi/chanai') }, [ _('Channel AI') ]) : '',
+			this.aiPage ? E('a', { 'href': L.url('admin/settings/wifi/chanai') }, [ _('Open Channel AI') ]) : '',
 			msg
 		].filter(Boolean);
 
@@ -417,7 +460,12 @@ return view.extend({
 			E('div', { 'class': 'u-cp-legend' }, [ [ 'use', _('In Use') ], [ 'on', _('Enabled') ], [ 'dfs', _('DFS') ], [ 'na', _('Not available') ], [ 'off', _('Left out') ] ]
 				.map(([ k, t ]) => E('span', {}, [ E('i', { 'class': `u-cp-${k}` }), t ]))),
 			allNotes.length ? E('ul', { 'class': 'u-cp-notes' }, allNotes.map((t) => E('li', {}, [ t ]))) : '',
-			planLinks.length ? E('div', { 'class': 'u-slinks' }, planLinks) : ''
+			planLinks.length ? E('div', { 'class': 'u-slinks' }, planLinks) : '',
+			this.readOnly ? '' : E('div', { 'class': 'u-cp-restore' }, [
+				E('p', { 'class': 'u-fhelp' }, [ _('Restore all channels clears every channel left out of the Channel Plan on all radios.') ]),
+				E('button', { 'type': 'button', 'class': 'btn', 'disabled': anyOff ? null : '', 'data-tip': anyOff ? null : _('Nothing is left out.'),
+					'click': restore }, [ _('Restore to Defaults') ])
+			])
 		]);
 
 		box.id = 'u-plan';
@@ -496,11 +544,15 @@ return view.extend({
 	 * no installed equivalent on this router and are left out.
 	 */
 	globals(devs) {
-		const radio = (name, items, cur, tip) => E('div', { 'class': 'u-fradios' }, items.map(([ v, t ]) =>
+		const speedTip = _('Channel width is set for each band below. Open a band to change it.');
+		const dfsTip = _('This switch is not offered on this firmware. DFS channels are managed by Channel AI and the Channel Plan.');
+		const radio = (name, items, cur, tip, describedby) => E('div', { 'class': 'u-fradios' }, items.map(([ v, t ]) =>
 			E('label', { 'class': 'u-fcheck u-fdis', 'data-tip': tip }, [
-				E('input', { 'type': 'radio', 'name': name, 'disabled': '', 'checked': v == cur ? '' : null }), E('span', {}, [ t ]) ])));
-		const check = (on_, tip, text) => E('label', { 'class': 'u-fcheck u-fdis', 'data-tip': tip }, [
-			E('input', { 'type': 'checkbox', 'disabled': '', 'checked': on_ ? '' : null }), text ? E('span', {}, [ text ]) : '' ]);
+				E('input', { 'type': 'radio', 'name': name, 'disabled': '', 'checked': v == cur ? '' : null,
+					'title': tip, 'aria-describedby': describedby }), E('span', {}, [ t ]) ])));
+		const check = (on_, tip, text, describedby) => E('label', { 'class': 'u-fcheck u-fdis', 'data-tip': tip }, [
+			E('input', { 'type': 'checkbox', 'disabled': '', 'checked': on_ ? '' : null,
+				'title': tip, 'aria-describedby': describedby }), text ? E('span', {}, [ text ]) : '' ]);
 		const row = (label, ctl) => E('div', { 'class': 'u-frow' }, [ E('div', { 'class': 'u-flabel' }, [ label ]), E('div', { 'class': 'u-fctl' }, [ ctl ]) ]);
 		const speeds = E('div', { 'class': 'u-wf-speeds' }, devs.map((d) => {
 			const cur = widthOf(d.htmode);
@@ -520,11 +572,13 @@ return view.extend({
 		return E('div', { 'class': 'u-form u-wf-glob' }, [
 			row(_('Default WiFi Speeds'), E('div', {}, [
 				radio('wf-speed', [ [ 'max', _('Maximum Speed') ], [ 'cons', _('Conservative') ], [ 'custom', _('Custom') ] ], 'custom',
-					_('Each radio keeps its own width; set it per band below.')),
+					speedTip, 'wf-speed-help'),
+				E('p', { 'class': 'u-fhelp', id: 'wf-speed-help' }, [ speedTip ]),
 				E('div', { 'class': 'u-wf-sub' }, [ _('Channel Width (MHz)') ]), speeds,
+				dfs.length ? E('p', { 'class': 'u-fhelp', id: 'wf-dfs-help' }, [ dfsTip ]) : '',
 				...dfs.map(([ d, c ]) => E('div', {}, [
 					/* the DFS and 160 MHz explanation is in the Channel Plan notes above */
-					check(c.dfs.available, `${c.dfs.text} ${c.w160.text}`, dfs.length > 1 ? `${_('Extended 5 GHz Spectrum (DFS)')} · ${d['.name']}` : _('Extended 5 GHz Spectrum (DFS)'))
+					check(c.dfs.available, dfsTip, dfs.length > 1 ? `${_('Extended 5 GHz Spectrum (DFS)')} · ${d['.name']}` : _('Extended 5 GHz Spectrum (DFS)'), 'wf-dfs-help')
 				]))
 			]))
 		]);
@@ -610,9 +664,34 @@ return view.extend({
 		this.vm = null;
 	},
 
+	/* Read-only details for a WiFi network; the password is never shown. */
+	view(g) {
+		const devs = this.devices();
+		const dev = (x) => devs.find((d) => d['.name'] == x.device);
+		const s = this.scheduleOf(g.ssid);
+		const src = g.ifaces[0] || {};
+		const rows = [
+			[ _('WiFi Name'), g.ssid ],
+			[ _('Local Network'), L.toArray(src.network).map((n) => this.netName(n)).join(', ') || _('Unassigned') ],
+			[ _('Radio Band'), g.ifaces.map((x) => BAND[dev(x)?.band] || x.device).join(', ') ],
+			[ _('Security'), SEC_NAME[enc(src)] || enc(src) ],
+			[ _('Password'), set.isOpen(enc(src)) ? _('Not needed') : (src.key ? _('Set') : _('Not set')) ],
+			[ _('Broadcasting'), g.ifaces.some((x) => !on(x.disabled)) ? _('Yes') : _('No') ],
+			[ _('Hide WiFi Name'), on(src.hidden) ? _('Yes') : _('No') ],
+			[ _('Client Device Isolation'), on(src.isolate) ? _('On') : _('Off') ],
+			[ _('Clients'), String(this.clients(g)) ],
+			[ _('Schedule'), s && s.enabled ? `${formatScheduleSummary(s)}${s.paused ? ' · ' + _('Paused') : ''}` : _('Off') ]
+		];
+
+		cui.drawer(g.ssid, () => E('div', { 'class': 'u-editor' }, [
+			typeof set.readOnlyNote == 'function' ? set.readOnlyNote() : '',
+			...rows.map(([ k, v ]) => E('div', { 'class': 'u-kv' }, [ E('span', {}, k), E('span', {}, v) ]))
+		]));
+	},
+
 	/* preset 'iot': 2.4 GHz WPA2 for IoT devices; 'guest': isolated local Guest network + WiFi */
 	edit(g, preset) {
-		if (this.readOnly && !g) return;
+		if (this.readOnly) return g ? this.view(g) : undefined;
 		const devs = this.devices();
 		if (!devs.length && !g)
 			return this.list();
@@ -777,6 +856,8 @@ return view.extend({
 				}
 			}
 		}
+		if (g && qrPayload(source))
+			f.text(_('Share WiFi'), E('button', { 'type': 'button', 'class': 'u-link', 'click': () => this.showQr(g) }, [ _('Show QR Code') ]));
 		f.fold();
 		if (guest) {
 			f.input('cidr', _('Gateway IP/Subnet'), gp.cidr, {
@@ -892,6 +973,53 @@ return view.extend({
 				? _('Remove the WiFi network %s from every radio? Its pause schedule will be removed immediately.').format(g?.ssid)
 				: _('Remove the WiFi network %s from every radio?').format(g?.ssid)
 		}));
+	},
+
+	/* Show the QR only on request, from the saved config. Pending changes
+	 * mean the saved values are not what the router is running yet. */
+	showQr(g) {
+		const sec = g?.ifaces?.[0];
+		const payload = qrPayload(sec);
+		if (!payload) return;
+
+		const open = () => {
+			const qr = E('div', { 'style': 'max-width:240px;margin:12px auto;background:#fff;padding:8px;border-radius:4px' });
+			const msg = E('span', { 'class': 'u-muted', 'role': 'status' });
+
+			ui.showModal(_('WiFi QR Code'), [
+				E('p', {}, [ _('Scan this code to join %s.').format(sec.ssid) ]),
+				qr,
+				msg,
+				E('div', { 'class': 'right' }, [ E('button', { 'type': 'button', 'class': 'btn', 'click': ui.hideModal }, [ _('Close') ]) ])
+			]);
+
+			Promise.resolve().then(() => L.require('uqr')).then((uqr) => {
+				const svg = E(uqr.renderSVG(payload, { pixelSize: 4, whiteColor: 'white', blackColor: 'black' }));
+
+				/* uqr sets no viewBox, so the code would not scale to its box */
+				svg.setAttribute('viewBox', `0 0 ${svg.getAttribute('width')} ${svg.getAttribute('height')}`);
+				svg.setAttribute('style', 'width:100%;height:auto;display:block');
+				svg.setAttribute('role', 'img');
+				svg.setAttribute('aria-label', _('QR code to join %s').format(sec.ssid));
+				dom.content(qr, svg);
+			}).catch(() => {
+				qr.remove();
+				dom.content(msg, [ _('QR codes need the luci-lib-uqr package.'), ' ',
+					E('a', { 'class': 'u-link', 'href': L.url('admin/settings/management') }, [ _('Open Feature dependencies') ]) ]);
+			});
+		};
+
+		const refuse = (text) => ui.showModal(_('WiFi QR Code'), [
+			E('p', {}, [ text ]),
+			E('div', { 'class': 'right' }, [ E('button', { 'type': 'button', 'class': 'btn', 'click': ui.hideModal }, [ _('Close') ]) ])
+		]);
+
+		/* rejects, unlike set.pending(), so a failed check is not read as no changes */
+		const callChanges = rpc.declare({ object: 'uci', method: 'changes', expect: { 'changes': {} }, reject: true });
+
+		return callChanges().then((c) => c?.wireless?.length
+			? refuse(_('Apply pending WiFi changes before showing the QR code.')) : open(),
+		() => refuse(_('Could not check for pending WiFi changes. Close this and try again.')));
 	},
 
 	async saveSchedule(g, v) {

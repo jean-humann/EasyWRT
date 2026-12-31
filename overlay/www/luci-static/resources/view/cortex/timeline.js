@@ -16,8 +16,10 @@
  */
 
 const callEvents = rpc.declare({ object: 'easywrt.timeline', method: 'events', expect: { '': {} } });
+const callEventRange = rpc.declare({ object: 'easywrt.timeline', method: 'events', params: [ 'from', 'to' ], expect: { '': {} } });
 const callState = rpc.declare({ object: 'easywrt.timeline', method: 'state', params: [ 'time' ], expect: { '': {} } });
 const callChanges = rpc.declare({ object: 'easywrt.timeline', method: 'changes', params: [ 'from', 'to', 'version' ], expect: { '': {} } });
+const callAnalytics = rpc.declare({ object: 'easywrt.analytics', method: 'status', expect: { '': {} } });
 
 /* Recorded device changes: label, tone, chip icon, category. */
 const CHANGE = {
@@ -60,7 +62,7 @@ const dateShort = (key) => {
 	if (!d) return key;
 	try {
 		return new Intl.DateTimeFormat(undefined, { day: 'numeric', month: 'short' }).format(d);
-	} catch (e) {
+	} catch {
 		return key;
 	}
 };
@@ -68,7 +70,7 @@ const timeOf = (sec) => {
 	const d = new Date(sec * 1000);
 	try {
 		return new Intl.DateTimeFormat(undefined, { hour: '2-digit', minute: '2-digit', hour12: false }).format(d);
-	} catch (e) {
+	} catch {
 		return `${pad(d.getHours())}:${pad(d.getMinutes())}`;
 	}
 };
@@ -173,7 +175,7 @@ function toneOf(event) {
 const STEP = { Disconnected: 1, Authenticated: 2, Associated: 3, Connected: 4, Roamed: 5,
 	'Address requested': 6, 'Address offered': 7, 'Address assigned': 8 };
 const STEP_ICON = {
-	'Authentication failed': 'circle-x',
+	'Authentication failed': 'circle-x', 'VPN down': 'lock',
 	Disconnected: 'wifi-off', Authenticated: 'key-round', Associated: 'plug', Connected: 'wifi', Roamed: 'arrow-down-up',
 	'Address requested': 'arrow-up', 'Address offered': 'arrow-down', 'Address assigned': 'circle-check'
 };
@@ -182,7 +184,25 @@ const stepOf = e => e.kind === 'band' ? 10 : e.change ? 9 : Object.hasOwn(STEP, 
 const hasCategory = (e, id) => e.category === id || e.steps?.some(step => step.category === id);
 
 function connectionRows(events) {
-	const rows = [], pending = new Map();
+	const rows = [], pending = new Map(), retries = new Map(), outages = new Map();
+	// DHCP and VPN retries back off far past the short Wi-Fi handshake window.
+	function repeat(repeats, key, steps) {
+		const last = steps[steps.length - 1];
+		const vpn = last.category === 'vpn';
+		let row = repeats.get(key);
+		if (!row || row.detail !== last.detail || last.time - row.steps[0].time > (vpn ? 1800 : 180) ||
+			steps[0].time - row.time > (vpn ? 660 : 65)) {
+			repeats.set(key, row = { ...last, steps: [], attempts: 0 });
+			rows.push(row);
+		}
+		row.steps.push(...steps);
+		row.time = last.time;
+		row.attempts += vpn ? 1 : steps.filter(e => e.action === 'Address offered').length;
+		if (row.attempts < 2) return;
+		const start = timeOf(row.steps[0].time), end = timeOf(row.time);
+		row.meta = (vpn ? _('%d occurrences') : _('%d attempts')).format(row.attempts) + (start !== end ? ` · ${start}–${end}` : '');
+		if (!vpn) Object.assign(row, { action: _('DHCP retries'), tone: 'warn' });
+	}
 	function finish(group) {
 		const { steps, change, connected, roam, down } = group;
 		const last = steps[steps.length - 1];
@@ -190,10 +210,20 @@ function connectionRows(events) {
 			rows.push({ ...last, steps, meta: _('%d attempts').format(steps.length) });
 			return;
 		}
-		// A request and ACK without an offer may be an independent renewal.
-		const lease = group.lease && group.assigned && last.detail && steps.some(e => e.action === 'Address requested') &&
-			steps.some(e => e.action === 'Address offered' && e.detail === last.detail);
-		const anchor = change || roam || connected || down || (lease && last);
+		if (group.lease) {
+			const mac = last.device.toUpperCase();
+			const requested = steps.some(e => e.action === 'Address requested');
+			const offered = steps.some(e => e.action === 'Address offered' && e.detail === last.detail);
+			if (requested && last.detail && last.action === 'Address offered') return repeat(retries, mac, steps);
+			retries.delete(mac);
+			if (requested && group.assigned && last.detail) {
+				if (offered) return rows.push({ ...last, steps });
+				if (steps.length === 2 && steps[0].detail === last.detail)
+					return rows.push({ ...last, steps, action: _('Address renewed'), tone: 'ok' });
+			}
+			return rows.push(...steps);
+		}
+		const anchor = change || roam || connected || down;
 		if (!anchor || steps.length === 1) return rows.push(...steps);
 		// An unsuccessful attempt is not part of the preceding disconnect.
 		if (anchor === down) {
@@ -210,6 +240,16 @@ function connectionRows(events) {
 	}
 
 	for (const e of events.sort((a, b) => a.time - b.time || stepOf(a) - stepOf(b))) {
+		if (e.category === 'vpn' && e.device) {
+			if (e.action === 'VPN down') {
+				if (!outages.has(e.device)) outages.set(e.device, new Map());
+				repeat(outages.get(e.device), e.source, [e]);
+			} else {
+				if (['VPN up', 'VPN link up', 'VPN restarted'].includes(e.action)) outages.delete(e.device);
+				rows.push(e);
+			}
+			continue;
+		}
 		if (e.ap || !['wifi', 'device'].includes(e.category) || !/^([0-9a-f]{2}:){5}[0-9a-f]{2}$/i.test(e.device)) {
 			rows.push(e);
 			continue;
@@ -245,6 +285,8 @@ function connectionRows(events) {
 				group = null;
 			}
 		}
+		// A radio disconnect can occur between DHCP retries; a new join or ACK ends them.
+		if ((!dhcp && e.action !== 'Disconnected') || e.action === 'Address assigned') retries.delete(mac);
 		if (!routine || (dhcp && !group && e.action === 'Address assigned')) {
 			rows.push(e);
 			continue;
@@ -263,7 +305,122 @@ function connectionRows(events) {
 		} else group.joining = true;
 	}
 	pending.forEach(finish);
-	return rows.sort((a, b) => b.time - a.time);
+	// A single attempt keeps its original rows.
+	return rows.flatMap(r => r.attempts === 1 ? r.steps : r).sort((a, b) => b.time - a.time);
+}
+
+const PRESENCE_ON = new Set([ 'Connected', 'Reconnected', 'Online' ]);
+const PRESENCE_OFF = new Set([ 'Disconnected', 'Offline' ]);
+const eventKeyOf = (e) => [ e.time, e.category, e.device, e.action, e.detail ].join('|');
+
+function presenceKind(row) {
+	if (!row) return '';
+	if (PRESENCE_ON.has(row.action)) return 'on';
+	if (PRESENCE_OFF.has(row.action)) return 'off';
+	return '';
+}
+
+const foldStep = (row) => row.chip ? row : { ...row, chip: STEP_ICON[row.action] || (presenceKind(row) === 'on' ? 'wifi' : 'wifi-off') };
+const foldSteps = (items) => items.flatMap(row => Array.isArray(row.steps) && row.steps.length ? row.steps : [ row ]).map(foldStep);
+
+/* Collapse a burst of connection changes for the same device into one row. */
+function foldFlaps(rows) {
+	const byDevice = new Map();
+	for (const row of rows) {
+		const kind = presenceKind(row);
+		if (!kind || !row.device) continue;
+		const key = cleanText(row.device).toUpperCase();
+		const list = byDevice.get(key) || [];
+		list.push(row);
+		byDevice.set(key, list);
+	}
+	const marked = new Map();
+	for (const list of byDevice.values()) {
+		list.sort((a, b) => a.time - b.time);
+		let start = 0;
+		for (let i = 1; i <= list.length; i++) {
+			const hasNext = i < list.length;
+			const gap = hasNext ? list[i].time - list[i - 1].time : Infinity;
+			const day = hasNext && eventDay(list[i].time) === eventDay(list[i - 1].time);
+			const within = hasNext && day && gap <= 1800 && list[i].time - list[start].time <= 1800;
+			if (!within) {
+				if (i - start >= 3) {
+					const items = list.slice(start, i);
+					const newest = items[items.length - 1];
+					const cluster = { items, row: {
+						...newest,
+						action: _('Frequent reconnects'),
+						tone: 'warn',
+						detail: '',
+						signal: '',
+						source: '',
+						meta: _('%d connection changes').format(items.length),
+						steps: foldSteps(items),
+						folded: 'flap'
+					} };
+					for (const item of items) marked.set(item, cluster);
+				}
+				start = i;
+			}
+		}
+	}
+	if (!marked.size) return rows;
+	const out = [];
+	for (const row of rows) {
+		const cluster = marked.get(row);
+		if (!cluster) { out.push(row); continue; }
+		if (!cluster.done) { cluster.done = true; out.push(cluster.row); }
+	}
+	return out;
+}
+
+/* Collapse five or more devices changing the same way inside one minute. */
+function foldMass(rows) {
+	const out = [];
+	const sorted = rows.slice().sort((a, b) => a.time - b.time);
+	const clusters = [];
+	for (const kind of [ 'off', 'on' ]) {
+		const list = sorted.filter((row) => presenceKind(row) === kind && cleanText(row.device));
+		let i = 0;
+		while (i < list.length) {
+			const start = list[i];
+			const devices = new Set();
+			let j = i;
+			while (j < list.length && list[j].time - start.time <= 60 &&
+				eventDay(list[j].time) === eventDay(start.time)) {
+				devices.add(cleanText(list[j].device).toUpperCase());
+				j++;
+			}
+			if (devices.size >= 5) {
+				const items = list.slice(i, j);
+				const newest = items[items.length - 1];
+				clusters.push({ items, row: {
+					...newest,
+					name: _('Network'),
+					device: '',
+					action: kind === 'off' ? _('Many devices disconnected') : _('Many devices connected'),
+					tone: kind === 'off' ? 'warn' : 'ok',
+					detail: '',
+					signal: '',
+					source: '',
+					meta: _('%d devices').format(devices.size),
+					steps: foldSteps(items.slice().sort((a, b) => a.time - b.time)),
+					folded: 'mass'
+				} });
+				i = j;
+			} else i++;
+		}
+	}
+	if (!clusters.length) return rows;
+	const marked = new Map();
+	for (const cluster of clusters)
+		for (const item of cluster.items) marked.set(item, cluster);
+	for (const row of rows) {
+		const cluster = marked.get(row);
+		if (!cluster) { out.push(row); continue; }
+		if (!cluster.done) { cluster.done = true; out.push(cluster.row); }
+	}
+	return out;
 }
 
 function countLabel(n) {
@@ -301,6 +458,8 @@ return view.extend({
 		this.hostname = snap.board?.hostname || '';
 		this.snapAt = Date.now();
 		this.events = [];
+		this.eventDays = new Set();
+		this.lastEventsAt = nowSec();
 		this.changes = new Map();
 		this.changesVersion = '';
 		this.first = null;
@@ -325,14 +484,18 @@ return view.extend({
 		this.deviceItems = [];
 		this.refreshing = false;
 
-		if (loaded?.reply && Array.isArray(loaded.reply.events)) this.applyReply(loaded.reply);
-		else this.error = true;
+		if (loaded?.reply && Array.isArray(loaded.reply.events)) {
+			this.applyReply(loaded.reply);
+			this.lastEventsAt = Number(loaded.reply.time) || nowSec();
+		} else this.error = true;
 		this.applyChanges(loaded?.today, loaded?.changes);
 		if (loaded?.changes?.version) this.changesVersion = loaded.changes.version;
 
 		this.build(loaded?.reply);
 		this.readHash();
 		this.draw();
+		this.refreshAnalytics();
+		if (this.truncated) this.loadDayEvents(this.date).then(() => this.draw()).catch(() => {});
 
 		window.addEventListener('hashchange', () => {
 			if (this.readHash()) this.draw();
@@ -343,11 +506,18 @@ return view.extend({
 		return this.root;
 	},
 
-	applyReply(reply) {
+	applyReply(reply, merge = false) {
 		const next = sanitize(reply);
-		this.events = next.events;
-		this.persistent = next.persistent;
-		this.truncated = next.truncated;
+		if (merge) {
+			const map = new Map(this.events.map((e) => [ eventKeyOf(e), e ]));
+			for (const e of next.events) map.set(eventKeyOf(e), e);
+			this.events = Array.from(map.values()).sort((a, b) => b.time - a.time);
+			this.persistent = next.persistent;
+		} else {
+			this.events = next.events;
+			this.persistent = next.persistent;
+			this.truncated = next.truncated;
+		}
 		this.error = false;
 	},
 
@@ -360,11 +530,41 @@ return view.extend({
 		if (day) this.changes.set(day, changeEvents(reply));
 	},
 
+	async fetchRange(from, to, merge = true) {
+		let cursor = to;
+		let last = null;
+		for (let page = 0; page < 50; page++) {
+			const reply = await Promise.resolve().then(() => callEventRange(from, cursor)).catch(() => null);
+			if (!reply || !Array.isArray(reply.events)) return last ? { ...last, complete: false } : null;
+			last = reply;
+			this.applyReply(reply, merge);
+			if (!reply.truncated || reply.oldest == null) return { ...reply, complete: true };
+			const next = Number(reply.oldest) - 1;
+			if (!Number.isFinite(next) || (cursor !== 0 && next >= cursor)) return { ...reply, complete: false };
+			if (next < from) return { ...reply, complete: true };
+			cursor = next;
+		}
+		return last ? { ...last, complete: false } : null;
+	},
+
+	async loadDayEvents(day) {
+		if (this.eventDays.has(day)) return true;
+		const reply = await this.fetchRange(dayStart(day), dayEnd(day));
+		if (!reply || !reply.complete) return false;
+		this.eventDays.add(day);
+		if (day === this.date) this.truncated = false;
+		return true;
+	},
+
 	async loadDay(day) {
-		if (this.first == null || (this.changes.has(day) && day !== dateKey(new Date()))) return;
-		const from = dayStart(day);
-		const reply = await Promise.resolve().then(() => callChanges(from, Math.min(nowSec(), dayEnd(day)))).catch(() => null);
-		this.applyChanges(day, reply);
+		const today = dateKey(new Date());
+		const jobs = [ this.loadDayEvents(day) ];
+		if (this.first != null && !(this.changes.has(day) && day !== today)) {
+			const from = dayStart(day);
+			jobs.push(Promise.resolve().then(() => callChanges(from, Math.min(nowSec(), dayEnd(day)))).catch(() => null)
+				.then((reply) => this.applyChanges(day, reply)));
+		}
+		await Promise.all(jobs);
 	},
 
 	/* The oldest known event or recorded change is before this day. */
@@ -506,16 +706,35 @@ return view.extend({
 			rail.scrollTop = Math.max(0, row.offsetTop - rail.clientHeight / 2);
 	},
 
+	async refreshAnalytics() {
+		if (this.analyticsBusy) return;
+		this.analyticsBusy = true;
+		let reply = null;
+		try { reply = await callAnalytics(); } catch { /* the add-on is optional */ }
+		this.analyticsBusy = false;
+		this.applyAnalytics(reply);
+	},
+
+	applyAnalytics(reply) {
+		if (!this.usbNote) return;
+		const show = !!reply && reply.events === true && reply.running === true &&
+			reply.usb === true && reply.usbReady === false && typeof reply.pending === 'boolean';
+		this.usbNote.hidden = !show;
+		this.noHistory.hidden = show || this.first != null;
+	},
+
 	async refresh() {
 		if (this.refreshing) return;
 		this.refreshing = true;
 		let reply = null;
 		let snap = null;
+		const now = nowSec();
 
 		try {
 			const today = dateKey(new Date());
+			const from = Math.max(0, (this.lastEventsAt || now) - 120);
 			const jobs = [
-				Promise.resolve().then(() => callEvents()).catch(() => null),
+				this.fetchRange(from, 0),
 				Promise.resolve().then(() => callChanges(dayStart(today), dayEnd(today), this.changesVersion || '')).catch(() => null)
 			];
 			if (Date.now() - this.snapAt > 60000) jobs.push(data.load(true, { bandwidth: false }).catch(() => null));
@@ -531,6 +750,7 @@ return view.extend({
 		} finally {
 			this.refreshing = false;
 		}
+		this.refreshAnalytics();
 
 		if (snap) {
 			this.clients = Array.isArray(snap.clients) ? snap.clients : this.clients;
@@ -544,7 +764,8 @@ return view.extend({
 			}
 		}
 		if (reply && Array.isArray(reply.events)) {
-			this.applyReply(reply);
+			if (reply.complete) this.lastEventsAt = Number(reply.time) || now;
+			this.error = false;
 		} else if (!this.events.length) {
 			this.error = true;
 		}
@@ -747,7 +968,7 @@ return view.extend({
 		}
 		try {
 			window.history.replaceState(null, '', window.location.pathname + window.location.search + hash);
-		} catch (e) {}
+		} catch {}
 	},
 
 	setCategory(category) {
@@ -779,6 +1000,7 @@ return view.extend({
 		this.atState = this.atTime = null;
 		this.at = null;
 		this.hlKey = null;
+		this.truncated = false;
 		this.draw();
 		this.scroller.scrollTop = 0;
 		this.rail.scrollTop = 0;
@@ -799,7 +1021,7 @@ return view.extend({
 			}
 		});
 
-		const side = E('div', { class: 'ew-tl-side' }, [
+		const side = E('div', {}, [
 			E('h2', { class: 'ew-tl-side-title' }, [ _('Timeline') ]),
 			E('hr', { class: 'ew-tl-sep' }),
 			E('h3', { class: 'ew-tl-side-h' }, [ _('Event type') ]),
@@ -909,6 +1131,9 @@ return view.extend({
 			this.rail
 		]);
 		this.atBox = E('section', { class: 'ew-tl-at', hidden: '' });
+		this.usbNote = E('p', { class: 'ew-tl-nohistory', role: 'status', hidden: '' }, [
+			_('The approved drive is missing. New history is kept on the router, if there is room, and saved to the drive when it returns. A power cut before then can lose a day or more of it.')
+		]);
 		this.noHistory = E('p', { class: 'ew-tl-nohistory', hidden: '' }, [
 			_('To see past device states, turn on Keep timeline events in '),
 			E('a', { href: L.url('admin/insights') }, [ _('Insights › Collection settings') ]), '.'
@@ -928,9 +1153,9 @@ return view.extend({
 		window.addEventListener('scroll', () => {
 			if (!this.innerScroll()) this.listScroll();
 		}, { passive: true });
-		const list = E('div', { class: 'ew-tl-list' }, [ this.noHistory, this.atBox, cols, this.scroller ]);
+		const list = E('div', { class: 'ew-tl-list' }, [ this.noHistory, this.usbNote, this.atBox, cols, this.scroller ]);
 		const body = E('div', { class: 'ew-tl-body' }, [ railCol, list ]);
-		const main = E('section', { class: 'ew-tl-main' }, [ head, body ]);
+		const main = E('section', {}, [ head, body ]);
 
 		this.root = E('div', { class: 'ew-timeline' }, [ phonebar, mobile, main ]);
 
@@ -954,11 +1179,17 @@ return view.extend({
 		if (next) next.focus();
 	},
 
+	foldRows(rows) {
+		if (!Array.isArray(rows) || !rows.length) return rows || [];
+		return foldFlaps(foldMass(rows));
+	},
+
 	draw() {
 		const today = dateKey(new Date());
 		const dateEvents = this.days.flatMap((day) => this.dayEvents(day));
 		const devFiltered = this.deviceKey ? dateEvents.filter((e) => this.eventKey(e) === this.deviceKey) : dateEvents;
 		const shown = this.category ? devFiltered.filter((e) => hasCategory(e, this.category)) : devFiltered;
+		const folded = this.foldRows(shown);
 		const counts = { all: devFiltered.length };
 		CATS.forEach(([ id ]) => counts[id] = 0);
 		for (const e of devFiltered) {
@@ -979,7 +1210,7 @@ return view.extend({
 			dateShort(this.date);
 
 		dom.content(this.title, [ title ]);
-		const firstDay = shown.filter((e) => eventDay(e.time) === this.date).length;
+		const firstDay = folded.filter((e) => eventDay(e.time) === this.date).length;
 		this.count.textContent = countLabel(firstDay);
 		this.mCount.textContent = countLabel(firstDay);
 		dom.content(this.dateLabel, [ dateText ]);
@@ -989,13 +1220,13 @@ return view.extend({
 		this.dateInput.max = today;
 		this.mDateInput.max = today;
 		this.mCat.value = this.category || '';
-		this.noHistory.hidden = this.first != null;
+		this.noHistory.hidden = this.first != null || !this.usbNote.hidden;
 
 		this.drawFilters(counts);
 		this.drawDevices(dateEvents);
 		this.drawTime();
 		this.drawAt();
-		this.drawEvents(shown);
+		this.drawEvents(folded);
 		this.drawState();
 		this.drawFoot();
 	},
@@ -1162,7 +1393,7 @@ return view.extend({
 		ev.preventDefault();
 		this.rail.focus?.({ preventScroll: true });
 		this.dragging = true;
-		try { this.rail.setPointerCapture?.(ev.pointerId); } catch (e) {}
+		try { this.rail.setPointerCapture?.(ev.pointerId); } catch {}
 		this.setAt(t, { fetch: false });
 	},
 
@@ -1234,7 +1465,7 @@ return view.extend({
 				E('button', { type: 'button', class: 'ew-tl-close', 'data-focus-id': 'at:close', click: () => this.closeAt() }, [ _('Hide') ])
 			]),
 			!state ? E('p', { class: 'ew-tl-note' }, [ _('Loading…') ]) :
-				rows.length ? E('div', { class: 'ew-tl-atlist', role: 'list' }, rows) : E('p', { class: 'ew-tl-note' }, [ _('No devices recorded at this time.') ])
+				rows.length ? E('div', { role: 'list' }, rows) : E('p', { class: 'ew-tl-note' }, [ _('No devices recorded at this time.') ])
 		]);
 	},
 
@@ -1283,10 +1514,13 @@ return view.extend({
 				const show = open => {
 					toggle.setAttribute('aria-expanded', String(open));
 					details.hidden = !open;
-					if (open && !details.childNodes.length) dom.content(details, event.steps.map(step =>
-						E('div', { role: 'listitem' }, [ E('span', {}, [ clockOf(step.time) ]),
+					if (open && !details.childNodes.length) dom.content(details, event.steps.map(step => {
+						const stepInfo = event.folded === 'mass' ? this.infoForEvent(step) : null;
+						const stepText = [ stepInfo?.label, this.eventDetail(step), step.meta, fmtSignal(step.signal), step.source ].filter(Boolean).join(' · ');
+						return E('div', { role: 'listitem' }, [ E('span', {}, [ clockOf(step.time) ]),
 							E('span', { class: 'ew-tl-step-action' }, [ data.icon(step.chip || STEP_ICON[step.action], 'cx-icon ' + toneOf(step)), step.action ]),
-							E('span', {}, [ [ this.eventDetail(step), step.meta, fmtSignal(step.signal), step.source ].filter(Boolean).join(' · ') ]) ])));
+							E('span', {}, [ stepText ]) ]);
+					}));
 				};
 				toggle = E('button', { type: 'button', class: 'ew-tl-toggle', 'data-focus-id': id, 'aria-controls': detailId,
 					'aria-label': _('%s: %s at %s, %s').format(info.label, event.action, clockOf(event.time), countLabel(event.steps.length)),
