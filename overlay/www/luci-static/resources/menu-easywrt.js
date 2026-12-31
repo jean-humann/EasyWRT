@@ -20,6 +20,12 @@ const callWhoami = rpc.declare({ object: 'easywrt.admins', method: 'whoami' });
 function encodeURIComponentBytes(s) {
 	return encodeURIComponent(s).replace(/%[0-9A-F]{2}|./g, 'x').length;
 }
+function clearPasswordFields(scope, currentOnly) {
+	if (!scope || typeof scope.querySelectorAll != 'function')
+		return;
+	const selector = currentOnly ? 'input[name="current_password"]' : 'input[type="password"]';
+	scope.querySelectorAll(selector).forEach((el) => { el.value = ''; });
+}
 
 const callChangeMyPassword = rpc.declare({ object: 'easywrt.admins', method: 'change_my_password', params: [ 'current_password', 'new_password' ] });
 
@@ -339,7 +345,7 @@ return baseclass.extend({
 
 		let active = true;
 		const saveBtn = E('button', { 'type': 'submit', 'class': 'btn cbi-button-action' }, [ _('Save') ]);
-		const cancelBtn = E('button', { 'type': 'button', 'class': 'btn', 'click': () => { active = false; ui.hideModal?.(); } }, [ _('Cancel') ]);
+		const cancelBtn = E('button', { 'type': 'button', 'class': 'btn', 'click': () => { active = false; clearPasswordFields(form); ui.hideModal?.(); } }, [ _('Cancel') ]);
 
 		const errMessages = {
 			invalid_password: _('Current password is incorrect.'),
@@ -372,6 +378,7 @@ return baseclass.extend({
 				saveBtn.disabled = true;
 				Promise.resolve().then(() => callChangeMyPassword(cur, next)).then((res) => {
 					if (res?.ok) {
+						clearPasswordFields(form);
 						if (active) {
 							active = false;
 							if (form.isConnected)
@@ -382,6 +389,7 @@ return baseclass.extend({
 						return;
 					}
 					if (res?.saved === true && (res.error === 'session_list_failed' || res.error === 'session_destroy_failed')) {
+						clearPasswordFields(form);
 						if (active) {
 							active = false;
 							if (form.isConnected)
@@ -394,6 +402,8 @@ return baseclass.extend({
 					if (!active)
 						return;
 					saveBtn.disabled = false;
+					if (res?.error === 'invalid_password')
+						clearPasswordFields(form, true);
 					setErr(errMessages[res?.error] || _('Could not update password.'));
 				}).catch(() => {
 					if (!active)

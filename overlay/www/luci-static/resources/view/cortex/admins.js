@@ -170,6 +170,19 @@ function stepUpErrorText(res, fallback, isRoot) {
 	return text;
 }
 
+function clearPasswordFields(scope, currentOnly) {
+	if (!scope || typeof scope.querySelectorAll != 'function')
+		return;
+	const selector = currentOnly ? 'input[name="current_password"]' : 'input[type="password"]';
+	scope.querySelectorAll(selector).forEach((el) => { el.value = ''; });
+}
+
+function applyStepUpError(setErr, res, fallback, isRoot, form) {
+	if (res?.error == 'invalid_password')
+		clearPasswordFields(form, true);
+	setErr(stepUpErrorText(res, fallback, isRoot));
+}
+
 function sessionErrorText(res, signOut) {
 	if (signOut) {
 		if (res?.error == 'session_destroy_failed')
@@ -225,6 +238,7 @@ function showOwnedModal(title, content) {
 			if (!current())
 				return;
 			dialogSeq++;
+			clearPasswordFields(form);
 			ui.hideModal?.();
 		}
 	};
@@ -672,6 +686,7 @@ return view.extend({
 				saveBtn.disabled = true;
 				Promise.resolve().then(() => callCreate(username, password, role, displayName, currentPw)).then((res) => {
 					if (res?.ok) {
+						clearPasswordFields(form);
 						if (dlg?.current())
 							dlg.close();
 						this.notify(_('Account created.'));
@@ -679,6 +694,7 @@ return view.extend({
 					}
 					if (isPartialSessionError(res)) {
 						if (res.saved === true) {
+							clearPasswordFields(form);
 							if (dlg?.current())
 								dlg.close();
 							this.showBanner(errorText(res));
@@ -689,7 +705,7 @@ return view.extend({
 						return;
 					}
 					saveBtn.disabled = false;
-					setErr(stepUpErrorText(res, _('Could not create account.'), this.currentUser == 'root'));
+					applyStepUpError(setErr, res, _('Could not create account.'), this.currentUser == 'root', form);
 				}).catch(() => {
 					saveBtn.disabled = false;
 					setErr(_('Could not create account.'));
@@ -757,6 +773,7 @@ return view.extend({
 				saveBtn.disabled = true;
 				Promise.resolve().then(() => callUpdate(acc.username, roleArg, displayArg, disabledArg, currentPw)).then((res) => {
 					if (res?.ok) {
+						clearPasswordFields(form);
 						if (dlg?.current())
 							dlg.close();
 						this.notify(_('Account updated.'));
@@ -764,6 +781,7 @@ return view.extend({
 					}
 					if (isPartialSessionError(res)) {
 						if (res.saved === true) {
+							clearPasswordFields(form);
 							if (dlg?.current())
 								dlg.close();
 							this.showBanner(errorText(res));
@@ -774,7 +792,7 @@ return view.extend({
 						return;
 					}
 					saveBtn.disabled = false;
-					setErr(stepUpErrorText(res, _('Could not update account.'), this.currentUser == 'root'));
+					applyStepUpError(setErr, res, _('Could not update account.'), this.currentUser == 'root', form);
 				}).catch(() => {
 					saveBtn.disabled = false;
 					setErr(_('Could not update account.'));
@@ -832,6 +850,7 @@ return view.extend({
 				actionBtn.disabled = true;
 				Promise.resolve().then(() => callUpdate(acc.username, undefined, undefined, disabling, currentPw)).then((res) => {
 					if (res?.ok) {
+						clearPasswordFields(form);
 						if (dlg?.current())
 							dlg.close();
 						this.notify(disabling ? _('Account disabled.') : _('Account enabled.'));
@@ -839,6 +858,7 @@ return view.extend({
 					}
 					if (isPartialSessionError(res)) {
 						if (res.saved === true) {
+							clearPasswordFields(form);
 							if (dlg?.current())
 								dlg.close();
 							this.showBanner(errorText(res));
@@ -849,7 +869,7 @@ return view.extend({
 						return;
 					}
 					actionBtn.disabled = false;
-					setErr(stepUpErrorText(res, _('Could not update account.'), this.currentUser == 'root'));
+					applyStepUpError(setErr, res, _('Could not update account.'), this.currentUser == 'root', form);
 				}).catch(() => {
 					actionBtn.disabled = false;
 					setErr(_('Could not update account.'));
@@ -912,6 +932,7 @@ return view.extend({
 				saveBtn.disabled = true;
 				Promise.resolve().then(() => callResetPassword(acc.username, next, currentPw)).then((res) => {
 					if (res?.ok) {
+						clearPasswordFields(form);
 						if (dlg?.current())
 							dlg.close();
 						this.notify(_('Password updated.'));
@@ -919,6 +940,7 @@ return view.extend({
 					}
 					if (isPartialSessionError(res)) {
 						if (res.saved === true) {
+							clearPasswordFields(form);
 							if (dlg?.current())
 								dlg.close();
 							this.showBanner(errorText(res));
@@ -929,7 +951,7 @@ return view.extend({
 						return;
 					}
 					saveBtn.disabled = false;
-					setErr(stepUpErrorText(res, _('Could not reset password.'), this.currentUser == 'root'));
+					applyStepUpError(setErr, res, _('Could not reset password.'), this.currentUser == 'root', form);
 				}).catch(() => {
 					saveBtn.disabled = false;
 					setErr(_('Could not reset password.'));
@@ -974,6 +996,7 @@ return view.extend({
 				delBtn.disabled = true;
 				Promise.resolve().then(() => callDelete(acc.username, currentPw)).then((res) => {
 					if (res?.ok) {
+						clearPasswordFields(form);
 						if (dlg?.current())
 							dlg.close();
 						this.notify(_('Account deleted.'));
@@ -981,6 +1004,7 @@ return view.extend({
 					}
 					if (isPartialSessionError(res)) {
 						if (res.saved === true) {
+							clearPasswordFields(form);
 							if (dlg?.current())
 								dlg.close();
 							this.showBanner(errorText(res));
@@ -991,7 +1015,7 @@ return view.extend({
 						return;
 					}
 					delBtn.disabled = false;
-					setErr(stepUpErrorText(res, _('Could not delete account.'), this.currentUser == 'root'));
+					applyStepUpError(setErr, res, _('Could not delete account.'), this.currentUser == 'root', form);
 				}).catch(() => {
 					delBtn.disabled = false;
 					setErr(_('Could not delete account.'));

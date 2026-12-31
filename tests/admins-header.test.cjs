@@ -173,6 +173,7 @@ test('header displays username and role and runs self-service password modal for
   assert.equal(calls.length, 1);
   assert.ok(getModal());
   assert.equal(err.textContent, 'Current password is incorrect.');
+  assert.equal(cur.value, '');
 
   // Valid submission updates password, closes modal, and notifies user.
   cur.value = 'OldPass123!';
@@ -200,6 +201,9 @@ test('password modal closes and warns when password changed but sessions could n
     modal.querySelector('form').dispatchEvent(new modal.ownerDocument.defaultView.Event('submit', { cancelable: true }));
     await new Promise(resolve => setImmediate(resolve));
     assert.equal(getModal(), null);
+    assert.equal(modal.querySelector('#u-pw-cur').value, '');
+    assert.equal(modal.querySelector('#u-pw-new').value, '');
+    assert.equal(modal.querySelector('#u-pw-confirm').value, '');
     assert.deepEqual(notifications, [{ text: 'Password changed, but some sessions may still be signed in.', kind: 'warning' }]);
   }
 });
@@ -221,6 +225,44 @@ test('password modal stays open when a session error was not saved', async () =>
   await new Promise(resolve => setImmediate(resolve));
   assert.ok(getModal());
   assert.equal(notifications.length, 0);
+});
+
+test('password modal clears fields on cancel and success', async () => {
+  const { document, getModal } = await mountHeader({
+    whoamiImpl: async () => ({
+      ok: true, username: 'alice', role: 'network_admin', role_label: 'Network Admin',
+      display_name: '', is_root: false, can_manage_admins: false
+    }),
+    changePwImpl: async () => ({ ok: true })
+  });
+  document.querySelector('#u-usermenu .u-um-pw').click();
+  let modal = getModal();
+  let cur = modal.querySelector('#u-pw-cur');
+  let next = modal.querySelector('#u-pw-new');
+  let cfm = modal.querySelector('#u-pw-confirm');
+  cur.value = 'OldPass123!';
+  next.value = 'NewPass123!';
+  cfm.value = 'NewPass123!';
+  modal.querySelector('button[type="button"]').click();
+  assert.equal(getModal(), null);
+  assert.equal(cur.value, '');
+  assert.equal(next.value, '');
+  assert.equal(cfm.value, '');
+
+  document.querySelector('#u-usermenu .u-um-pw').click();
+  modal = getModal();
+  cur = modal.querySelector('#u-pw-cur');
+  next = modal.querySelector('#u-pw-new');
+  cfm = modal.querySelector('#u-pw-confirm');
+  cur.value = 'OldPass123!';
+  next.value = 'NewPass123!';
+  cfm.value = 'NewPass123!';
+  modal.querySelector('form').dispatchEvent(new modal.ownerDocument.defaultView.Event('submit', { cancelable: true }));
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(getModal(), null);
+  assert.equal(cur.value, '');
+  assert.equal(next.value, '');
+  assert.equal(cfm.value, '');
 });
 
 test('header displays Viewer identity and offers Change password', async () => {

@@ -957,6 +957,49 @@ test('Root step-up password errors mention setting a root password first', async
 	assert.doesNotMatch(modal.querySelector('.u-pw-err').textContent, /If root has no password yet/);
 });
 
+test('Password fields are cleared on close and success, and current password after invalid_password', async () => {
+	let createRes = { ok: false, error: 'invalid_password' };
+	const h = await mountAdminsView({ handlers: { create: () => createRes } });
+	h.root.querySelector('[data-action="add-admin"]').click();
+	let modal = h.getModal();
+	let pw = modal.querySelector('input[name="password"]');
+	let cfm = modal.querySelector('input[name="confirm_password"]');
+	let cur = modal.querySelector('input[name="current_password"]');
+	pw.value = 'CharPass123!';
+	cfm.value = 'CharPass123!';
+	cur.value = 'RootPass123!';
+	modal.querySelector('button[type="button"]').click();
+	assert.equal(h.getModal(), null);
+	assert.equal(pw.value, '');
+	assert.equal(cfm.value, '');
+	assert.equal(cur.value, '');
+
+	h.root.querySelector('[data-action="add-admin"]').click();
+	modal = h.getModal();
+	modal.querySelector('input[name="username"]').value = 'charlie';
+	pw = modal.querySelector('input[name="password"]');
+	cfm = modal.querySelector('input[name="confirm_password"]');
+	cur = modal.querySelector('input[name="current_password"]');
+	pw.value = 'CharPass123!';
+	cfm.value = 'CharPass123!';
+	cur.value = 'WrongPass1!';
+	modal.querySelector('form').dispatchEvent(new h.window.Event('submit', { cancelable: true }));
+	await flush();
+	assert.ok(h.getModal());
+	assert.equal(cur.value, '');
+	assert.equal(pw.value, 'CharPass123!');
+	assert.equal(cfm.value, 'CharPass123!');
+
+	createRes = { ok: true };
+	cur.value = 'RootPass123!';
+	modal.querySelector('form').dispatchEvent(new h.window.Event('submit', { cancelable: true }));
+	await flush();
+	assert.equal(h.getModal(), null);
+	assert.equal(pw.value, '');
+	assert.equal(cfm.value, '');
+	assert.equal(cur.value, '');
+});
+
 test('late dialog success cannot close a modal opened by other code', async () => {
 	let release;
 	const h = await mountAdminsView({
