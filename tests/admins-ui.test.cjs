@@ -249,6 +249,19 @@ test('Accounts tab renders accounts, display names, roles, status, session count
 	assert.ok(root.querySelector('[data-action="add-admin"]'));
 });
 
+test('Admins view renders HTML-like display names as text without injecting markup', async () => {
+	const evil = '<img src=x onerror="window.__xss=1">';
+	const h = await mountAdminsView({
+		accounts: [
+			{ username: 'root', role: 'admin', role_label: 'Administrator', display_name: '', disabled: false, is_root: true, is_current: true, active_sessions: 1 },
+			{ username: 'alice', role: 'viewer', role_label: 'Viewer', display_name: evil, disabled: false, is_root: false, is_current: false, active_sessions: 0 }
+		]
+	});
+	assert.equal(h.root.querySelector('img'), null);
+	assert.equal(h.window.__xss, undefined);
+	assert.ok(h.root.textContent.includes(evil));
+});
+
 test('Anti-lockout UI guards protect root, self, non-root root-reset, and last active admin', async () => {
 	// Case 1: non-root admin (admin2) viewing root, self, and alice.
 	const h = await mountAdminsView({
@@ -320,6 +333,7 @@ test('Account create, edit, disable, reset password, and delete require step-up 
 		handlers: {
 			create: (args, state) => {
 				if (args[4] === 'WrongPass!') return { ok: false, error: 'invalid_password' };
+				if (args[4] === 'RateLimited!') return { ok: false, error: 'rate_limited' };
 				if (args[0] === 'alice') return { ok: false, error: 'user_exists' };
 				state.accounts.push({
 					username: args[0],
@@ -377,6 +391,13 @@ test('Account create, edit, disable, reset password, and delete require step-up 
 	assert.ok(h.getModal());
 	assert.equal(err.textContent, 'Current password is incorrect.');
 
+	// Rate-limited step-up shows a clear wait message and keeps the modal open.
+	modal.querySelector('input[name="current_password"]').value = 'RateLimited!';
+	submit(form);
+	await flush();
+	assert.ok(h.getModal());
+	assert.match(err.textContent, /Too many wrong password attempts/);
+
 	// Valid step-up creates charlie and refreshes list.
 	modal.querySelector('input[name="current_password"]').value = 'RootPass123!';
 	submit(form);
@@ -384,7 +405,7 @@ test('Account create, edit, disable, reset password, and delete require step-up 
 	assert.equal(h.getModal(), null);
 	assert.ok(h.root.textContent.includes('charlie'));
 	const createCalls = h.rpcCalls.filter((c) => c.method === 'create');
-	assert.deepEqual(createCalls[1].args, ['charlie', 'CharPass123!', 'viewer', 'Charlie', 'RootPass123!']);
+	assert.deepEqual(createCalls[createCalls.length - 1].args, ['charlie', 'CharPass123!', 'viewer', 'Charlie', 'RootPass123!']);
 
 	// 2. Edit alice role and display name.
 	h.root.querySelector('[data-action="edit"][data-user="alice"]').click();
@@ -649,6 +670,34 @@ test('SSH Access tab manages keys, enforces 0-key and last-key anti-lockout guar
 	assert.equal(h.getModal(), null);
 	assert.deepEqual(h.rpcCalls.find((c) => c.method === 'ssh_key_delete').args, [fp1, 'RootPass123!']);
 	assert.equal(h.root.textContent.includes(fp1), false);
+});
+
+test('SSH Access tab reports unsafe authorized keys and missing LAN interface errors honestly', async () => {
+	const unsafe = await mountAdminsView({
+		url: 'https://router.test/cgi-bin/luci/admin/admins#ssh',
+		handlers: { ssh_get: () => ({ ok: false, error: 'unsafe_authorized_keys' }) }
+	});
+	const notice = unsafe.root.querySelector('[data-ssh-unavailable="1"]');
+	assert.ok(notice);
+	assert.match(notice.textContent, /not a regular file/);
+
+	const h = await mountAdminsView({
+		url: 'https://router.test/cgi-bin/luci/admin/admins#ssh',
+		handlers: {
+			ssh_get: () => ({
+				ok: true, installed: true, available: true,
+				keys: [ { type: 'ssh-ed25519', comment: 'work@laptop', fingerprint: 'SHA256:0123456789abcdefghijklmnopqrstuvwxyzABCDEFG' } ],
+				settings: { enable: true, password_auth: true, root_password_auth: true, lan_only: false, interface: '', port: 22 }
+			}),
+			ssh_settings_set: () => ({ ok: false, error: 'lan_interface_missing' })
+		}
+	});
+	const form = h.root.querySelector('form[data-form="ssh-settings"]');
+	form.querySelector('input[name="lan_only"]').checked = true;
+	form.querySelector('input[name="current_password"]').value = 'RootPass123!';
+	form.dispatchEvent(new h.window.Event('submit', { cancelable: true }));
+	await flush();
+	assert.match(form.querySelector('.ew-adm-timeout-msg').textContent, /No LAN network interface was found/);
 });
 
 test('Read-only ACL mode shows read-only notice and hides all mutators across Accounts, Sessions, and SSH Access tabs', async () => {

@@ -199,7 +199,7 @@ function make_env(opts) {
 			return true;
 		},
 		reload_rpcd: () => { reloads++; },
-		reload_dropbear: () => { dropbear_reloads++; },
+		reload_dropbear: () => { dropbear_reloads++; return opts.dropbear_reload_ok !== false; },
 		dropbear_installed: opts.dropbear_installed ?? true,
 		authorized_keys_path: opts.authorized_keys_path ?? '/nonexistent/authorized_keys',
 		chmod_config: (path) => { push(chmods, path); },
@@ -904,6 +904,42 @@ print(sprintf('%J', { logged, alice_ref }));
             '\x1b',
         ):
             self.assertNotIn(secret, blob)
+    def test_step_up_password_attempts_are_rate_limited_per_account(self):
+        out = self.run_ucode(r'''
+let env = make_env();
+let created = admins.create({
+	ubus_rpc_session: 'sid_root_main_000000000000000001',
+	current_password: 'RootPass123!',
+	username: 'bob',
+	password: 'BobPass123!',
+	role: 'viewer'
+}, env.deps);
+let t = 1700000000;
+env.deps.now = () => t;
+let failures = [];
+for (let i = 0; i < 5; i++)
+	push(failures, admins.change_my_password({
+		ubus_rpc_session: 'sid_root_main_000000000000000001',
+		current_password: 'WrongPass123!',
+		new_password: 'NewPass123!'
+	}, env.deps));
+let limited = admins.change_my_password({
+	ubus_rpc_session: 'sid_root_main_000000000000000001',
+	current_password: 'RootPass123!',
+	new_password: 'NewPass123!'
+}, env.deps);
+t += 31;
+let after_wait = admins.change_my_password({
+	ubus_rpc_session: 'sid_root_main_000000000000000001',
+	current_password: 'RootPass123!',
+	new_password: 'NewPass123!'
+}, env.deps);
+print(sprintf('%J', { created_ok: created.ok, failures, limited, after_wait }));
+''')
+        self.assertTrue(out['created_ok'])
+        self.assertEqual([r['error'] for r in out['failures']], ['invalid_password'] * 5)
+        self.assertEqual(out['limited'], {'ok': False, 'error': 'rate_limited'})
+        self.assertEqual(out['after_wait'], {'ok': True, 'revoked_sessions': 0})
 
     def test_rpcd_plugin_uses_deferred_ubus_without_deadlock(self):
         fake_ubus = r'''
@@ -1321,7 +1357,7 @@ print(sprintf('%J', {{
                 'enable': True,
                 'password_auth': True,
                 'root_password_auth': True,
-                'lan_only': False,
+                'lan_only': True,
                 'interface': 'mgmt',
                 'port': 2222,
             })
@@ -1342,7 +1378,7 @@ print(sprintf('%J', {{
             self.assertEqual(out['uci_after_harden']['enable'], '1')
             self.assertEqual(out['uci_after_harden']['PasswordAuth'], 'off')
             self.assertEqual(out['uci_after_harden']['RootPasswordAuth'], 'off')
-            self.assertEqual(out['uci_after_harden']['Interface'], 'lan')
+            self.assertEqual(out['uci_after_harden']['Interface'], 'mgmt')
 
             self.assertEqual(out['lockout_last_key'], {'ok': False, 'error': 'ssh_lockout_last_key'})
             self.assertTrue(out['add2']['ok'])
@@ -1375,6 +1411,154 @@ print(sprintf('%J', {{
             audit_blob = '\n'.join(out['audits'])
             for secret in (k1['b64'], k2['b64'], 'RootPass123!', 'WrongPassword!'):
                 self.assertNotIn(secret, audit_blob)
+
+    def test_ssh_preserves_unrecognised_keys_rejects_symlinks_handles_lan_and_reload_failure(self):
+        k1 = self._make_ssh_key('ssh-ed25519', seed=31, comment='one@host')
+        k2 = self._make_ssh_key('ssh-rsa', seed=32, comment='two@host')
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            dropbear_dir = base / 'dropbear'
+            dropbear_dir.mkdir(mode=0o700)
+            auth_keys = dropbear_dir / 'authorized_keys'
+            comment_line = '# keep this comment'
+            option_line = 'command="/bin/true",no-pty ' + k1['line']
+            auth_keys.write_text(comment_line + '\n' + option_line + '\n' + k1['line'] + '\n')
+            auth_keys.chmod(0o644)
+
+            payload = json.dumps({
+                'path': str(auth_keys),
+                'k1_line': k1['line'],
+                'k1_fp': k1['fp'],
+                'k2_line': k2['line'],
+                'k2_fp': k2['fp'],
+                'comment': comment_line,
+                'option': option_line,
+            })
+            out = self.run_ucode(f'''
+import * as fs from 'fs';
+let cfg = json({json.dumps(payload)});
+let root_sid = 'sid_root_main_000000000000000001';
+let env = make_env({{
+    authorized_keys_path: cfg.path,
+    uci: {{
+        rpcd: [ {{ '.name': 'root_login', '.type': 'login', username: 'root', password: '$p$root', read: ['*'], write: ['*'] }} ],
+        'easywrt-admins': [],
+        dropbear: [ {{ '.name': 'db0', '.type': 'dropbear', PasswordAuth: 'on', RootPasswordAuth: 'on' }} ],
+        network: [
+            {{ '.name': 'loopback', '.type': 'interface', device: 'lo', proto: 'static' }},
+            {{ '.name': 'wan', '.type': 'interface', device: 'eth0', proto: 'dhcp' }},
+            {{ '.name': 'home', '.type': 'interface', device: 'br-lan', proto: 'static' }}
+        ]
+    }}
+}});
+let initial = admins.ssh_get({{ ubus_rpc_session: root_sid }}, env.deps);
+let added = admins.ssh_key_add({{
+    ubus_rpc_session: root_sid, current_password: 'RootPass123!', key: cfg.k2_line
+}}, env.deps);
+let after_add = null;
+try {{ after_add = fs.readfile(cfg.path); }} catch (e) {{ after_add = ''; }}
+let deleted = admins.ssh_key_delete({{
+    ubus_rpc_session: root_sid, current_password: 'RootPass123!', fingerprint: cfg.k1_fp
+}}, env.deps);
+let after_delete = fs.readfile(cfg.path);
+let after_delete_get = admins.ssh_get({{ ubus_rpc_session: root_sid }}, env.deps);
+let lan_home = admins.ssh_settings_set({{
+    ubus_rpc_session: root_sid, current_password: 'RootPass123!', lan_only: true
+}}, env.deps);
+let db_home = {{ ...env.store.data.dropbear[0] }};
+
+let env_missing = make_env({{
+    authorized_keys_path: cfg.path,
+    uci: {{
+        rpcd: [ {{ '.name': 'root_login', '.type': 'login', username: 'root', password: '$p$root', read: ['*'], write: ['*'] }} ],
+        'easywrt-admins': [],
+        dropbear: [ {{ '.name': 'db0', '.type': 'dropbear', PasswordAuth: 'on', RootPasswordAuth: 'on' }} ],
+        network: [
+            {{ '.name': 'loopback', '.type': 'interface', device: 'lo', proto: 'static' }},
+            {{ '.name': 'wan', '.type': 'interface', device: 'eth0', proto: 'dhcp' }}
+        ]
+    }}
+}});
+let lan_missing = admins.ssh_settings_set({{
+    ubus_rpc_session: root_sid, current_password: 'RootPass123!', lan_only: true
+}}, env_missing.deps);
+let db_missing = {{ ...env_missing.store.data.dropbear[0] }};
+
+let env_fail = make_env({{
+    authorized_keys_path: cfg.path,
+    dropbear_reload_ok: false,
+    uci: {{
+        rpcd: [ {{ '.name': 'root_login', '.type': 'login', username: 'root', password: '$p$root', read: ['*'], write: ['*'] }} ],
+        'easywrt-admins': [],
+        dropbear: [ {{ '.name': 'db0', '.type': 'dropbear', PasswordAuth: 'on', RootPasswordAuth: 'on', Interface: 'mgmt' }} ],
+        network: [ {{ '.name': 'lan', '.type': 'interface', device: 'br-lan', proto: 'static' }} ]
+    }}
+}});
+let reload_fail = admins.ssh_settings_set({{
+    ubus_rpc_session: root_sid, current_password: 'RootPass123!',
+    enable: false, password_auth: false, root_password_auth: false, lan_only: false
+}}, env_fail.deps);
+let db_fail = {{ ...env_fail.store.data.dropbear[0] }};
+
+// Symlink authorized_keys must be rejected without touching the target.
+let real = cfg.path + '.real';
+fs.writefile(real, cfg.k1_line + '\n');
+fs.unlink(cfg.path);
+fs.symlink(real, cfg.path);
+let env_link = make_env({{ authorized_keys_path: cfg.path }});
+let link_get = admins.ssh_get({{ ubus_rpc_session: root_sid }}, env_link.deps);
+let link_add = admins.ssh_key_add({{
+    ubus_rpc_session: root_sid, current_password: 'RootPass123!', key: cfg.k2_line
+}}, env_link.deps);
+let target_after = fs.readfile(real);
+let link_stat = fs.lstat(cfg.path)?.type;
+
+print(sprintf('%J', {{
+    initial, added, after_add, deleted, after_delete, after_delete_get,
+    lan_home, db_home, lan_missing, db_missing,
+    reload_fail, db_fail,
+    link_get, link_add, target_after, link_stat,
+    reloads: env.get_dropbear_reloads(),
+    fail_reloads: env_fail.get_dropbear_reloads(),
+    audits: env.audits
+}}));
+''')
+        self.assertTrue(out['initial']['ok'])
+        self.assertEqual(len(out['initial']['keys']), 1)
+        self.assertTrue(out['added']['ok'])
+        self.assertEqual(out['added']['count'], 2)
+        self.assertIn(comment_line, out['after_add'])
+        self.assertIn(option_line, out['after_add'])
+        self.assertIn(k2['line'], out['after_add'])
+        self.assertTrue(out['deleted']['ok'])
+        self.assertEqual(out['deleted']['count'], 1)
+        self.assertIn(comment_line, out['after_delete'])
+        self.assertIn(option_line, out['after_delete'])
+        self.assertNotIn(k1['line'], out['after_delete'].split('\n'))
+        self.assertIn(k2['line'], out['after_delete'])
+        self.assertEqual([k['fingerprint'] for k in out['after_delete_get']['keys']], [k2['fp']])
+        self.assertTrue(out['lan_home']['ok'])
+        self.assertEqual(out['db_home']['Interface'], 'home')
+        self.assertEqual(out['lan_home']['settings']['interface'], 'home')
+        self.assertTrue(out['lan_home']['settings']['lan_only'])
+        self.assertEqual(out['lan_missing'], {'ok': False, 'error': 'lan_interface_missing'})
+        self.assertNotIn('Interface', out['db_missing'])
+        self.assertEqual(out['reload_fail'], {'ok': False, 'error': 'reload_failed'})
+        self.assertEqual(out['db_fail']['PasswordAuth'], 'on')
+        self.assertEqual(out['db_fail']['RootPasswordAuth'], 'on')
+        self.assertEqual(out['db_fail']['Interface'], 'mgmt')
+        self.assertNotIn('enable', out['db_fail'])
+        self.assertEqual(out['fail_reloads'], 1)
+        self.assertEqual(out['link_get'], {'ok': False, 'error': 'unsafe_authorized_keys'})
+        self.assertEqual(out['link_add'], {'ok': False, 'error': 'unsafe_authorized_keys'})
+        self.assertEqual(out['target_after'], k1['line'] + '\n')
+        self.assertEqual(out['link_stat'], 'link')
+        self.assertEqual(out['reloads'], 1)
+        self.assertEqual(out['audits'], [
+            f"ssh_key_added actor=root type=ssh-rsa fp={k2['fp']}",
+            f"ssh_key_deleted actor=root type=ssh-ed25519 fp={k1['fp']}",
+            'ssh_settings_updated actor=root enable=1 password_auth=1 root_password_auth=1 lan_only=1',
+        ])
 
     def test_ucode_2410_and_2512_export_function_syntax(self):
         for rel in ('admins.uc', 'timeline.uc'):

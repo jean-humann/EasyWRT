@@ -78,6 +78,7 @@ const ROLES = [
 
 const ERRORS = {
 	invalid_password: _('Current password is incorrect.'),
+	rate_limited: _('Too many wrong password attempts. Wait 30 seconds and try again.'),
 	invalid_username: _('Use 2–32 lowercase letters, digits, hyphens, or underscores, starting with a letter.'),
 	reserved_username: _('That username is reserved by the system.'),
 	user_exists: _('An account with that username already exists.'),
@@ -101,6 +102,9 @@ const ERRORS = {
 	ssh_lockout_no_keys: _('Add at least one SSH public key before disabling password authentication.'),
 	ssh_lockout_last_key: _('Re-enable password authentication or add another key before removing the last SSH key.'),
 	write_failed: _('Could not write authorized keys.'),
+	unsafe_authorized_keys: _('The authorized keys file is not a regular file. Fix its permissions or symlink first.'),
+	lan_interface_missing: _('No LAN network interface was found. Restricting SSH to LAN is not available.'),
+	reload_failed: _('SSH settings were not applied because Dropbear failed to reload. The previous settings were restored.'),
 	commit_failed: _('Could not save configuration.'),
 	unauthenticated: _('Session expired. Sign in again.'),
 	forbidden: _('Administrator access is required.')
@@ -205,10 +209,12 @@ return view.extend({
 			this.sshInstalled = sshRes.installed !== false && sshRes.available !== false;
 			this.sshKeys = Array.isArray(sshRes.keys) ? sshRes.keys : [];
 			this.sshSettings = sshRes.settings && typeof sshRes.settings == 'object' ? sshRes.settings : null;
+			this.sshError = null;
 		} else {
 			this.sshInstalled = false;
 			this.sshKeys = [];
 			this.sshSettings = null;
+			this.sshError = sshRes && typeof sshRes.error == 'string' ? errorText(sshRes) : null;
 		}
 	},
 
@@ -531,8 +537,8 @@ return view.extend({
 	renderSshTab() {
 		if (!this.sshInstalled) {
 			return set.box(_('SSH Access'), null, [
-				E('p', { 'class': 'ew-adm-confirm', 'data-ssh-unavailable': '1' }, [
-					_('Dropbear SSH server is not installed on this router.')
+				E('p', { 'class': 'ew-adm-confirm', 'data-ssh-unavailable': '1', 'role': 'alert' }, [
+					this.sshError || _('Dropbear SSH server is not installed on this router.')
 				])
 			]);
 		}
