@@ -69,3 +69,66 @@ class ReadonlyRpcTest(unittest.TestCase):
                 self.assertLessEqual(len(got['ev']), 262144)
                 self.assertNotIn('abcdefghijklmnopqrstuvwxyz0123456789', got['ev'])
 
+    def test_wireless_filter_allows_only_non_secret_fields(self):
+        raw = {
+            'radio0': {
+                'up': True, 'disabled': False, 'ifname': 'phy0',
+                'config': {
+                    'band': '2g', 'channel': 6, 'hwmode': '11g', 'htmode': 'HT20', 'country': 'DE',
+                    'key': 'WIFIKEY-SECRET', 'key1': 'WIFIKEY1-SECRET', 'key2': 'WIFIKEY2-SECRET',
+                    'key3': 'WIFIKEY3-SECRET', 'key4': 'WIFIKEY4-SECRET', 'sae_password': 'SAE-SECRET',
+                    'auth_secret': 'AUTH-SECRET', 'wpa_psk_file': '/etc/wpa-psk-secret', 'private_key': 'PRIVKEY-SECRET',
+                    'private_key_password': 'PRIVPASS-SECRET', 'passphrase': 'PASSPHRASE-SECRET',
+                },
+                'iwinfo': {
+                    'channel': 6, 'frequency': 2437, 'txpower': 20, 'htmodes': [ 'HT20', 'HT40' ],
+                    'key': 'IWINFO-KEY-SECRET', 'sae_password': 'IWINFO-SAE-SECRET', 'private_key_password': 'IWINFO-PRIVPASS-SECRET',
+                },
+                'interfaces': [ {
+                    'section': 'default_radio0', 'ifname': 'phy0-ap0',
+                    'config': {
+                        'mode': 'ap', 'ssid': 'Home', 'network': [ 'lan' ], 'disabled': 0,
+                        'encryption': 'sae-mixed', 'hidden': 0, 'isolate': 1,
+                        'key': 'IFACE-KEY-SECRET', 'key1': 'IFACE-KEY1-SECRET', 'key2': 'IFACE-KEY2-SECRET',
+                        'key3': 'IFACE-KEY3-SECRET', 'key4': 'IFACE-KEY4-SECRET', 'sae_password': 'IFACE-SAE-SECRET',
+                        'auth_secret': 'IFACE-AUTH-SECRET', 'wpa_psk_file': '/etc/iface-psk-secret',
+                        'private_key': 'IFACE-PRIVKEY-SECRET', 'private_key_password': 'IFACE-PRIVPASS-SECRET',
+                        'passphrase': 'IFACE-PASSPHRASE-SECRET',
+                    },
+                    'iwinfo': {
+                        'ssid': 'Home', 'mode': 'Master', 'channel': 6, 'signal': -50,
+                        'key': 'IFACE-IW-KEY-SECRET', 'sae_password': 'IFACE-IW-SAE-SECRET',
+                        'private_key_password': 'IFACE-IW-PRIVPASS-SECRET',
+                    },
+                } ],
+            },
+        }
+        for binary in BUILDS:
+            with self.subTest(binary=binary), tempfile.TemporaryDirectory() as tmp:
+                base = Path(tmp)
+                fixture = base / 'fixture.json'
+                fixture.write_text(json.dumps(raw))
+                script = base / 'wireless-test.uc'
+                script.write_text(
+                    "import { readfile } from 'fs';\n"
+                    "import { filter } from 'cortex.wireless_status';\n"
+                    f"let raw = json(readfile('{fixture}'));\n"
+                    "print(sprintf('%J', filter(raw)));\n")
+                out = subprocess.run(
+                    [binary, '-L', str(binary.parent / '*.so'), '-L', str(SHARE / '*.uc'), script],
+                    capture_output=True, text=True, check=True, timeout=10, cwd=base)
+                reply = out.stdout
+                for secret in ('WIFIKEY-SECRET', 'WIFIKEY1-SECRET', 'WIFIKEY2-SECRET', 'WIFIKEY3-SECRET',
+                               'WIFIKEY4-SECRET', 'SAE-SECRET', 'AUTH-SECRET', '/etc/wpa-psk-secret',
+                               'PRIVKEY-SECRET', 'PRIVPASS-SECRET', 'PASSPHRASE-SECRET', 'IWINFO-KEY-SECRET',
+                               'IWINFO-SAE-SECRET', 'IWINFO-PRIVPASS-SECRET', 'IFACE-KEY-SECRET',
+                               'IFACE-KEY1-SECRET', 'IFACE-KEY2-SECRET', 'IFACE-KEY3-SECRET', 'IFACE-KEY4-SECRET',
+                               'IFACE-SAE-SECRET', 'IFACE-AUTH-SECRET', '/etc/iface-psk-secret',
+                               'IFACE-PRIVKEY-SECRET', 'IFACE-PRIVPASS-SECRET', 'IFACE-PASSPHRASE-SECRET',
+                               'IFACE-IW-KEY-SECRET', 'IFACE-IW-SAE-SECRET', 'IFACE-IW-PRIVPASS-SECRET'):
+                    self.assertNotIn(secret, reply)
+                got = json.loads(reply)
+                self.assertEqual(got['radio0']['config']['channel'], 6)
+                self.assertEqual(got['radio0']['interfaces'][0]['config']['ssid'], 'Home')
+                self.assertEqual(got['radio0']['interfaces'][0]['iwinfo']['signal'], -50)
+                self.assertNotIn('ifname', got['radio0'])

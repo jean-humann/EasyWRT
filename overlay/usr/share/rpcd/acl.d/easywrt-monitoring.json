@@ -13,9 +13,6 @@
 				"network.device": [
 					"status"
 				],
-				"network.wireless": [
-					"status"
-				],
 				"cortex.live": [
 					":subscribe",
 					"sample",
@@ -27,7 +24,6 @@
 				],
 				"luci-rpc": [
 					"getNetworkDevices",
-					"getWirelessDevices",
 					"getHostHints",
 					"getDHCPLeases"
 				],
@@ -104,6 +100,9 @@
 				],
 				"easywrt.logs": [
 					"events"
+				],
+				"easywrt.wireless": [
+					"status"
 				]
 			},
 			"file": {

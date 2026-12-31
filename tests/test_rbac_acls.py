@@ -73,13 +73,13 @@ class RbacAclTest(unittest.TestCase):
         self.assertEqual(set(ubus['system']), {'board', 'info'})
         self.assertEqual(set(ubus['network.interface']), {'dump'})
         self.assertEqual(set(ubus['network.device']), {'status'})
-        self.assertEqual(set(ubus['network.wireless']), {'status'})
+        self.assertNotIn('network.wireless', ubus)
         self.assertEqual(set(ubus['cortex.live']), {':subscribe', 'sample', 'history'})
         self.assertEqual(set(ubus['cortex.isp']), {'status', 'wans'})
         self.assertEqual(set(ubus['easywrt.sqm']), {'status'})
         self.assertEqual(
             set(ubus['luci-rpc']),
-            {'getNetworkDevices', 'getWirelessDevices', 'getHostHints', 'getDHCPLeases'},
+            {'getNetworkDevices', 'getHostHints', 'getDHCPLeases'},
         )
         self.assertEqual(
             set(ubus['luci']),
@@ -106,10 +106,11 @@ class RbacAclTest(unittest.TestCase):
         self.assertEqual(set(ubus['easywrt.activity']), {'snapshot', 'uploaded'})
         self.assertEqual(set(ubus['easywrt.cloud']), {'usage'})
         self.assertEqual(set(ubus['easywrt.logs']), {'events'})
-        self.assertEqual(set(ubus['network.wireless']), {'status'})
+        self.assertEqual(set(ubus['easywrt.wireless']), {'status'})
+        self.assertNotIn('network.wireless', ubus)
         self.assertEqual(
             set(ubus['luci-rpc']),
-            {'getNetworkDevices', 'getWirelessDevices', 'getHostHints', 'getDHCPLeases'},
+            {'getNetworkDevices', 'getHostHints', 'getDHCPLeases'},
         )
 
         files = read['file']
