@@ -3,15 +3,19 @@
 		"description": "Manage WireGuard VPN servers and clients",
 		"read": {
 			"ubus": {
-				"luci.wireguard": [ "getWgInstances" ]
+				"luci.wireguard": [ "getWgInstances" ],
+				"network": [ "get_proto_handlers" ]
 			},
-			"uci": [ "network", "firewall" ]
+			"file": {
+				"/etc/iproute2/rt_tables": [ "read" ]
+			},
+			"uci": [ "network", "firewall", "dhcp" ]
 		},
 		"write": {
 			"ubus": {
 				"luci.wireguard": [ "generateKeyPair", "getPublicAndPrivateKeyFromPrivate", "generatePsk" ]
 			},
-			"uci": [ "network", "firewall" ]
+			"uci": [ "network", "firewall", "dhcp" ]
 		}
 	}
 }
