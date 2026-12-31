@@ -366,6 +366,8 @@ function resolve_deps(overrides) {
 		reload_rpcd: d.reload_rpcd ?? default_reload_rpcd,
 		chmod_config: d.chmod_config ?? default_chmod_config,
 		audit: d.audit ?? default_audit,
+		// Names the user whose sessions the caller must list again after the write.
+		after_revoke: d.after_revoke ?? ((target) => null),
 		step_up_path: d.step_up_path ?? STEP_UP_STATE_PATH,
 		now: d.now ?? (() => time())
 	};
@@ -1031,8 +1033,7 @@ export function change_my_password(args, overrides) {
 		d.reload_rpcd();
 	}
 
-	if (type(d) == 'object' && d != null)
-		d.after_revoke = { username: caller.username, keep_sid: caller.sid };
+	d.after_revoke({ username: caller.username, keep_sid: caller.sid });
 	let pre_revoke = revoke_user_sessions(caller.username, caller.sid, d, pre);
 	if (!pre_revoke.ok)
 		return { ok: false, error: pre_revoke.error, revoked_sessions: pre_revoke.revoked };
@@ -1239,8 +1240,8 @@ export function update(args, overrides) {
 	}
 	d.chmod_config(ADMINS_PATH);
 
-	if (will_revoke && type(d) == 'object' && d != null)
-		d.after_revoke = { username: username, keep_sid: null };
+	if (will_revoke)
+		d.after_revoke({ username: username, keep_sid: null });
 	let revoke_result = will_revoke
 		? revoke_user_sessions(username, null, d, pre_sessions)
 		: { ok: true, revoked: 0 };
@@ -1365,8 +1366,7 @@ export function reset_password(args, overrides) {
 		d.chmod_config(ADMINS_PATH);
 
 	let keep_sid = username == auth.caller.username ? auth.caller.sid : null;
-	if (type(d) == 'object' && d != null)
-		d.after_revoke = { username: username, keep_sid: keep_sid };
+	d.after_revoke({ username: username, keep_sid: keep_sid });
 	let revoke_result = revoke_user_sessions(username, keep_sid, d, pre_sessions);
 	let revoked = revoke_result.revoked;
 	d.audit('password_reset actor=' + auth.caller.username + ' target=' + username + ' revoked=' + revoked);
@@ -1436,8 +1436,7 @@ export function remove_account(args, overrides) {
 	if (length(meta_secs))
 		d.chmod_config(ADMINS_PATH);
 
-	if (type(d) == 'object' && d != null)
-		d.after_revoke = { username: username, keep_sid: null };
+	d.after_revoke({ username: username, keep_sid: null });
 	let revoke_result = revoke_user_sessions(username, null, d, pre_sessions);
 	let revoked = revoke_result.revoked;
 	d.audit('account_deleted actor=' + auth.caller.username + ' target=' + username + ' revoked=' + revoked);

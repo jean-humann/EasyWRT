@@ -1645,7 +1645,7 @@ export function reset_password(args, d) {
 			d.ubus_call('session', 'destroy', { ubus_rpc_session: sid });
 			n++;
 		}
-	d.after_revoke = { username: 'bob', keep_sid: null };
+	d.after_revoke({ username: 'bob', keep_sid: null });
 	return { ok: true, revoked_sessions: n };
 }
 export function change_my_password(args, d) {
@@ -1656,7 +1656,7 @@ export function change_my_password(args, d) {
 			d.ubus_call('session', 'destroy', { ubus_rpc_session: sid });
 			n++;
 		}
-	d.after_revoke = { username: 'bob', keep_sid: 'sid_me' };
+	d.after_revoke({ username: 'bob', keep_sid: 'sid_me' });
 	return { ok: true, revoked_sessions: n };
 }
 '''
@@ -1688,6 +1688,40 @@ print(sprintf('%J', { race_reply, race_destroyed, change_reply, change_destroyed
         self.assertEqual(out['change_reply'], {'ok': True, 'revoked_sessions': 2})
         self.assertEqual(out['change_destroyed'], ['sid_old', 'sid_race'])
         self.assertEqual(out['fail_reply'], {'ok': False, 'error': 'session_list_failed', 'revoked_sessions': 2})
+
+    def test_account_changes_request_a_second_session_list(self):
+        out = self.run_ucode(r'''
+let env = make_env({
+	uci: {
+		rpcd: [
+			{ '.name': 'root_login', '.type': 'login', username: 'root', password: '$p$root', read: [ '*' ], write: [ '*' ] },
+			{ '.name': 'bob_login', '.type': 'login', username: 'bob', password: fake_crypt('BobOldPass1!', '$6$bobsalt00000001$'), read: [ 'easywrt-self' ], write: [ 'easywrt-self' ] }
+		],
+		'easywrt-admins': [
+			{ '.name': 'bob_meta', '.type': 'admin', username: 'bob', role: 'viewer' }
+		]
+	},
+	sessions: {
+		sid_root: { timeout: 3600, expires: 3500, data: { username: 'root' } },
+		sid_bob: { timeout: 3600, expires: 3500, data: { username: 'bob' } }
+	}
+});
+let asked = [];
+env.deps.after_revoke = (t) => push(asked, t);
+let root = { ubus_rpc_session: 'sid_root', current_password: 'RootPass123!', username: 'bob' };
+let results = [
+	admins.change_my_password({ ubus_rpc_session: 'sid_bob', current_password: 'BobOldPass1!', new_password: 'BobNewPass2!' }, env.deps),
+	admins.reset_password({ ...root, new_password: 'BobNewPass3!' }, env.deps),
+	admins.update({ ...root, display_name: 'Bob' }, env.deps),
+	admins.update({ ...root, disabled: true }, env.deps),
+	admins.remove_account(root, env.deps)
+];
+print(sprintf('%J', { ok: map(results, (r) => r.ok), asked }));
+''')
+        self.assertEqual(out['ok'], [True] * 5)
+        gone = {'username': 'bob', 'keep_sid': None}
+        # Renaming does not end sessions, so it asks for nothing.
+        self.assertEqual(out['asked'], [{'username': 'bob', 'keep_sid': 'sid_bob'}, gone, gone, gone])
 
     def test_change_my_password_hash_failure_does_not_revoke_sessions(self):
         out = self.run_ucode(r'''

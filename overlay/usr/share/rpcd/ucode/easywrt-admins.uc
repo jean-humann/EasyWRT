@@ -59,6 +59,7 @@ function dispatch(req, fn) {
 			}
 
 			let need_reload = false;
+			let relist = null;
 
 			let deps = {
 				ubus_call: (obj, method, params) => {
@@ -72,7 +73,8 @@ function dispatch(req, fn) {
 					}
 					return null;
 				},
-				reload_rpcd: () => { need_reload = true; }
+				reload_rpcd: () => { need_reload = true; },
+				after_revoke: (target) => { relist = target; }
 			};
 
 			let result = fn(a, deps);
@@ -112,7 +114,7 @@ function dispatch(req, fn) {
 
 			function drain() {
 				if (i >= length(destroys)) {
-					if (!second_started && !destroyed_failed && deps.after_revoke &&
+					if (!second_started && !destroyed_failed && relist &&
 					    type(result) == 'object' && result != null && result.ok === true)
 						return start_second_list();
 					return finish();
@@ -142,7 +144,7 @@ function dispatch(req, fn) {
 						return finish();
 					}
 					second_pass = true;
-					let target = deps.after_revoke;
+					let target = relist;
 					for (let id, sess in second_map) {
 						if (type(sess) != 'object' || sess == null)
 							continue;
