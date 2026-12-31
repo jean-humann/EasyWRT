@@ -875,14 +875,32 @@ test('SSH Access tab allows enabling SSH without keys when password login stays 
 	assert.match(mixedForm.querySelector('.ew-adm-timeout-msg').textContent, /Add at least one SSH public key/);
 });
 
+test('SSH Access tab does not offer to delete the only key when it has options and passwords are off', async () => {
+	const h = await mountAdminsView({
+		url: 'https://router.test/cgi-bin/luci/admin/admins#ssh',
+		ssh: {
+			installed: true, available: true,
+			keys: [ { type: 'ssh-ed25519', comment: 'only', fingerprint: 'SHA256:only', restricted: true, usable: true } ],
+			settings: { enable: true, password_auth: false, root_password_auth: false, root_login: true, lan_only: false, interface: '', port: 22 }
+		}
+	});
+	assert.equal(h.root.querySelector('[data-action="delete-ssh-key"]').disabled, true);
+	assert.ok(h.root.querySelector('[data-lockout-note="last-key"]'));
+});
+
 test('SSH Access tab reports unsafe authorized keys and missing LAN interface errors honestly', async () => {
 	const unsafe = await mountAdminsView({
 		url: 'https://router.test/cgi-bin/luci/admin/admins#ssh',
 		handlers: { ssh_get: () => ({ ok: false, error: 'unsafe_authorized_keys' }) }
 	});
-	const notice = unsafe.root.querySelector('[data-ssh-unavailable="1"]');
+	const notice = unsafe.root.querySelector('.u-sinfo.warn');
 	assert.ok(notice);
-	assert.match(notice.textContent, /not a regular file/);
+	assert.match(notice.textContent, /regular file owned by root/);
+	assert.equal(unsafe.root.querySelector('[data-ssh-unavailable="1"]'), null);
+	const reads = unsafe.rpcCalls.filter((c) => c.method === 'ssh_get').length;
+	notice.querySelector('[data-action="retry"]').click();
+	await flush();
+	assert.equal(unsafe.rpcCalls.filter((c) => c.method === 'ssh_get').length, reads + 1);
 
 	const h = await mountAdminsView({
 		url: 'https://router.test/cgi-bin/luci/admin/admins#ssh',
@@ -978,12 +996,12 @@ test('SSH Access tab clears stale keys and settings when a refresh read fails', 
 	submit(modal.querySelector('form'));
 	await flush();
 	await flush();
-	assert.ok(h.root.querySelector('[data-ssh-unavailable="1"]'));
+	assert.ok(h.root.querySelector('[data-action="retry"]'));
 	assert.equal(h.root.textContent.includes(fp1), false);
 	assert.equal(h.root.querySelector('form[data-form="ssh-settings"]'), null);
 });
 
-test('SSH Access tab shows every Dropbear section and does not lock deletion of unusable keys', async () => {
+test('SSH Access tab shows every Dropbear section and locks deletion only for the last key that can log in', async () => {
 	const fp1 = 'SHA256:0123456789abcdefghijklmnopqrstuvwxyzABCDEFG';
 	const fp2 = 'SHA256:AbCdEfGhIjKlMnOpQrStUvWxYz0123456789+/ABCDE';
 	const h = await mountAdminsView({
@@ -1028,7 +1046,7 @@ test('SSH Access tab shows every Dropbear section and does not lock deletion of 
 	assert.ok(h.root.querySelector('[data-ssh-key-restricted="1"]'));
 	const restrictedBtn = h.root.querySelector('[data-action="delete-ssh-key"][data-fp="SHA256:restrictedrestrictedrestrictedrestrictedres"]');
 	assert.ok(restrictedBtn);
-	assert.equal(restrictedBtn.disabled, false);
+	assert.equal(restrictedBtn.disabled, true);
 });
 
 test('Read-only ACL mode shows read-only notice and hides all mutators across Accounts, Sessions, and SSH Access tabs', async () => {

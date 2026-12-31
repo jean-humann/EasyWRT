@@ -3427,8 +3427,8 @@ print(sprintf('%J', {{ get1, lock1, del1, get2, lock2, lock3 }}));
             self.assertTrue(out['get1']['keys'][0]['restricted'])
             self.assertTrue(out['get1']['keys'][0]['usable'])
             self.assertEqual(out['lock1'], {'ok': False, 'error': 'ssh_lockout_no_keys'})
-            self.assertTrue(out['del1']['ok'])
-            self.assertEqual(out['del1']['deleted'], k1['fp'])
+            self.assertEqual(out['del1'], {'ok': False, 'error': 'ssh_lockout_last_key'})
+            self.assertIn(k1['line'], restricted_only.read_text())
 
             self.assertTrue(out['get2']['ok'])
             self.assertEqual(len(out['get2']['keys']), 1)

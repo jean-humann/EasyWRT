@@ -104,7 +104,7 @@ const ERRORS = {
 	ssh_lockout_no_keys: _('Add at least one SSH public key before disabling password authentication.'),
 	ssh_lockout_last_key: _('Re-enable password authentication or add another key before removing the last SSH key.'),
 	write_failed: _('Could not write authorized keys.'),
-	unsafe_authorized_keys: _('The authorized keys file is not a regular file. Fix its permissions or symlink first.'),
+	unsafe_authorized_keys: _('The router refused to use /etc/dropbear/authorized_keys. It must be a regular file owned by root that no other user can write to.'),
 	lan_interface_missing: _('No LAN network interface was found. Restricting SSH to LAN is not available.'),
 	custom_interface_conflict: _('SSH is restricted to a custom interface. Confirm replacing it with LAN only.'),
 	reload_failed_restored: _('Dropbear failed to reload. The previous settings were restored and Dropbear reloaded successfully.'),
@@ -204,6 +204,14 @@ function sshPasswordLoginAvailable(s) {
 
 function sshKeyUsable(k) {
 	return k?.usable !== false && !k?.restricted;
+}
+
+// The backend refuses to delete the last key that can still open a root login.
+function sshDeleteLocked(keys, key, s) {
+	if (!s?.enable || s.root_login === false || sshPasswordLoginAvailable(s))
+		return false;
+	const isLast = (list) => list.length > 0 && list.every((k) => k.fingerprint == key.fingerprint);
+	return isLast(keys.filter(sshKeyUsable)) || isLast(keys.filter((k) => k.usable !== false));
 }
 
 function activeAdminCount(accounts) {
@@ -344,7 +352,7 @@ return view.extend({
 			this.sshInstalled = false;
 			this.sshKeys = [];
 			this.sshSettings = null;
-			this.sshError = sshRes && typeof sshRes.error == 'string' ? errorText(sshRes) : null;
+			this.sshError = readErrorText(sshRes, _('Could not load SSH settings.'));
 		}
 	},
 
@@ -665,10 +673,12 @@ return view.extend({
 	},
 
 	renderSshTab() {
+		if (this.sshError)
+			return set.box(_('SSH Access'), null, [ loadErrorBox(this.sshError, () => this.refresh()) ]);
 		if (!this.sshInstalled) {
 			return set.box(_('SSH Access'), null, [
 				E('p', { 'class': 'ew-adm-confirm', 'data-ssh-unavailable': '1', 'role': 'alert' }, [
-					this.sshError || _('Dropbear SSH server is not installed on this router.')
+					_('Dropbear SSH server is not installed on this router.')
 				])
 			]);
 		}
@@ -685,13 +695,8 @@ return view.extend({
 		const usableCount = keys.filter(sshKeyUsable).length;
 		const noKeys = usableCount === 0;
 		const sshOff = !s.enable;
-		const passwordLogin = sshPasswordLoginAvailable(s);
 		const rootKeyLogin = s.root_login !== false;
-		const deleteLocked = (k) => {
-			if (!rootKeyLogin || !s.enable || passwordLogin)
-				return false;
-			return sshKeyUsable(k) && usableCount <= 1;
-		};
+		const deleteLocked = (k) => sshDeleteLocked(keys, k, s);
 		const anyDeleteLocked = keys.some(deleteLocked);
 		const sections = Array.isArray(s.sections) ? s.sections : [];
 		const loaded = {
@@ -861,7 +866,9 @@ return view.extend({
 							return this.refresh();
 						}
 						msgEl.className = 'ew-adm-timeout-msg u-bad';
-						msgEl.textContent = errorText(res, _('Could not update SSH settings.'));
+						if (res?.error == 'invalid_password')
+							curPwIn.value = '';
+						msgEl.textContent = stepUpErrorText(res, _('Could not update SSH settings.'), this.currentUser == 'root');
 					}).catch(() => {
 						saveBtn.disabled = false;
 						msgEl.className = 'ew-adm-timeout-msg u-bad';
@@ -1037,12 +1044,7 @@ return view.extend({
 	openDeleteSshKeyModal(keyObj) {
 		if (!this.writable || !this.sshInstalled || !keyObj || typeof ui.showModal != 'function')
 			return;
-		const keys = this.sshKeys || [];
-		const s = this.sshSettings || {};
-		const usableCount = keys.filter(sshKeyUsable).length;
-		const passwordLogin = sshPasswordLoginAvailable(s);
-		if (s.root_login !== false && s.enable && !passwordLogin &&
-		    sshKeyUsable(keyObj) && usableCount <= 1)
+		if (sshDeleteLocked(this.sshKeys || [], keyObj, this.sshSettings))
 			return;
 
 		const curId = fieldId('ssh-delete-pw');

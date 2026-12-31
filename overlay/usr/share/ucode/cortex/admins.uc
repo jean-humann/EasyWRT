@@ -29,7 +29,14 @@ export const STEP_UP_LOCK_SECONDS = 30;
 const STEP_UP_STATE_PATH = '/var/run/easywrt-admins-stepup.json';
 const STEP_UP_STATE_MAX = 8192;
 
-let ssh_change_in_progress = false;
+// Monotonic second until which an SSH change counts as running. It expires, so
+// a lost reload callback cannot block SSH changes until rpcd restarts.
+const SSH_CHANGE_MAX_SECONDS = 40;
+let ssh_change_until = 0;
+
+function ssh_change_running() {
+	return clock(true)[0] < ssh_change_until;
+}
 
 export const SSH_KEY_TYPES = {
 	'ssh-ed25519': true,
@@ -906,7 +913,7 @@ function restore_config(c, cfg, snap) {
 		let stype = s['.type'] ?? 'section';
 		c.set(cfg, name, stype);
 		for (let k, v in s) {
-			if (k == '.name' || k == '.type')
+			if (substr(k, 0, 1) == '.')
 				continue;
 			c.set(cfg, name, k, type(v) == 'array' ? [ ...v ] : v);
 		}
@@ -2114,6 +2121,14 @@ function usable_authorized_keys(entries, d) {
 	return out;
 }
 
+// Every key Dropbear would let in, also keys with options. Unknown support
+// counts as accepted here: this list only decides what must not be deleted.
+function accepted_authorized_keys(entries, d) {
+	let supported = dropbear_key_support(d);
+	let known = length(keys(supported)) > 0;
+	return filter(unique_authorized_keys(entries), (k) => !known || supported[k.type]);
+}
+
 function ensure_parent_dir(dir) {
 	if (type(dir) != 'string' || !length(dir))
 		return false;
@@ -2402,7 +2417,7 @@ export function ssh_key_add(args, overrides) {
 	let step = verify_step_up(auth.caller.username, args?.current_password, auth.login, auth.meta, d);
 	if (!step.ok)
 		return { ok: false, error: step.error };
-	if (ssh_change_in_progress)
+	if (ssh_change_running())
 		return { ok: false, error: 'ssh_busy' };
 
 	let parsed = parse_ssh_public_key(args?.key, args?.comment);
@@ -2448,7 +2463,7 @@ export function ssh_key_delete(args, overrides) {
 	let step = verify_step_up(auth.caller.username, args?.current_password, auth.login, auth.meta, d);
 	if (!step.ok)
 		return { ok: false, error: step.error };
-	if (ssh_change_in_progress)
+	if (ssh_change_running())
 		return { ok: false, error: 'ssh_busy' };
 
 	let fv = validate_ssh_fingerprint(args?.fingerprint);
@@ -2458,9 +2473,8 @@ export function ssh_key_delete(args, overrides) {
 	let entries = read_authorized_keys(d.authorized_keys_path, d);
 	if (entries == null)
 		return { ok: false, error: 'unsafe_authorized_keys' };
-	let keys = unique_authorized_keys(entries);
 	let removed = null;
-	for (let k in keys)
+	for (let k in unique_authorized_keys(entries))
 		if (k.fingerprint == fv.value)
 			removed = k;
 	if (!removed)
@@ -2468,13 +2482,11 @@ export function ssh_key_delete(args, overrides) {
 
 	let settings = load_dropbear_settings(c, d);
 	let usable = usable_authorized_keys(entries, d);
-	let removed_usable = false;
-	for (let k in usable)
-		if (k.fingerprint == fv.value)
-			removed_usable = true;
-	let remaining_usable = filter(usable, (k) => k.fingerprint != fv.value);
+	let accepted = accepted_authorized_keys(entries, d);
+	let is_last = (list) => length(list) > 0 &&
+		length(filter(list, (k) => k.fingerprint != fv.value)) == 0;
 	if (ssh_root_key_login_available(settings) && !ssh_password_login_available(settings) &&
-	    removed_usable && length(remaining_usable) == 0)
+	    (is_last(usable) || is_last(accepted)))
 		return { ok: false, error: 'ssh_lockout_last_key' };
 
 	let kept = [];
@@ -2527,7 +2539,7 @@ export function ssh_settings_set(args, overrides, done) {
 	let step = verify_step_up(auth.caller.username, args?.current_password, auth.login, auth.meta, d);
 	if (!step.ok)
 		return reply({ ok: false, error: step.error });
-	if (ssh_change_in_progress)
+	if (ssh_change_running())
 		return reply({ ok: false, error: 'ssh_busy' });
 
 	let cur = load_dropbear_settings(c, d);
@@ -2760,7 +2772,7 @@ export function ssh_settings_set(args, overrides, done) {
 		if (finished)
 			return;
 		finished = true;
-		ssh_change_in_progress = false;
+		ssh_change_until = 0;
 		reply(res);
 	}
 
@@ -2809,11 +2821,11 @@ export function ssh_settings_set(args, overrides, done) {
 		});
 	}
 
-	ssh_change_in_progress = true;
+	ssh_change_until = clock(true)[0] + SSH_CHANGE_MAX_SECONDS;
 	try {
 		run_dropbear_reload(d, after_reload);
 	} catch (e) {
-		ssh_change_in_progress = false;
+		ssh_change_until = 0;
 		restore_sections();
 		if (!c.commit(DROPBEAR_CONF))
 			restore_dropbear_snapshot();
