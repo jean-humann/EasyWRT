@@ -186,6 +186,16 @@ function readTabHash() {
 	return TABS.some((t) => t.id == raw) ? raw : TABS[0].id;
 }
 
+function encodeURIComponentBytes(s) {
+	return encodeURIComponent(s).replace(/%[0-9A-F]{2}|./g, 'x').length;
+}
+
+function passwordBytes(s) {
+	return typeof TextEncoder == 'function'
+		? new TextEncoder().encode(s).length
+		: encodeURIComponentBytes(s);
+}
+
 function readFailure() {
 	return { ok: false, error: 'request_failed' };
 }
@@ -621,8 +631,8 @@ return view.extend({
 		const userIn = E('input', { 'id': ids.username, 'type': 'text', 'name': 'username', 'autocomplete': 'off', 'required': '' });
 		const nameIn = E('input', { 'id': ids.display, 'type': 'text', 'name': 'display_name', 'maxlength': '64', 'autocomplete': 'off' });
 		const { sel: roleSel, desc: roleDesc } = this.roleSelect('network_admin', false, ids.role);
-		const pwIn = E('input', { 'id': ids.password, 'type': 'password', 'name': 'password', 'autocomplete': 'new-password', 'minlength': String(MIN_PASSWORD_LEN), 'maxlength': String(MAX_PASSWORD_LEN), 'required': '' });
-		const cfmIn = E('input', { 'id': ids.confirm, 'type': 'password', 'name': 'confirm_password', 'autocomplete': 'new-password', 'minlength': String(MIN_PASSWORD_LEN), 'maxlength': String(MAX_PASSWORD_LEN), 'required': '' });
+		const pwIn = E('input', { 'id': ids.password, 'type': 'password', 'name': 'password', 'autocomplete': 'new-password', 'maxlength': String(MAX_PASSWORD_LEN), 'required': '' });
+		const cfmIn = E('input', { 'id': ids.confirm, 'type': 'password', 'name': 'confirm_password', 'autocomplete': 'new-password', 'maxlength': String(MAX_PASSWORD_LEN), 'required': '' });
 		const curIn = E('input', { 'id': ids.current, 'type': 'password', 'name': 'current_password', 'autocomplete': 'current-password', 'required': '' });
 		const errEl = E('p', { 'class': 'u-pw-err', 'role': 'alert', 'hidden': '' });
 		const saveBtn = E('button', { 'type': 'submit', 'class': 'btn cbi-button-positive important' }, [ _('Create administrator') ]);
@@ -646,9 +656,9 @@ return view.extend({
 					return setErr(ERRORS.reserved_username);
 				if (!USERNAME_RE.test(username))
 					return setErr(ERRORS.invalid_username);
-				if (password.length < MIN_PASSWORD_LEN)
+				if (passwordBytes(password) < MIN_PASSWORD_LEN)
 					return setErr(ERRORS.password_too_short);
-				if (password.length > MAX_PASSWORD_LEN)
+				if (passwordBytes(password) > MAX_PASSWORD_LEN)
 					return setErr(ERRORS.password_too_long);
 				if (password != confirm)
 					return setErr(_('Passwords do not match.'));
@@ -867,8 +877,8 @@ return view.extend({
 			confirm: fieldId('reset-confirm'),
 			current: fieldId('reset-current')
 		};
-		const newIn = E('input', { 'id': ids.newPassword, 'type': 'password', 'name': 'new_password', 'autocomplete': 'new-password', 'minlength': String(MIN_PASSWORD_LEN), 'maxlength': String(MAX_PASSWORD_LEN), 'required': '' });
-		const cfmIn = E('input', { 'id': ids.confirm, 'type': 'password', 'name': 'confirm_password', 'autocomplete': 'new-password', 'minlength': String(MIN_PASSWORD_LEN), 'maxlength': String(MAX_PASSWORD_LEN), 'required': '' });
+		const newIn = E('input', { 'id': ids.newPassword, 'type': 'password', 'name': 'new_password', 'autocomplete': 'new-password', 'maxlength': String(MAX_PASSWORD_LEN), 'required': '' });
+		const cfmIn = E('input', { 'id': ids.confirm, 'type': 'password', 'name': 'confirm_password', 'autocomplete': 'new-password', 'maxlength': String(MAX_PASSWORD_LEN), 'required': '' });
 		const curIn = E('input', { 'id': ids.current, 'type': 'password', 'name': 'current_password', 'autocomplete': 'current-password', 'required': '' });
 		const errEl = E('p', { 'class': 'u-pw-err', 'role': 'alert', 'hidden': '' });
 		const saveBtn = E('button', { 'type': 'submit', 'class': 'btn cbi-button-positive important' }, [ _('Reset password') ]);
@@ -884,9 +894,9 @@ return view.extend({
 				const confirm = cfmIn.value;
 				const currentPw = curIn.value;
 
-				if (next.length < MIN_PASSWORD_LEN)
+				if (passwordBytes(next) < MIN_PASSWORD_LEN)
 					return setErr(ERRORS.password_too_short);
-				if (next.length > MAX_PASSWORD_LEN)
+				if (passwordBytes(next) > MAX_PASSWORD_LEN)
 					return setErr(ERRORS.password_too_long);
 				if (next != confirm)
 					return setErr(_('Passwords do not match.'));

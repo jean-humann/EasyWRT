@@ -676,6 +676,51 @@ test('Write controls fail closed when the write check is missing, undefined or r
 	}
 });
 
+test('Password length is checked in UTF-8 bytes and password inputs have no minlength', async () => {
+	let creates = 0;
+	const h = await mountAdminsView({
+		handlers: {
+			create: () => {
+				creates++;
+				return { ok: true };
+			}
+		}
+	});
+	h.root.querySelector('[data-action="add-admin"]').click();
+	let modal = h.getModal();
+	let pw = modal.querySelector('input[name="password"]');
+	assert.equal(pw.hasAttribute('minlength'), false);
+	assert.equal(modal.querySelector('input[name="confirm_password"]').hasAttribute('minlength'), false);
+	// Four emoji are 4 characters but 16 UTF-8 bytes, so the server accepts them.
+	modal.querySelector('input[name="username"]').value = 'charlie';
+	pw.value = '😀'.repeat(4);
+	modal.querySelector('input[name="confirm_password"]').value = '😀'.repeat(4);
+	modal.querySelector('input[name="current_password"]').value = 'RootPass123!';
+	modal.querySelector('form').dispatchEvent(new h.window.Event('submit', { cancelable: true }));
+	await flush();
+	assert.equal(creates, 1);
+	assert.equal(h.getModal(), null);
+
+	// 33 emoji are 33 characters but 132 UTF-8 bytes, so the server rejects them.
+	h.root.querySelector('[data-action="add-admin"]').click();
+	modal = h.getModal();
+	modal.querySelector('input[name="username"]').value = 'dave';
+	pw = modal.querySelector('input[name="password"]');
+	pw.value = '😀'.repeat(33);
+	modal.querySelector('input[name="confirm_password"]').value = '😀'.repeat(33);
+	modal.querySelector('input[name="current_password"]').value = 'RootPass123!';
+	modal.querySelector('form').dispatchEvent(new h.window.Event('submit', { cancelable: true }));
+	await flush();
+	assert.equal(creates, 1);
+	assert.match(modal.querySelector('.u-pw-err').textContent, /128/);
+	modal.querySelector('button[type="button"]').click();
+
+	h.root.querySelector('[data-action="reset-password"][data-user="alice"]').click();
+	modal = h.getModal();
+	assert.equal(modal.querySelector('input[name="new_password"]').hasAttribute('minlength'), false);
+	assert.equal(modal.querySelector('input[name="confirm_password"]').hasAttribute('minlength'), false);
+});
+
 test('Account dialogs label their controls, tab focus survives, and stale success does not close a newer dialog', async () => {
 	const h = await mountAdminsView();
 	// Every control in all five dialogs has a programmatic label.
