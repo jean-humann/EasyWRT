@@ -77,6 +77,7 @@ const ERRORS = {
 	not_found: _('The account or session was not found.'),
 	cannot_revoke_current: _('Use Log out in the user menu to end your current session.'),
 	invalid_timeout: _('Enter a timeout between 5 and 1440 minutes.'),
+	request_failed: _('The router did not answer. Try again.'),
 	unauthenticated: _('Session expired. Sign in again.'),
 	forbidden: _('Administrator access is required.')
 };
@@ -159,26 +160,75 @@ function readTabHash() {
 	return TABS.some((t) => t.id == raw) ? raw : TABS[0].id;
 }
 
+function readFailure() {
+	return { ok: false, error: 'request_failed' };
+}
+
+function loadErrorBox(message, onRetry) {
+	return E('div', { 'class': 'u-sinfo warn', 'role': 'alert' }, [
+		E('span', {}, [ message ]),
+		E('button', { 'type': 'button', 'class': 'u-link', 'data-action': 'retry', 'click': onRetry }, [ _('Retry') ])
+	]);
+}
+
+let fieldSeq = 0;
+function fieldId(prefix) {
+	return `ew-adm-${prefix}-${++fieldSeq}`;
+}
+
+let dialogSeq = 0;
+function showOwnedModal(title, content) {
+	const seq = ++dialogSeq;
+	ui.showModal(title, content);
+	return {
+		current: () => seq === dialogSeq,
+		close: () => {
+			if (seq !== dialogSeq)
+				return;
+			dialogSeq++;
+			ui.hideModal?.();
+		}
+	};
+}
+
 return view.extend({
 	load() {
-		return Promise.all([
-			set.useStyles(),
-			callList().catch(() => null),
-			callSessions().catch(() => null),
-			typeof set.canWrite == 'function' ? set.canWrite([ 'admin', 'admins' ]) : true
-		]);
+		const list = Promise.resolve().then(() => callList()).catch(() => readFailure());
+		const sessions = Promise.resolve().then(() => callSessions()).catch(() => readFailure());
+		const writable = typeof set.canWrite == 'function'
+			? Promise.resolve().then(() => set.canWrite([ 'admin', 'admins' ])).then((v) => v === true).catch(() => false)
+			: Promise.resolve(false);
+		return Promise.all([ set.useStyles(), list, sessions, writable ]);
+	},
+
+	applyReads(listRes, sessionsRes) {
+		if (listRes?.ok === true) {
+			this.accounts = Array.isArray(listRes.accounts) ? listRes.accounts : [];
+			this.accountsError = null;
+			this.currentUser = typeof listRes.current_user == 'string' ? listRes.current_user : '';
+			if (Number(listRes.session_timeout))
+				this.sessionTimeout = Number(listRes.session_timeout);
+		} else {
+			this.accounts = null;
+			this.accountsError = errorText(listRes, _('Could not load administrator accounts.'));
+		}
+		if (sessionsRes?.ok === true) {
+			this.sessions = Array.isArray(sessionsRes.sessions) ? sessionsRes.sessions : [];
+			this.sessionsError = null;
+			if (Number(sessionsRes.session_timeout))
+				this.sessionTimeout = Number(sessionsRes.session_timeout);
+		} else {
+			this.sessions = null;
+			this.sessionsError = errorText(sessionsRes, _('Could not load active sessions.'));
+		}
 	},
 
 	render([ , listRes, sessionsRes, writable ]) {
 		injectStyles();
-		this.writable = writable !== false;
+		this.writable = writable === true;
 		this.tab = readTabHash();
-		this.accounts = Array.isArray(listRes?.accounts) ? listRes.accounts : [];
-		this.sessions = Array.isArray(sessionsRes?.sessions) ? sessionsRes.sessions : [];
-		this.currentUser = typeof listRes?.current_user == 'string' ? listRes.current_user : '';
-		this.sessionTimeout = Number(listRes?.session_timeout || sessionsRes?.session_timeout) || 3600;
-		this.available = !!(listRes && listRes.ok);
-		this.loadError = listRes && listRes.ok === false ? errorText(listRes) : null;
+		this.sessionTimeout = 3600;
+		this.applyReads(listRes, sessionsRes);
 
 		this.root = E('div', { 'class': 'u-set ew-adm' });
 		this.headAction = E('div', { 'class': 'ew-adm-head-act' });
@@ -190,13 +240,6 @@ return view.extend({
 			E('h1', {}, [ _('Admins') ]),
 			this.headAction
 		]));
-
-		if (!this.available) {
-			this.root.appendChild(set.box(_('Admins'), null, [
-				E('p', {}, [ this.loadError || _('Administrator management is not available.') ])
-			]));
-			return this.root;
-		}
 
 		if (!this.writable && typeof set.readOnlyNote == 'function')
 			this.root.appendChild(set.readOnlyNote());
@@ -219,24 +262,17 @@ return view.extend({
 				window.history.replaceState(null, '', `${window.location.pathname}${window.location.search}#${id}`);
 		} catch (e) {}
 		this.draw();
+		const selected = this.tabBar.querySelector(`[data-tab="${id}"]`);
+		if (selected && typeof selected.focus == 'function')
+			selected.focus();
 	},
 
 	async refresh() {
 		const [ listRes, sessionsRes ] = await Promise.all([
-			callList().catch(() => null),
-			callSessions().catch(() => null)
+			Promise.resolve().then(() => callList()).catch(() => readFailure()),
+			Promise.resolve().then(() => callSessions()).catch(() => readFailure())
 		]);
-		if (listRes?.ok) {
-			this.accounts = Array.isArray(listRes.accounts) ? listRes.accounts : [];
-			this.currentUser = typeof listRes.current_user == 'string' ? listRes.current_user : this.currentUser;
-			if (Number(listRes.session_timeout))
-				this.sessionTimeout = Number(listRes.session_timeout);
-		}
-		if (sessionsRes?.ok) {
-			this.sessions = Array.isArray(sessionsRes.sessions) ? sessionsRes.sessions : [];
-			if (Number(sessionsRes.session_timeout))
-				this.sessionTimeout = Number(sessionsRes.session_timeout);
-		}
+		this.applyReads(listRes, sessionsRes);
 		this.draw();
 	},
 
@@ -260,6 +296,10 @@ return view.extend({
 			return;
 		}
 		if (this.tab == 'accounts') {
+			if (this.accountsError) {
+				dom.content(this.headAction, '');
+				return;
+			}
 			dom.content(this.headAction, E('button', {
 				'type': 'button',
 				'class': 'btn cbi-button-positive important',
@@ -269,7 +309,11 @@ return view.extend({
 			return;
 		}
 		if (this.tab == 'sessions') {
-			const otherCount = this.sessions.filter((s) => !s.is_current).length;
+			if (this.sessionsError) {
+				dom.content(this.headAction, '');
+				return;
+			}
+			const otherCount = (this.sessions || []).filter((s) => !s.is_current).length;
 			const btn = E('button', {
 				'type': 'button',
 				'class': 'btn',
@@ -290,7 +334,7 @@ return view.extend({
 	},
 
 	guardReasons(acc) {
-		const adminCount = activeAdminCount(this.accounts);
+		const adminCount = activeAdminCount(this.accounts || []);
 		const isLastActiveAdmin = acc.role == 'admin' && !acc.disabled && adminCount <= 1;
 
 		const roleLock = acc.is_root
@@ -325,6 +369,8 @@ return view.extend({
 	},
 
 	renderAccountsTab() {
+		if (this.accountsError)
+			return set.box(null, null, [ loadErrorBox(this.accountsError, () => this.refresh()) ]);
 		const cols = [
 			[ _('Account'), (a) => E('div', { 'class': 'u-two' }, [
 				E('span', { 'class': 'ew-adm-user' }, [
@@ -372,6 +418,8 @@ return view.extend({
 	},
 
 	renderSessionsTab() {
+		if (this.sessionsError)
+			return set.box(null, null, [ loadErrorBox(this.sessionsError, () => this.refresh()) ]);
 		const cols = [
 			[ _('Account'), (s) => E('span', { 'class': 'ew-adm-user' }, [
 				E('strong', {}, [ s.username ]),
@@ -397,7 +445,7 @@ return view.extend({
 		}
 
 		const sessionsBox = set.box(null, null, [
-			set.table(cols, this.sessions, null, _('No active sessions.'))
+			set.table(cols, this.sessions || [], null, _('No active sessions.'))
 		]);
 
 		const mins = Math.max(MIN_TIMEOUT_MIN, Math.min(MAX_TIMEOUT_MIN, Math.round(this.sessionTimeout / 60)));
@@ -508,9 +556,10 @@ return view.extend({
 			ui.addNotification(null, E('p', {}, [ text ]), 'info');
 	},
 
-	roleSelect(selected, disabled) {
+	roleSelect(selected, disabled, id) {
 		const desc = E('p', { 'class': 'ew-adm-role-desc' }, [ roleInfo(selected).desc ]);
 		const sel = E('select', {
+			'id': id || null,
 			'name': 'role',
 			'class': 'cbi-input-select',
 			'disabled': disabled ? '' : null,
@@ -523,15 +572,24 @@ return view.extend({
 		if (!this.writable || typeof ui.showModal != 'function')
 			return;
 
-		const userIn = E('input', { 'type': 'text', 'name': 'username', 'autocomplete': 'off', 'required': '' });
-		const nameIn = E('input', { 'type': 'text', 'name': 'display_name', 'maxlength': '64', 'autocomplete': 'off' });
-		const { sel: roleSel, desc: roleDesc } = this.roleSelect('network_admin', false);
-		const pwIn = E('input', { 'type': 'password', 'name': 'password', 'autocomplete': 'new-password', 'minlength': String(MIN_PASSWORD_LEN), 'maxlength': String(MAX_PASSWORD_LEN), 'required': '' });
-		const cfmIn = E('input', { 'type': 'password', 'name': 'confirm_password', 'autocomplete': 'new-password', 'minlength': String(MIN_PASSWORD_LEN), 'maxlength': String(MAX_PASSWORD_LEN), 'required': '' });
-		const curIn = E('input', { 'type': 'password', 'name': 'current_password', 'autocomplete': 'current-password', 'required': '' });
+		const ids = {
+			username: fieldId('create-username'),
+			display: fieldId('create-display'),
+			role: fieldId('create-role'),
+			password: fieldId('create-password'),
+			confirm: fieldId('create-confirm'),
+			current: fieldId('create-current')
+		};
+		const userIn = E('input', { 'id': ids.username, 'type': 'text', 'name': 'username', 'autocomplete': 'off', 'required': '' });
+		const nameIn = E('input', { 'id': ids.display, 'type': 'text', 'name': 'display_name', 'maxlength': '64', 'autocomplete': 'off' });
+		const { sel: roleSel, desc: roleDesc } = this.roleSelect('network_admin', false, ids.role);
+		const pwIn = E('input', { 'id': ids.password, 'type': 'password', 'name': 'password', 'autocomplete': 'new-password', 'minlength': String(MIN_PASSWORD_LEN), 'maxlength': String(MAX_PASSWORD_LEN), 'required': '' });
+		const cfmIn = E('input', { 'id': ids.confirm, 'type': 'password', 'name': 'confirm_password', 'autocomplete': 'new-password', 'minlength': String(MIN_PASSWORD_LEN), 'maxlength': String(MAX_PASSWORD_LEN), 'required': '' });
+		const curIn = E('input', { 'id': ids.current, 'type': 'password', 'name': 'current_password', 'autocomplete': 'current-password', 'required': '' });
 		const errEl = E('p', { 'class': 'u-pw-err', 'role': 'alert', 'hidden': '' });
 		const saveBtn = E('button', { 'type': 'submit', 'class': 'btn cbi-button-positive important' }, [ _('Create administrator') ]);
-		const cancelBtn = E('button', { 'type': 'button', 'class': 'btn', 'click': () => ui.hideModal?.() }, [ _('Cancel') ]);
+		let dlg = null;
+		const cancelBtn = E('button', { 'type': 'button', 'class': 'btn', 'click': () => dlg?.close() }, [ _('Cancel') ]);
 
 		const setErr = (msg) => { errEl.textContent = msg || ''; errEl.hidden = !msg; };
 
@@ -563,7 +621,8 @@ return view.extend({
 				saveBtn.disabled = true;
 				Promise.resolve().then(() => callCreate(username, password, role, displayName, currentPw)).then((res) => {
 					if (res?.ok) {
-						ui.hideModal?.();
+						if (dlg?.current())
+							dlg.close();
 						this.notify(_('Account created.'));
 						return this.refresh();
 					}
@@ -575,17 +634,17 @@ return view.extend({
 				});
 			}
 		}, [
-			E('div', { 'class': 'u-pw-field' }, [ E('label', {}, [ _('Username') ]), userIn ]),
-			E('div', { 'class': 'u-pw-field' }, [ E('label', {}, [ _('Display name (optional)') ]), nameIn ]),
-			E('div', { 'class': 'u-pw-field' }, [ E('label', {}, [ _('Role') ]), roleSel, roleDesc ]),
-			E('div', { 'class': 'u-pw-field' }, [ E('label', {}, [ _('Password') ]), pwIn ]),
-			E('div', { 'class': 'u-pw-field' }, [ E('label', {}, [ _('Confirm password') ]), cfmIn ]),
-			E('div', { 'class': 'u-pw-field' }, [ E('label', {}, [ _('Your current password') ]), curIn ]),
+			E('div', { 'class': 'u-pw-field' }, [ E('label', { 'for': ids.username }, [ _('Username') ]), userIn ]),
+			E('div', { 'class': 'u-pw-field' }, [ E('label', { 'for': ids.display }, [ _('Display name (optional)') ]), nameIn ]),
+			E('div', { 'class': 'u-pw-field' }, [ E('label', { 'for': ids.role }, [ _('Role') ]), roleSel, roleDesc ]),
+			E('div', { 'class': 'u-pw-field' }, [ E('label', { 'for': ids.password }, [ _('Password') ]), pwIn ]),
+			E('div', { 'class': 'u-pw-field' }, [ E('label', { 'for': ids.confirm }, [ _('Confirm password') ]), cfmIn ]),
+			E('div', { 'class': 'u-pw-field' }, [ E('label', { 'for': ids.current }, [ _('Your current password') ]), curIn ]),
 			errEl,
 			E('div', { 'class': 'right' }, [ cancelBtn, ' ', saveBtn ])
 		]);
 
-		ui.showModal(_('Add administrator'), [ form ]);
+		dlg = showOwnedModal(_('Add administrator'), [ form ]);
 		userIn.focus?.();
 	},
 
@@ -594,19 +653,27 @@ return view.extend({
 			return;
 
 		const g = this.guardReasons(acc);
-		const nameIn = E('input', { 'type': 'text', 'name': 'display_name', 'maxlength': '64', 'value': acc.display_name || '', 'autocomplete': 'off' });
-		const { sel: roleSel, desc: roleDesc } = this.roleSelect(acc.role, !!g.roleLock);
+		const ids = {
+			display: fieldId('edit-display'),
+			role: fieldId('edit-role'),
+			enabled: fieldId('edit-enabled'),
+			current: fieldId('edit-current')
+		};
+		const nameIn = E('input', { 'id': ids.display, 'type': 'text', 'name': 'display_name', 'maxlength': '64', 'value': acc.display_name || '', 'autocomplete': 'off' });
+		const { sel: roleSel, desc: roleDesc } = this.roleSelect(acc.role, !!g.roleLock, ids.role);
 		const enabledDisabled = !acc.disabled && !!g.disableLock;
 		const enabledCb = E('input', {
+			'id': ids.enabled,
 			'type': 'checkbox',
 			'name': 'enabled',
 			'checked': acc.disabled ? null : '',
 			'disabled': enabledDisabled ? '' : null
 		});
-		const curIn = E('input', { 'type': 'password', 'name': 'current_password', 'autocomplete': 'current-password', 'required': '' });
+		const curIn = E('input', { 'id': ids.current, 'type': 'password', 'name': 'current_password', 'autocomplete': 'current-password', 'required': '' });
 		const errEl = E('p', { 'class': 'u-pw-err', 'role': 'alert', 'hidden': '' });
 		const saveBtn = E('button', { 'type': 'submit', 'class': 'btn cbi-button-positive important' }, [ _('Save changes') ]);
-		const cancelBtn = E('button', { 'type': 'button', 'class': 'btn', 'click': () => ui.hideModal?.() }, [ _('Cancel') ]);
+		let dlg = null;
+		const cancelBtn = E('button', { 'type': 'button', 'class': 'btn', 'click': () => dlg?.close() }, [ _('Cancel') ]);
 
 		const setErr = (msg) => { errEl.textContent = msg || ''; errEl.hidden = !msg; };
 
@@ -626,7 +693,8 @@ return view.extend({
 				saveBtn.disabled = true;
 				Promise.resolve().then(() => callUpdate(acc.username, nextRole, nextDisplay, nextDisabled, currentPw)).then((res) => {
 					if (res?.ok) {
-						ui.hideModal?.();
+						if (dlg?.current())
+							dlg.close();
 						this.notify(_('Account updated.'));
 						return this.refresh();
 					}
@@ -639,23 +707,23 @@ return view.extend({
 			}
 		}, [
 			E('div', { 'class': 'u-pw-field' }, [ E('label', {}, [ _('Account') ]), E('span', { 'class': 'ew-adm-static' }, [ acc.username ]) ]),
-			E('div', { 'class': 'u-pw-field' }, [ E('label', {}, [ _('Display name (optional)') ]), nameIn ]),
+			E('div', { 'class': 'u-pw-field' }, [ E('label', { 'for': ids.display }, [ _('Display name (optional)') ]), nameIn ]),
 			E('div', { 'class': 'u-pw-field' }, [
-				E('label', {}, [ _('Role') ]),
+				E('label', { 'for': ids.role }, [ _('Role') ]),
 				roleSel,
 				roleDesc,
 				g.roleLock ? E('p', { 'class': 'ew-adm-note' }, [ g.roleLock ]) : ''
 			]),
 			E('div', { 'class': 'u-pw-field' }, [
-				E('label', { 'class': `ew-adm-check${enabledDisabled ? ' dis' : ''}` }, [ enabledCb, E('span', {}, [ _('Account enabled') ]) ]),
+				E('label', { 'for': ids.enabled, 'class': `ew-adm-check${enabledDisabled ? ' dis' : ''}` }, [ enabledCb, E('span', {}, [ _('Account enabled') ]) ]),
 				enabledDisabled ? E('p', { 'class': 'ew-adm-note' }, [ g.disableLock ]) : ''
 			]),
-			E('div', { 'class': 'u-pw-field' }, [ E('label', {}, [ _('Your current password') ]), curIn ]),
+			E('div', { 'class': 'u-pw-field' }, [ E('label', { 'for': ids.current }, [ _('Your current password') ]), curIn ]),
 			errEl,
 			E('div', { 'class': 'right' }, [ cancelBtn, ' ', saveBtn ])
 		]);
 
-		ui.showModal(`${_('Edit account')} — ${acc.username}`, [ form ]);
+		dlg = showOwnedModal(`${_('Edit account')} — ${acc.username}`, [ form ]);
 		nameIn.focus?.();
 	},
 
@@ -667,13 +735,15 @@ return view.extend({
 		if (disabling && g.disableLock)
 			return;
 
-		const curIn = E('input', { 'type': 'password', 'name': 'current_password', 'autocomplete': 'current-password', 'required': '' });
+		const currentId = fieldId('toggle-current');
+		const curIn = E('input', { 'id': currentId, 'type': 'password', 'name': 'current_password', 'autocomplete': 'current-password', 'required': '' });
 		const errEl = E('p', { 'class': 'u-pw-err', 'role': 'alert', 'hidden': '' });
 		const actionBtn = E('button', {
 			'type': 'submit',
 			'class': disabling ? 'btn cbi-button-negative important' : 'btn cbi-button-positive important'
 		}, [ disabling ? _('Disable account') : _('Enable account') ]);
-		const cancelBtn = E('button', { 'type': 'button', 'class': 'btn', 'click': () => ui.hideModal?.() }, [ _('Cancel') ]);
+		let dlg = null;
+		const cancelBtn = E('button', { 'type': 'button', 'class': 'btn', 'click': () => dlg?.close() }, [ _('Cancel') ]);
 		const setErr = (msg) => { errEl.textContent = msg || ''; errEl.hidden = !msg; };
 
 		const form = E('form', {
@@ -687,7 +757,8 @@ return view.extend({
 				actionBtn.disabled = true;
 				Promise.resolve().then(() => callUpdate(acc.username, null, null, disabling, currentPw)).then((res) => {
 					if (res?.ok) {
-						ui.hideModal?.();
+						if (dlg?.current())
+							dlg.close();
 						this.notify(disabling ? _('Account disabled.') : _('Account enabled.'));
 						return this.refresh();
 					}
@@ -704,12 +775,12 @@ return view.extend({
 					? _('Disable %s? Active sessions for this account will be signed out immediately.').format(acc.username)
 					: _('Enable %s so this account can sign in again?').format(acc.username)
 			]),
-			E('div', { 'class': 'u-pw-field' }, [ E('label', {}, [ _('Your current password') ]), curIn ]),
+			E('div', { 'class': 'u-pw-field' }, [ E('label', { 'for': currentId }, [ _('Your current password') ]), curIn ]),
 			errEl,
 			E('div', { 'class': 'right' }, [ cancelBtn, ' ', actionBtn ])
 		]);
 
-		ui.showModal(`${disabling ? _('Disable account') : _('Enable account')} — ${acc.username}`, [ form ]);
+		dlg = showOwnedModal(`${disabling ? _('Disable account') : _('Enable account')} — ${acc.username}`, [ form ]);
 		curIn.focus?.();
 	},
 
@@ -720,12 +791,18 @@ return view.extend({
 		if (g.resetLock)
 			return;
 
-		const newIn = E('input', { 'type': 'password', 'name': 'new_password', 'autocomplete': 'new-password', 'minlength': String(MIN_PASSWORD_LEN), 'maxlength': String(MAX_PASSWORD_LEN), 'required': '' });
-		const cfmIn = E('input', { 'type': 'password', 'name': 'confirm_password', 'autocomplete': 'new-password', 'minlength': String(MIN_PASSWORD_LEN), 'maxlength': String(MAX_PASSWORD_LEN), 'required': '' });
-		const curIn = E('input', { 'type': 'password', 'name': 'current_password', 'autocomplete': 'current-password', 'required': '' });
+		const ids = {
+			newPassword: fieldId('reset-new'),
+			confirm: fieldId('reset-confirm'),
+			current: fieldId('reset-current')
+		};
+		const newIn = E('input', { 'id': ids.newPassword, 'type': 'password', 'name': 'new_password', 'autocomplete': 'new-password', 'minlength': String(MIN_PASSWORD_LEN), 'maxlength': String(MAX_PASSWORD_LEN), 'required': '' });
+		const cfmIn = E('input', { 'id': ids.confirm, 'type': 'password', 'name': 'confirm_password', 'autocomplete': 'new-password', 'minlength': String(MIN_PASSWORD_LEN), 'maxlength': String(MAX_PASSWORD_LEN), 'required': '' });
+		const curIn = E('input', { 'id': ids.current, 'type': 'password', 'name': 'current_password', 'autocomplete': 'current-password', 'required': '' });
 		const errEl = E('p', { 'class': 'u-pw-err', 'role': 'alert', 'hidden': '' });
 		const saveBtn = E('button', { 'type': 'submit', 'class': 'btn cbi-button-positive important' }, [ _('Reset password') ]);
-		const cancelBtn = E('button', { 'type': 'button', 'class': 'btn', 'click': () => ui.hideModal?.() }, [ _('Cancel') ]);
+		let dlg = null;
+		const cancelBtn = E('button', { 'type': 'button', 'class': 'btn', 'click': () => dlg?.close() }, [ _('Cancel') ]);
 		const setErr = (msg) => { errEl.textContent = msg || ''; errEl.hidden = !msg; };
 
 		const form = E('form', {
@@ -749,7 +826,8 @@ return view.extend({
 				saveBtn.disabled = true;
 				Promise.resolve().then(() => callResetPassword(acc.username, next, currentPw)).then((res) => {
 					if (res?.ok) {
-						ui.hideModal?.();
+						if (dlg?.current())
+							dlg.close();
 						this.notify(_('Password updated.'));
 						return this.refresh();
 					}
@@ -761,14 +839,14 @@ return view.extend({
 				});
 			}
 		}, [
-			E('div', { 'class': 'u-pw-field' }, [ E('label', {}, [ _('New password') ]), newIn ]),
-			E('div', { 'class': 'u-pw-field' }, [ E('label', {}, [ _('Confirm new password') ]), cfmIn ]),
-			E('div', { 'class': 'u-pw-field' }, [ E('label', {}, [ _('Your current password') ]), curIn ]),
+			E('div', { 'class': 'u-pw-field' }, [ E('label', { 'for': ids.newPassword }, [ _('New password') ]), newIn ]),
+			E('div', { 'class': 'u-pw-field' }, [ E('label', { 'for': ids.confirm }, [ _('Confirm new password') ]), cfmIn ]),
+			E('div', { 'class': 'u-pw-field' }, [ E('label', { 'for': ids.current }, [ _('Your current password') ]), curIn ]),
 			errEl,
 			E('div', { 'class': 'right' }, [ cancelBtn, ' ', saveBtn ])
 		]);
 
-		ui.showModal(`${_('Reset password')} — ${acc.username}`, [ form ]);
+		dlg = showOwnedModal(`${_('Reset password')} — ${acc.username}`, [ form ]);
 		newIn.focus?.();
 	},
 
@@ -779,10 +857,12 @@ return view.extend({
 		if (g.deleteLock)
 			return;
 
-		const curIn = E('input', { 'type': 'password', 'name': 'current_password', 'autocomplete': 'current-password', 'required': '' });
+		const currentId = fieldId('delete-current');
+		const curIn = E('input', { 'id': currentId, 'type': 'password', 'name': 'current_password', 'autocomplete': 'current-password', 'required': '' });
 		const errEl = E('p', { 'class': 'u-pw-err', 'role': 'alert', 'hidden': '' });
 		const delBtn = E('button', { 'type': 'submit', 'class': 'btn cbi-button-negative important' }, [ _('Delete account') ]);
-		const cancelBtn = E('button', { 'type': 'button', 'class': 'btn', 'click': () => ui.hideModal?.() }, [ _('Cancel') ]);
+		let dlg = null;
+		const cancelBtn = E('button', { 'type': 'button', 'class': 'btn', 'click': () => dlg?.close() }, [ _('Cancel') ]);
 		const setErr = (msg) => { errEl.textContent = msg || ''; errEl.hidden = !msg; };
 
 		const form = E('form', {
@@ -797,7 +877,8 @@ return view.extend({
 				delBtn.disabled = true;
 				Promise.resolve().then(() => callDelete(acc.username, currentPw)).then((res) => {
 					if (res?.ok) {
-						ui.hideModal?.();
+						if (dlg?.current())
+							dlg.close();
 						this.notify(_('Account deleted.'));
 						return this.refresh();
 					}
@@ -812,12 +893,12 @@ return view.extend({
 			E('p', { 'class': 'ew-adm-confirm' }, [
 				_('Delete account “%s”? This removes the account and signs out its active sessions.').format(acc.username)
 			]),
-			E('div', { 'class': 'u-pw-field' }, [ E('label', {}, [ _('Your current password') ]), curIn ]),
+			E('div', { 'class': 'u-pw-field' }, [ E('label', { 'for': currentId }, [ _('Your current password') ]), curIn ]),
 			errEl,
 			E('div', { 'class': 'right' }, [ cancelBtn, ' ', delBtn ])
 		]);
 
-		ui.showModal(`${_('Delete account')} — ${acc.username}`, [ form ]);
+		dlg = showOwnedModal(`${_('Delete account')} — ${acc.username}`, [ form ]);
 		curIn.focus?.();
 	},
 

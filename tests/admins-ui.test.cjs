@@ -66,7 +66,8 @@ async function mountAdminsView({
 	sessions,
 	currentUser = 'root',
 	sessionTimeout = 3600,
-	handlers = {}
+	handlers = {},
+	canWrite
 } = {}) {
 	const { window } = new JSDOM('<!doctype html><html><head></head><body></body></html>', {
 		url,
@@ -185,6 +186,12 @@ async function mountAdminsView({
 	};
 
 	const set = window.Function(...Object.keys(baseEnv), SET_SRC)(...Object.values(baseEnv));
+	if (canWrite !== undefined) {
+		if (canWrite === null)
+			delete set.canWrite;
+		else
+			set.canWrite = canWrite;
+	}
 	const viewEnv = Object.assign({}, baseEnv, { set });
 	const mod = window.Function(...Object.keys(viewEnv), ADMINS_VIEW_SRC)(...Object.values(viewEnv));
 
@@ -580,6 +587,121 @@ test('Enable/disable sends only enabled state and cannot restore a stale role or
 	assert.equal(bob.role, 'viewer');
 	assert.equal(bob.display_name, 'New Name');
 	assert.equal(bob.disabled, false);
+});
+
+test('Failed account and session reads show errors with retry instead of empty or stale rows', async () => {
+	let failList = true;
+	let failSessions = true;
+	const handlers = {
+		list: (_, state) => failList ? { ok: false, error: 'request_failed' }
+			: { ok: true, current_user: state.currentUser, session_timeout: state.sessionTimeout, session_timeout: state.sessionTimeout, accounts: state.accounts },
+		sessions: (_, state) => failSessions ? { ok: false, error: 'request_failed' }
+			: { ok: true, session_timeout: state.sessionTimeout, sessions: state.sessions }
+	};
+	const h = await mountAdminsView({ handlers });
+	let box = h.root.querySelector('.u-sinfo.warn[role="alert"]');
+	assert.ok(box);
+	assert.match(box.textContent, /did not answer/i);
+	assert.equal(h.root.querySelector('[data-action="add-admin"]'), null);
+	assert.equal(h.root.textContent.includes('No administrator accounts found'), false);
+	failList = false;
+	failSessions = false;
+	box.querySelector('[data-action="retry"]').click();
+	await flush();
+	assert.equal(h.root.querySelector('.u-sinfo.warn[role="alert"]'), null);
+	assert.ok(h.root.textContent.includes('alice'));
+
+	h.root.querySelector('[data-tab="sessions"]').click();
+	failSessions = true;
+	await h.mod.refresh();
+	box = h.root.querySelector('.u-sinfo.warn[role="alert"]');
+	assert.ok(box);
+	assert.match(box.textContent, /did not answer/i);
+	assert.equal(h.root.textContent.includes('No active sessions'), false);
+	assert.equal(h.root.querySelector('[data-action="revoke-session"]'), null);
+	assert.equal(h.root.querySelector('[data-action="revoke-others"]'), null);
+
+	failSessions = false;
+	failList = true;
+	h.root.querySelector('[data-tab="accounts"]').click();
+	await h.mod.refresh();
+	assert.ok(h.root.querySelector('.u-sinfo.warn[role="alert"]'));
+	assert.equal(h.root.textContent.includes('Alice Ops'), false);
+	assert.equal(h.root.querySelector('[data-action="edit"]'), null);
+});
+
+test('Write controls fail closed when the write check is missing, undefined or rejects', async () => {
+	for (const canWrite of [null, () => undefined, () => Promise.reject(new Error('denied'))]) {
+		const h = await mountAdminsView({ canWrite });
+		assert.ok(h.root.querySelector('[data-readonly-note="1"]'));
+		assert.equal(h.root.querySelector('[data-action="add-admin"]'), null);
+		assert.equal(h.root.querySelector('[data-action="edit"]'), null);
+		assert.equal(h.root.querySelector('[data-action="delete"]'), null);
+		assert.equal(h.root.querySelector('[data-action="toggle-status"]'), null);
+	}
+});
+
+test('Account dialogs label their controls, tab focus survives, and stale success does not close a newer dialog', async () => {
+	const h = await mountAdminsView();
+	// Every control in all five dialogs has a programmatic label.
+	const checkLabels = (modal) => {
+		for (const el of modal.querySelectorAll('input, select')) {
+			const labelled = el.closest('label') || (el.id && modal.querySelector(`label[for="${el.id}"]`));
+			assert.ok(labelled, `${el.name || el.type} has no label`);
+		}
+	};
+	h.root.querySelector('[data-action="add-admin"]').click();
+	checkLabels(h.getModal());
+	h.getModal().querySelector('button[type="button"]').click();
+
+	for (const action of ['edit', 'toggle-status', 'reset-password', 'delete']) {
+		const btn = h.root.querySelector(`[data-action="${action}"][data-user="alice"]`);
+		if (!btn || btn.disabled)
+			continue;
+		btn.click();
+		checkLabels(h.getModal());
+		h.getModal().querySelector('button[type="button"]').click();
+	}
+	// root reset is available to root; also covers its dialog.
+	h.root.querySelector('[data-action="reset-password"][data-user="root"]').click();
+	checkLabels(h.getModal());
+	h.getModal().querySelector('button[type="button"]').click();
+
+	// Focus moves to the newly selected tab button.
+	const accountsTab = h.root.querySelector('[data-tab="accounts"]');
+	accountsTab.focus();
+	const sessionsTab = h.root.querySelector('[data-tab="sessions"]');
+	sessionsTab.focus();
+	sessionsTab.click();
+	await flush();
+	assert.equal(h.document.activeElement, h.root.querySelector('[data-tab="sessions"]'));
+	h.root.querySelector('[data-tab="accounts"]').click();
+	await flush();
+
+	// A late Create success must not close an Edit dialog opened after cancelling Create.
+	let release;
+	const h2 = await mountAdminsView({
+		handlers: {
+			create: () => new Promise((resolve) => { release = resolve; })
+		}
+	});
+	h2.root.querySelector('[data-action="add-admin"]').click();
+	let modal = h2.getModal();
+	modal.querySelector('input[name="username"]').value = 'charlie';
+	modal.querySelector('input[name="password"]').value = 'CharPass123!';
+	modal.querySelector('input[name="confirm_password"]').value = 'CharPass123!';
+	modal.querySelector('input[name="current_password"]').value = 'RootPass123!';
+	modal.querySelector('form').dispatchEvent(new h2.window.Event('submit', { cancelable: true }));
+	await flush();
+	modal.querySelector('button[type="button"]').click();
+	assert.equal(h2.getModal(), null);
+	h2.root.querySelector('[data-action="edit"][data-user="alice"]').click();
+	const editModal = h2.getModal();
+	assert.match(editModal.dataset.title, /Edit account/);
+	release({ ok: true });
+	await flush();
+	assert.equal(h2.getModal(), editModal);
+	assert.match(h2.getModal().dataset.title, /Edit account/);
 });
 
 async function mountMenu({ includeAdminsRoute, dispatchpath = ['admin', 'admins'] }) {
